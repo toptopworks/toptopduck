@@ -7,7 +7,6 @@ import { log } from "../lib/log";
 import { sessionKeys } from "./queryKeys";
 import { invalidateSessionData } from "./useWorkingSet";
 import type { ApprovalEntry } from "./useApprovalEvents";
-import type { UseViewedResult } from "./useViewedResult";
 import type { AppError } from "../types/error";
 import type { ApprovalResponse, ParamValue, OperationKind } from "../types/approval";
 import type { TurnPhase } from "../types/session";
@@ -648,12 +647,11 @@ export interface UseTurnFlowDeps {
   setTurnLoading: (loading: boolean) => void;
   setError: (error: AppError | null) => void;
   pollPersistError: () => Promise<void>;
-  /** The two viewed methods a turn touches (issue #229). markProduced on a
-   *  Materialized outcome (auto-select: the view follows the produced
-   *  result); suppressInit after the optimistic append (any outcome, R5
-   *  moot). The hook never touches raw viewed state -- only these two
-   *  semantic methods. */
-  viewed: Pick<UseViewedResult, "markProduced" | "suppressInit">;
+  /** The one viewed method a turn touches (#1689: the produced result opens
+   *  its instance tab; the old single-slot markProduced + suppressInit pair
+   *  retired with the slot). The hook never touches raw tab state -- only
+   *  this semantic method. */
+  viewed: { markProduced: (referenceName: string) => void };
   /** This session's approval entries (the app-level useApprovalEvents slice,
    *  ADR-0083). Merged into the live trace rows so a gated external call
    *  renders its card inside the turn. Optional for call sites that don't
@@ -1065,12 +1063,12 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
     approvals = NO_APPROVALS,
     onApprovalsSettled,
   } = deps;
-  // Pull the two stable viewed methods out of the injected `viewed` object so
+  // Pull the stable viewed method out of the injected `viewed` object so
   // the handleAsk dep array stays identity-stable: the parent rebuilds the
-  // `viewed` object every render, but the methods inside are useCallback-stable
+  // `viewed` object every render, but the method inside is useCallback-stable
   // (issue #229), so destructuring here lets handleAsk keep its prior identity
   // across renders instead of rebuilding on every parent render.
-  const { markProduced, suppressInit } = viewed;
+  const { markProduced } = viewed;
   // The in-flight turn's question + Thinking step + tool-call rows. null = no
   // turn running. The approval cards merge in at the liveTurn derivation below
   // (single source of truth: this state owns ONLY the turn-progress channel).
@@ -1342,12 +1340,11 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         queryClient.setQueryData<ThreadEntry[]>(sessionKeys.thread(sessionId), (old) =>
           old ? [...old, newEntry] : [newEntry],
         );
-        suppressInit(); // the user has acted; the R5 init is moot.
         if (outcome.kind === "Materialized") {
           // ADR-0084: the just-produced primary is the promotion chain's tail --
           // the result the answer references. Auto-selects it (ADR-0062 R2
-          // "new-turn produce -> selected", calibrated by ADR-0114); the view
-          // rule is encapsulated in useViewedResult (issue #229).
+          // "new-turn produce -> selected", calibrated by ADR-0114; #1689:
+          // the selection IS the instance tab open + jump).
           const { promotions } = outcome.data;
           const referenceName = promotions[promotions.length - 1]?.dataset.reference_name;
           if (referenceName !== undefined) {
@@ -1394,7 +1391,6 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
       setTurnLoading,
       setError,
       markProduced,
-      suppressInit,
       onApprovalsSettled,
       commitLive,
     ],

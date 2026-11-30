@@ -369,6 +369,10 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     await waitFor(() =>
       expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(false),
     );
+    // The landing also opens the produced dataset's result tab pane-side
+    // (#1689: the tab jump rides every production; the fold expansion is the
+    // one-shot this test owns).
+    await screen.findByRole("tab", { name: "第一问" });
     // The user folds it back; the one-shot is spent.
     fireEvent.click(screen.getByRole("button", { name: "收起右侧栏" }));
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
@@ -384,13 +388,11 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
   });
 
   it("on resume onto a materialized session, a new promotion never auto-expands (one-shot is session-scoped, issue #771)", async () => {
-    // Resume lands viewedResult on the prior Materialized primary via the R5
-    // init effect in useViewedResult -- NOT via markProduced. Issue #771
-    // scopes the auto-expand one-shot to the session: a mount onto a thread
-    // that already materialized a result treats the guidance as consumed, so
-    // the fold remains for the user to open -- the first NEW promotion after
-    // resume must not steal it (the view itself still follows the result;
-    // markProduced is untouched by the fold).
+    // Issue #771 scopes the auto-expand one-shot to the session: a mount onto
+    // a thread that already materialized a result treats the guidance as
+    // consumed, so the fold remains for the user to open -- the first NEW
+    // promotion after resume must not steal it (the tab still opens pane-side
+    // and the view follows the result; the fold is untouched).
     state.thread = [materializedTurn("result_1")];
     render(<App />);
     await openSession();
@@ -406,27 +408,28 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
       },
     } satisfies TurnOutcome;
     vi.mocked(askQuestion).mockResolvedValueOnce(outcome771);
-    // The recorded row the turn-end refresh returns (mock parity, #1088) --
-    // appended AFTER the R5 landing assertions above ran against the resumed
-    // thread, so the refetch sees both rows like the backend would.
-    // Resume cold-start: folded, with the R5 landing visible on the rail
-    // (result_1 is the viewed result) -- the landing moved no fold.
+    // Resume cold-start: folded, and the resume opens NO tab (#1689: the R5
+    // landing retired) -- the strip is start-only, no preview card is lit.
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
-    expect(await screen.findByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /result_1 的预览/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /result_1 的预览/ })).not.toHaveAttribute(
       "aria-current",
-      "true",
     );
     // The recorded row the turn-end refresh returns (mock parity, #1088),
-    // appended AFTER the R5 landing assertions above -- the first NEW
-    // promotion after resume: the view follows result_2 but the panel
-    // stays folded (this session already showed results).
+    // appended after the resume assertions -- the first NEW promotion after
+    // resume: its tab opens + takes the mirror, but the panel stays folded
+    // (this session already showed results).
     state.thread = [...state.thread, recordedTurn("新问", outcome771)];
     fireEvent.change(screen.getByLabelText("提问"), { target: { value: "新问" } });
     fireEvent.click(screen.getByRole("button", { name: "提问" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /结果：result_2/ })).toBeInTheDocument(),
     );
-    expect(await screen.findByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
+    // The tab's label is the producing question (#1689's label contract).
+    expect(await screen.findByRole("tab", { name: "新问" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
       "aria-current",
       "true",
     );
@@ -437,17 +440,17 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // The thread leg above rides findLatestMaterializedPrimary; this pin
     // carries the memo's OTHER half -- a resumed session whose content is
     // all ingested data (empty thread, non-empty working set) also starts
-    // spent. The working-set tab surfacing proves the datasets landed
-    // through the resume queries (the forward-only ref consumed them
+    // spent. The start index's working-set section proves the datasets
+    // landed through the resume queries (the forward-only ref consumed them
     // silently); the promotion that follows must then keep the fold.
     const people = { ...src("people"), row_count: 9 };
     vi.mocked(listWorkingSet).mockResolvedValue([people]);
     render(<App />);
     await openSession();
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
-    // The datasets landed: the content gate mounts the working-set tab
-    // while the panel stays folded.
-    expect(await screen.findByRole("tab", { name: "工作集" })).toBeInTheDocument();
+    // The datasets landed: the start index lists the row while the panel
+    // stays folded.
+    expect(await screen.findByRole("button", { name: /^people/ })).toBeInTheDocument();
     const outcome = {
       kind: "Materialized",
       data: {
@@ -464,8 +467,14 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /结果：result_1/ })).toBeInTheDocument(),
     );
-    // The view followed the produced result; the panel stayed folded --
-    // the session was already contented by the resumed data alone.
+    // The view followed the produced result (its tab opened, labelled with
+    // the producing question); the panel stayed folded -- the session was
+    // already contented by the resumed data alone.
+    expect(await screen.findByRole("tab", { name: "新问" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
   });
 

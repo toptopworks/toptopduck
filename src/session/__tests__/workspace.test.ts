@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  INITIAL_TAB_GROUP,
   artifactRenderKind,
+  closeTab,
   deriveRightSidebarContent,
   findArtifact,
   findLatestMaterializedPrimary,
   findMaterializedPayload,
   latestArtifactCandidate,
   listRecentResults,
-  resolveActiveRightSidebarTab,
+  openTab,
+  pruneTabs,
   resolveWorkingSetDetail,
+  tabKey,
+  tabResolves,
+  tabTitle,
 } from "../workspace";
 import { artifactTurn, materialized, src, textual } from "./fixtures";
 import type { DatasetDescriptor } from "../../types/dataset";
@@ -118,18 +124,138 @@ describe("listRecentResults (ADR-0155 library index)", () => {
   });
 });
 
-describe("resolveActiveRightSidebarTab (ADR-0155 content-driven clamp)", () => {
-  it("passes every rendered tab through untouched", () => {
-    expect(resolveActiveRightSidebarTab("start", true, true)).toBe("start");
-    expect(resolveActiveRightSidebarTab("result", true, false)).toBe("result");
-    expect(resolveActiveRightSidebarTab("workingSet", false, true)).toBe("workingSet");
+describe("tabKey (the identity contract)", () => {
+  it("same kind + same key is the same tab; kinds stay apart", () => {
+    expect(tabKey({ kind: "result", referenceName: "r1" })).toBe("result:r1");
+    expect(tabKey({ kind: "dataset", referenceName: "r1" })).toBe("dataset:r1");
+    expect(tabKey({ kind: "file", path: "/a.pdf" })).toBe("file:/a.pdf");
+    expect(tabKey({ kind: "start" })).toBe("start");
+    // A result tab and a dataset tab for the SAME reference are distinct
+    // instances (#1689): different views of one name coexist.
+    expect(tabKey({ kind: "result", referenceName: "r1" })).not.toBe(
+      tabKey({ kind: "dataset", referenceName: "r1" }),
+    );
+  });
+});
+
+describe("openTab / closeTab / pruneTabs (the #1689 instance strip)", () => {
+  const result1 = { kind: "result" as const, referenceName: "result_1" };
+  const result2 = { kind: "result" as const, referenceName: "result_2" };
+  const dataset1 = { kind: "dataset" as const, referenceName: "people" };
+
+  it("openTab appends a fresh identity at the tail and activates it", () => {
+    const t = openTab(INITIAL_TAB_GROUP, result1);
+    expect(t.group.open).toEqual([result1]);
+    expect(t.group.active).toBe(result1);
+    expect(t.focus).toBe(result1);
+    // A second open sits BESIDE the first -- parallel tabs, old one stays.
+    const t2 = openTab(t.group, result2);
+    expect(t2.group.open).toEqual([result1, result2]);
+    expect(t2.group.active).toBe(result2);
   });
 
-  it("falls back to the library when the requested content tab has no content", () => {
-    expect(resolveActiveRightSidebarTab("result", false, true)).toBe("start");
-    expect(resolveActiveRightSidebarTab("workingSet", true, false)).toBe("start");
-    // Both content kinds gone: the library is the only floor.
-    expect(resolveActiveRightSidebarTab("result", false, false)).toBe("start");
+  it("openTab on an open identity focuses it in place (no reopen, no reorder)", () => {
+    const g = openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group;
+    const t = openTab(g, result1);
+    expect(t.group.open).toEqual([result1, result2]);
+    expect(t.group.active).toBe(result1);
+  });
+
+  it("openTab never appends the start identity -- activating it resets the pointer", () => {
+    const g = openTab(INITIAL_TAB_GROUP, result1).group;
+    const t = openTab(g, { kind: "start" });
+    expect(t.group.open).toEqual([result1]);
+    expect(t.group.active).toBeNull();
+    expect(t.focus).toBeNull();
+  });
+
+  it("closeTab drops the tab; an inactive close never moves the pointer", () => {
+    const g = openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group;
+    const t = closeTab(g, result1);
+    expect(t.group.open).toEqual([result2]);
+    expect(t.group.active).toBe(result2);
+    expect(t.focus).toBe(result2);
+  });
+
+  it("closeTab's active close follows the neighbor chain: right, then left, then start", () => {
+    const g = openTab(
+      openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group,
+      dataset1,
+    ).group;
+    // Active result_2 (middle): right neighbor wins.
+    expect(closeTab(g, result2).group.active).toBe(dataset1);
+    // Active dataset1 (tail): no right neighbor -> left neighbor.
+    expect(closeTab(g, dataset1).group.active).toBe(result2);
+    // Head, sole remaining tab: closing it empties the strip -> start.
+    const last = closeTab(closeTab(closeTab(g, result2).group, dataset1).group, result1);
+    expect(last.group.open).toEqual([]);
+    expect(last.group.active).toBeNull();
+    expect(last.focus).toBeNull();
+  });
+
+  it("pruneTabs drops every dead tab; a dead active follows the neighbor chain, a live pointer stays", () => {
+    const g = openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group;
+    // Active result_2 dies: no right neighbor -> left neighbor result_1.
+    const t = pruneTabs(g, (id) => tabKey(id) === tabKey(result2));
+    expect(t.group.open).toEqual([result1]);
+    expect(t.group.active).toBe(result1);
+    expect(t.focus).toBe(result1);
+    // The pointer is on a SURVIVOR (a background tab dies): it never moves.
+    const t2 = pruneTabs(openTab(g, result2).group, (id) => tabKey(id) === tabKey(result1));
+    expect(t2.group.active).toBe(result2);
+    expect(t2.focus).toBe(result2);
+  });
+});
+
+describe("tabResolves / tabTitle (liveness + label)", () => {
+  function detailDataset(reference_name: string): DatasetDescriptor {
+    return {
+      reference_name,
+      display_name: reference_name,
+      source_path: `/x/${reference_name}.csv`,
+      row_count: 1,
+      fingerprint: "0".repeat(64),
+      size_bytes: 0,
+      columns: [],
+      sample: [],
+      rectify: { kind: "NotApplicable" },
+      privacy: { send_samples: true, type_only_columns: [] },
+    };
+  }
+
+  it("liveness: result lives with its producing turn, dataset with its descriptor, file with its manifest entry, viz always", () => {
+    const thread = [materialized("result_1"), artifactTurn(["/a/x.pdf"])];
+    const datasets = [detailDataset("people")];
+    expect(tabResolves(thread, datasets, { kind: "result", referenceName: "result_1" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "result", referenceName: "result_9" })).toBe(false);
+    expect(tabResolves(thread, datasets, { kind: "dataset", referenceName: "people" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "dataset", referenceName: "ghost" })).toBe(false);
+    expect(tabResolves(thread, datasets, { kind: "file", path: "/a/x.pdf" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "file", path: "/a/gone.pdf" })).toBe(false);
+    expect(tabResolves(thread, datasets, { kind: "viz", spec: "{}" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "start" })).toBe(true);
+  });
+
+  it("labels: result takes the question, dataset the display name, file the file name, viz the generic word", () => {
+    const thread = [materialized("result_1"), artifactTurn(["/a/notes.md"])];
+    const datasets = [detailDataset("people")];
+    datasets[0].display_name = "People";
+    expect(tabTitle(thread, datasets, { kind: "result", referenceName: "result_1" })).toEqual({
+      title: "q:result_1",
+      question: "q:result_1",
+    });
+    expect(tabTitle(thread, datasets, { kind: "dataset", referenceName: "people" }).title).toBe("People");
+    expect(tabTitle(thread, datasets, { kind: "file", path: "/a/notes.md" }).title).toBe("notes.md");
+    // A viz spec has no title to take -- the strip renders the generic word.
+    expect(tabTitle(thread, datasets, { kind: "viz", spec: "{}" }).title).toBeNull();
+  });
+
+  it("labels are robust against transient races: they fall back to the raw key, never blink", () => {
+    // A result payload / descriptor not yet landed degrades to the identity
+    // key -- real disappearances close the tab via pruneTabs, not a label flip.
+    expect(tabTitle([], [], { kind: "result", referenceName: "result_1" }).title).toBe("result_1");
+    expect(tabTitle([], [], { kind: "dataset", referenceName: "people" }).title).toBe("people");
+    expect(tabTitle([], [], { kind: "file", path: "/a/notes.md" }).title).toBe("notes.md");
   });
 });
 

@@ -27,8 +27,10 @@ import type { ThreadEntry } from "../types/thread";
 // auto-opens.
 export function useArtifactAutoOpen(
   thread: ThreadEntry[],
-  selectFile: (path: string) => void,
-  expandRightSidebar: () => void,
+  /** #1689: the composed delivery -- open the file's instance tab (and
+   * surface the panel). The old selectFile + expand pair collapsed into one
+   * seam when the view selection became the tab strip. */
+  deliverFile: (path: string) => void,
 ): void {
   const consumedRef = useRef<string | null>(null);
   const initScanRef = useRef(false);
@@ -52,7 +54,6 @@ export function useArtifactAutoOpen(
     // steal is per-delivery, not a pending state that a later rerender
     // revisits.
     if (candidate.turnMaterialized) return;
-    expandRightSidebar();
-    selectFile(candidate.primaryPath);
-  }, [thread, selectFile, expandRightSidebar]);
+    deliverFile(candidate.primaryPath);
+  }, [thread, deliverFile]);
 }

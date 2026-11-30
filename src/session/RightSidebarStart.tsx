@@ -1,60 +1,94 @@
+import { useState } from "react";
 import { useIntl, FormattedMessage } from "react-intl";
-import { ChartColumn, Table } from "lucide-react";
-import { Badge } from "../components/ui/badge";
+import { ChartColumn, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { WorkingSetEmptyState } from "../components/dataset/WorkingSetEmptyState";
-import { PANEL_CARD_BASE } from "../components/dataset/RightSidebarWorkingSet";
-import { provenanceFace } from "../components/dataset/provenanceFace";
+import { WorkingSetList } from "../components/dataset/WorkingSetList";
 import { pickDataFiles } from "../components/dataset/pickDataFiles";
 import { cn } from "../lib/utils";
 import type { RecentResult } from "./workspace";
 import type { WorkingSetRow } from "../types/dataset";
 
-// The start tab (ADR-0155): the session's permanent content index -- what
-// in this session can be opened. Two sections: the recent results (one row
-// per Materialized turn's primary, newest first) and the working set (one row
-// per dataset). Content-driven siblings: the result rows walk selectResult,
-// the dataset rows jump to the working-set tab located on that dataset. When
-// the working set is empty the section turns into the add-data entry (the
-// same ingest pipeline as the composer's + entry); when NOTHING exists the
-// whole tab is the add-data card -- an empty tab strip never carries an empty
-// content shell.
+// The start tab (ADR-0155, calibrated by #1689): the session's permanent
+// content index -- what in this session can be opened, and the management
+// surface for what is already here. Two sections, each showing its first
+// START_SECTION_LIMIT entries with a view-more toggle: the recent results
+// (one row per Materialized turn's primary, newest first -- a row click
+// opens / focuses that result's instance tab) and the working set (the
+// WorkingSetList rows verbatim -- a row click opens / focuses that
+// dataset's instance tab, the row-end pill carries rename / replace /
+// delete, and the active-source confirm dialog arms through the pane-hosted
+// seam). Each section title carries its count; an item already open as a
+// tab stays in the index (the index is the FULL inventory, never a "closed
+// tabs" list). When the working set is empty the section turns into the
+// add-data entry (the same ingest pipeline as the composer's + entry); when
+// NOTHING exists the whole tab is the add-data card -- an empty tab strip
+// never carries an empty content shell.
 
-/** Row-card chrome shared by the two sections' entries: a full-width button
- *  row, icon + label + trailing meta, quiet until hover; the focus ring is
- *  the canonical outline trio (the WorkingSetList row posture). */
+/** How many entries each start section shows before the view-more toggle
+ *  (#1689, a named constant so the tests can pin the exact boundary). */
+export const START_SECTION_LIMIT = 8;
+
+/** Panel-card chrome shared by the all-empty face (issue #184 + #222):
+ *  bg-card + border + rounded-lg + p-4 carry the surface (ADR-0067 (1) .panel
+ *  layout hook + visual utility); shadow-sm shares the elevation language of
+ *  the floating dialog / popover layer (Tailwind scale, no new token,
+ *  ADR-0067 (2)). Defined here since #1689 retired the master-detail host
+ *  that used to export it. */
+const PANEL_CARD_BASE = "panel bg-card border rounded-lg shadow-sm p-4";
+
 const START_ROW_CLASS =
   "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 const SECTION_TITLE_CLASS = "text-xs font-medium uppercase tracking-wide text-muted-foreground";
 
 export function RightSidebarStart({
+  sessionId,
   recentResults,
   datasets,
+  activeName,
   busy = false,
-  onViewResult,
-  onOpenDataset,
+  openResultTab,
+  openDatasetTab,
+  onRename,
+  onReplace,
+  onDelete,
+  selectedDatasetRef,
   onAddFiles,
 }: {
+  /** Session addressing for the delete dialog's impact preview (the
+   *  pane-hosted seam's session; WorkingSetList renders the confirm). */
+  sessionId: string;
   /** The session's Materialized-result index (workspace.ts derivation):
    *  newest-first primaries with their producing questions. */
   recentResults: RecentResult[];
   /** The working-set read slice's rows (the pane's `datasets`). */
   datasets: WorkingSetRow[];
+  /** The ACTIVE dataset (server truth): bolds its row's label. */
+  activeName: string | null;
   /** The pane's execution-window gate (ADR-0040): a turn or mutation in
-   *  flight locks source additions, same as the composer's + entry. */
+   *  flight locks source additions and management actions, same as the
+   *  composer's + entry. */
   busy?: boolean;
-  /** A recent-result row click: the selectResult twin (view + open + result
-   *  tab), composed in useSessionState. */
-  onViewResult: (referenceName: string) => void;
-  /** A dataset row click: locate the working-set tab on that dataset (the
-   *  pane hoists the pick + opens the tab). */
-  onOpenDataset: (referenceName: string) => void;
+  /** A recent-result row click: open (or focus) that result's instance tab. */
+  openResultTab: (referenceName: string) => void;
+  /** A dataset row click: open (or focus) that dataset's instance tab. */
+  openDatasetTab: (referenceName: string) => void;
+  /** The seam's management handlers (#1689: the master-detail retired, the
+   *  actions live in the row-end pill / context menu). */
+  onRename: (referenceName: string, newDisplay: string) => void;
+  onReplace: (referenceName: string, path: string) => void;
+  onDelete: (referenceName: string) => void;
+  /** The dataset reference whose tab is currently active (the WorkingSetList
+   *  accent band rides it -- the band shows which dataset is open). */
+  selectedDatasetRef: string | null;
   /** The add-data entry: the pane's tracked ingestMany (the composer +
    *  pipeline -- guided load, error banner, batch queue all apply). */
   onAddFiles: (paths: string[]) => void;
 }) {
   const intl = useIntl();
+  const [resultsExpanded, setResultsExpanded] = useState(false);
+  const [datasetsExpanded, setDatasetsExpanded] = useState(false);
   const isEmpty = recentResults.length === 0 && datasets.length === 0;
 
   const pick = async () => {
@@ -73,20 +107,31 @@ export function RightSidebarStart({
     );
   }
 
+  const shownResults = resultsExpanded ? recentResults : recentResults.slice(0, START_SECTION_LIMIT);
+  const shownDatasets = datasetsExpanded ? datasets : datasets.slice(0, START_SECTION_LIMIT);
+  const hiddenResults = recentResults.length - shownResults.length;
+  const hiddenDatasets = datasets.length - shownDatasets.length;
+
   return (
     <div className="flex flex-col gap-4">
       {recentResults.length > 0 && (
-        <section aria-label={intl.formatMessage({ id: "session.start.recentResults", defaultMessage: "Recent results" })}>
+        <section
+          aria-label={intl.formatMessage({ id: "session.start.recentResults", defaultMessage: "Recent results" }, { count: recentResults.length })}
+        >
           <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
-            <FormattedMessage id="session.start.recentResults" defaultMessage="Recent results" />
+            <FormattedMessage
+              id="session.start.recentResults"
+              defaultMessage="Recent results ({count})"
+              values={{ count: recentResults.length }}
+            />
           </h3>
           <ul className="flex flex-col gap-0.5">
-            {recentResults.map((r) => (
+            {shownResults.map((r) => (
               <li key={r.referenceName}>
                 <button
                   type="button"
                   className={START_ROW_CLASS}
-                  onClick={() => onViewResult(r.referenceName)}
+                  onClick={() => openResultTab(r.referenceName)}
                 >
                   <ChartColumn className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   {/* The question is the row's human label (the rail showed
@@ -97,50 +142,56 @@ export function RightSidebarStart({
               </li>
             ))}
           </ul>
+          {/* The toggle rides the section OVERFLOWING the cap (not the
+              hidden count): it must stay mounted while expanded so the
+              collapse leg (收起) stays reachable. */}
+          {recentResults.length > START_SECTION_LIMIT && (
+            <ViewMoreToggle
+              expanded={resultsExpanded}
+              hiddenCount={hiddenResults}
+              onToggle={() => setResultsExpanded((e) => !e)}
+            />
+          )}
         </section>
       )}
       {datasets.length > 0 ? (
-        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" })}>
+        <section
+          aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" }, { count: datasets.length })}
+        >
           <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
-            <FormattedMessage id="session.start.workingSet" defaultMessage="Working set" />
+            <FormattedMessage
+              id="session.start.workingSet"
+              defaultMessage="Working set ({count})"
+              values={{ count: datasets.length }}
+            />
           </h3>
-          <ul className="flex flex-col gap-0.5">
-            {datasets.map((d) => {
-              // The origin badge rides the shared letter + message-id
-              // mapping (the provenanceFace module, issue #1597); the
-              // label carries through an sr-only node (the #1062 pattern --
-              // aria-label on a bare span is not AT-reliable).
-              const face = provenanceFace(d.provenance, intl);
-              return (
-                <li key={d.reference_name}>
-                  <button
-                    type="button"
-                    className={START_ROW_CLASS}
-                    onClick={() => onOpenDataset(d.reference_name)}
-                  >
-                    <Table className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="min-w-0 flex-1 truncate">
-                      {d.display_name || d.reference_name}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {intl.formatNumber(d.row_count)}
-                    </span>
-                    {face && (
-                      <>
-                        <Badge variant="secondary" className="shrink-0" aria-hidden>
-                          {face.letter}
-                        </Badge>
-                        <span className="sr-only">{face.label}</span>
-                      </>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          {/* The WorkingSetList rows verbatim (#1689): row click opens the
+              dataset's tab, the pill carries the management actions, the
+              dialogs (rename / delete + impact preview) mount with the
+              list, and the accent band rides the active dataset tab. The
+              slice caps the index view; management + the full inventory
+              stay intact (an open tab never removes its row). */}
+          <WorkingSetList
+            sessionId={sessionId}
+            datasets={shownDatasets}
+            activeName={activeName}
+            selectedName={selectedDatasetRef}
+            onSelect={openDatasetTab}
+            onRename={onRename}
+            onReplace={onReplace}
+            onDelete={onDelete}
+            loading={busy}
+          />
+          {datasets.length > START_SECTION_LIMIT && (
+            <ViewMoreToggle
+              expanded={datasetsExpanded}
+              hiddenCount={hiddenDatasets}
+              onToggle={() => setDatasetsExpanded((e) => !e)}
+            />
+          )}
         </section>
       ) : (
-        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" })}>
+        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" }, { count: 0 })}>
           {/* The working set is empty while the session already has results:
               the section shrinks to its entry point -- the same pipeline the
               card above rides. */}
@@ -150,5 +201,41 @@ export function RightSidebarStart({
         </section>
       )}
     </div>
+  );
+}
+
+// The section's view-more / show-less toggle (#1689): a quiet text row under
+// the entries, naming how many are folded. One shape for both sections.
+function ViewMoreToggle({
+  expanded,
+  hiddenCount,
+  onToggle,
+}: {
+  expanded: boolean;
+  hiddenCount: number;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="mt-0.5 flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      onClick={onToggle}
+    >
+      {expanded ? (
+        <>
+          <ChevronUp className="h-3 w-3" aria-hidden />
+          <FormattedMessage id="session.start.viewLess" defaultMessage="Show less" />
+        </>
+      ) : (
+        <>
+          <ChevronDown className="h-3 w-3" aria-hidden />
+          <FormattedMessage
+            id="session.start.viewMore"
+            defaultMessage="View more ({count})"
+            values={{ count: hiddenCount }}
+          />
+        </>
+      )}
+    </button>
   );
 }

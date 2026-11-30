@@ -374,8 +374,8 @@ export function useSelectionSurface(
   // The deactivating pane (session switch) closes its toolbar. A prop edge,
   // not an external subscription -- the render-phase alternative would
   // write refs during render (the dismissal clears the placement target),
-  // so the effect stands with the rule's exemption, the useViewedResult
-  // precedent.
+  // so the effect stands with the rule's exemption (the settled hook-slice
+  // precedent).
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!enabled) dismiss();

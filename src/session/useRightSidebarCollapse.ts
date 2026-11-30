@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RightSidebarTab } from "./workspace";
 
 export interface UseRightSidebarCollapse {
   /** True while the right sidebar is folded away (the rail owns the pane). */
@@ -8,27 +7,23 @@ export interface UseRightSidebarCollapse {
    *  fullwidth posture). Session-ephemeral like the fold: never persisted,
    *  reset whenever the panel folds. */
   rightSidebarFullwidth: boolean;
-  /** The requested tab (ADR-0155). Content-driven rendering clamps it at the
-   *  render site via resolveActiveRightSidebarTab -- a content tab whose
-   *  content vanished reads as the start tab without touching this state. */
-  rightSidebarTab: RightSidebarTab;
   /** The session header / tab-row toggle (the manual fold-AND-unfold path).
-   *  The manual open lands on start -- the permanent content index -- never
-   *  a content tab the session may not even have. */
+   *  The manual expand lands on the session's start tab (the pane resets its
+   *  active pointer beside this call). */
   toggleRightSidebar: () => void;
-  /** The conversation-entry open: move the requested tab AND expand in one
-   *  transition (the rail select twins, the artifact auto-open). */
-  openRightSidebar: (tab: RightSidebarTab) => void;
+  /** The conversation-entry expand: surface the panel in one transition
+   *  (the rail select twins, the artifact auto-open). The landing tab is
+   *  the pane's tab-group concern -- this only folds the panel open. */
+  expandRightSidebar: () => void;
   /** The tab-row cluster's fullwidth toggle (the manual enter/exit path). */
   toggleRightSidebarFullwidth: () => void;
   /** Content just landed (ADR-0155's single auto-expand rule, replacing the
    *  ADR-0083 init-scan + one-shot). The session's FIRST content expands a
-   *  closed panel onto `landing`; an open panel keeps its posture and tab
-   *  (the user is already looking at something), and later landings are
-   *  no-ops. `landing` names where the content lives: "result" for a
-   *  promotion settle, "start" for an ingest settle -- the working-set id is
-   *  excluded at the type level (no landing seam ever expands onto it). */
-  noteContentLanded: (landing: Exclude<RightSidebarTab, "workingSet">) => void;
+   *  closed panel; an open panel keeps its posture (the user is already
+   *  looking at something), and later landings are no-ops. The landing tab
+   *  itself is pane-side: the caller opens the tab first, this expands the
+   *  fold around it. */
+  noteContentLanded: () => void;
 }
 
 export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCollapse {
@@ -40,9 +35,6 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
   // reset rides the fold path below (the only transition onto collapsed),
   // not an effect.
   const [rightSidebarFullwidth, setRightSidebarFullwidth] = useState(false);
-  // The requested tab. Starts on start: the manual open lands there, and a
-  // content-driven session selects its content tabs explicitly.
-  const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTab>("start");
   // The first-content guard. The ref initialization pins the mount truth
   // (a resume opening onto materialized content starts spent, issue #771);
   // the effect below tracks the async landing a mount pin cannot see (the
@@ -61,12 +53,10 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
   const toggleRightSidebar = useCallback(() => {
     // Folding away resets the fullwidth posture (issue #1685).
     if (!rightSidebarCollapsed) setRightSidebarFullwidth(false);
-    else setRightSidebarTab("start");
     setRightSidebarCollapsed((collapsed) => !collapsed);
   }, [rightSidebarCollapsed]);
 
-  const openRightSidebar = useCallback((tab: RightSidebarTab) => {
-    setRightSidebarTab(tab);
+  const expandRightSidebar = useCallback(() => {
     setRightSidebarCollapsed(false);
   }, []);
 
@@ -74,25 +64,20 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     setRightSidebarFullwidth((fullwidth) => !fullwidth);
   }, []);
 
-  const noteContentLanded = useCallback(
-    (landing: Exclude<RightSidebarTab, "workingSet">) => {
-      if (contentEverSeenRef.current) return;
-      contentEverSeenRef.current = true;
-      // Only a CLOSED panel opens (the rule's own condition); an open panel
-      // keeps its posture and tab -- the user is already looking at it.
-      if (!rightSidebarCollapsed) return;
-      setRightSidebarTab(landing);
-      setRightSidebarCollapsed(false);
-    },
-    [rightSidebarCollapsed],
-  );
+  const noteContentLanded = useCallback(() => {
+    if (contentEverSeenRef.current) return;
+    contentEverSeenRef.current = true;
+    // Only a CLOSED panel opens (the rule's own condition); an open panel
+    // keeps its posture -- the user is already looking at it.
+    if (!rightSidebarCollapsed) return;
+    setRightSidebarCollapsed(false);
+  }, [rightSidebarCollapsed]);
 
   return {
     rightSidebarCollapsed,
     rightSidebarFullwidth,
-    rightSidebarTab,
     toggleRightSidebar,
-    openRightSidebar,
+    expandRightSidebar,
     toggleRightSidebarFullwidth,
     noteContentLanded,
   };

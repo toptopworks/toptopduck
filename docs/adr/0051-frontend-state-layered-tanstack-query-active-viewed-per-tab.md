@@ -1,5 +1,8 @@
 # 前端状态管理：分层（TanStack Query 服务端态 + React 原生 UI 态）+ active/Viewed Result 分离 + per-tab 会话分片
 
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：第 2 条「Viewed Result」的单槽形态退役——`viewedResult` 单选覆写演变为右栏实例 tab 组（打开列表 + 活动指针，pane 侧状态，见 ADR-0155），每个实例 tab 持自己的瘦引用、各自从 thread / 工作集派生载荷；「Viewed 是纯 UI 选择、绝不触碰后端 active 指针」「瘦引用 + thread 反查派生」「产出时乐观追加 thread」「不进 cache」等分离语义原样保留。详见 ADR-0155。
+
+
 ## Decision
 
 前端状态管理定为**分层架构**，并显式分离两个长期被混用的"当前"概念：
