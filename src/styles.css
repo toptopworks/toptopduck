@@ -1083,6 +1083,35 @@
   margin-left: auto;
 }
 
+/* The instance strip's scroll fades (#1693's scroll-fade chrome):
+ * no chevron pair -- a hidden side fades its tabs out over the band width
+ * into the row's ground, so the strip reads as continuing under the pin and
+ * the toggle cluster. `data-strip-scroll` names the hidden sides ("start",
+ * "end", or both), written by the pane's scroll-fade effect; no attribute
+ * means every tab is in view and no mask applies. The band width mirrors
+ * workspace.ts's STRIP_FADE_PX (kept in sync by the paired comments). */
+.session-tab-strip {
+  --strip-fade: 24px;
+}
+
+.session-tab-strip[data-strip-scroll="end"] {
+  mask-image: linear-gradient(to right, black calc(100% - var(--strip-fade)), transparent);
+}
+
+.session-tab-strip[data-strip-scroll="start"] {
+  mask-image: linear-gradient(to right, transparent, black var(--strip-fade));
+}
+
+.session-tab-strip[data-strip-scroll="start end"] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--strip-fade),
+    black calc(100% - var(--strip-fade)),
+    transparent
+  );
+}
+
 /* The live activity line's running face (#1619): the label itself carries
    the liveness -- a highlight band sweeping the glyphs, both ends on the
    theme's own text tokens -- with a small dot breathing in the SAME 2.4s

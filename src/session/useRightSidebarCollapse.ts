@@ -8,13 +8,20 @@ export interface UseRightSidebarCollapse {
    *  reset whenever the panel folds. */
   rightSidebarFullwidth: boolean;
   /** The session header / tab-row toggle (the manual fold-AND-unfold path).
-   *  The manual expand lands on the session's start tab (the pane resets its
-   *  active pointer beside this call). */
+   *  The landing tab is the pane's tab-group concern: the pane seeds the
+   *  start chip only into an empty strip, a strip holding tabs restores
+   *  exactly what it folded with. */
   toggleRightSidebar: () => void;
   /** The conversation-entry expand: surface the panel in one transition
    *  (the rail select twins, the artifact auto-open). The landing tab is
    *  the pane's tab-group concern -- this only folds the panel open. */
   expandRightSidebar: () => void;
+  /** The strip-empty fold (the guide model, #1693): closing the last
+   *  CONTENT chip folds the panel (the empty-column posture) -- the start
+   *  chip never reaches that state (its sole-tab close is withheld), so
+   *  emptiness is always a real departure. The way back is the header
+   *  toggle, which lands on the start face. */
+  collapseRightSidebar: () => void;
   /** The tab-row cluster's fullwidth toggle (the manual enter/exit path). */
   toggleRightSidebarFullwidth: () => void;
   /** Content just landed (ADR-0155's single auto-expand rule, replacing the
@@ -50,15 +57,21 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     if (hasContent) contentEverSeenRef.current = true;
   }, [hasContent]);
 
-  const toggleRightSidebar = useCallback(() => {
-    // Folding away resets the fullwidth posture (issue #1685).
-    if (!rightSidebarCollapsed) setRightSidebarFullwidth(false);
-    setRightSidebarCollapsed((collapsed) => !collapsed);
-  }, [rightSidebarCollapsed]);
+  // The fold owns the fullwidth reset (issue #1685) -- the single
+  // transition onto collapsed, so both fold paths carry it once, here.
+  const collapseRightSidebar = useCallback(() => {
+    setRightSidebarFullwidth(false);
+    setRightSidebarCollapsed(true);
+  }, []);
 
   const expandRightSidebar = useCallback(() => {
     setRightSidebarCollapsed(false);
   }, []);
+
+  const toggleRightSidebar = useCallback(() => {
+    if (rightSidebarCollapsed) expandRightSidebar();
+    else collapseRightSidebar();
+  }, [rightSidebarCollapsed, expandRightSidebar, collapseRightSidebar]);
 
   const toggleRightSidebarFullwidth = useCallback(() => {
     setRightSidebarFullwidth((fullwidth) => !fullwidth);
@@ -78,6 +91,7 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     rightSidebarFullwidth,
     toggleRightSidebar,
     expandRightSidebar,
+    collapseRightSidebar,
     toggleRightSidebarFullwidth,
     noteContentLanded,
   };

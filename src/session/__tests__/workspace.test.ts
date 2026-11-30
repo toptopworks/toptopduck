@@ -12,6 +12,8 @@ import {
   openTab,
   pruneTabs,
   resolveWorkingSetDetail,
+  stripRevealDelta,
+  STRIP_FADE_PX,
   tabKey,
   tabResolves,
   tabTitle,
@@ -161,12 +163,19 @@ describe("openTab / closeTab / pruneTabs (the #1689 instance strip)", () => {
     expect(t.group.active).toBe(result1);
   });
 
-  it("openTab never appends the start identity -- activating it resets the pointer", () => {
+  it("openTab joins the start identity like any tab; re-opening focuses it in place", () => {
+    // The guide model (#1690 follow-up): the start tab is openable and
+    // closable -- the strip's "+" pin is its entry, drawn only while it is
+    // not open.
     const g = openTab(INITIAL_TAB_GROUP, result1).group;
     const t = openTab(g, { kind: "start" });
-    expect(t.group.open).toEqual([result1]);
-    expect(t.group.active).toBeNull();
-    expect(t.focus).toBeNull();
+    expect(t.group.open).toEqual([result1, { kind: "start" }]);
+    expect(t.group.active).toEqual({ kind: "start" });
+    expect(t.focus).toEqual({ kind: "start" });
+    // A second open is the same identity: focus in place, no duplicate.
+    const t2 = openTab(t.group, { kind: "start" });
+    expect(t2.group.open).toEqual([result1, { kind: "start" }]);
+    expect(t2.group.active).toEqual({ kind: "start" });
   });
 
   it("closeTab drops the tab; an inactive close never moves the pointer", () => {
@@ -572,5 +581,27 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       );
       expect(content).toEqual({ kind: "viz", spec: "{\"mark\":\"bar\"}" });
     });
+  });
+});
+
+describe("stripRevealDelta (the scroll-fade reveal, #1690 follow-up)", () => {
+  const FADE = STRIP_FADE_PX;
+
+  it("pulls a right-edge overhang back in with the band cleared", () => {
+    // The chip's right overhangs the box by 10px: bring it in plus the band.
+    expect(stripRevealDelta({ left: 0, right: 100 }, { left: 60, right: 110 }, FADE)).toBe(
+      10 + FADE,
+    );
+  });
+
+  it("backs a chip out from under the left fade band", () => {
+    // The chip starts 8px under the left edge: back off by the band.
+    expect(stripRevealDelta({ left: 8, right: 108 }, { left: 0, right: 50 }, FADE)).toBe(
+      -8 - FADE,
+    );
+  });
+
+  it("leaves a chip already clear of both edges alone", () => {
+    expect(stripRevealDelta({ left: 0, right: 100 }, { left: 20, right: 80 }, FADE)).toBe(0);
   });
 });

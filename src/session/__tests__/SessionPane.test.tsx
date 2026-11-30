@@ -673,9 +673,8 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
     const view = renderPane();
 
     // Arm through the real card path: the all-empty face lives on the
-    // start tab (#1689 -- the retired working-set tab is gone); pick
-    // through the card's button there.
-    fireEvent.click(screen.getByRole("tab", { name: "Start" }));
+    // start face, and a fresh mount IS the empty strip (the "+" pin is its
+    // entry); pick through the card's button there.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Add data file" }));
     });
@@ -892,6 +891,27 @@ describe("right-sidebar toggle placement", () => {
     await waitFor(() => expect(refoldedToggle).toHaveFocus());
     expect(container.querySelectorAll(".right-sidebar-toggle")).toHaveLength(1);
   });
+
+  it("seeds the start tab into an empty strip on expand; held tabs expand untouched", async () => {
+    // The guide model's expand rule: a column that folded empty re-expands
+    // onto its current default page -- a column holding tabs restores
+    // exactly what it folded with, never a fresh start tab.
+    renderPane({ thread: [materialized("result_1")] });
+    // The empty leg: a cold start's first expand seeds the start tab.
+    fireEvent.click(screen.getByRole("button", { name: "Expand right sidebar" }));
+    const startChip = await screen.findByRole("tab", { name: "Start" });
+    expect(startChip).toHaveAttribute("aria-selected", "true");
+
+    // Open a result beside it, fold, and re-expand: the strip is exactly
+    // what it folded with.
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    await screen.findByRole("tab", { name: "q:result_1" });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse right sidebar" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Expand right sidebar" }));
+    await screen.findByRole("tab", { name: "q:result_1" });
+    expect(screen.getAllByRole("tab", { name: "Start" })).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
 });
 
 describe("selection toolbar copy (#1573)", () => {
@@ -1022,7 +1042,7 @@ describe("SessionPane instance strip (#1689)", () => {
 
     const resultTab = await screen.findByRole("tab", { name: "q:result_1" });
     expect(resultTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("button", { name: "Start" })).not.toHaveClass("active");
   });
 
   it("opens a later produced tab without lifting the fold", async () => {
@@ -1074,7 +1094,7 @@ describe("SessionPane instance strip (#1689)", () => {
     const secondTab = await screen.findByRole("tab", { name: "q:result_2" });
     expect(secondTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "q:result_1" })).toBe(firstTab);
-    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
 
   it("one-shot opens a delivered file's tab; a mount-time manifest stays silent (resume)", async () => {
@@ -1119,7 +1139,7 @@ describe("SessionPane instance strip (#1689)", () => {
       ]);
     });
     expect(await screen.findAllByRole("tab", { name: "report.md" })).toHaveLength(1);
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
   });
 
   it("wires the in-stream fence to a Chart tab: open, activate, mount the panel", async () => {
@@ -1138,7 +1158,7 @@ describe("SessionPane instance strip (#1689)", () => {
 
     const chartTab = await screen.findByRole("tab", { name: "Chart" });
     expect(chartTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("button", { name: "Start" })).not.toHaveClass("active");
     // The active tab's panel mounts -- the aria-controls target resolves.
     expect(document.getElementById(chartTab.getAttribute("aria-controls")!)).not.toBeNull();
   });
@@ -1154,14 +1174,14 @@ describe("SessionPane instance strip (#1689)", () => {
     });
     await screen.findByRole("button", { name: /^people/ });
 
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    // The empty strip's start face: the "+" pin is its entry.
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
   });
 
   it("auto-closes a GC'd result's tab; with no neighbor the pointer falls back to start", async () => {
     const view = renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    const startTab = screen.getByRole("tab", { name: "Start" });
     await screen.findByRole("tab", { name: "q:result_1" });
 
     // The backend GC'd the result: the turn-end refetch lands without the
@@ -1173,10 +1193,18 @@ describe("SessionPane instance strip (#1689)", () => {
       expect(screen.queryByRole("tab", { name: "q:result_1" })).not.toBeInTheDocument(),
     );
 
-    // The neighbor chain's floor: start takes the pointer AND the focus
-    // (the rAF hand-off lands on the strip's first child).
-    expect(startTab).toHaveAttribute("aria-selected", "true");
-    await waitFor(() => expect(startTab).toHaveFocus());
+    // The neighbor chain's floor: the strip empties and the panel folds
+    // (the empty-column posture); the hand-off lands on the header toggle
+    // -- the way back -- because the fold puts the section under inert,
+    // where the pin cannot take focus.
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    const paneEl = document.querySelector(".session-pane") as HTMLElement;
+    await waitFor(() =>
+      expect(paneEl.classList.contains("right-sidebar-collapsed")).toBe(true),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Expand right sidebar" })).toHaveFocus(),
+    );
   });
 
   it("keeps the tab group through the cache-reset window; a real GC still closes", async () => {
@@ -1216,7 +1244,7 @@ describe("SessionPane instance strip (#1689)", () => {
     await waitFor(() =>
       expect(screen.queryByRole("tab", { name: /result_1/ })).not.toBeInTheDocument(),
     );
-    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
   });
 
   it("refreshes an open dataset tab in place when a replace re-delivers the source", async () => {
@@ -1254,17 +1282,17 @@ describe("SessionPane instance strip (#1689)", () => {
     // (the resume init scans spend silently, #771).
     renderPane({ thread: [materialized("result_1")] });
     await screen.findByRole("button", { name: /Result: result_1/ });
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
   });
 
-  it("guards the close focus hand-off: an outside focus keeps its caret, a body focus lands on start", async () => {
+  it("guards the close focus hand-off: an outside focus keeps its caret, a body focus lands on the pin", async () => {
     // The #1686 rule re-homed onto the close path (#1689): the rAF hand-off
     // moves focus only when focus lived in the sidebar (or on body) at
     // hand-off time -- a focus outside (the rail here, the composer in real
-    // flows) must keep its caret through a close.
+    // flows) must keep its caret through a close. A close onto the empty
+    // strip lands on the "+" pin (the start face's entry).
     renderPane({ thread: [artifactTurn([REPORT])] });
-    const startTab = screen.getByRole("tab", { name: "Start" });
     const closeX = () =>
       screen.getByRole("tab", { name: "report.md" }).querySelector("span[aria-hidden]")!;
 
@@ -1281,13 +1309,13 @@ describe("SessionPane instance strip (#1689)", () => {
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });
-    expect(startTab).toHaveAttribute("aria-selected", "true");
     expect(railCard).toHaveFocus();
-    expect(startTab).not.toHaveFocus();
 
     // Allow leg: focus back on body (jsdom route: blur the holder -- what
-    // the tab unmount itself leaves in real flows) hands off to the start
-    // button on the next close.
+    // the tab unmount itself leaves in real flows) hands off through the
+    // empty-strip landing on the next close: the fold puts the section
+    // under inert, so the landing is the header toggle (the way back),
+    // not the pin inside the inert subtree.
     railCard.blur();
     fireEvent.click(
       screen.getByRole("button", { name: "Open report.md in the right sidebar" }),
@@ -1297,7 +1325,8 @@ describe("SessionPane instance strip (#1689)", () => {
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });
-    expect(startTab).toHaveFocus();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Expand right sidebar" })).toHaveFocus();
   });
 
   it("auto-closes a deleted dataset's tab and falls back to start when it was the last", async () => {
@@ -1314,7 +1343,7 @@ describe("SessionPane instance strip (#1689)", () => {
     await waitFor(() =>
       expect(screen.queryByRole("tab", { name: "people" })).not.toBeInTheDocument(),
     );
-    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
   });
 
   it("mounts only the active instance's panel; a same-session switch unmounts the outgoing one", async () => {
@@ -1327,40 +1356,145 @@ describe("SessionPane instance strip (#1689)", () => {
     // start panel (hidden) + the file stage.
     expect(screen.getAllByRole("tabpanel", { hidden: true })).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("tab", { name: "Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
     expect(screen.queryByTestId("artifact-stub")).not.toBeInTheDocument();
+    // The start tab joined the chips and took the pointer; the pin is gone
+    // while it is open (the add-control rule).
     expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("tabpanel", { hidden: true })).toHaveLength(1);
   });
 
-  it("walks the APG keys over start + instances: wrap on the ends, Home/End jump, selection follows", async () => {
+  it("walks the APG keys over the whole strip (start included): wrap on the ends, Home/End jump", async () => {
     renderPane({ thread: [materialized("result_1"), materialized("result_2")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_2/ }));
 
-    const startTab = screen.getByRole("tab", { name: "Start" });
+    // The "+" pin opens the start tab: it joins the chips as a member.
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const startChip = await screen.findByRole("tab", { name: "Start" });
     const firstTab = screen.getByRole("tab", { name: "q:result_1" });
-    const secondTab = screen.getByRole("tab", { name: "q:result_2" });
 
-    // The move rides the ACTIVE tab (the roving tabindex's reality): from
-    // the tail, ArrowRight wraps to start; from start it lands on the
-    // first instance; ArrowLeft walks back and wraps to the tail.
-    fireEvent.keyDown(secondTab, { key: "ArrowRight" });
-    expect(startTab).toHaveAttribute("aria-selected", "true");
-    fireEvent.keyDown(startTab, { key: "ArrowRight" });
+    // The move rides the ACTIVE tab (the roving tabindex's reality): the
+    // arrows wrap across the WHOLE strip -- start is a member now, so the
+    // tail wraps to the head and back.
+    fireEvent.keyDown(startChip, { key: "ArrowRight" });
     expect(firstTab).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(firstTab, { key: "ArrowLeft" });
-    expect(startTab).toHaveAttribute("aria-selected", "true");
-    fireEvent.keyDown(startTab, { key: "ArrowLeft" });
-    expect(secondTab).toHaveAttribute("aria-selected", "true");
+    expect(startChip).toHaveAttribute("aria-selected", "true");
     // Home jumps to the head, End back to the tail.
-    fireEvent.keyDown(secondTab, { key: "Home" });
-    expect(startTab).toHaveAttribute("aria-selected", "true");
-    fireEvent.keyDown(startTab, { key: "End" });
-    expect(secondTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(startChip, { key: "Home" });
+    expect(firstTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(firstTab, { key: "End" });
+    expect(startChip).toHaveAttribute("aria-selected", "true");
   });
 
-  it("carries no kind chips: the strip is exactly start + one tab per open instance", async () => {
+  it("keeps the pin hidden while the start tab sits open in the background", async () => {
+    // The add-control rule rides OPEN-ness, not activation: the start tab
+    // open behind a result tab still withholds the "+" pin.
+    renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByRole("tab", { name: "Start" });
+    fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
+
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+  });
+
+  it("replaces the start tab with a start-page pick (the replace-and-close guide)", async () => {
+    // A pick inside the start tab hands the strip over: the picked tab
+    // opens (or reveals) and the start tab closes itself -- the strip shows
+    // the content alone and the pin returns for the way back.
+    renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByRole("tab", { name: "Start" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    const peopleTab = await screen.findByRole("tab", { name: "people" });
+    expect(peopleTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+  });
+
+  it("replaces the start tab with an ALREADY-open pick, focusing it in place", async () => {
+    // The composed replace path: openTab's dedupe branch (focus the open
+    // identity) + closeTab(start) in one updater -- no duplicate, no
+    // reorder, the pointer lands on the picked chip, the pin returns.
+    renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    const peopleTab = await screen.findByRole("tab", { name: "people" });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const startChip = await screen.findByRole("tab", { name: "Start" });
+    // The strip is [people, start] with start active.
+    expect(startChip).toHaveAttribute("aria-selected", "true");
+    expect(peopleTab).not.toHaveAttribute("aria-selected", "true");
+
+    // Picking the already-open people row inside the start face swaps the
+    // pointer back and closes the start chip in the same commit.
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "people" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+  });
+
+  it("hands focus to the new start chip when the pin activates", async () => {
+    // The pin unmounts itself the moment the start tab joins the strip --
+    // a keyboard activation would strand focus on body without the
+    // openInstance hand-off (the roving tabindex would be unreachable).
+    renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    await screen.findByRole("tab", { name: "q:result_1" });
+    const pin = screen.getByRole("button", { name: "Start" });
+    pin.focus();
+    fireEvent.click(pin);
+
+    const startChip = await screen.findByRole("tab", { name: "Start" });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+    expect(startChip).toHaveFocus();
+  });
+
+  it("withholds the sole start tab's close; closing the last content tab folds the panel", async () => {
+    // The close-withhold rule: the guide standing alone never empties its
+    // own strip (no close drawn, no pin beside it) -- only a content close
+    // can reach emptiness, and that emptiness folds the panel.
+    renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByRole("tab", { name: "Start" });
+
+    // Close the content behind it: the start chip stands ALONE -- selected,
+    // close withheld, no pin.
+    fireEvent.click(
+      screen.getByRole("tab", { name: "q:result_1" }).querySelector("span[aria-hidden]")!,
+    );
+    const startChip = screen.getByRole("tab", { name: "Start" });
+    expect(startChip).toHaveAttribute("aria-selected", "true");
+    expect(startChip.querySelector("span[aria-hidden]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+
+    // A pick inside the start tab REPLACES it: [people] alone, pin back.
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+    // Closing that last content tab empties the strip and folds the panel.
+    fireEvent.click(
+      screen.getByRole("tab", { name: "people" }).querySelector("span[aria-hidden]")!,
+    );
+    const view = { container: document.querySelector(".session-pane") as HTMLElement };
+    await waitFor(() =>
+      expect(view.container.classList.contains("right-sidebar-collapsed")).toBe(true),
+    );
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("carries no kind chips: the strip is one tab per open instance beside the start pin", async () => {
     renderPane({ thread: [materialized("result_1")] });
     // The dataset row first (the start panel is visible while start is
     // active), then the rail's result link.
@@ -1368,7 +1502,11 @@ describe("SessionPane instance strip (#1689)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
 
     const tabs = await screen.findAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Start", "people", "q:result_1"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["people", "q:result_1"]);
+    // The start pin sits OUTSIDE the tablist (APG ownership; the pin never
+    // scrolls away with the strip).
+    const startPin = screen.getByRole("button", { name: "Start" });
+    expect(tabs[0].parentElement).not.toBe(startPin.parentElement);
     // The retired chips' labels never come back as tabs.
     expect(screen.queryByRole("tab", { name: "Results" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Working set" })).not.toBeInTheDocument();

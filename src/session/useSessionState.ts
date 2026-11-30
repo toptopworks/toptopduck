@@ -143,9 +143,14 @@ export interface UseSessionState {
    *  the backend retention (zero re-parse per page). */
   fetchGuidanceWindow: (sheetName: string, offset: number, limit: number) => Promise<string[][]>;
   /** ADR-0155 (#1689): surface the panel without moving any tab -- the
-   *  manual entries (the conversation-entry opens / the start-tab row clicks
-   *  compose their tab moves in the pane, then call this). */
+   *  manual entries (the conversation-entry session entries / the start-tab
+   *  row clicks compose their tab moves in the pane, then call this). */
   expandRightSidebar: () => void;
+  /** The strip-empty fold (#1690 follow-up): the panel folds when the last
+   *  content tab closes (the start tab's sole-tab close is withheld, so the
+   *  start face never empties the strip); the header toggle is the way
+   *  back, landing on the start tab. */
+  collapseRightSidebar: () => void;
   /** The session header's right-sidebar fold toggle (ADR-0083, issue #298). */
   handleToggleRightSidebar: () => void;
   /** The tab-row cluster's fullwidth toggle (issue #1685). */
@@ -250,6 +255,7 @@ export function useSessionState(
     rightSidebarFullwidth,
     toggleRightSidebar,
     expandRightSidebar,
+    collapseRightSidebar,
     toggleRightSidebarFullwidth,
     noteContentLanded,
   } = useRightSidebarCollapse(hasContent);
@@ -478,6 +484,7 @@ export function useSessionState(
     handleGuidedCancel,
     fetchGuidanceWindow,
     expandRightSidebar,
+    collapseRightSidebar,
     handleToggleRightSidebar: toggleRightSidebar,
     handleToggleRightSidebarFullwidth: toggleRightSidebarFullwidth,
     clearError,

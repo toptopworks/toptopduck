@@ -421,8 +421,9 @@ describe("App rename flow", () => {
 
     // Rename via the in-app dialog (#759) from the start index (the row pill
     // lives there; the dataset tab stays open in the strip); on refresh the
-    // working set carries the new label.
-    fireEvent.click(screen.getByRole("tab", { name: "开始" }));
+    // working set carries the new label. The guide model closed the start
+    // tab behind the pick -- the "+" pin re-opens it.
+    fireEvent.click(screen.getByRole("button", { name: "开始" }));
     vi.mocked(renameDataset).mockImplementation(async (_sid, ref, display) => {
       state.workingSet = state.workingSet.map((d) =>
         d.reference_name === ref ? { ...d, display_name: display } : d,
@@ -1015,6 +1016,9 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
   // the catalog, never duplicate literals).
   const EXPAND_RIGHT_SIDEBAR = catalogFor("zh-CN")["rightSidebar.expand"];
   const START_TAB = catalogFor("zh-CN")["session.tab.start"];
+  // The rail's result card (NOT the start index's row -- the row is a
+  // start-page pick and would replace the start tab).
+  const RESULT_CARD = catalogFor("zh-CN")["result.title"].replace("{name}", "result_1");
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1034,24 +1038,26 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
     vi.mocked(conversation).mockImplementation(async () => state.thread);
   });
 
-  /** Expand the folded right sidebar (ADR-0083 cold-start posture), open one
-   *  result + one dataset instance tab from the start index's rows, then land
-   *  back on start (the manual-open landing). The strip is then
-   *  [start, result, dataset]; the keyboard tests begin at start. */
+  /** Expand the folded right sidebar (ADR-0083 cold-start posture). The
+   *  guide model: a start-page pick REPLACES the start tab, the "+" pin
+   *  re-opens it, and the rail's result card opens beside the held tabs.
+   *  The strip is then [people, start, result]; the keyboard tests begin at
+   *  start. */
   async function openRightSidebarTabs(): Promise<{
     startTab: HTMLElement;
     resultTab: HTMLElement;
     datasetTab: HTMLElement;
   }> {
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
-    const startTab = await screen.findByRole("tab", { name: START_TAB });
-    // Each open activates its tab (and hides the start panel), so the helper
-    // returns to start between opens.
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_1/ }));
-    const resultTab = await screen.findByRole("tab", { name: /q:result_1/ });
-    fireEvent.click(startTab);
-    fireEvent.click(screen.getByRole("button", { name: /^people/ }));
+    // The pick replaces the start tab; the pin brings it back beside the
+    // opened dataset (a fresh chip element -- query after the swap).
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
     const datasetTab = await screen.findByRole("tab", { name: /^people/ });
+    fireEvent.click(screen.getByRole("button", { name: START_TAB }));
+    const startTab = await screen.findByRole("tab", { name: START_TAB });
+    // The rail card is NOT a start-page pick: it opens without the replace.
+    fireEvent.click(await screen.findByRole("button", { name: RESULT_CARD }));
+    const resultTab = await screen.findByRole("tab", { name: /q:result_1/ });
     fireEvent.click(startTab);
     return { startTab, resultTab, datasetTab };
   }
@@ -1079,13 +1085,14 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
     expect(startTab).toHaveAttribute("tabindex", "-1");
   });
 
-  it("ArrowRight walks start -> result -> dataset, moving focus, content follows", async () => {
+  it("ArrowRight walks start -> result, then wraps to the head, moving focus, content follows", async () => {
     renderPane();
     const { startTab, resultTab, datasetTab } = await openRightSidebarTabs();
     startTab.focus();
     fireEvent.keyDown(startTab, { key: "ArrowRight" });
 
-    // First stop: the result tab -- the viewed result's stage surfaces.
+    // First stop: the result tab (the strip tail) -- the viewed result's
+    // stage surfaces.
     expect(resultTab).toHaveAttribute("aria-selected", "true");
     expect(resultTab).toHaveFocus();
     expect(startTab).toHaveAttribute("tabindex", "-1");
@@ -1094,7 +1101,8 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
       within(panelOf(resultTab)).getByRole("heading", { name: /q:result_1/ }),
     ).toBeInTheDocument();
 
-    // Second stop: the dataset tab -- the loaded source's detail surfaces.
+    // Second stop: the wrap lands on the head -- the dataset tab, whose
+    // detail surfaces.
     fireEvent.keyDown(resultTab, { key: "ArrowRight" });
     expect(datasetTab).toHaveAttribute("aria-selected", "true");
     expect(datasetTab).toHaveFocus();
@@ -1104,21 +1112,22 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
   });
 
   it("wraps over the rendered set when only one instance tab is open", async () => {
-    // Datasets loaded, an empty thread (no result row to open): the rendered
-    // set is start + the one dataset tab. The wrap rides the RENDERED tabs
-    // (ADR-0155/#1689) -- a regression back to indexing a fixed identity list
-    // would resolve a phantom tab, clamp back with a null focus target, and
-    // strand the keyboard user.
+    // Datasets loaded, an empty thread (no result row to open): the pick
+    // replaces the start tab, the pin re-opens it, and the rendered set is
+    // [dataset, start]. The wrap rides the RENDERED tabs (ADR-0155/#1689) --
+    // a regression back to indexing a fixed identity list would resolve a
+    // phantom tab, clamp back with a null focus target, and strand the
+    // keyboard user.
     state.thread = [];
     renderPane();
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
-    const startTab = await screen.findByRole("tab", { name: START_TAB });
+    await screen.findByRole("tab", { name: START_TAB });
     fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
     const datasetTab = await screen.findByRole("tab", { name: /^people/ });
+    fireEvent.click(screen.getByRole("button", { name: START_TAB }));
+    // The pin's chip is a FRESH element (the pick unmounted the seeded one).
+    const startTab = await screen.findByRole("tab", { name: START_TAB });
     expect(screen.getAllByRole("tab")).toHaveLength(2);
-    // The open landed on the dataset tab; walk from start like the user who
-    // returned to the index.
-    fireEvent.click(startTab);
 
     startTab.focus();
     fireEvent.keyDown(startTab, { key: "ArrowRight" });
@@ -1127,18 +1136,23 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
     fireEvent.keyDown(datasetTab, { key: "ArrowRight" });
     expect(startTab).toHaveAttribute("aria-selected", "true");
     expect(startTab).toHaveFocus();
-    fireEvent.keyDown(startTab, { key: "End" });
-    expect(datasetTab).toHaveAttribute("aria-selected", "true");
+    // From the head the strip's End lands on its tail (the start tab).
+    fireEvent.click(datasetTab);
+    datasetTab.focus();
+    fireEvent.keyDown(datasetTab, { key: "End" });
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    expect(startTab).toHaveFocus();
   });
 
   it("ArrowLeft wraps from the first tab back to the last", async () => {
     renderPane();
-    const { startTab, datasetTab } = await openRightSidebarTabs();
-    startTab.focus();
-    fireEvent.keyDown(startTab, { key: "ArrowLeft" });
+    const { resultTab, datasetTab } = await openRightSidebarTabs();
+    fireEvent.click(datasetTab);
+    datasetTab.focus();
+    fireEvent.keyDown(datasetTab, { key: "ArrowLeft" });
 
-    expect(datasetTab).toHaveAttribute("aria-selected", "true");
-    expect(datasetTab).toHaveFocus();
+    expect(resultTab).toHaveAttribute("aria-selected", "true");
+    expect(resultTab).toHaveFocus();
   });
 
   it("ArrowRight wraps from the last tab back to the first", async () => {
@@ -1162,14 +1176,14 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
 
   it("Home and End jump to the first and last tab", async () => {
     renderPane();
-    const { startTab, datasetTab } = await openRightSidebarTabs();
-    datasetTab.focus();
-    fireEvent.keyDown(datasetTab, { key: "Home" });
-    expect(startTab).toHaveAttribute("aria-selected", "true");
-    expect(startTab).toHaveFocus();
-
-    fireEvent.keyDown(startTab, { key: "End" });
+    const { startTab, resultTab, datasetTab } = await openRightSidebarTabs();
+    startTab.focus();
+    fireEvent.keyDown(startTab, { key: "Home" });
+    expect(datasetTab).toHaveAttribute("aria-selected", "true");
     expect(datasetTab).toHaveFocus();
+
+    fireEvent.keyDown(datasetTab, { key: "End" });
+    expect(resultTab).toHaveFocus();
   });
 
   it("the start panel stays mounted; instance panels mount only while active (#1689)", async () => {
@@ -1352,17 +1366,18 @@ describe("App working-set empty state (issue #792)", () => {
       return { kind: "Loaded", data: guidedDataset };
     });
     renderPane();
-    fireEvent.click(await screen.findByRole("tab", { name: "开始" }));
+    // The empty face sits in the folded start panel (jsdom clicks through
+    // the inert tree); no tab exists to click -- the strip is empty.
     fireEvent.click(await screen.findByRole("button", { name: "添加数据文件" }));
     await waitFor(() => expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/a.csv"));
-    // The load settles: the start tab stops being the all-empty card and
+    // The load settles: the start face stops being the all-empty card and
     // becomes a real index (the dataset row + its section count surface).
-    // Ingest opens NO instance tab (#1689) -- the strip stays start-only.
+    // Ingest opens NO instance tab (#1689) -- the strip stays empty.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^people/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("heading", { name: "工作集（1）" })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(screen.queryByText(/这里还什么都没有/)).not.toBeInTheDocument();
   });
 
@@ -1385,12 +1400,12 @@ describe("App working-set empty state (issue #792)", () => {
     await waitFor(() =>
       expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false),
     );
-    expect(screen.getByRole("tab", { name: "开始" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // The landing expands onto the EMPTY strip: the start face is what
+    // shows, held by the "+" pin -- no chip, no pointer to move.
+    expect(screen.queryByRole("tab", { name: "开始" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
     // The landing opened no instance tab either.
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
   });
 });
 
