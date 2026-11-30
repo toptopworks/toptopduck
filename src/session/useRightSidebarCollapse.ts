@@ -10,7 +10,7 @@ export interface UseRightSidebarCollapse {
   rightSidebarFullwidth: boolean;
   /** The requested tab (ADR-0155). Content-driven rendering clamps it at the
    *  render site via resolveActiveRightSidebarTab -- a content tab whose
-   *  content vanished reads as the library without touching this state. */
+   *  content vanished reads as the start tab without touching this state. */
   rightSidebarTab: RightSidebarTab;
   /** The session header / tab-row toggle (the manual fold-AND-unfold path).
    *  The manual open lands on start -- the permanent content index -- never
@@ -26,8 +26,9 @@ export interface UseRightSidebarCollapse {
    *  closed panel onto `landing`; an open panel keeps its posture and tab
    *  (the user is already looking at something), and later landings are
    *  no-ops. `landing` names where the content lives: "result" for a
-   *  promotion settle, "start" for an ingest settle. */
-  noteContentLanded: (landing: RightSidebarTab) => void;
+   *  promotion settle, "start" for an ingest settle -- the working-set id is
+   *  excluded at the type level (no landing seam ever expands onto it). */
+  noteContentLanded: (landing: Exclude<RightSidebarTab, "workingSet">) => void;
 }
 
 export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCollapse {
@@ -74,7 +75,7 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
   }, []);
 
   const noteContentLanded = useCallback(
-    (landing: RightSidebarTab) => {
+    (landing: Exclude<RightSidebarTab, "workingSet">) => {
       if (contentEverSeenRef.current) return;
       contentEverSeenRef.current = true;
       // Only a CLOSED panel opens (the rule's own condition); an open panel

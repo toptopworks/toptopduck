@@ -666,7 +666,7 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
     const view = renderPane();
 
     // Arm through the real card path: the all-empty face lives on the
-    // library tab now (ADR-0155 -- the working-set tab does not render on an
+    // start tab now (ADR-0155 -- the working-set tab does not render on an
     // empty set); pick through the card's button there.
     fireEvent.click(screen.getByRole("tab", { name: "Start" }));
     await act(async () => {
@@ -956,8 +956,8 @@ describe("selection toolbar copy (#1573)", () => {
 });
 
 // ADR-0155's clamp half: a requested content tab whose content vanishes
-// reads back as the library at derive time -- the tab unmounts, the panel
-// stays open, focus returns to the library button. The full-content rule's
+// reads back as the start tab at derive time -- the tab unmounts, the panel
+// stays open, focus returns to the start button. The full-content rule's
 // other half (first landing expands) rides the hook + App-level pins.
 describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
   const dataset: DatasetDescriptor = {
@@ -971,6 +971,13 @@ describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
     sample: [["1"]],
     rectify: { kind: "NotApplicable" },
     privacy: { send_samples: true, type_only_columns: [] },
+  };
+  const orders: DatasetDescriptor = {
+    ...dataset,
+    reference_name: "orders",
+    display_name: "orders",
+    source_path: "/x/orders.csv",
+    fingerprint: "0f".repeat(32),
   };
 
   beforeEach(() => {
@@ -987,7 +994,7 @@ describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
     });
   });
 
-  it("clamps a vanished content tab back to the library, keeps the panel open, and moves focus", async () => {
+  it("clamps a vanished content tab back to the start tab, keeps the panel open, and moves focus", async () => {
     // The R5 resume landing puts a resolved view on the stage; a rail
     // result-link click requests the result tab AND opens the panel.
     const view = renderPane({ thread: [materialized("result_1")] });
@@ -1014,5 +1021,56 @@ describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
     expect(startTab).toHaveAttribute("aria-selected", "true");
     expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false);
     expect(startTab).toHaveFocus();
+  });
+
+  it("leaves an outside-sidebar focus alone when the clamp fires", async () => {
+    // The focus hand-off is guarded on where focus LIVES: only a focus
+    // inside the sidebar (or dropped to body by the unmount itself) moves
+    // to the start button. A focus outside -- the composer mid-keystroke
+    // during an ingest being the reachable case -- must keep its caret;
+    // the rail's result link stands in for the composer here (same
+    // outside-the-sidebar column).
+    const view = renderPane({ thread: [materialized("result_1")] });
+    const railLink = await screen.findByRole("button", { name: /Result: result_1/ });
+    fireEvent.click(railLink);
+    await screen.findByRole("tab", { name: "Results" });
+    railLink.focus();
+
+    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: dataset });
+    await act(async () => {
+      void view.getComposerFields()!.handleIngestFiles(["/x/new.csv"]);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "Results" })).not.toBeInTheDocument(),
+    );
+
+    // The clamp still resolved (start is active) but the focus hand-off
+    // refused the steal: the rail link keeps focus, the start button never
+    // took it.
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(railLink).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Start" })).not.toHaveFocus();
+  });
+
+  it("opens the working-set tab located on the clicked start-tab dataset row", async () => {
+    // The start tab's dataset-row composition: the click pairs the hoisted
+    // pick with the working-set tab open in one transition. The pick must
+    // land on the CLICKED dataset -- not the seam's active ?? first
+    // fallback (people is both active and first here, so the assertion
+    // rides orders to make the pick matter).
+    vi.mocked(listWorkingSet).mockResolvedValue([dataset, orders]);
+    renderPane({ thread: [] });
+
+    fireEvent.click(await screen.findByRole("button", { name: /orders/ }));
+
+    const workingSetTab = await screen.findByRole("tab", { name: "Working set" });
+    expect(workingSetTab).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector(".session-pane")!.classList.contains("right-sidebar-collapsed")).toBe(false);
+    // The resolved pick shows as the list's selected band: orders' row li
+    // carries the selected class, people's does not.
+    const ordersRow = screen.getAllByRole("listitem").find((li) => li.textContent?.includes("orders"));
+    expect(ordersRow?.classList.contains("selected")).toBe(true);
+    const peopleRow = screen.getAllByRole("listitem").find((li) => li.textContent?.includes("people"));
+    expect(peopleRow?.classList.contains("selected")).toBe(false);
   });
 });

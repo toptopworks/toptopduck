@@ -9,7 +9,7 @@ import { pickDataFiles } from "./pickDataFiles";
 // tracked ingestMany), so the guided-load dock, error banner, batch queue,
 // and the queued posture all apply unchanged. The copy lives under the
 // start tab's namespace keys -- the working-set tab's own empty face retired
-// with the content-driven tab 条.
+// with the content-driven tab strip.
 export function WorkingSetEmptyState({
   onAddFiles,
   loading = false,

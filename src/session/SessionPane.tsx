@@ -309,9 +309,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // NOT the union `loading` (turn OR mutation, ADR-0040) -- a dataset
   // mutation's in-flight window must not flip the bar's Ask/Stop button (the
   // reported flicker). rightSidebarCollapsed (bar-shaping, ADR-0083 fold)
-  // changes on the fold toggle + the one-shot first-Materialized expansion;
-  // the effect fires on those changes so the shell's registry entry stays
-  // fresh for the active session.
+  // changes on the fold toggle + the first-content rule's single expansion
+  // (ADR-0155: the first promotion or ingest landing opens a closed panel
+  // once); the effect fires on those changes so the shell's registry entry
+  // stays fresh for the active session.
   useEffect(() => {
     onComposerFields(sessionId, {
       loading: s.turnLoading,
@@ -372,7 +373,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // start is permanent, the result tab exists while a view resolves,
   // the working-set tab while the session holds datasets. The requested tab
   // clamps onto the rendered set at derive time -- a content tab whose
-  // content vanished reads as the library without touching the requested
+  // content vanished reads as the start tab without touching the requested
   // state (a derive-during-render, never an effect).
   const hasResult = s.rightSidebarContent !== null;
   const hasDatasets = s.datasets.length > 0;
@@ -436,6 +437,9 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // the focus hand-off waits one frame for the new mount.
   const headerToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightSidebarToggleRef = useRef<HTMLButtonElement | null>(null);
+  // The clamp focus hand-off below reads where focus lives at hand-off time,
+  // so it needs the sidebar's own root (see the effect for the why).
+  const rightSidebarRef = useRef<HTMLElement | null>(null);
   function handleToggleRightSidebar() {
     s.handleToggleRightSidebar();
     // s.rightSidebarCollapsed is the pre-toggle render value: folded means the
@@ -447,13 +451,20 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // ADR-0155: when the requested content tab got clamped (its content
   // vanished), keyboard focus moves back to the start tab -- the roving
   // tabindex needs a focusable tab, and the button that held focus just
-  // unmounted. Firing while the clamp holds is harmless (focusing the
+  // unmounted. Guarded on where focus actually lives: only a focus inside
+  // the sidebar (or dropped to body by the very unmount that clamped the
+  // tab) hands off -- a focus elsewhere, the composer mid-keystroke during
+  // an ingest being the reachable case, keeps its caret (the unmount never
+  // touched it). Firing while the clamp holds is harmless (focusing the
   // already-focused button is a no-op; the folded panel's inert content
   // refuses focus the same way).
   useEffect(() => {
-    if (s.rightSidebarTab !== activeTab) {
-      document.getElementById(startTabId)?.focus();
-    }
+    if (s.rightSidebarTab === activeTab) return;
+    const holder = rightSidebarRef.current;
+    const current = document.activeElement;
+    const focusLivedHere =
+      current === document.body || (holder !== null && current !== null && holder.contains(current));
+    if (focusLivedHere) document.getElementById(startTabId)?.focus();
   }, [s.rightSidebarTab, activeTab, startTabId]);
 
   // ADR-0155: the working-set tab's detail pick, hoisted from
@@ -810,6 +821,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
 
         {/* --- Right sidebar (ADR-0045/0062 R2) ---------------------------- */}
         <section
+          ref={rightSidebarRef}
           className="session-right-sidebar"
           aria-label={intl.formatMessage({ id: "session.rightSidebar.ariaLabel", defaultMessage: "Right sidebar" })}
           inert={s.rightSidebarCollapsed}
@@ -830,7 +842,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
               onKeyDown={handleTabKeyDown}
               className="flex items-center gap-2"
             >
-              {/* ADR-0155: the library is the permanent first tab -- the
+              {/* ADR-0155: the start tab is the permanent first tab -- the
                   session's content index and the manual toggle's landing.
                   The content tabs mount with their content; the labels keep
                   literal intl ids at the call sites (the extraction gate
@@ -943,8 +955,9 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
             stability AND as the staged fold/expand fade anchor (the
             transition + collapsed rules in styles.css). Issue #1060: the
             banners stay OUTSIDE both panels -- they belong to the session,
-            not either tab -- and the keep-alive panels below stay always
-            mounted (contract at the tab-id comment above). overflow-y-auto
+            not either tab -- and the start panel below stays always mounted
+            while the content panels ride their content gates (contract at
+            the tab-id comment above). overflow-y-auto
             rides the panels so each tab keeps its own scroll offset instead
             of clamping against the other tab's height on a shared container.
             The panels carry text-sm themselves -- they are the right sidebar's
@@ -1015,7 +1028,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
               </Alert>
             )}
 
-            {/* ADR-0155: the library panel is always mounted -- the permanent
+            {/* ADR-0155: the start panel is always mounted -- the permanent
                 tab. The two content panels mount with their content (the
                 keep-alive note at the tab-id comment above). */}
             <div
@@ -1133,10 +1146,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   );
 }
 
-// The "结果" tab content: derived from (viewedResult, thread) via
+// The results tab content: derived from (viewedResult, thread) via
 // rightSidebarContent. The hero empty state retired with ADR-0155: the pane
-// renders this only for a resolved view (the content-driven tab 条 gates the
-// mount), so the component takes the non-null content union directly.
+// renders this only for a resolved view (the content-driven tab strip gates
+// the mount), so the component takes the non-null content union directly.
 function RightSidebarResult({
   content,
   sessionId,

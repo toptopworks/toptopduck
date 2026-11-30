@@ -1,5 +1,6 @@
 import { useIntl, FormattedMessage } from "react-intl";
 import { ChartColumn, Table } from "lucide-react";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { WorkingSetEmptyState } from "../components/dataset/WorkingSetEmptyState";
 import { PANEL_CARD_BASE } from "../components/dataset/RightSidebarWorkingSet";
@@ -16,13 +17,13 @@ import type { WorkingSetRow } from "../types/dataset";
 // the dataset rows jump to the working-set tab located on that dataset. When
 // the working set is empty the section turns into the add-data entry (the
 // same ingest pipeline as the composer's + entry); when NOTHING exists the
-// whole tab is the add-data card -- an empty tab 条 never carries an empty
+// whole tab is the add-data card -- an empty tab strip never carries an empty
 // content shell.
 
 /** Row-card chrome shared by the two sections' entries: a full-width button
  *  row, icon + label + trailing meta, quiet until hover; the focus ring is
  *  the canonical outline trio (the WorkingSetList row posture). */
-const LIBRARY_ROW_CLASS =
+const START_ROW_CLASS =
   "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 const SECTION_TITLE_CLASS = "text-xs font-medium uppercase tracking-wide text-muted-foreground";
@@ -84,7 +85,7 @@ export function RightSidebarStart({
               <li key={r.referenceName}>
                 <button
                   type="button"
-                  className={LIBRARY_ROW_CLASS}
+                  className={START_ROW_CLASS}
                   onClick={() => onViewResult(r.referenceName)}
                 >
                   <ChartColumn className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -106,7 +107,7 @@ export function RightSidebarStart({
           <ul className="flex flex-col gap-0.5">
             {datasets.map((d) => {
               // The origin badge rides the shared letter + message-id
-              // mapping (WorkingSetList's one-mapping, issue #1597); the
+              // mapping (the provenanceFace module, issue #1597); the
               // label carries through an sr-only node (the #1062 pattern --
               // aria-label on a bare span is not AT-reliable).
               const face = provenanceFace(d.provenance, intl);
@@ -114,7 +115,7 @@ export function RightSidebarStart({
                 <li key={d.reference_name}>
                   <button
                     type="button"
-                    className={LIBRARY_ROW_CLASS}
+                    className={START_ROW_CLASS}
                     onClick={() => onOpenDataset(d.reference_name)}
                   >
                     <Table className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -126,9 +127,9 @@ export function RightSidebarStart({
                     </span>
                     {face && (
                       <>
-                        <span className="shrink-0 rounded-sm border border-border px-1 py-px text-[0.7rem] leading-none text-muted-foreground" aria-hidden>
+                        <Badge variant="secondary" className="shrink-0" aria-hidden>
                           {face.letter}
-                        </span>
+                        </Badge>
                         <span className="sr-only">{face.label}</span>
                       </>
                     )}

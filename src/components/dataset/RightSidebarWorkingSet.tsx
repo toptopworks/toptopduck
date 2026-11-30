@@ -10,8 +10,9 @@ import { DatasetDetail } from "./DatasetDetail";
 // decisions are testable without the pane's IPC mock layer. ADR-0123: the
 // component consumes the useWorkingSet seam directly -- the queries, the four
 // mutations, the active-source delete machine, and the pick resolution all
-// live in the hook; this shell keeps the pick's useState (the seam's
-// parameter) and the rendering, and the delete confirm dialog mounts with the
+// live in the hook; the pick's useState lives in the pane (hoisted by
+// ADR-0155 so the start tab's dataset rows can command it) and reaches this
+// shell as a prop pair, and the delete confirm dialog mounts with the
 // machine. The seam's error / busy / persist reports flow through the injected
 // surfaces (the pane-level strip that stays visible from both tabs,
 // issue #1060).

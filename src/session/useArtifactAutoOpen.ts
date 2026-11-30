@@ -6,8 +6,8 @@ import type { ThreadEntry } from "../types/thread";
 // that delivered artifacts but materialized no result has nothing else to
 // show for itself -- the right sidebar expands and the view moves onto the
 // manifest's primary. A turn that did BOTH keeps the existing promotion
-// semantics (the view follows the produced dataset, notePromotion expands):
-// the artifact arrives without stealing the stage.
+// semantics (the view follows the produced dataset, noteContentLanded
+// expands): the artifact arrives without stealing the stage.
 //
 // Consumption is keyed by the candidate's signature (the owning turn's
 // thread position + the manifest's paths) so the ONE candidate never fires
@@ -16,12 +16,12 @@ import type { ThreadEntry } from "../types/thread";
 // including a new turn re-delivering the same paths (a regenerated file:
 // the position changes even though the paths don't). The consumption ref
 // (not state): nothing renders off it, it only guards the transition -- the
-// same shape as useRightSidebarCollapse's autoExpandedRef.
+// same shape as useRightSidebarCollapse's contentEverSeenRef.
 //
 // Resume posture mirrors #771: the first time the thread resolves WITH
 // content, a session whose manifest already landed has nothing left to
-// auto-open -- the one-shot spends silently, so a reopened session keeps the
-// hero posture (the R5 resume landing is dataset-shaped only). A fresh
+// auto-open -- the one-shot spends silently, so a reopened session keeps its
+// folded posture (the R5 resume landing is dataset-shaped only). A fresh
 // session's optimistic append carries no manifest, so the init scan runs and
 // spends nothing there -- the manifest lands with the turn-end refetch and
 // auto-opens.

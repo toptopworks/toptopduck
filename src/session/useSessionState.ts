@@ -40,7 +40,7 @@ import type { ThreadEntry } from "../types/thread";
 // resolution, and preview) lives in the useWorkingSet seam, consumed by the
 // working-set tab directly. This hook stays the turn-flow orchestration --
 // it re-exposes the read slice's descriptors for the pane's own surfaces
-// (rail badges, Targets chip, error aggregation, hero empties) and hands the
+// (rail badges, Targets chip, error aggregation) and hands the
 // ingest flow + the tab the mutation surfaces (error banner / busy union /
 // persist poll) that keep cross-domain reporting pane-level.
 
@@ -74,7 +74,7 @@ export interface UseSessionState {
   viewedResult: ViewedResult | null;
   /** The resolved right-sidebar stage content, or null when nothing viewable
    *  resolves (ADR-0155: the hero fallback retired -- null is the content-
-   *  driven tab 条's "no result tab" fact). */
+   *  driven tab strip's "no result tab" fact). */
   rightSidebarContent: RightSidebarContent | null;
   /** ADR-0083 (issue #298): the right sidebar's fold. Cold-start collapsed;
    *  the session's first content landing auto-expands a closed panel once
@@ -165,8 +165,9 @@ export interface UseSessionState {
    *  by the fence's raw spec text). */
   handleSelectViz: (spec: string) => void;
   /** Issue #757: the history indicator's "back to latest" exit -- moves
-   *  viewedResult to the latest Materialized turn's primary (hero fallback
-   *  when the thread materialized none). The exit only renders while a result
+   *  viewedResult to the latest Materialized turn's primary (null when the
+   *  thread materialized none -- the no-result-tab landing). The exit only
+   *  renders while a result
    *  is showing, so the right sidebar is already expanded: a plain passthrough,
    *  no fold composition. */
   handleJumpToLatest: () => void;

@@ -128,7 +128,7 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     await waitFor(() => expect(screen.getByText("季报")).toBeInTheDocument());
     fireEvent.click(screen.getByText("季报"));
     // Surface the result stage: the panel is folded (cold start) and the
-    // manual open lands the library (ADR-0155) -- expand + select the tab.
+    // manual open lands the start tab (ADR-0155) -- expand + select the tab.
     fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
     fireEvent.click(await screen.findByRole("tab", { name: "结果" }));
     // R5: viewedResult lands on the LAST Materialized (result_2), not result_1.

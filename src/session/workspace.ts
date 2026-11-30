@@ -36,8 +36,8 @@ export type RightSidebarTab = (typeof RIGHT_SIDEBAR_TABS)[number];
  * payload does. A viz view carries the fence's raw body text: the spec is
  * self-contained (ADR-0120), so the reference needs no resolution -- and
  * because the text rides the turn prose (thread truth), the view is pure
- * runtime state that never persists; a reopened session lands on
- * dataset/hero per R5, never a viz. */
+ * runtime state that never persists; a reopened session re-lands on a
+ * dataset view per R5, never a viz. */
 export type ViewedResult =
   | { kind: "dataset"; referenceName: string }
   | { kind: "file"; path: string }
@@ -201,13 +201,12 @@ export function latestArtifactCandidate(
 }
 
 /** What the right sidebar "result" area shows (ADR-0062 R2 two-state, calibrated
- * by ADR-0114; extended to three states by ADR-0124 Decision 3 -- hero stays
- * the single non-data state):
+ * by ADR-0114; extended by ADR-0124 Decision 3; the hero member retired with
+ * ADR-0155 -- nothing viewable now derives null, the "no result tab" fact):
  *  - `result`: the user selected a Materialized result (now or in the past)
  *    and its payload resolves from the thread -- show its chart + table.
  *  - `file`: the user selected a delivered artifact and its manifest entry
  *    resolves from the thread -- show it per the render matrix (Decision 4).
- *  - `hero`: otherwise -- the empty-state drop zone.
  * Non-materialized turns (B/C/D) still never reach the right sidebar on their
  * own; their read surface is the rail (ADR-0103) -- an artifact they
  * delivered reaches it only through the view selection. */
@@ -248,12 +247,12 @@ export type RightSidebarContent =
     spec: string;
   };
 
-/** The session's Materialized-result index (ADR-0155's library): one entry
+/** The session's Materialized-result index (ADR-0155's start tab): one entry
  * per Materialized turn, newest first, carrying the turn's primary (the
  * promotion chain's tail, ADR-0084) and the producing question -- the
  * human-readable label the rail showed for the same turn. Promotion-less
  * Materialized turns are skipped (nothing to open); the row count is the
- * library's recent-results section's whole input, derived so it can never
+ * start tab's recent-results section's whole input, derived so it can never
  * drift from the thread. */
 export interface RecentResult {
   referenceName: string;
@@ -298,7 +297,7 @@ export function resolveActiveRightSidebarTab(
  * (runtime truth, ADR-0051), so this function reads no queries itself.
  * null when nothing viewable resolves: no view selection, or a selection
  * whose target is missing from the thread (optimistic append race, GC'd
- * result, foreign hand-set view). null drives the content-driven tab 条 --
+ * result, foreign hand-set view). null drives the content-driven tab strip --
  * the result tab (and panel) do not render without a resolved view. */
 export function deriveRightSidebarContent(
   thread: ThreadEntry[],

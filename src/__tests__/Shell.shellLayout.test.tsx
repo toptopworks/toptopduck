@@ -117,12 +117,12 @@ describe("App three-column shell (issue #79 ACs)", () => {
     expect(sidebar?.hasAttribute("inert")).toBe(false);
   });
 
-  it("shows the library all-empty face when nothing is viewable (ADR-0155)", async () => {
+  it("shows the start tab all-empty face when nothing is viewable (ADR-0155)", async () => {
     render(<App />);
     await openSession();
-    // The content-driven tab 条: no result / dataset content means only the
-    // library tab renders, and the library IS the add-data card (issue #792's
-    // card, re-homed under the library keys).
+    // The content-driven tab strip: no result / dataset content means only the
+    // start tab renders, and the start tab IS the add-data card (issue #792's
+    // card, re-homed under the start keys).
     expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "开始" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "结果" })).not.toBeInTheDocument();
@@ -169,7 +169,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
     render(<App />);
     await openSession();
     // Surface the result stage: the panel is folded (cold start) and the
-    // manual open lands the library (ADR-0155) -- expand + select the tab.
+    // manual open lands the start tab (ADR-0155) -- expand + select the tab.
     fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
     fireEvent.click(await screen.findByRole("tab", { name: "结果" }));
     // R5 init: viewedResult <- last Materialized (result_2).
@@ -265,7 +265,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
     // (resume landing) -- the textual last turn changed nothing.
     await waitFor(() => expect(document.querySelector(".turn-outcome.textual")).toBeInTheDocument());
     // Surface the result stage: the panel is folded (cold start) and the
-    // manual open lands the library (ADR-0155) -- expand + select the tab.
+    // manual open lands the start tab (ADR-0155) -- expand + select the tab.
     fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
     fireEvent.click(await screen.findByRole("tab", { name: "结果" }));
     expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument();
@@ -308,7 +308,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
     expect(within(card).getByText("no_such_col")).toBeInTheDocument(); // fold detail
     // The right sidebar shows no outcome card for the failed turn -- the
     // content-driven tabs: a failed turn resolves no result content, so the
-    // result tab never renders (the library + working set remain).
+    // result tab never renders (the start tab + working set remain).
     expect(screen.queryByRole("tab", { name: "结果" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "开始" })).toBeInTheDocument();
   });

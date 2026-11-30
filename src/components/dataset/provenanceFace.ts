@@ -35,7 +35,7 @@ export function provenanceFace(
         letter: "M",
         label: intl.formatMessage({
           id: "workingSet.provenance.materializedShort",
-          defaultMessage: "Generated in this session",
+          defaultMessage: "Materialized result",
         }),
       };
     case "uploaded":

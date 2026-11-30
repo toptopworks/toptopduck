@@ -433,6 +433,42 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
   });
 
+  it("on resume onto a datasets-only session, the first promotion never auto-expands (ADR-0155 mount truth counts ingested data)", async () => {
+    // The thread leg above rides findLatestMaterializedPrimary; this pin
+    // carries the memo's OTHER half -- a resumed session whose content is
+    // all ingested data (empty thread, non-empty working set) also starts
+    // spent. The working-set tab surfacing proves the datasets landed
+    // through the resume queries (the forward-only ref consumed them
+    // silently); the promotion that follows must then keep the fold.
+    const people = { ...src("people"), row_count: 9 };
+    vi.mocked(listWorkingSet).mockResolvedValue([people]);
+    render(<App />);
+    await openSession();
+    expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
+    // The datasets landed: the content gate mounts the working-set tab
+    // while the panel stays folded.
+    expect(await screen.findByRole("tab", { name: "工作集" })).toBeInTheDocument();
+    const outcome = {
+      kind: "Materialized",
+      data: {
+        promotions: [{ dataset: { ...src("result_1"), row_count: 1 }, sql: "SELECT 1" }],
+        viz: null,
+        body: null,
+        assumption: null,
+      },
+    } satisfies TurnOutcome;
+    vi.mocked(askQuestion).mockResolvedValueOnce(outcome);
+    state.thread = [recordedTurn("新问", outcome)];
+    fireEvent.change(screen.getByLabelText("提问"), { target: { value: "新问" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /结果：result_1/ })).toBeInTheDocument(),
+    );
+    // The view followed the produced result; the panel stayed folded --
+    // the session was already contented by the resumed data alone.
+    expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
+  });
+
   it("a rail preview-card click opens the right sidebar on the same dataset (dual view, issue #298)", async () => {
     // The rail preview card and the right-sidebar panel are dual views of the
     // same dataset: clicking the card selects its result AND unfolds the

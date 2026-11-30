@@ -225,8 +225,9 @@ function DatasetRow({
         { name: d.stale.display_name, reason: d.stale.reason },
       )
     : undefined;
-  // The origin face: the shared letter + message-id mapping above; the
-  // label is formatted once for the tooltip AND the keyboard carrier (the
+  // The origin face: the shared letter + message-id mapping in the
+  // provenanceFace module; the label is formatted once for the tooltip AND
+  // the keyboard carrier (the
   // #1062 one-source pattern: the sr-only aria-describedby node at the row
   // level; the badge itself carries no label). An uploaded row derives null
   // -- no badge, the quiet default.
@@ -724,9 +725,10 @@ export function WorkingSetList({
     setDeleteTarget(d);
   };
 
-  // The empty set never reaches this list: RightSidebarWorkingSet renders the
-  // single empty-state card instead (issue #792), so the two-column shell and
-  // this list mount only for a non-empty set.
+  // The empty set never reaches this list: the working-set tab itself mounts
+  // only while datasets exist (ADR-0155's content gate), and the all-empty
+  // face lives on the start tab's add-data card (issue #792's card re-homed)
+  // -- so the two-column shell and this list always see a non-empty set.
 
   // Pick a structured file to swap in under this dataset's reference name. The
   // picker excludes .xlsx on purpose: the backend's replace path is structured-
