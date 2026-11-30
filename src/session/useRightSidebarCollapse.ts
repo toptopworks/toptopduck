@@ -15,6 +15,12 @@ export interface UseRightSidebarCollapse {
    *  (the rail select twins, the artifact auto-open). The landing tab is
    *  the pane's tab-group concern -- this only folds the panel open. */
   expandRightSidebar: () => void;
+  /** The strip-empty fold (the guide model, #1690 follow-up): closing the
+   *  last CONTENT tab folds the panel (dsh's empty-column posture) -- the
+   *  start tab never reaches that state (its sole-tab close is withheld),
+   *  so emptiness is always a real departure. The way back is the header
+   *  toggle, which lands on the start tab. */
+  collapseRightSidebar: () => void;
   /** The tab-row cluster's fullwidth toggle (the manual enter/exit path). */
   toggleRightSidebarFullwidth: () => void;
   /** Content just landed (ADR-0155's single auto-expand rule, replacing the
@@ -60,6 +66,13 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     setRightSidebarCollapsed(false);
   }, []);
 
+  const collapseRightSidebar = useCallback(() => {
+    // Folding away resets the fullwidth posture (issue #1685) -- the same
+    // rule the manual fold path carries.
+    setRightSidebarFullwidth(false);
+    setRightSidebarCollapsed(true);
+  }, []);
+
   const toggleRightSidebarFullwidth = useCallback(() => {
     setRightSidebarFullwidth((fullwidth) => !fullwidth);
   }, []);
@@ -78,6 +91,7 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     rightSidebarFullwidth,
     toggleRightSidebar,
     expandRightSidebar,
+    collapseRightSidebar,
     toggleRightSidebarFullwidth,
     noteContentLanded,
   };

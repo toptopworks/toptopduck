@@ -53,45 +53,47 @@ export function tabKey(id: RightSidebarTabId): string {
   }
 }
 
-/** The tab group (ADR-0155 calibrated by #1689): the pane-side open list
- * plus the active pointer. Plain state owned by the session pane -- the
- * pane is keyed + keep-alive per session, so the group is session-scoped by
+/** The tab group (ADR-0155 calibrated by #1689; the start tab rides the
+ * #1690 follow-up's add-control model): the pane-side open list plus the
+ * active pointer. Plain state owned by the session pane -- the pane is
+ * keyed + keep-alive per session, so the group is session-scoped by
  * construction (a session switch shows another pane's group; a restart
  * remounts and lands on start). Never persisted. */
 export interface RightSidebarTabGroup {
-  /** The open instance tabs in open order. Start is not a member -- it is
-   * permanent and always first in the strip. Readonly: the operations build
-   * fresh arrays, and the module-level INITIAL_TAB_GROUP below is shared as
-   * every pane's initial state -- a stray mutation must not compile. */
+  /** The open tabs in open order, the start tab INCLUDED (dsh's guide: the
+   * start face is an openable, closable tab like any other -- the "+" pin
+   * beside the strip is its entry, drawn only while it is not open).
+   * Readonly: the operations build fresh arrays, and the module-level
+   * INITIAL_TAB_GROUP below is shared as every pane's initial state -- a
+   * stray mutation must not compile. */
   open: readonly RightSidebarTabId[];
   /** The active tab; null reads as start. Always a member of `open` when
-   * non-null (the open/close/prune operations keep the invariant). */
+   * non-null (the open/close/prune operations keep the invariant), and null
+   * holds only while the list is empty -- the start face is the empty
+   * strip's fallback view. */
   active: RightSidebarTabId | null;
 }
 
 export const INITIAL_TAB_GROUP: RightSidebarTabGroup = { open: [], active: null };
 
 /** What a tab operation leaves behind: the new group plus the tab the focus
- * should land on (null = the start tab's button). The caller owns the
- * actual focus hand-off (a rAF after the state commit), so the strip's
- * roving tabindex never strands. */
+ * should land on (null = the start face with an empty strip). The caller
+ * owns the actual focus hand-off (a rAF after the state commit), so the
+ * strip's roving tabindex never strands. */
 export interface TabGroupTransition {
   group: RightSidebarTabGroup;
-  /** The tab to focus after the commit; null = start. */
+  /** The tab to focus after the commit; null = the empty strip's start face. */
   focus: RightSidebarTabId | null;
 }
 
-/** Open (or focus) an instance tab: same identity already open focuses it
- * in place; a fresh identity appends at the strip's tail and activates. The
- * start identity never joins the open list -- activating it just resets the
- * pointer to start (the permanent first tab). */
+/** Open (or focus) a tab: same identity already open focuses it in place; a
+ * fresh identity appends at the strip's tail and activates. The start
+ * identity joins the list like any other (the guide model) -- the strip's
+ * "+" pin is its entry, and it disappears while the start tab is open. */
 export function openTab(
   group: RightSidebarTabGroup,
   id: RightSidebarTabId,
 ): TabGroupTransition {
-  if (id.kind === "start") {
-    return { group: { open: group.open, active: null }, focus: null };
-  }
   const key = tabKey(id);
   if (group.open.some((t) => tabKey(t) === key)) {
     return { group: { open: group.open, active: id }, focus: id };
@@ -209,6 +211,27 @@ export function tabTitle(
     case "viz":
       return { title: null, question: null };
   }
+}
+
+/** Width of the strip's scroll fade at a hidden side (px); mirrors the
+ * stylesheet's 24px mask gradient (#1690 follow-up, dsh's strip chrome). */
+export const STRIP_FADE_PX = 24;
+
+/** The scroll delta that brings `chip` fully into `box`'s viewport with the
+ * fade band cleared, so a revealed tab is never half-faded under the edge
+ * (dsh's active-chip-in-view rule): a chip past the right edge pulls its
+ * overhang plus the band back in; a chip under the left edge backs off by
+ * the band. Zero when the chip already sits clear of both edges -- the
+ * strip's own free-scrolling is untouched. Pure geometry so the band
+ * arithmetic has a runnable check. */
+export function stripRevealDelta(
+  box: { left: number; right: number },
+  chip: { left: number; right: number },
+  fadePx: number,
+): number {
+  if (chip.left < box.left) return chip.left - box.left - fadePx;
+  if (chip.right > box.right) return chip.right - box.right + fadePx;
+  return 0;
 }
 
 /** The user's right-sidebar view selection (ADR-0051, generalized by ADR-0124

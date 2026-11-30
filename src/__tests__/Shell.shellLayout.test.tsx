@@ -121,11 +121,12 @@ describe("App three-column shell (issue #79 ACs)", () => {
     render(<App />);
     await openSession();
     // The instance strip: no result / dataset content means no instance tab
-    // -- the strip is the permanent start tab alone, and the start tab IS the
-    // add-data card (issue #792's card, re-homed under the start keys).
+    // -- the strip is empty and the start face IS the add-data card (issue
+    // #792's card, re-homed under the start keys), held open by the "+" pin.
     expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "开始" })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.queryByRole("tab", { name: "开始" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 
   it("derives result content after a Materialized ask (R2 result state)", async () => {
@@ -306,10 +307,11 @@ describe("App three-column shell (issue #79 ACs)", () => {
     expect(within(card).getByText("执行失败")).toBeInTheDocument(); // error.turn.execution
     expect(within(card).getByText("no_such_col")).toBeInTheDocument(); // fold detail
     // The right sidebar shows no outcome card for the failed turn -- a failed
-    // turn resolves no result content, so the strip stays start-only: no
-    // instance tab ever opens (the kind chips retired with #1689).
-    expect(screen.getByRole("tab", { name: "开始" })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    // turn resolves no result content, so no instance tab ever opens (the
+    // kind chips retired with #1689): the strip holds the "+" pin alone.
+    expect(screen.queryByRole("tab", { name: "开始" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 
   it("elevates the start tab's all-empty card with shadow-sm (issue #222)", async () => {

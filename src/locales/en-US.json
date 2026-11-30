@@ -296,8 +296,6 @@
   "session.start.viewLess": "Show less",
   "session.start.viewMore": "View more ({count})",
   "session.start.workingSet": "Working set ({count})",
-  "session.tab.scrollBack": "Scroll tabs back",
-  "session.tab.scrollForward": "Scroll tabs forward",
   "session.tab.start": "Start",
   "session.tab.viz": "Chart",
   "settings.about.description": "Version and application updates.",
