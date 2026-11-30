@@ -1083,7 +1083,7 @@
   margin-left: auto;
 }
 
-/* The instance strip's scroll fades (#1690 follow-up, dsh's strip chrome):
+/* The instance strip's scroll fades (#1693's scroll-fade chrome):
  * no chevron pair -- a hidden side fades its tabs out over the band width
  * into the row's ground, so the strip reads as continuing under the pin and
  * the toggle cluster. `data-strip-scroll` names the hidden sides ("start",

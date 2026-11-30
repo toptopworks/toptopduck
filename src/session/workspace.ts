@@ -15,16 +15,16 @@ import { fileBasename } from "../lib/basename";
 import type { DatasetDescriptor, StaleAnchor } from "../types/dataset";
 import type { ThreadEntry, TurnArtifact, VizSpec } from "../types/thread";
 
-/** The right-sidebar tab identities (ADR-0155, calibrated by #1689: the
- * content-driven three-chip strip became the start-permanent + instance
- * strip). `start` is the permanent first tab -- the session's content index
- * and the manual toggle's landing. Every other identity is a USER-OPENED
- * INSTANCE: one open tab per (kind, key), openable in parallel -- a rerun
- * produces a new reference, hence a new tab, and the old tab stays. Identity
- * is content identity, not position: a dataset tab keys on the reference
- * name (a replace re-delivery refreshes it in place), a file tab on the
- * manifest path (a regeneration re-delivery likewise), a viz tab on the
- * fence's raw spec (self-contained per ADR-0120). */
+/** The right-sidebar tab identities (ADR-0155, calibrated by #1689 and
+ * #1693: the strip is instance-driven with the start face as one chip
+ * among them, openable and closable like any other; the "+" pin beside the
+ * strip is its entry). Every identity is a chip candidate: one open tab
+ * per (kind, key), openable in parallel -- a rerun produces a new
+ * reference, hence a new tab, and the old tab stays. Identity is content
+ * identity, not position: a dataset tab keys on the reference name (a
+ * replace re-delivery refreshes it in place), a file tab on the manifest
+ * path (a regeneration re-delivery likewise), a viz tab on the fence's raw
+ * spec (self-contained per ADR-0120). */
 export type RightSidebarTabId =
   | { kind: "start" }
   | { kind: "result"; referenceName: string }
@@ -32,7 +32,7 @@ export type RightSidebarTabId =
   | { kind: "file"; path: string }
   | { kind: "viz"; spec: string };
 
-/** The permanent start tab's singleton. */
+/** The start identity's shared singleton. */
 export const START_RIGHT_SIDEBAR_TAB: RightSidebarTabId = { kind: "start" };
 
 /** The stable identity key for a tab: the open-list dedupe key and the
@@ -53,19 +53,19 @@ export function tabKey(id: RightSidebarTabId): string {
   }
 }
 
-/** The tab group (ADR-0155 calibrated by #1689; the start tab rides the
- * #1690 follow-up's add-control model): the pane-side open list plus the
- * active pointer. Plain state owned by the session pane -- the pane is
- * keyed + keep-alive per session, so the group is session-scoped by
- * construction (a session switch shows another pane's group; a restart
- * remounts and lands on start). Never persisted. */
+/** The tab group (ADR-0155 calibrated by #1689 and #1693's guide model):
+ * the pane-side open list plus the active pointer. Plain state owned by
+ * the session pane -- the pane is keyed + keep-alive per session, so the
+ * group is session-scoped by construction (a session switch shows another
+ * pane's group; a restart remounts and lands on the start face). Never
+ * persisted. */
 export interface RightSidebarTabGroup {
-  /** The open tabs in open order, the start tab INCLUDED (dsh's guide: the
-   * start face is an openable, closable tab like any other -- the "+" pin
-   * beside the strip is its entry, drawn only while it is not open).
-   * Readonly: the operations build fresh arrays, and the module-level
-   * INITIAL_TAB_GROUP below is shared as every pane's initial state -- a
-   * stray mutation must not compile. */
+  /** The open tabs in open order, the start chip INCLUDED: the start face
+   * is an openable, closable chip like any other -- the "+" pin beside the
+   * strip is its entry, drawn only while it is not open. Readonly: the
+   * operations build fresh arrays, and the module-level INITIAL_TAB_GROUP
+   * below is shared as every pane's initial state -- a stray mutation must
+   * not compile. */
   open: readonly RightSidebarTabId[];
   /** The active tab; null reads as start. Always a member of `open` when
    * non-null (the open/close/prune operations keep the invariant), and null
@@ -101,9 +101,11 @@ export function openTab(
   return { group: { open: [...group.open, id], active: id }, focus: id };
 }
 
-/** Close an instance tab: removal is unconditional; when the closed tab was
- * active the pointer follows the neighbor chain -- right neighbor, then
- * left neighbor, then start (#1689). */
+/** Close a tab: removal is unconditional; when the closed tab was active
+ * the pointer follows the neighbor chain -- right neighbor, then left
+ * neighbor, then null, the empty strip's start face (#1689). The miss
+ * branch (no matching member) returns the group untouched -- load-bearing
+ * for the replace-and-close path, whose start member may already be gone. */
 export function closeTab(
   group: RightSidebarTabGroup,
   id: RightSidebarTabId,
@@ -118,7 +120,7 @@ export function closeTab(
   const next =
     open[idx] ?? // right neighbor took the closed slot
     open[idx - 1] ?? // left neighbor
-    null; // start
+    null; // the empty strip's start face
   return { group: { open, active: next }, focus: next };
 }
 
@@ -214,12 +216,12 @@ export function tabTitle(
 }
 
 /** Width of the strip's scroll fade at a hidden side (px); mirrors the
- * stylesheet's 24px mask gradient (#1690 follow-up, dsh's strip chrome). */
+ * stylesheet's 24px mask gradient (#1693's scroll-fade chrome). */
 export const STRIP_FADE_PX = 24;
 
 /** The scroll delta that brings `chip` fully into `box`'s viewport with the
  * fade band cleared, so a revealed tab is never half-faded under the edge
- * (dsh's active-chip-in-view rule): a chip past the right edge pulls its
+ * (the active-chip-in-view rule): a chip past the right edge pulls its
  * overhang plus the band back in; a chip under the left edge backs off by
  * the band. Zero when the chip already sits clear of both edges -- the
  * strip's own free-scrolling is untouched. Pure geometry so the band

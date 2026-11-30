@@ -176,8 +176,8 @@ interface SessionPaneProps {
 const NO_APPROVALS: ApprovalEntry[] = [];
 
 // The right-sidebar tab identities + the tab-group operations (ADR-0155,
-// calibrated by #1689 into the start-permanent + instance strip) live in
-// workspace.ts next to the content derivations; the pane is a thin caller.
+// calibrated by #1689 and #1693) live in workspace.ts next to the content
+// derivations; the pane is a thin caller.
 
 // #1323 edge-docked scroll containers: both postures break the tabpanel out
 // of the right-sidebar-body's p-4 (the host flex column is not a scroll
@@ -397,22 +397,19 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot per payload key: the tracked ingestMany / hold / s.handleAsk are stable inside useSessionState + useComposerQueue, the consumed callbacks are useCallback-stable in useShellSessions
   }, [pendingIngestPaths, pendingQuestion, pendingSkillInvocations, sessionId, onSeedDraft, onSeedInvocations]);
 
-  // --- Right-sidebar instance strip (ADR-0155, #1689) ----------------------
-  // start is permanent; every other tab is a user-opened instance (results /
-  // datasets / files / viz), openable in parallel. The strip derives what
-  // RENDERS per tab: labels from the thread + the working set (tabTitle),
-  // the active result-shaped tab's stage content (the per-tab ViewedResult
-  // mapping below), the dataset tab's detail from the pane-hosted seam. A
-  // tab whose content no longer resolves auto-closes (the prune effect
-  // below) -- renders never clamp the pointer (the old derive-time clamp
-  // retired with the requested-tab state).
+  // --- Right-sidebar instance strip (ADR-0155, #1689, #1693) ---------------
+  // Every strip member is an openable, closable chip -- the start face
+  // included (the guide model); the "+" pin beside the strip is the start
+  // chip's entry. The strip derives what RENDERS per tab: labels from the
+  // thread + the working set (tabTitle), the active result-shaped tab's
+  // stage content (the per-tab ViewedResult mapping below), the dataset
+  // tab's detail from the pane-hosted seam. A tab whose content no longer
+  // resolves auto-closes (the prune effect below) -- renders never clamp
+  // the pointer.
   const activeId = tabGroup.active ?? START_RIGHT_SIDEBAR_TAB;
-  // The strip's tablist owns every open tab, start INCLUDED (the #1690
-  // follow-up's guide model): the start face is an openable, closable tab,
-  // and the "+" pin beside the strip is its entry -- drawn only while the
-  // start tab is not open (dsh's canAddTab). The pointer can only be
-  // off-list while the list is empty, where the start face shows as the
-  // fallback view.
+  // The pointer can only be off-list while the list is empty, where the
+  // start face shows as the fallback view; the tablist owns every open
+  // tab, start included.
   const renderedTabs = tabGroup.open;
   const activeIdx = renderedTabs.findIndex((t) => tabKey(t) === tabKey(activeId));
   const tabBaseId = useId();
@@ -448,14 +445,15 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // old one.
   const expandRightSidebar = s.expandRightSidebar;
   // The strip's DOM handles and the post-commit focus hand-off (the #1686
-  // rule, re-homed from the retired clamp effect): only a focus inside the
-  // sidebar (or dropped to body by the very unmount that closed the tab)
-  // hands off -- a focus elsewhere, the composer mid-keystroke being the
-  // reachable case, keeps its caret. Declared beside the tab group because
-  // the open helpers below hand focus off after their commits.
+  // rule): only a focus inside the sidebar (or dropped to body by the very
+  // unmount that closed the tab) hands off -- a focus elsewhere, the
+  // composer mid-keystroke being the reachable case, keeps its caret.
+  // Declared beside the tab group because the open helpers below hand
+  // focus off after their commits.
   const rightSidebarRef = useRef<HTMLElement | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const startButtonRef = useRef<HTMLButtonElement | null>(null);
+  const headerToggleRef = useRef<HTMLButtonElement | null>(null);
   const focusLandedTab = useCallback((target: RightSidebarTabId | null) => {
     requestAnimationFrame(() => {
       const holder = rightSidebarRef.current;
@@ -465,9 +463,20 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
         (holder !== null && current !== null && holder.contains(current));
       if (!focusLivedHere) return;
       if (target === null) {
-        // The empty strip's start face: the "+" pin is drawn exactly then
-        // (null holds only while the list is empty), so it IS the landing.
-        startButtonRef.current?.focus();
+        // The empty strip folds the panel the same tick the close lands
+        // (the guide model's empty-column posture), so by the time this
+        // frame runs the section usually carries inert -- the pin inside
+        // it cannot take focus, and the landing is the header toggle, the
+        // way back the fold names. The pin stays the landing whenever the
+        // section is live (not inert), keeping the un-folded window's
+        // contract honest. The attribute probe (not the IDL property)
+        // keeps jsdom -- which does not reflect inert -- on the same
+        // branch the browser takes.
+        if (holder === null || !holder.hasAttribute("inert")) {
+          startButtonRef.current?.focus();
+          return;
+        }
+        headerToggleRef.current?.focus();
         return;
       }
       const list = tablistRef.current;
@@ -482,16 +491,20 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     (id: RightSidebarTabId) => {
       setTabGroup((g) => openTab(g, id).group);
       expandRightSidebar();
+      // The pin unmounts itself the moment the start tab joins the strip;
+      // a keyboard activation would otherwise strand focus on body. The
+      // #1686 guard keeps outside entries (the rail cards) untouched.
+      focusLandedTab(id);
     },
-    [expandRightSidebar],
+    [expandRightSidebar, focusLandedTab],
   );
-  // A pick INSIDE the start tab (dsh's guide): the picked tab replaces the
-  // start tab -- opened (or revealed), then the start tab closes itself
-  // (GuideBody's replace-and-close), so the strip shows the content alone
-  // and the "+" pin returns for the way back to the index. The picked tab
-  // takes the focus hand-off: its source row unmounts with the hidden
-  // start panel, so the rAF lands focus on the chip that now holds the
-  // pointer.
+  // A pick INSIDE the start tab (the guide model's replace-and-close): the
+  // picked tab replaces the start tab -- opened (or revealed), then the
+  // start tab closes itself, so the strip shows the content alone and the
+  // "+" pin returns for the way back to the index. The picked tab takes
+  // the focus hand-off: its source row leaves the focusable tree with the
+  // hidden (still-mounted) start panel, so focus drops to body and the
+  // rAF lands on the chip that now holds the pointer.
   const openFromStart = useCallback(
     (id: RightSidebarTabId) => {
       setTabGroup((g) => {
@@ -533,24 +546,21 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // The delivery callback IS the file select entry (same open-or-focus).
   useArtifactAutoOpen(s.thread, handleSelectFile);
 
-  // The strip's scroll fades (dsh's strip chrome, no chevrons) PLUS the
-  // active-chip reveal, one observer: which sides hold tabs scrolled out of
-  // view feeds the data attribute the stylesheet's mask gradients consume,
-  // and the reveal keeps the active chip fully in view -- dsh's
-  // active-chip-in-view rule: the delta clears the 24px fade band, so the
-  // revealed chip is never half-faded under the edge.
+  // The strip's scroll fades plus the active-chip reveal, one observer:
+  // which sides hold tabs scrolled out of view feeds the data attribute the
+  // stylesheet's mask gradients consume, and the reveal keeps the active
+  // chip fully in view -- the delta clears the fade band, so a revealed
+  // chip is never half-faded under the edge.
   //
-  // The reveal rides the RESIZE observer, not just the pointer: the
+  // The reveal rides the RESIZE observer, not just the scroll listener: the
   // fullwidth flip (and the sidebar drag) re-widths the box while its
   // width transition animates -- a commit-time read would measure the
   // animation's first frame, so the observer keeps re-settling per frame
-  // until the geometry settles. The writes jump (scroll-behavior forced to
-  // auto) so per-frame corrections glide instead of fighting the smooth
-  // scroll; the strip's own free-scrolling is untouched (scrollLeft writes
-  // nothing when the delta is zero, and a user scroll re-fires no
-  // observer). The empty strip (pointer null) resolves no element -- the
-  // pin never scrolls. Geometry reads are browser-only: jsdom's zero rects
-  // yield a zero delta, and jsdom has no ResizeObserver at all.
+  // until the geometry settles. The strip's own free-scrolling is untouched
+  // (a zero delta writes nothing, and a user scroll re-fires no observer).
+  // The empty strip resolves no element -- the pin never scrolls. Geometry
+  // reads are browser-only: jsdom's zero rects yield a zero delta, and
+  // jsdom has no ResizeObserver at all.
   useEffect(() => {
     const box = tablistRef.current;
     if (box === null) return undefined;
@@ -571,9 +581,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
         STRIP_FADE_PX,
       );
       if (delta === 0) return;
-      box.style.scrollBehavior = "auto";
       box.scrollLeft += delta;
-      box.style.removeProperty("scroll-behavior");
     };
     apply();
     reveal();
@@ -615,9 +623,9 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   }, [tabGroup, s.thread, s.datasets, s.sourcesReady, focusLandedTab]);
 
   // Manual close (the strip's x): removal + the same neighbor-chain focus.
-  // The strip never offers the sole start tab's close (the render guard on
-  // the close span below, dsh's canCloseTab), so the start face always has
-  // a chip or the pin holding the entry.
+  // The strip never offers the sole start chip's close (the render guard on
+  // the close span below), so the start face always has a chip or the pin
+  // holding the entry.
   const handleCloseTab = useCallback(
     (id: RightSidebarTabId) => {
       const t = closeTab(tabGroup, id);
@@ -627,15 +635,15 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     [tabGroup, focusLandedTab],
   );
 
-  // The strip-empty fold (the guide model, #1690 follow-up; dsh's
-  // empty-column posture): closing the last CONTENT tab -- by hand or
-  // through the prune's auto-close -- leaves the panel nothing to show, so
-  // it folds. The start tab never empties the strip (its sole-tab close is
-  // withheld). The way back is the header toggle, which lands on the start
-  // tab. The fold rides the TRANSITION (held open -> empty): an expand that
-  // lands on an empty strip (the first-content landing's auto-expand) must
-  // not be folded back the same tick, so a standing emptiness never folds
-  // -- only the departure does.
+  // The strip-empty fold (the guide model's empty-column posture, #1693):
+  // closing the last CONTENT chip -- by hand or through the prune's
+  // auto-close -- leaves the panel nothing to show, so it folds. The start
+  // chip never empties the strip (its sole-tab close is withheld). The way
+  // back is the header toggle, which lands on the start face. The fold
+  // rides the TRANSITION (held open -> empty): an expand that lands on an
+  // empty strip (the first-content landing's auto-expand) must not be
+  // folded back the same tick, so a standing emptiness never folds -- only
+  // the departure does.
   const rightSidebarCollapsed = s.rightSidebarCollapsed;
   const collapseRightSidebar = s.collapseRightSidebar;
   const prevOpenCount = useRef(tabGroup.open.length);
@@ -683,24 +691,19 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     el?.focus();
   }
 
-  // Strip overflow (dsh's strip chrome): the tabs scroll horizontally (no
-  // cap, no dropdown, no chevron pair) -- the hidden sides fade through the
-  // scroll-fade effect above, and the wheel / touch strip is the scroller.
-
   // The toggle lives at two mutually-exclusive mount sites (header while
   // folded, tab-row cluster while expanded -- see the JSX); activating it
   // always unmounts the focused instance. Handing focus to the surviving
   // instance keeps a keyboard toggle in place (the pre-diff single mount
   // never dropped focus). The swap commits after the handler returns, so
   // the focus hand-off waits one frame for the new mount.
-  const headerToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightSidebarToggleRef = useRef<HTMLButtonElement | null>(null);
   function handleToggleRightSidebar() {
     // On the fold -> expand leg, the guide model seeds the default page
-    // ONLY into an empty strip (dsh: a column that folded empty re-expands
-    // onto its current default page) -- a strip holding tabs expands onto
-    // exactly what it folded with, no fresh start tab. Folding preserves
-    // the group for the keep-alive return either way.
+    // ONLY into an empty strip -- a column that folded empty re-expands
+    // onto its current default page, while a strip holding tabs expands
+    // onto exactly what it folded with, no fresh start chip. Folding
+    // preserves the group for the keep-alive return either way.
     if (s.rightSidebarCollapsed) {
       setTabGroup((g) => (g.open.length === 0 ? openTab(g, START_RIGHT_SIDEBAR_TAB).group : g));
     }
@@ -1077,14 +1080,14 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                 bubbling into the tab activation handler. The strip
                 (#1689, the guide model) has no tab cap and no chevron
                 pair: overflow rides horizontal scroll (the scrollbar
-                stays hidden) and the hidden sides fade (dsh's strip
-                chrome) through the scroll-fade effect above. */}
+                stays hidden) and the hidden sides fade through the
+                scroll-fade effect above. */}
             <div className="flex min-w-0 flex-1 items-center gap-0.5">
               <div
                 ref={tablistRef}
                 role="tablist"
                 onKeyDown={handleTabKeyDown}
-                className="session-tab-strip flex min-w-0 flex-initial items-center gap-2 overflow-x-auto [scrollbar-width:none] [scroll-behavior:smooth] [&::-webkit-scrollbar]:hidden"
+                className="session-tab-strip flex min-w-0 flex-initial items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               >
                 {tabGroup.open.map((id, i) => {
                   const isActive = activeIdx === i;
@@ -1115,12 +1118,11 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                       }
                       tabIndex={isActive ? 0 : -1}
                       className={cn(
-                        // The dsh chip posture: one fixed width per posture
-                        // (narrow beside the conversation, wider in the
-                        // #1685 fullwidth posture -- workbuddy's two sizes),
-                        // a hairline border, the label truncating inside --
-                        // the fade then clips whole chips, never a naked
-                        // label.
+                        // One fixed width per posture (narrow beside the
+                        // conversation, wider in the #1685 fullwidth
+                        // posture), a hairline border, the label truncating
+                        // inside -- the fade then clips whole chips, never
+                        // a naked label.
                         "flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-sm text-muted-foreground transition-colors hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                         s.rightSidebarFullwidth ? "w-40" : "w-24",
                         // A committed face rides the brand accent (the
@@ -1153,11 +1155,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                         APG tab contract); the click stops short of the
                         tab's activation. Keyboard close rides the same
                         entry points that reopen a tab. Withheld while the
-                        start tab is the strip's ONLY member (dsh's
-                        canCloseTab): the index never empties its own
-                        strip -- the fold is the empty-column posture of a
-                        closed CONTENT tab, and the "+" pin is the way back
-                        here. */}
+                        start chip is the strip's ONLY member: the index
+                        never empties its own strip -- the fold is the
+                        empty-column posture of a closed CONTENT chip, and
+                        the "+" pin is the way back here. */}
                       {!(id.kind === "start" && tabGroup.open.length === 1) && (
                         <span
                           aria-hidden
@@ -1174,12 +1175,12 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                   );
                 })}
               </div>
-              {/* The start tab's entry (dsh's add control): the fixed "+"
-                  pin AFTER the chips, at the strip's end, so its slot never
-                  scrolls away. Drawn only while the start tab is NOT open
-                  (dsh's canAddTab) -- opening it joins the chips like any
-                  tab, closing it brings the pin back; a plain button OUTSIDE
-                  the tablist keeps APG ownership. */}
+              {/* The start chip's entry (the guide model's add control):
+                  the fixed "+" pin AFTER the chips, at the strip's end, so
+                  its slot never scrolls away. Drawn only while the start
+                  chip is NOT open -- opening it joins the chips like any
+                  tab, closing it brings the pin back; a plain button
+                  OUTSIDE the tablist keeps APG ownership. */}
               {!hasStartTab && (
                 <button
                   ref={startButtonRef}
@@ -1326,11 +1327,12 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
               </Alert>
             )}
 
-            {/* ADR-0155: the start panel is always mounted -- the permanent
-                tab. #1689: every instance panel mounts ONLY while its tab is
-                active -- a same-session switch remounts (landing at the
-                top), while the keep-alive session switch never remounts, so
-                the active tab's scroll survives crossing sessions. */}
+            {/* ADR-0155: the start panel is always mounted (its chip may or
+                may not be open). #1689: every instance panel mounts ONLY
+                while its tab is active -- a same-session switch remounts
+                (landing at the top), while the keep-alive session switch
+                never remounts, so the active tab's scroll survives crossing
+                sessions. */}
             <div
               id={`${tabBaseId}-panel-0`}
               role="tabpanel"
