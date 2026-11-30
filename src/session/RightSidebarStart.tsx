@@ -218,7 +218,7 @@ function ViewMoreToggle({
   return (
     <button
       type="button"
-      className="mt-0.5 flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="mt-0.5 flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       onClick={onToggle}
     >
       {expanded ? (

@@ -49,6 +49,7 @@ import {
   type RightSidebarContent,
   type RightSidebarTabGroup,
   type RightSidebarTabId,
+  type ViewedResult,
 } from "./workspace";
 import { RightSidebarStart } from "./RightSidebarStart";
 import { VizStageView } from "../components/viz/VizStageView";
@@ -418,20 +419,16 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // The active tab's stage content (result / file / viz faces; the dataset
   // face renders from the seam, not this derivation).
   const activeContent = useMemo(() => {
-    if (activeId.kind === "result") {
-      return deriveRightSidebarContent(
-        s.thread,
-        { kind: "dataset", referenceName: activeId.referenceName },
-        s.staleByReference,
-      );
-    }
-    if (activeId.kind === "file") {
-      return deriveRightSidebarContent(s.thread, { kind: "file", path: activeId.path }, s.staleByReference);
-    }
-    if (activeId.kind === "viz") {
-      return deriveRightSidebarContent(s.thread, { kind: "viz", spec: activeId.spec }, s.staleByReference);
-    }
-    return null;
+    // Result-shaped active tab -> its ViewedResult view -> the stage
+    // content; start and dataset tabs resolve outside this derivation.
+    if (activeId.kind === "start" || activeId.kind === "dataset") return null;
+    const viewed: ViewedResult =
+      activeId.kind === "result"
+        ? { kind: "dataset", referenceName: activeId.referenceName }
+        : activeId.kind === "file"
+          ? { kind: "file", path: activeId.path }
+          : { kind: "viz", spec: activeId.spec };
+    return deriveRightSidebarContent(s.thread, viewed, s.staleByReference);
   }, [activeId, s.thread, s.staleByReference]);
 
   // Manual open (or focus): every conversation / start entry composes its
@@ -1059,7 +1056,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                         entry points that reopen a tab. */}
                       <span
                         aria-hidden
-                        className="-mr-1 ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+                        className="-mr-1 ml-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/60 transition-colors hover:bg-transit hover:text-foreground"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleCloseTab(id);

@@ -1124,6 +1124,45 @@ describe("SessionPane instance strip (#1689)", () => {
     await waitFor(() => expect(startTab).toHaveFocus());
   });
 
+  it("refreshes an open dataset tab in place when a replace re-delivers the source", async () => {
+    // #1512 under #1689: the replace flight re-delivers the SAME reference,
+    // so the open tab keys steady and its detail re-derives onto the fresh
+    // snapshot -- the cascade's landed descriptor is what the refetch
+    // writes, written straight into the cache here.
+    const view = renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    const tab = await screen.findByRole("tab", { name: "people" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    // The path rides an Intl interpolation (two text nodes) -- substring
+    // match, the rich-text query posture.
+    await screen.findByText("/x/big.csv", { exact: false });
+
+    const replaced: DatasetDescriptor = {
+      ...dataset,
+      source_path: "/x/big-v2.csv",
+      fingerprint: "aa".repeat(32),
+    };
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.workingSet(SID), [replaced]);
+    });
+
+    // The tab neither closes nor duplicates (same identity) and the detail
+    // follows the new snapshot in place.
+    expect(screen.getAllByRole("tab", { name: "people" })).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "people" })).toHaveAttribute("aria-selected", "true");
+    await screen.findByText("/x/big-v2.csv", { exact: false });
+  });
+
+  it("lands a fresh mount on start: seeded content opens nothing", async () => {
+    // Restart posture (#1689): the tab group is never persisted, so a pane
+    // mounting onto already-materialized content shows the start tab alone
+    // (the resume init scans spend silently, #771).
+    renderPane({ thread: [materialized("result_1")] });
+    await screen.findByRole("button", { name: /Result: result_1/ });
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("guards the close focus hand-off: an outside focus keeps its caret, a body focus lands on start", async () => {
     // The #1686 rule re-homed onto the close path (#1689): the rAF hand-off
     // moves focus only when focus lived in the sidebar (or on body) at
