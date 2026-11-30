@@ -17,7 +17,7 @@ describe("WorkingSetEmptyState", () => {
     renderI18n(<WorkingSetEmptyState onAddFiles={() => {}} />);
     // The drop hint stays (the window dropzone still works), and the pick it
     // always pointed at is finally ON this screen.
-    expect(screen.getByText(/工作集为空/)).toBeInTheDocument();
+    expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加数据文件" })).toBeInTheDocument();
   });
 

@@ -14,6 +14,16 @@
 import type { DatasetDescriptor, StaleAnchor } from "../types/dataset";
 import type { ThreadEntry, TurnArtifact, VizSpec } from "../types/thread";
 
+/** The right-sidebar tab identities (ADR-0155). Start is permanent -- it is
+ * the session's content index and the manual toggle's landing tab; the two
+ * content tabs exist only while their content does (result: a resolvable
+ * view; working set: at least one dataset), enforced by
+ * `resolveActiveRightSidebarTab` at the render site. Module-level so the APG
+ * keyboard handler can index/wrap it (issue #760), like the tab list before
+ * it. */
+export const RIGHT_SIDEBAR_TABS = ["start", "result", "workingSet"] as const;
+export type RightSidebarTab = (typeof RIGHT_SIDEBAR_TABS)[number];
+
 /** The user's right-sidebar view selection (ADR-0051, generalized by ADR-0124
  * Decision 3; the viz face is issue #1093): a thin reference to what the
  * result pane is showing -- a Materialized result (dataset), a delivered
@@ -26,8 +36,8 @@ import type { ThreadEntry, TurnArtifact, VizSpec } from "../types/thread";
  * payload does. A viz view carries the fence's raw body text: the spec is
  * self-contained (ADR-0120), so the reference needs no resolution -- and
  * because the text rides the turn prose (thread truth), the view is pure
- * runtime state that never persists; a reopened session lands on
- * dataset/hero per R5, never a viz. */
+ * runtime state that never persists; a reopened session re-lands on a
+ * dataset view per R5, never a viz. */
 export type ViewedResult =
   | { kind: "dataset"; referenceName: string }
   | { kind: "file"; path: string }
@@ -191,13 +201,12 @@ export function latestArtifactCandidate(
 }
 
 /** What the right sidebar "result" area shows (ADR-0062 R2 two-state, calibrated
- * by ADR-0114; extended to three states by ADR-0124 Decision 3 -- hero stays
- * the single non-data state):
+ * by ADR-0114; extended by ADR-0124 Decision 3; the hero member retired with
+ * ADR-0155 -- nothing viewable now derives null, the "no result tab" fact):
  *  - `result`: the user selected a Materialized result (now or in the past)
  *    and its payload resolves from the thread -- show its chart + table.
  *  - `file`: the user selected a delivered artifact and its manifest entry
  *    resolves from the thread -- show it per the render matrix (Decision 4).
- *  - `hero`: otherwise -- the empty-state drop zone.
  * Non-materialized turns (B/C/D) still never reach the right sidebar on their
  * own; their read surface is the rail (ADR-0103) -- an artifact they
  * delivered reaches it only through the view selection. */
@@ -236,18 +245,65 @@ export type RightSidebarContent =
     /** The fence's raw body text (issue #1093) -- the view's identity and
      *  the chart's whole input (decoded by the stage view like a fence). */
     spec: string;
-  }
-  | { kind: "hero" };
+  };
 
-/** Derive what the right sidebar shows right now (ADR-0062 R2, ADR-0114). Pure in
- * (thread, viewedResult, staleByReference) -- the caller supplies the stale map
- * derived from the working-set query (runtime truth, ADR-0051), so this
- * function reads no queries itself. */
+/** The session's Materialized-result index (ADR-0155's start tab): one entry
+ * per Materialized turn, newest first, carrying the turn's primary (the
+ * promotion chain's tail, ADR-0084) and the producing question -- the
+ * human-readable label the rail showed for the same turn. Promotion-less
+ * Materialized turns are skipped (nothing to open); the row count is the
+ * start tab's recent-results section's whole input, derived so it can never
+ * drift from the thread. */
+export interface RecentResult {
+  referenceName: string;
+  question: string;
+}
+
+export function listRecentResults(thread: ThreadEntry[]): RecentResult[] {
+  const results: RecentResult[] = [];
+  for (let i = thread.length - 1; i >= 0; i--) {
+    const entry = thread[i];
+    if (entry.entry !== "Turn") continue;
+    const { outcome } = entry.data;
+    if (outcome.kind !== "Materialized") continue;
+    const primary = outcome.data.promotions[outcome.data.promotions.length - 1];
+    if (!primary) continue;
+    results.push({
+      referenceName: primary.dataset.reference_name,
+      question: entry.data.question,
+    });
+  }
+  return results;
+}
+
+/** The active tab clamped onto what actually renders (ADR-0155): a requested
+ * content tab whose content vanished (the view resolved to nothing, the last
+ * dataset left) falls back to start -- the permanent tab. The requested
+ * tab stays untouched; the render site reads this clamped value, so the
+ * correction is a derive-during-render, never an effect. */
+export function resolveActiveRightSidebarTab(
+  tab: RightSidebarTab,
+  hasResult: boolean,
+  hasDatasets: boolean,
+): RightSidebarTab {
+  if (tab === "result" && !hasResult) return "start";
+  if (tab === "workingSet" && !hasDatasets) return "start";
+  return tab;
+}
+
+/** Derive what the right sidebar shows right now (ADR-0062 R2, ADR-0114;
+ * hero retired by ADR-0155). Pure in (thread, viewedResult, staleByReference)
+ * -- the caller supplies the stale map derived from the working-set query
+ * (runtime truth, ADR-0051), so this function reads no queries itself.
+ * null when nothing viewable resolves: no view selection, or a selection
+ * whose target is missing from the thread (optimistic append race, GC'd
+ * result, foreign hand-set view). null drives the content-driven tab strip --
+ * the result tab (and panel) do not render without a resolved view. */
 export function deriveRightSidebarContent(
   thread: ThreadEntry[],
   viewedResult: ViewedResult | null,
   staleByReference: ReadonlyMap<string, StaleAnchor>,
-): RightSidebarContent {
+): RightSidebarContent | null {
   if (viewedResult) {
     if (viewedResult.kind === "viz") {
       // Issue #1093: the fence chart's own stage branch. The spec body is
@@ -268,7 +324,7 @@ export function deriveRightSidebarContent(
         };
       }
       // The view names a path no turn in the thread carries (a foreign /
-      // hand-set view). Fall through to hero rather than render a file whose
+      // hand-set view). Fall through to null rather than render a file whose
       // manifest entry we cannot resolve.
     } else {
       const payload = findMaterializedPayload(thread, viewedResult.referenceName);
@@ -287,11 +343,11 @@ export function deriveRightSidebarContent(
         };
       }
       // viewedResult points at a turn not currently in the thread (optimistic
-      // append race, or the result was GC'd). Fall through to hero rather than
+      // append race, or the result was GC'd). Fall through to null rather than
       // render a result whose rows/viz we cannot resolve.
     }
   }
-  return { kind: "hero" };
+  return null;
 }
 
 /** The working-set tab's detail target (issue #792): the tab's own explicit

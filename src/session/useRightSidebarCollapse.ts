@@ -1,23 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { findLatestMaterializedPrimary } from "./workspace";
-import type { ThreadEntry } from "../types/thread";
-
-// The right-sidebar fold state machine (ADR-0083, issue #298). The panel
-// defaults to COLLAPSED -- conversation is the primary surface; the
-// panel opens on demand. Three entry paths open it:
-//  1. the FIRST result_N promotion of the session auto-expands ONCE,
-//     showing the just-produced dataset ("the full picture lives here"
-//     one-time guide);
-//  2. a result selection from the rail (preview card / result link) expands
-//     with the selected dataset (dual-view linkage, ADR-0083);
-//  3. the session-header toggle (the manual fold-AND-unfold path).
-// After the one-shot auto-expand the fold is PURELY manual -- subsequent
-// promotions never steal focus. The fold state is session-ephemeral: a
-// SessionPane mount (new session, app launch, resume) always starts folded
-// and the last expand state is never persisted. The one-shot, however, is
-// scoped to the SESSION, not the mount (issue #771): a mount onto a thread
-// that already materialized a result finds the guidance consumed, so only a
-// session whose first result arrives after the mount auto-expands.
+import type { RightSidebarTab } from "./workspace";
 
 export interface UseRightSidebarCollapse {
   /** True while the right sidebar is folded away (the rail owns the pane). */
@@ -26,21 +8,30 @@ export interface UseRightSidebarCollapse {
    *  fullwidth posture). Session-ephemeral like the fold: never persisted,
    *  reset whenever the panel folds. */
   rightSidebarFullwidth: boolean;
-  /** Open the panel (result selection from the rail). Idempotent. */
-  expandRightSidebar: () => void;
-  /** The session header toggle (the manual fold-AND-unfold path). */
+  /** The requested tab (ADR-0155). Content-driven rendering clamps it at the
+   *  render site via resolveActiveRightSidebarTab -- a content tab whose
+   *  content vanished reads as the start tab without touching this state. */
+  rightSidebarTab: RightSidebarTab;
+  /** The session header / tab-row toggle (the manual fold-AND-unfold path).
+   *  The manual open lands on start -- the permanent content index -- never
+   *  a content tab the session may not even have. */
   toggleRightSidebar: () => void;
+  /** The conversation-entry open: move the requested tab AND expand in one
+   *  transition (the rail select twins, the artifact auto-open). */
+  openRightSidebar: (tab: RightSidebarTab) => void;
   /** The tab-row cluster's fullwidth toggle (the manual enter/exit path). */
   toggleRightSidebarFullwidth: () => void;
-  /** A result_N promotion just settled (the useTurnFlow markProduced seam).
-   *  The FIRST call auto-expands, unless the mount scan already spent the
-   *  one-shot on a session that materialized before this mount (issue
-   *  #771); every later call is a no-op (the one-shot is spent whether or
-   *  not it moved the fold). */
-  notePromotion: () => void;
+  /** Content just landed (ADR-0155's single auto-expand rule, replacing the
+   *  ADR-0083 init-scan + one-shot). The session's FIRST content expands a
+   *  closed panel onto `landing`; an open panel keeps its posture and tab
+   *  (the user is already looking at something), and later landings are
+   *  no-ops. `landing` names where the content lives: "result" for a
+   *  promotion settle, "start" for an ingest settle -- the working-set id is
+   *  excluded at the type level (no landing seam ever expands onto it). */
+  noteContentLanded: (landing: Exclude<RightSidebarTab, "workingSet">) => void;
 }
 
-export function useRightSidebarCollapse(thread: ThreadEntry[]): UseRightSidebarCollapse {
+export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCollapse {
   // Cold start (app / session start) is always folded (ADR-0083).
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(true);
   // Issue #1685's fullwidth posture: session-ephemeral (never persisted),
@@ -49,55 +40,60 @@ export function useRightSidebarCollapse(thread: ThreadEntry[]): UseRightSidebarC
   // reset rides the fold path below (the only transition onto collapsed),
   // not an effect.
   const [rightSidebarFullwidth, setRightSidebarFullwidth] = useState(false);
-  // The auto-expand one-shot. A ref (not state) because its consumption never
-  // needs a render on its own -- it only guards the notePromotion transition.
-  const autoExpandedRef = useRef(false);
-
-  // Issue #771: the one-shot consumption derives from session facts, not
-  // from the mount. The first time the thread resolves WITH content, a
-  // session that already materialized a result has nothing left to teach --
-  // spend the one-shot silently. The R5 resume-init shape (useViewedResult):
-  // the ref guard holds through empty threads, the scan runs at most once
-  // per mount, and later thread updates (a live promotion settling into the
-  // cache) never re-run it, so a fresh session still auto-expands. Accepted
-  // race (the same window the R5 suppressInit seam guards in useViewedResult,
-  // judged not worth a compensation seam here), in both directions: an ask
-  // landing before the resume query resolves fires the guide once for an
-  // already-materialized session, and an L2 remount during a session's first
-  // ask can see the orphaned settle's Materialized turn as first content --
-  // that result gets no guide, and no later promotion re-arms it.
-  const initScanRef = useRef(false);
+  // The requested tab. Starts on start: the manual open lands there, and a
+  // content-driven session selects its content tabs explicitly.
+  const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTab>("start");
+  // The first-content guard. The ref initialization pins the mount truth
+  // (a resume opening onto materialized content starts spent, issue #771);
+  // the effect below tracks the async landing a mount pin cannot see (the
+  // resume's thread / descriptor queries resolve AFTER mount) -- it only
+  // ever flips the ref forward, so a session is "contented" from the first
+  // render where content exists onward. The landing seams read the ref
+  // BEFORE their settle writes land in the query caches (useTurnFlow
+  // appends the settled turn, then calls markProduced synchronously -- the
+  // effect for that render has not run yet), so the read stays
+  // pre-landing. No scan: the derivation is the caller's memo.
+  const contentEverSeenRef = useRef(hasContent);
   useEffect(() => {
-    if (initScanRef.current || thread.length === 0) return;
-    initScanRef.current = true;
-    if (findLatestMaterializedPrimary(thread) !== null) {
-      autoExpandedRef.current = true;
-    }
-  }, [thread]);
+    if (hasContent) contentEverSeenRef.current = true;
+  }, [hasContent]);
 
-  const expandRightSidebar = useCallback(() => {
-    setRightSidebarCollapsed(false);
-  }, []);
   const toggleRightSidebar = useCallback(() => {
     // Folding away resets the fullwidth posture (issue #1685).
     if (!rightSidebarCollapsed) setRightSidebarFullwidth(false);
+    else setRightSidebarTab("start");
     setRightSidebarCollapsed((collapsed) => !collapsed);
   }, [rightSidebarCollapsed]);
-  const notePromotion = useCallback(() => {
-    if (autoExpandedRef.current) return;
-    autoExpandedRef.current = true;
+
+  const openRightSidebar = useCallback((tab: RightSidebarTab) => {
+    setRightSidebarTab(tab);
     setRightSidebarCollapsed(false);
   }, []);
+
   const toggleRightSidebarFullwidth = useCallback(() => {
     setRightSidebarFullwidth((fullwidth) => !fullwidth);
   }, []);
 
+  const noteContentLanded = useCallback(
+    (landing: Exclude<RightSidebarTab, "workingSet">) => {
+      if (contentEverSeenRef.current) return;
+      contentEverSeenRef.current = true;
+      // Only a CLOSED panel opens (the rule's own condition); an open panel
+      // keeps its posture and tab -- the user is already looking at it.
+      if (!rightSidebarCollapsed) return;
+      setRightSidebarTab(landing);
+      setRightSidebarCollapsed(false);
+    },
+    [rightSidebarCollapsed],
+  );
+
   return {
     rightSidebarCollapsed,
     rightSidebarFullwidth,
-    expandRightSidebar,
+    rightSidebarTab,
     toggleRightSidebar,
+    openRightSidebar,
     toggleRightSidebarFullwidth,
-    notePromotion,
+    noteContentLanded,
   };
 }

@@ -1,5 +1,7 @@
 # 启动语义：Chat 风格（不自动 resume + 左栏全列表 + 新会话空态合并 + 不预创建实例）
 
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：Decision「右侧 workspace 新会话空态（hero 拖放区）」的 hero 空态退役——空会话点开右栏渲染开始 tab 的全空脸（复用工作集空态卡、文案迁开始命名空间键），窗口级拖放入口保留。「不自动 resume + 不预创建实例 + 空态合并」等启动语义保留。详见 ADR-0155。
+
 ## Decision
 
 app 冷启动看到什么，定为 **Chat 风格**（如 ChatGPT）——**不自动 resume 上次会话、不预创建会话实例**，让用户主动选：

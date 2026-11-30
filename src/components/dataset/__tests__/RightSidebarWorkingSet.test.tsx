@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RightSidebarWorkingSet } from "../RightSidebarWorkingSet";
 import {
@@ -50,7 +50,6 @@ const orders: DatasetDescriptor = {
 };
 
 const SESSION = "sess-1";
-const NOOP_ADD: (paths: string[]) => void = () => {};
 
 // The pane-level mutation surfaces (ADR-0123) as plain spies -- the
 // cross-domain reports are assertable, and no error face renders inside the
@@ -93,16 +92,22 @@ function renderSet(
   const wrap = (element: ReactElement) => (
     <QueryClientProvider client={queryClient}>{withIntl(element)}</QueryClientProvider>
   );
-  const view = render(
-    wrap(
+  // The pick rides real state (the pane's ADR-0155 hoist): a frozen null
+  // would strand every row click -- the seam resolves pick ?? active ?? first
+  // from what the pane feeds it.
+  function Harness() {
+    const [pick, setPick] = useState<string | null>(null);
+    return (
       <RightSidebarWorkingSet
         sessionId={SESSION}
         busy={false}
-        onAddFiles={NOOP_ADD}
+        selected={pick}
+        onSelectPick={setPick}
         surfaces={surfaces}
-      />,
-    ),
-  );
+      />
+    );
+  }
+  const view = render(wrap(<Harness />));
   return { ...view, queryClient, surfaces };
 }
 
@@ -112,16 +117,15 @@ beforeEach(() => {
 });
 
 describe("RightSidebarWorkingSet", () => {
-  it("renders a single empty-state card when the set is empty (issue #792)", () => {
+  it("mounts the master/detail layout unconditionally (ADR-0155)", () => {
     const { container } = renderSet([], null);
-    // The two-column master/detail shell does not mount at all -- one panel
-    // card carries the hint + the inline add entry.
-    expect(container.querySelector(".layout")).toBeNull();
-    expect(container.querySelectorAll(".panel")).toHaveLength(1);
-    expect(screen.getByText(/工作集为空/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "添加数据文件" })).toBeInTheDocument();
-    // The old near-empty right pane's placeholder is gone with the shell.
-    expect(screen.queryByText(/选择一个数据集/)).not.toBeInTheDocument();
+    // The empty-set face moved to the library (the pane gates this tab on a
+    // non-empty set), so the component renders the layout shell whatever it
+    // is handed -- no empty card of its own.
+    expect(container.querySelector(".layout")).not.toBeNull();
+    expect(screen.queryByText(/工作集为空/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/这里还什么都没有/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "添加数据文件" })).not.toBeInTheDocument();
     // Nothing to preview -> no read fires.
     expect(readRows).not.toHaveBeenCalled();
   });

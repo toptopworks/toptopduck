@@ -2,6 +2,8 @@
 
 > 部分被 [ADR-0083](./0083-conversation-stream-workspace-panel.md) 取代：Decision「左 = thread rail：承载轮次卡片（逐字提问截断 + outcome 图标 + active chip）」卡片形态演进为对话流轮次卡片（提问 + 可折叠执行轨迹 + 答复 + 结果预览卡），内联预览仅承载窗口化采样；rail / workspace 分离、「工作集不做常驻第三栏」「中间结果不内联进 thread（否决 notebook 式）」保留。详见 ADR-0083。
 
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：workspace tab 序 `[结果, 工作集]` 演进为内容驱动 `[开始, 结果?, 工作集?]`（开始为恒在首格的内容索引；内容 tab 仅在有内容时渲染）。「工作集不做常驻第三栏、作为 tab 存在」保留。详见 ADR-0155。
+
 ## Decision
 
 前端 shell 从当前单列 1100px dev 默认（`App.tsx`）改为**两栏**：

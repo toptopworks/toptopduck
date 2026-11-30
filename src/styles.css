@@ -1089,11 +1089,12 @@
  * rule-by-rule retirement lives on each component's ADR-0067 inline comment
  * (not re-listed here -- a hand-kept copy drifts on the next slice, per the
  * retire-scope convention above). The semantic class hooks (.right-sidebar-tabs /
- * .right-sidebar-body / .right-sidebar-hero) stay on the components for
- * selector / test stability; the textual-card hooks retired with the card
- * itself (ADR-0114). The bare "active" class on the tab button is kept
- * as a state marker. The .active-chip rule below is layout-only (pushing the
- * chip to the row's right edge) and stays here. */
+ * .right-sidebar-body) stay on the components for selector / test stability
+ * (the .right-sidebar-hero hook retired with the hero itself, ADR-0155); the
+ * textual-card hooks retired with the card itself (ADR-0114). The bare
+ * "active" class on the tab button is kept as a state marker. The
+ * .active-chip rule below is layout-only (pushing the chip to the row's
+ * right edge) and stays here. */
 /* active-chip is now a Badge variant="default" (teal --primary, ADR-0050); this
    class carries layout only -- pushing the chip to the row's right edge. The
    variant owns color/bg/padding/radius so the chip rides the token system. */
