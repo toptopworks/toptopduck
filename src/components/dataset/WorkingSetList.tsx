@@ -1,12 +1,13 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useIntl, FormattedMessage, type IntlShape } from "react-intl";
+import { useIntl, FormattedMessage } from "react-intl";
 import { Pencil, RefreshCw, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
 import { Button } from "../ui/button";
 import { buttonVariants } from "../ui/button-variants";
 import { DeleteImpactList } from "./DeleteImpactList";
+import { provenanceFace } from "./provenanceFace";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "../ui/dialog";
@@ -29,7 +30,7 @@ import {
   type TipKey,
 } from "./rowHints";
 import { cn } from "../../lib/utils";
-import type { DatasetDescriptor, DatasetProvenance, WorkingSetRow } from "../../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../../types/dataset";
 
 // ADR-0067 (issue #184): the .working-set button rule (all: unset + cursor +
 // padding + radius + display:block + width:100%) retired onto Tailwind
@@ -628,54 +629,6 @@ function WorkingSetDeleteDialog({
       </AlertDialogContent>
     </AlertDialog>
   );
-}
-
-export interface ProvenanceFace {
-  letter: string;
-  label: string;
-}
-
-/** The origin face (issue #1597): the badge's locale-neutral monogram letter
- *  and its short label as ONE mapping, so a future provenance variant can
- *  never render a stale letter -- the two axes move together. The label is
- *  formatted HERE (static ids + literal defaults inside the switch -- the
- *  extraction gate requires string literals at the call site) so every
- *  consumer carries the same #1062 one-source pair: an sr-only node, the
- *  badge itself carries no label. An uploaded row (and the manifest face's
- *  plain descriptor, whose provenance is absent) derives null -- no badge,
- *  the quiet default. */
-export function provenanceFace(
-  provenance: DatasetProvenance | undefined,
-  intl: IntlShape,
-): ProvenanceFace | null {
-  switch (provenance) {
-    case "shared":
-      return {
-        letter: "S",
-        label: intl.formatMessage({
-          id: "workingSet.provenance.sharedShort",
-          defaultMessage: "Shared dataset",
-        }),
-      };
-    case "materialized":
-      return {
-        letter: "M",
-        label: intl.formatMessage({
-          id: "workingSet.provenance.materializedShort",
-          defaultMessage: "Materialized result",
-        }),
-      };
-    case "uploaded":
-    case undefined:
-      return null;
-    default: {
-      // Exhaustiveness guard: `provenance` narrows to never here, so a
-      // future provenance variant is a compile error instead of a silent
-      // badge gap (the ResumeProgress issue #205 posture).
-      const unhandled: never = provenance;
-      throw new Error(`Unhandled DatasetProvenance: ${JSON.stringify(unhandled)}`);
-    }
-  }
 }
 
 export function WorkingSetList({

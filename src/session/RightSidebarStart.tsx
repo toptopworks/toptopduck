@@ -3,7 +3,7 @@ import { ChartColumn, Table } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { WorkingSetEmptyState } from "../components/dataset/WorkingSetEmptyState";
 import { PANEL_CARD_BASE } from "../components/dataset/RightSidebarWorkingSet";
-import { provenanceFace } from "../components/dataset/WorkingSetList";
+import { provenanceFace } from "../components/dataset/provenanceFace";
 import { pickDataFiles } from "../components/dataset/pickDataFiles";
 import { cn } from "../lib/utils";
 import type { RecentResult } from "./workspace";
