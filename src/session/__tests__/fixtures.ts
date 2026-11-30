@@ -21,7 +21,7 @@ export function src(name: string): DatasetDescriptor {
   };
 }
 
-export function materialized(referenceName: string): ThreadEntry {
+export function materialized(referenceName: string, body: string | null = null): ThreadEntry {
   return {
     entry: "Turn",
     data: {
@@ -33,7 +33,7 @@ export function materialized(referenceName: string): ThreadEntry {
           // chain tail is the primary result.
           promotions: [{ dataset: src(referenceName), sql: "SELECT 1" }],
           viz: null,
-          body: null,
+          body,
           assumption: null,
         },
       },

@@ -144,10 +144,10 @@ describe("WorkingSetList", () => {
     expect(peopleRow.className.split(/\s+/)).toContain("active");
   });
 
-  // The empty-set face is no longer this list's concern: RightSidebarWorkingSet
-  // renders the single empty-state card instead (issue #792), so the list
-  // mounts only for a non-empty set -- its empty-branch test moved to the
-  // WorkingSetEmptyState suite.
+  // The empty-set face is no longer this list's concern: the start section
+  // renders the single empty-state card instead (the working-set tab
+  // retired, #1689), so the list mounts only for a non-empty set -- its
+  // empty-branch test moved to the WorkingSetEmptyState suite.
 
   it("pins the row-count annotation to the 12px caption token (issue #864)", () => {
     // The right-sidebar body's 14px baseline (issue #864) inherits into the

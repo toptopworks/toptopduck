@@ -11,6 +11,7 @@
 //    (stale / columns / rows / privacy). The stale anchor on a viewed result
 //    is read from the descriptor by the caller, never from the thread snapshot.
 
+import { fileBasename } from "../lib/basename";
 import type { DatasetDescriptor, StaleAnchor } from "../types/dataset";
 import type { ThreadEntry, TurnArtifact, VizSpec } from "../types/thread";
 
@@ -59,8 +60,10 @@ export function tabKey(id: RightSidebarTabId): string {
  * remounts and lands on start). Never persisted. */
 export interface RightSidebarTabGroup {
   /** The open instance tabs in open order. Start is not a member -- it is
-   * permanent and always first in the strip. */
-  open: RightSidebarTabId[];
+   * permanent and always first in the strip. Readonly: the operations build
+   * fresh arrays, and the module-level INITIAL_TAB_GROUP below is shared as
+   * every pane's initial state -- a stray mutation must not compile. */
+  open: readonly RightSidebarTabId[];
   /** The active tab; null reads as start. Always a member of `open` when
    * non-null (the open/close/prune operations keep the invariant). */
   active: RightSidebarTabId | null;
@@ -200,9 +203,7 @@ export function tabTitle(
     }
     case "file": {
       const resolved = findArtifact(thread, id.path);
-      const name =
-        resolved?.artifact.file_name ??
-        id.path.slice(Math.max(id.path.lastIndexOf("/"), id.path.lastIndexOf("\\")) + 1);
+      const name = resolved?.artifact.file_name ?? fileBasename(id.path);
       return { title: name, question: null };
     }
     case "viz":
@@ -522,9 +523,9 @@ export function deriveRightSidebarContent(
   return null;
 }
 
-/** The working-set tab's detail target (issue #792): the tab's own explicit
- * pick wins while it still resolves; a pick that no longer does (the dataset
- * was deleted) falls back to the ACTIVE dataset (server truth, ADR-0051),
+/** The working-set detail target (issue #792): an explicit pick wins while
+ * it still resolves; a pick that no longer does (the dataset was deleted)
+ * falls back to the ACTIVE dataset (server truth, ADR-0051),
  * then to the first list item. While the list is non-empty the detail always
  * shows SOMETHING -- the empty working set is the empty-state card, never a
  * placeholder detail pane. Pure in (datasets, selected, activeName). */

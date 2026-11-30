@@ -23,17 +23,19 @@ import type { ThreadEntry } from "../types/thread";
 // session id and renders <SessionPane key={sid} sessionId={sid} />; this hook
 // owns everything inside: server state (thread via TanStack Query; the
 // working-set descriptors via the useWorkingSet read slice) and client UI
-// state (viewedResult / loading / dialogs). The hook IS the ADR-0051
+// state (the fold posture / loading / dialogs -- the open tabs + active
+// pointer live in the pane, #1689). The hook IS the ADR-0051
 // "per-tab component autonomy" -- a future multi-session shell renders one
 // SessionPane per open id and the keyed caches stay isolated by the
 // `['session', sid, ...]` prefix.
 //
 // ADR-0123: the working-set DOMAIN (its mutations, delete machine, pick
-// resolution, and preview) lives in the useWorkingSet seam, consumed by the
-// working-set tab directly. This hook stays the turn-flow orchestration --
+// resolution, and preview) lives in the useWorkingSet seam, hosted by the
+// session pane (the active dataset tab's detail face -- the master-detail
+// tab retired, #1689). This hook stays the turn-flow orchestration --
 // it re-exposes the read slice's descriptors for the pane's own surfaces
 // (rail badges, Targets chip, error aggregation) and hands the
-// ingest flow + the tab the mutation surfaces (error banner / busy union /
+// ingest flow + the pane the mutation surfaces (error banner / busy union /
 // persist poll) that keep cross-domain reporting pane-level.
 
 // AppError / AppErrorKind / SessionFlowKind live in ../types/error (issue
@@ -62,6 +64,11 @@ export interface UseSessionState {
    *  aggregate is the pane's only error signal -- it drives the session-level
    *  disclosure banner. */
   queryErrors: ReadonlyArray<Error>;
+  /** #1689 review: true while the thread and the working-set descriptors
+   *  both hold real data (not a loading / cache-reset fallback). The pane's
+   *  prune pass gates on it -- the reset window must not read the empty
+   *  fallback as a GC and wipe the tab group. */
+  sourcesReady: boolean;
   // Client UI state.
   /** ADR-0083 (issue #298): the right sidebar's fold. Cold-start collapsed;
    *  the session's first content landing auto-expands a closed panel once
@@ -139,10 +146,6 @@ export interface UseSessionState {
    *  manual entries (the conversation-entry opens / the start-tab row clicks
    *  compose their tab moves in the pane, then call this). */
   expandRightSidebar: () => void;
-  /** ADR-0155's single auto-expand rule (#1689: the landing tab is the
-   *  pane's tab-group concern, opened by the caller before this runs) --
-   *  the session's FIRST content landing expands a closed panel once. */
-  noteContentLanded: () => void;
   /** The session header's right-sidebar fold toggle (ADR-0083, issue #298). */
   handleToggleRightSidebar: () => void;
   /** The tab-row cluster's fullwidth toggle (issue #1685). */
@@ -197,6 +200,7 @@ export function useSessionState(
     staleByReference,
     queryErrors: workingSetErrors,
     retryFailed: retryWorkingSetQueries,
+    loaded: descriptorsLoaded,
   } = useWorkingSetData(sessionId);
 
   const threadQuery = useQuery({
@@ -213,6 +217,13 @@ export function useSessionState(
   // feeds the retry below (refetch is a stable observer method, so the
   // callback's identity only moves when an error appears or clears).
   const { error: threadError, refetch: refetchThread } = threadQuery;
+  // #1689 review: the truth-source gate for the pane's prune pass. The tab
+  // liveness predicate reads the thread + descriptor snapshots, and a cache
+  // reset (the region retry) or an in-flight initial load reads as the EMPTY
+  // fallback -- pruning on that transient would wipe live tabs for a cache
+  // state, not a real drop. The gate passes only while both snapshots hold
+  // real data.
+  const sourcesReady = threadQuery.data !== undefined && descriptorsLoaded;
   const queryErrors = useMemo(() => {
     if (threadError === null) return workingSetErrors;
     return [...workingSetErrors, threadError];
@@ -433,9 +444,9 @@ export function useSessionState(
 
   const clearError = useCallback(() => setError(null), []);
 
-  // ADR-0123: the bundle the working-set tab's seam consumes as its
+  // ADR-0123: the bundle the working-set seam's pane host consumes as its
   // reporting sinks. A plain object: nothing compares the bundle's
-  // identity (the seam destructures the methods and the tab is not
+  // identity (the seam destructures the methods and the pane is not
   // memoized), and the methods inside are dispatch- or useCallback-stable.
   const mutationSurfaces = { setError, setMutationLoading, pollPersistError };
 
@@ -445,6 +456,7 @@ export function useSessionState(
     thread,
     staleByReference,
     queryErrors,
+    sourcesReady,
     rightSidebarCollapsed,
     rightSidebarFullwidth,
     loading,
@@ -466,7 +478,6 @@ export function useSessionState(
     handleGuidedCancel,
     fetchGuidanceWindow,
     expandRightSidebar,
-    noteContentLanded,
     handleToggleRightSidebar: toggleRightSidebar,
     handleToggleRightSidebarFullwidth: toggleRightSidebarFullwidth,
     clearError,

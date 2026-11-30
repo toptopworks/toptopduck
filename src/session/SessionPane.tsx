@@ -470,13 +470,8 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // delivered file opens its own tab. The hook's turnMaterialized guard
   // keeps the promotion semantics owning the stage on both-present turns;
   // its resume init-scan keeps a reopened session silent (#771 posture).
-  const handleArtifactDelivered = useCallback(
-    (path: string) => {
-      openInstance({ kind: "file", path });
-    },
-    [openInstance],
-  );
-  useArtifactAutoOpen(s.thread, handleArtifactDelivered);
+  // The delivery callback IS the file select entry (same open-or-focus).
+  useArtifactAutoOpen(s.thread, handleSelectFile);
 
   // Post-commit focus for a tab move that must hand focus off (auto-close,
   // manual close): after the state commit the DOM's aria-selected carries
@@ -513,6 +508,11 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // focus follows it. Derive-during-render cannot express a removal, so
   // this is the one effect the tab group carries.
   useEffect(() => {
+    // The truth-source gate (#1689 review): a cache reset (the region
+    // retry) or an in-flight initial load reads the snapshots as the EMPTY
+    // fallback -- pruning on that transient would wipe live tabs for a
+    // cache state, not a real drop. Skip while the sources hold no data.
+    if (!s.sourcesReady) return;
     const isDead = (id: RightSidebarTabId) => !tabResolves(s.thread, s.datasets, id);
     if (!tabGroup.open.some(isDead)) return;
     const t = pruneTabs(tabGroup, isDead);
@@ -522,7 +522,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setTabGroup(t.group);
     focusLandedTab(t.focus);
-  }, [tabGroup, s.thread, s.datasets, focusLandedTab]);
+  }, [tabGroup, s.thread, s.datasets, s.sourcesReady, focusLandedTab]);
 
   // Manual close (the strip's x): removal + the same neighbor-chain focus.
   const handleCloseTab = useCallback(
@@ -1041,7 +1041,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                       onClick={() => openInstance(id)}
                       title={tabTip ?? undefined}
                     >
-                      {label.title === null ? (
+                      {id.kind === "viz" ? (
                       // A viz tab: the spec has no title to take -- the
                       // generic kind word (the extraction gate scans this
                       // literal id, so no shared label record).

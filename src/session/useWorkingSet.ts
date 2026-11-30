@@ -37,10 +37,11 @@ import type {
 // domain -- its descriptor queries (workingSet / active / previewRows /
 // deleteImpact), its four mutations (rename / replace / delete / privacy),
 // the active-source delete state machine, the detail-pick resolution, and
-// the post-mutation invalidation cascade. Consumers: the working-set container renders this
-// hook directly (the pane passes it session addressing, the cross-domain
-// busy gate, the empty card's ingest entry, and the mutation reporting
-// surfaces -- nothing else); useSessionState renders the read slice below
+// the post-mutation invalidation cascade. Consumers: the session pane renders this
+// hook directly (the active dataset tab's detail face -- the master-detail
+// tab retired, #1689; the pane passes it session addressing, the
+// cross-domain busy gate, the empty card's ingest entry, and the mutation
+// reporting surfaces -- nothing else); useSessionState renders the read slice below
 // for the pane's own surfaces (rail badges, Targets chip, error
 // aggregation, hero empties); useIngestFlow reaches the cascade through
 // useSessionState's refreshServerState wrapper around the exported
@@ -70,9 +71,9 @@ import type {
 // Decision 2). Resolution is pick ?? active ?? first list item; the pick
 // starts unset, so a fresh mount follows the active dataset until the user
 // picks. The preview query's enabled gate keys on the RESOLVED pick, never
-// on tab visibility or unmount -- both tab panels stay mounted across
-// switches (issue #1060), so an unmount-based gate would never fire; a null
-// pick on an empty set simply idles the query.
+// on tab visibility or unmount -- the pane hosts the seam once for every
+// tab (#1689), so a visibility gate would idle the preview whenever another
+// tab is active; a null pick on an empty set simply idles the query.
 //
 // Mutation surfaces are INJECTED (ADR-0123): the error banner, the busy
 // union, and the persist poll stay pane-level -- the strip renders outside
@@ -103,6 +104,10 @@ export interface WorkingSetData {
   /** Refetch only the slice's errored queries -- the banner Retry's half;
    *  useSessionState composes the thread retry beside it. */
   retryFailed: () => void;
+  /** True while the descriptors query holds its data (not a loading or
+   *  cache-reset fallback). One half of the pane's prune gate (#1689
+   *  review): a reset window must not read the empty fallback as a GC. */
+  loaded: boolean;
 }
 
 export function useWorkingSetData(sessionId: string): WorkingSetData {
@@ -137,7 +142,7 @@ export function useWorkingSetData(sessionId: string): WorkingSetData {
     if (activeError !== null) void refetchActive();
   }, [workingSetError, refetchWorkingSet, activeError, refetchActive]);
 
-  return { datasets, activeName, staleByReference, queryErrors, retryFailed };
+  return { datasets, activeName, staleByReference, queryErrors, retryFailed, loaded: workingSetQuery.data !== undefined };
 }
 
 const invalidateKeys = (
@@ -240,8 +245,9 @@ export interface UseWorkingSet {
 
 export function useWorkingSet(
   sessionId: string,
-  /** The working-set tab's own pick (which dataset's detail to show); the
-   *  useState lives in the consuming component (ADR-0123 Decision 2). */
+  /** The active dataset tab's pick -- the tab IS the selection (#1689):
+   *  opening a dataset tab selects its detail. The useState lives in the
+   *  pane (ADR-0123 Decision 2). */
   selectedName: string | null,
   surfaces: UseWorkingSetSurfaces,
 ): UseWorkingSet {

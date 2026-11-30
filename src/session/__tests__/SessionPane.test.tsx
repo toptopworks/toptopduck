@@ -20,7 +20,9 @@ import {
 } from "../../api";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { pickDataFiles } from "../../components/dataset/pickDataFiles";
+import { embedOk } from "../../components/common/__tests__/helpers";
 import { open } from "@tauri-apps/plugin-dialog";
+import embed from "vega-embed";
 import { artifactTurn, failed, materialized, textual } from "./fixtures";
 import { log } from "../../lib/log";
 import type { ComposerSessionFields } from "../useComposerState";
@@ -80,6 +82,11 @@ vi.mock("../../components/dataset/pickDataFiles", () => ({
 // The row's replace path opens the plugin dialog directly (it never rides
 // pickDataFiles), so the same stubbing applies to it (#1512).
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+// A fence chart may ride a turn prose body; jsdom cannot run vega-embed --
+// stub it like the Thread suite so the fence's stage-link host stays
+// mounted for the click (the chart draw itself is out of jsdom's reach).
+vi.mock("vega-embed", () => ({ default: vi.fn() }));
 
 // Hoisted so the ArtifactView mock factory below can read it at import time.
 // The probe's recovered flag lets a test flip the crash off, so the
@@ -1018,6 +1025,33 @@ describe("SessionPane instance strip (#1689)", () => {
     expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "false");
   });
 
+  it("opens a later produced tab without lifting the fold", async () => {
+    // ADR-0155's single rule: the fold follows the FIRST content only; the
+    // tab jump is unconditional. The resume mount starts spent, so the
+    // panel stays folded -- and the produced entry must move the tab group
+    // ONLY (unifying it with the manual open, which composes the expand,
+    // would steal the fold on every background arrival).
+    const view = renderPane({ thread: [materialized("result_1")] });
+    expect(view.container.querySelector(".right-sidebar-collapsed")).not.toBeNull();
+    await screen.findByRole("button", { name: /Result: result_1/ });
+
+    vi.mocked(conversation).mockResolvedValue([
+      materialized("result_1"),
+      materialized("result_2"),
+    ]);
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve((materialized("result_2").data as TurnRecord).outcome), 0),
+        ),
+    );
+    view.ask();
+
+    const secondTab = await screen.findByRole("tab", { name: "q:result_2" });
+    expect(secondTab).toHaveAttribute("aria-selected", "true");
+    expect(view.container.querySelector(".right-sidebar-collapsed")).not.toBeNull();
+  });
+
   it("opens a second tab on a rerun's fresh reference and keeps the first", async () => {
     const view = renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
@@ -1088,6 +1122,27 @@ describe("SessionPane instance strip (#1689)", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
 
+  it("wires the in-stream fence to a Chart tab: open, activate, mount the panel", async () => {
+    // The viz wiring: fence click -> the pane's select entry -> the
+    // spec-keyed instance tab -> the generic-word label -> the active
+    // panel. The stage link is the ONLY path to a viz tab (no auto-open
+    // face exists for viz), so this pin owns the whole chain.
+    vi.mocked(embed).mockResolvedValue(embedOk());
+    const BODY = JSON.stringify({ mark: "bar" });
+    renderPane({
+      thread: [materialized("result_1", "```vega-lite\n" + BODY + "\n```")],
+    });
+    const host = await screen.findByRole("button", { name: "View chart in the results pane" });
+    expect(screen.queryByRole("tab", { name: "Chart" })).not.toBeInTheDocument();
+    fireEvent.click(host);
+
+    const chartTab = await screen.findByRole("tab", { name: "Chart" });
+    expect(chartTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "false");
+    // The active tab's panel mounts -- the aria-controls target resolves.
+    expect(document.getElementById(chartTab.getAttribute("aria-controls")!)).not.toBeNull();
+  });
+
   it("loading data stays silent: no tab opens and start keeps the pointer", async () => {
     vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: dataset });
     const view = renderPane();
@@ -1122,6 +1177,46 @@ describe("SessionPane instance strip (#1689)", () => {
     // (the rAF hand-off lands on the strip's first child).
     expect(startTab).toHaveAttribute("aria-selected", "true");
     await waitFor(() => expect(startTab).toHaveFocus());
+  });
+
+  it("keeps the tab group through the cache-reset window; a real GC still closes", async () => {
+    // The prune gate (#1689 review): the region retry's resetQueries drops
+    // the snapshots to the EMPTY fallback while the refetch is in flight --
+    // the gate skips that transient instead of reading it as a GC and
+    // wiping the group. When the truth lands empty for real, the tab
+    // closes through the same pass.
+    const view = renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    expect(await screen.findByRole("tab", { name: "q:result_1" })).toBeInTheDocument();
+
+    // The reset window: resetQueries drops the data and refetches -- hold
+    // that refetch in flight with a deferred promise (a refetchQueries leg
+    // here dedupes against the in-flight fetch instead of cancelling it,
+    // so the window closes by resolving the held fetch itself).
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refetchCalls = 0;
+    vi.mocked(conversation).mockImplementation(() => {
+      refetchCalls += 1;
+      if (refetchCalls === 1) return held.then(() => [] as ThreadEntry[]);
+      return Promise.resolve([]);
+    });
+    await act(async () => {
+      void view.queryClient.resetQueries({ queryKey: sessionKeys.thread(SID) });
+    });
+    // The tab SURVIVES the window (the gate); its label falls back to the
+    // bare reference while the question payload is unresolvable -- anchor
+    // the identity, not the window's label.
+    expect(screen.getByRole("tab", { name: /result_1/ })).toBeInTheDocument();
+
+    // The truth lands empty for real: the same pass closes the tab.
+    release();
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: /result_1/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("refreshes an open dataset tab in place when a replace re-delivers the source", async () => {
