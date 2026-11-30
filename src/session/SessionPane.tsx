@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useIntl, FormattedMessage } from "react-intl";
 import { useQueryClient } from "@tanstack/react-query";
 import { fmtError, errorDetail } from "../lib/error-presentation";
@@ -18,6 +18,8 @@ import type { ApprovalEntry, UseApprovalEvents } from "./useApprovalEvents";
 import type { ApprovalResponse } from "../types/approval";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { ErrorBoundary } from "../components/common/ErrorBoundary";
+import { ActiveSourceDeleteDialog } from "../components/dataset/ActiveSourceDeleteDialog";
+import { DatasetDetail } from "../components/dataset/DatasetDetail";
 import { GuidedLoadDialog } from "../components/dataset/GuidedLoadDialog";
 import { ArtifactView } from "../components/thread/ArtifactView";
 import { ResultView } from "../components/thread/ResultView";
@@ -28,20 +30,26 @@ import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/use-toast";
-import { RightSidebarWorkingSet } from "../components/dataset/RightSidebarWorkingSet";
-import {
-  type ReplaceFlightInfo,
-  type ReplaceProgress,
-  type UseWorkingSetSurfaces,
-} from "./useWorkingSet";
+import { useWorkingSet, type ReplaceFlightInfo, type ReplaceProgress, type UseWorkingSetSurfaces } from "./useWorkingSet";
+import { useArtifactAutoOpen } from "./useArtifactAutoOpen";
 import { cn } from "@/lib/utils";
 import type { ThreadEntry } from "../types/thread";
 import {
-  RIGHT_SIDEBAR_TABS,
+  INITIAL_TAB_GROUP,
+  START_RIGHT_SIDEBAR_TAB,
+  closeTab,
+  deriveRightSidebarContent,
+  findLatestMaterializedPrimary,
   listRecentResults,
-  resolveActiveRightSidebarTab,
+  openTab,
+  pruneTabs,
+  tabKey,
+  tabResolves,
+  tabTitle,
   type RightSidebarContent,
-  type RightSidebarTab,
+  type RightSidebarTabGroup,
+  type RightSidebarTabId,
+  type ViewedResult,
 } from "./workspace";
 import { RightSidebarStart } from "./RightSidebarStart";
 import { VizStageView } from "../components/viz/VizStageView";
@@ -165,19 +173,9 @@ interface SessionPaneProps {
 // stable prop for useSessionState / useTurnFlow (no every-render fresh []).
 const NO_APPROVALS: ApprovalEntry[] = [];
 
-// The right-sidebar tab identities (ADR-0155) live in workspace.ts next to
-// the content-driven derivations (RIGHT_SIDEBAR_TABS / RightSidebarTab /
-// resolveActiveRightSidebarTab); the pane is a thin caller.
-
-// The tab identities' DOM-id slugs: the useId-scoped element ids are
-// hand-written kebab (`${base}-working-set-tab`), the identities camelCase
-// -- the keyboard handler resolves focus targets through this map so the
-// two spellings never drift.
-const RIGHT_SIDEBAR_TAB_SLUGS: Record<RightSidebarTab, string> = {
-  start: "start",
-  result: "result",
-  workingSet: "working-set",
-};
+// The right-sidebar tab identities + the tab-group operations (ADR-0155,
+// calibrated by #1689 into the start-permanent + instance strip) live in
+// workspace.ts next to the content derivations; the pane is a thin caller.
 
 // #1323 edge-docked scroll containers: both postures break the tabpanel out
 // of the right-sidebar-body's p-4 (the host flex column is not a scroll
@@ -225,11 +223,27 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     () => settleSession(sessionId),
     [settleSession, sessionId],
   );
+  // --- Right-sidebar tab group (#1689) -------------------------------------
+  // The instance strip's state: the open list + the active pointer, plain
+  // pane state. The pane is keyed + keep-alive per session, so the group is
+  // session-scoped by construction -- a session switch shows the other
+  // pane's group, switching back restores this one, and a restart remounts
+  // onto start (never persisted). Declared above useSessionState because
+  // the produced callback feeds it.
+  const [tabGroup, setTabGroup] = useState<RightSidebarTabGroup>(INITIAL_TAB_GROUP);
+  // A settled Materialized turn opens its result tab (open + jump, the
+  // "view follows production" semantics translated to the instance strip).
+  // Passed into useSessionState as onProduced; identity-stable so the
+  // composer registry's handler comparison holds.
+  const handleProduced = useCallback((referenceName: string) => {
+    setTabGroup((g) => openTab(g, { kind: "result", referenceName }).group);
+  }, []);
   const s = useSessionState(
     sessionId,
     sessionApprovals,
     handleApprovalsSettled,
     onFirstTurnSettled,
+    handleProduced,
   );
   // Issue #1629: mirror the turn domain's loading flag to the shell (the
   // sidebar's running dot + the close/delete running guards). The stable
@@ -283,6 +297,20 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     [armWindow, setReplaceProgress],
   );
   const workingSetSurfaces: UseWorkingSetSurfaces = { ...s.mutationSurfaces, armReplace };
+  // #1689: the working-set seam's new host (the master-detail tab retired).
+  // The pick IS the active dataset tab: only one dataset tab is mounted at a
+  // time (active-only mounting), so the live sample preview follows exactly
+  // the visible detail; with no dataset tab active the pick idles null and
+  // the resolution falls back to active ?? first -- the same fetch posture
+  // the working-set tab always had. The start section's management actions
+  // (rename / replace / delete / the active-delete dialog) ride the same
+  // hook's handlers.
+  const activeDatasetRef =
+    tabGroup.active?.kind === "dataset" ? tabGroup.active.referenceName : null;
+  const ws = useWorkingSet(sessionId, activeDatasetRef, workingSetSurfaces);
+  // Destructured for narrowing through the JSX guard at the dialog mount
+  // below: TS narrows a const across the guard, not a member access.
+  const { pendingActiveDelete } = ws;
   // Issue #829: the rail's stick-to-bottom posture. Signals only -- the
   // settled count grows on appends, liveTurn's identity changes per streaming
   // event and per approval-channel update (and its null -> live transition
@@ -367,44 +395,149 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot per payload key: the tracked ingestMany / hold / s.handleAsk are stable inside useSessionState + useComposerQueue, the consumed callbacks are useCallback-stable in useShellSessions
   }, [pendingIngestPaths, pendingQuestion, pendingSkillInvocations, sessionId, onSeedDraft, onSeedInvocations]);
 
-  // Right-sidebar tabs (ADR-0155): the requested tab lives in the session
-  // state (the select entries + the first-content rule command it from
-  // inside useSessionState); this pane derives what RENDERS. Content-driven:
-  // start is permanent, the result tab exists while a view resolves,
-  // the working-set tab while the session holds datasets. The requested tab
-  // clamps onto the rendered set at derive time -- a content tab whose
-  // content vanished reads as the start tab without touching the requested
-  // state (a derive-during-render, never an effect).
-  const hasResult = s.rightSidebarContent !== null;
-  const hasDatasets = s.datasets.length > 0;
-  const activeTab = resolveActiveRightSidebarTab(s.rightSidebarTab, hasResult, hasDatasets);
-  const setTab = s.handleOpenRightSidebar;
-  const renderedTabs = RIGHT_SIDEBAR_TABS.filter((t) =>
-    t === "start" ? true : t === "result" ? hasResult : hasDatasets,
+  // --- Right-sidebar instance strip (ADR-0155, #1689) ----------------------
+  // start is permanent; every other tab is a user-opened instance (results /
+  // datasets / files / viz), openable in parallel. The strip derives what
+  // RENDERS per tab: labels from the thread + the working set (tabTitle),
+  // the active result-shaped tab's stage content (the per-tab ViewedResult
+  // mapping below), the dataset tab's detail from the pane-hosted seam. A
+  // tab whose content no longer resolves auto-closes (the prune effect
+  // below) -- renders never clamp the pointer (the old derive-time clamp
+  // retired with the requested-tab state).
+  const activeId = tabGroup.active ?? START_RIGHT_SIDEBAR_TAB;
+  const renderedTabs = useMemo(
+    () => [START_RIGHT_SIDEBAR_TAB, ...tabGroup.open],
+    [tabGroup.open],
   );
-  const recentResults = useMemo(() => listRecentResults(s.thread), [s.thread]);
-  // Issue #760: the WAI-ARIA APG tabs contract for the right-sidebar tab row.
-  // useId-scoped stable ids wire each tab's aria-controls to its own panel.
-  // Issue #1060 keep-alive, recalibrated by ADR-0155: the panels stay mounted
-  // WHILE their content exists (a content-gated mount is the content-driven
-  // model itself), and the inactive-but-present one carries the `hidden`
-  // attribute, so the working set's detail pick and the result view state
-  // survive tab roundtrips. When a tab's content disappears entirely the
-  // panel unmounts with it -- there is nothing left to keep alive.
+  const activeIdx = renderedTabs.findIndex((t) => tabKey(t) === tabKey(activeId));
+  // useId-scoped stable element ids: the strip positions tabs by index
+  // (`${base}-tab-${i}` / `-panel-${i}`), so focus targets resolve through
+  // the tablist's children and never need identity slugs in the DOM.
   const tabBaseId = useId();
-  const startTabId = `${tabBaseId}-start-tab`;
-  const resultTabId = `${tabBaseId}-result-tab`;
-  const workingSetTabId = `${tabBaseId}-working-set-tab`;
-  const startPanelId = `${tabBaseId}-start-panel`;
-  const resultPanelId = `${tabBaseId}-result-panel`;
-  const workingSetPanelId = `${tabBaseId}-working-set-panel`;
+  const recentResults = useMemo(() => listRecentResults(s.thread), [s.thread]);
 
-  // APG keyboard activation (the same contract the settings RuntimeSection
-  // tablist implements): ArrowLeft/Right wrap around and activate on move
-  // (selection follows focus); Home/End jump to the first/last tab. Roving
-  // tabindex -- only the active tab holds tabIndex 0 -- is set in the JSX.
-  // The wrap rides the RENDERED tabs (ADR-0155): the content tabs may be
-  // absent, so the cycle is over renderedTabs, never the full identity list.
+  // The active tab's stage content (result / file / viz faces; the dataset
+  // face renders from the seam, not this derivation).
+  const activeContent = useMemo(() => {
+    // Result-shaped active tab -> its ViewedResult view -> the stage
+    // content; start and dataset tabs resolve outside this derivation.
+    if (activeId.kind === "start" || activeId.kind === "dataset") return null;
+    const viewed: ViewedResult =
+      activeId.kind === "result"
+        ? { kind: "dataset", referenceName: activeId.referenceName }
+        : activeId.kind === "file"
+          ? { kind: "file", path: activeId.path }
+          : { kind: "viz", spec: activeId.spec };
+    return deriveRightSidebarContent(s.thread, viewed, s.staleByReference);
+  }, [activeId, s.thread, s.staleByReference]);
+
+  // Manual open (or focus): every conversation / start entry composes its
+  // tab move with the fold expansion -- the opened tab lands whether the
+  // panel was folded or showing another tab. Same identity focuses in place
+  // (openTab's dedupe); a rerun's fresh reference opens a new tab beside the
+  // old one.
+  const expandRightSidebar = s.expandRightSidebar;
+  const openInstance = useCallback(
+    (id: RightSidebarTabId) => {
+      setTabGroup((g) => openTab(g, id).group);
+      expandRightSidebar();
+    },
+    [expandRightSidebar],
+  );
+  const handleSelectResult = useCallback(
+    (referenceName: string) => openInstance({ kind: "result", referenceName }),
+    [openInstance],
+  );
+  const handleSelectFile = useCallback(
+    (path: string) => openInstance({ kind: "file", path }),
+    [openInstance],
+  );
+  const handleSelectViz = useCallback(
+    (spec: string) => openInstance({ kind: "viz", spec }),
+    [openInstance],
+  );
+  // Issue #757: the history indicator's "back to latest" exit -- lands on
+  // the latest primary's tab (reopens it if the user closed it). The exit
+  // only renders while a result tab is showing, so no fold composition.
+  const handleJumpToLatest = useCallback(() => {
+    const latest = findLatestMaterializedPrimary(s.thread);
+    if (latest !== null) {
+      setTabGroup((g) => openTab(g, { kind: "result", referenceName: latest }).group);
+    }
+  }, [s.thread]);
+
+  // #1689: the artifact auto-open one-shot (ADR-0124 Decision 3) -- a
+  // delivered file opens its own tab. The hook's turnMaterialized guard
+  // keeps the promotion semantics owning the stage on both-present turns;
+  // its resume init-scan keeps a reopened session silent (#771 posture).
+  // The delivery callback IS the file select entry (same open-or-focus).
+  useArtifactAutoOpen(s.thread, handleSelectFile);
+
+  // Post-commit focus for a tab move that must hand focus off (auto-close,
+  // manual close): after the state commit the DOM's aria-selected carries
+  // the new active tab, and the start button is the list's first child.
+  // Guarded on where focus lives at hand-off time (the #1686 rule, re-homed
+  // from the retired clamp effect): only a focus inside the sidebar (or
+  // dropped to body by the very unmount that closed the tab) hands off --
+  // a focus elsewhere, the composer mid-keystroke being the reachable case,
+  // keeps its caret.
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const focusLandedTab = useCallback((target: RightSidebarTabId | null) => {
+    requestAnimationFrame(() => {
+      const holder = rightSidebarRef.current;
+      const current = document.activeElement;
+      const focusLivedHere =
+        current === document.body ||
+        (holder !== null && current !== null && holder.contains(current));
+      if (!focusLivedHere) return;
+      const list = tablistRef.current;
+      if (list === null) return;
+      const el =
+        target === null
+          ? (list.firstElementChild as HTMLElement | null)
+          : ([...list.children] as HTMLElement[]).find(
+              (c) => c.getAttribute("aria-selected") === "true",
+            );
+      el?.focus();
+    });
+  }, []);
+
+  // Auto-close (GC / delete): a tab whose content no longer resolves (a
+  // GC'd result, a deleted dataset) drops from the strip; the neighbor chain
+  // (right -> left -> start) takes the pointer when the ACTIVE tab dies, and
+  // focus follows it. Derive-during-render cannot express a removal, so
+  // this is the one effect the tab group carries.
+  useEffect(() => {
+    // The truth-source gate (#1689 review): a cache reset (the region
+    // retry) or an in-flight initial load reads the snapshots as the EMPTY
+    // fallback -- pruning on that transient would wipe live tabs for a
+    // cache state, not a real drop. Skip while the sources hold no data.
+    if (!s.sourcesReady) return;
+    const isDead = (id: RightSidebarTabId) => !tabResolves(s.thread, s.datasets, id);
+    if (!tabGroup.open.some(isDead)) return;
+    const t = pruneTabs(tabGroup, isDead);
+    // External system -> state: the truth sources (thread / working set)
+    // dropped a tab's content, so the group prunes to match -- a legitimate
+    // one-shot sync, not derived churn (the retired R5 init's posture).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTabGroup(t.group);
+    focusLandedTab(t.focus);
+  }, [tabGroup, s.thread, s.datasets, s.sourcesReady, focusLandedTab]);
+
+  // Manual close (the strip's x): removal + the same neighbor-chain focus.
+  const handleCloseTab = useCallback(
+    (id: RightSidebarTabId) => {
+      const t = closeTab(tabGroup, id);
+      setTabGroup(t.group);
+      focusLandedTab(t.focus);
+    },
+    [tabGroup, focusLandedTab],
+  );
+
+  // Issue #760: the WAI-ARIA APG tabs contract over the DYNAMIC set (start +
+  // every open instance): ArrowLeft/Right wrap around and activate on move
+  // (selection follows focus); Home/End jump to the ends. Roving tabindex --
+  // only the active tab holds tabIndex 0 -- is set in the JSX.
   function handleTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     // The tablist owns ONLY the tabs (the toggle cluster lives on a
     // sibling inside the same visual row), so the guard below is
@@ -413,21 +546,47 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // on every Arrow/Home/End press, which is correct for a tab and a
     // no-op violation on anything else.
     if (!(e.target instanceof HTMLElement) || e.target.closest("[role='tab']") === null) return;
-    const idx = renderedTabs.indexOf(activeTab);
-    let next: RightSidebarTab | null = null;
-    if (e.key === "ArrowRight") next = renderedTabs[(idx + 1) % renderedTabs.length];
-    else if (e.key === "ArrowLeft") next = renderedTabs[(idx - 1 + renderedTabs.length) % renderedTabs.length];
-    else if (e.key === "Home") next = renderedTabs[0];
-    else if (e.key === "End") next = renderedTabs[renderedTabs.length - 1];
-
-    if (next) {
-      e.preventDefault();
-      setTab(next);
-      // Focus rides the DOM id: the handler lives on the tablist, so the
-      // next tab is not guaranteed to be the event target.
-      document.getElementById(`${tabBaseId}-${RIGHT_SIDEBAR_TAB_SLUGS[next]}-tab`)?.focus();
+    const keys = renderedTabs.map(tabKey);
+    const idx = keys.indexOf(tabKey(activeId));
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % renderedTabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + renderedTabs.length) % renderedTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = renderedTabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const next = renderedTabs[nextIdx];
+    if (tabKey(next) !== tabKey(activeId)) {
+      setTabGroup((g) => openTab(g, next).group);
     }
+    // Focus rides the DOM position (the handler lives on the tablist, so
+    // the next tab is not guaranteed to be the event target);
+    // scrollIntoView keeps a keyboard-driven tab reachable when the strip
+    // overflows.
+    const el = (tablistRef.current?.children[nextIdx] as HTMLElement | undefined) ?? null;
+    el?.focus();
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+
+  // Strip overflow: the tabs scroll horizontally (no cap, no dropdown) and
+  // the chevron pair appears only while the strip actually overflows.
+  // jsdom has no ResizeObserver -- the check stays browser-only, and the
+  // default (no overflow) is what the tests see.
+  const [stripOverflow, setStripOverflow] = useState(false);
+  useEffect(() => {
+    const el = tablistRef.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const check = () => setStripOverflow(el.scrollWidth > el.clientWidth + 1);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [tabGroup.open]);
+  const scrollStrip = (dir: 1 | -1) => {
+    const el = tablistRef.current;
+    if (el === null) return;
+    el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: "smooth" });
+  };
 
   // The toggle lives at two mutually-exclusive mount sites (header while
   // folded, tab-row cluster while expanded -- see the JSX); activating it
@@ -437,43 +596,18 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // the focus hand-off waits one frame for the new mount.
   const headerToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightSidebarToggleRef = useRef<HTMLButtonElement | null>(null);
-  // The clamp focus hand-off below reads where focus lives at hand-off time,
-  // so it needs the sidebar's own root (see the effect for the why).
   const rightSidebarRef = useRef<HTMLElement | null>(null);
   function handleToggleRightSidebar() {
+    // The manual expand lands on start (the ADR-0155 rule kept under the
+    // instance model, #1689): the pointer resets on the fold -> expand leg
+    // only -- folding preserves the group for the keep-alive return.
+    if (s.rightSidebarCollapsed) setTabGroup((g) => ({ ...g, active: null }));
     s.handleToggleRightSidebar();
     // s.rightSidebarCollapsed is the pre-toggle render value: folded means the
     // expansion just started, so the tab-row instance is the survivor.
     const survivor = s.rightSidebarCollapsed ? rightSidebarToggleRef : headerToggleRef;
     requestAnimationFrame(() => survivor.current?.focus());
   }
-
-  // ADR-0155: when the requested content tab got clamped (its content
-  // vanished), keyboard focus moves back to the start tab -- the roving
-  // tabindex needs a focusable tab, and the button that held focus just
-  // unmounted. Guarded on where focus actually lives: only a focus inside
-  // the sidebar (or dropped to body by the very unmount that clamped the
-  // tab) hands off -- a focus elsewhere, the composer mid-keystroke during
-  // an ingest being the reachable case, keeps its caret (the unmount never
-  // touched it). Firing while the clamp holds is harmless (focusing the
-  // already-focused button is a no-op; the folded panel's inert content
-  // refuses focus the same way).
-  useEffect(() => {
-    if (s.rightSidebarTab === activeTab) return;
-    const holder = rightSidebarRef.current;
-    const current = document.activeElement;
-    const focusLivedHere =
-      current === document.body || (holder !== null && current !== null && holder.contains(current));
-    if (focusLivedHere) document.getElementById(startTabId)?.focus();
-  }, [s.rightSidebarTab, activeTab, startTabId]);
-
-  // ADR-0155: the working-set tab's detail pick, hoisted from
-  // RightSidebarWorkingSet (ADR-0123 Decision 2 recalibrated): the start tab's
-  // dataset rows command the pick (click a row -> the tab opens located on
-  // that dataset), so the state must live above both surfaces. The pick's
-  // semantics are unchanged -- the pane supplies the same picked/unpicked
-  // pair the component used to own.
-  const [workingSetPick, setWorkingSetPick] = useState<string | null>(null);
 
   // --- Selection surface (#1573) ------------------------------------------
   // The conversation column is the surface root: the gesture machine scopes
@@ -584,15 +718,17 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     [queuedHandleAsk],
   );
 
-  // ADR-0124 Decision 3: the single stage's two faces -- the dataset name
-  // for the result-link / preview-card active mirror, the file path for the
-  // artifact-card row mirror. Exactly one is non-null at a time.
+  // ADR-0124 Decision 3 (#1689): the single stage's two faces -- the dataset
+  // name for the result-link / preview-card active mirror, the file path for
+  // the artifact-card row mirror. Exactly one is non-null at a time: the
+  // mirror follows the ACTIVE TAB (a dataset management tab mirrors none of
+  // the three -- it is not a result-shaped view).
   const viewedReference =
-    s.viewedResult?.kind === "dataset" ? s.viewedResult.referenceName : null;
-  const viewedFile = s.viewedResult?.kind === "file" ? s.viewedResult.path : null;
+    activeId.kind === "result" ? activeId.referenceName : null;
+  const viewedFile = activeId.kind === "file" ? activeId.path : null;
   // Issue #1093: the stage's third face -- the staged fence body, the
-  // in-stream mirror's key. Exactly one of the three is non-null at a time.
-  const viewedVizSpec = s.viewedResult?.kind === "viz" ? s.viewedResult.spec : null;
+  // in-stream mirror's key.
+  const viewedVizSpec = activeId.kind === "viz" ? activeId.spec : null;
   // Non-stale dataset labels for the rail's conditional active chip (ADR-0047):
   // a turn's question lights up a chip only when it explicitly names a dataset.
   // Stale datasets are excluded -- they cannot be the target of a new question.
@@ -762,10 +898,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                 <Thread
                   entries={s.thread}
                   selectedResult={viewedReference}
-                  onSelectResult={s.handleSelectResult}
+                  onSelectResult={handleSelectResult}
                   selectedFile={viewedFile}
-                  onSelectFile={s.handleSelectFile}
-                  onSelectViz={s.handleSelectViz}
+                  onSelectFile={handleSelectFile}
+                  onSelectViz={handleSelectViz}
                   selectedVizSpec={viewedVizSpec}
                   staleByReference={s.staleByReference}
                   datasetLabels={datasetLabels}
@@ -836,64 +972,113 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
             {/* The tablist owns ONLY the tabs (APG required ownership):
                 the badge + toggle cluster is a sibling inside the same
                 visual row, so arrows on the toggle stay a no-op instead of
-                bubbling into the tab activation handler. */}
-            <div
-              role="tablist"
-              onKeyDown={handleTabKeyDown}
-              className="flex items-center gap-2"
-            >
-              {/* ADR-0155: the start tab is the permanent first tab -- the
-                  session's content index and the manual toggle's landing.
-                  The content tabs mount with their content; the labels keep
-                  literal intl ids at the call sites (the extraction gate
-                  scans those, so no shared label record). */}
-              <button
-                type="button"
-                role="tab"
-                id={startTabId}
-                aria-selected={activeTab === "start"}
-                aria-controls={startPanelId}
-                tabIndex={activeTab === "start" ? 0 : -1}
-                className={cn(
-                  "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
-                  activeTab === "start" && "active text-primary border-b-primary font-semibold",
-                )}
-                onClick={() => setTab("start")}
-              >
-                <FormattedMessage id="session.tab.start" defaultMessage="Start" />
-              </button>
-              {hasResult && (
+                bubbling into the tab activation handler. The instance strip
+                (#1689) has no tab cap: overflow rides horizontal scroll
+                (the scrollbar stays hidden) and the chevron pair surfaces
+                only while the strip actually overflows. */}
+            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+              {stripOverflow && (
                 <button
                   type="button"
-                  role="tab"
-                  id={resultTabId}
-                  aria-selected={activeTab === "result"}
-                  aria-controls={resultPanelId}
-                  tabIndex={activeTab === "result" ? 0 : -1}
-                  className={cn(
-                    "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
-                    activeTab === "result" && "active text-primary border-b-primary font-semibold",
-                  )}
-                  onClick={() => setTab("result")}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-foreground/70 transition-colors hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  aria-label={intl.formatMessage({
+                    id: "session.tab.scrollBack",
+                    defaultMessage: "Scroll tabs back",
+                  })}
+                  onClick={() => scrollStrip(-1)}
                 >
-                  <FormattedMessage id="session.tab.result" defaultMessage="Results" />
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
                 </button>
               )}
-              {hasDatasets && (
+              <div
+                ref={tablistRef}
+                role="tablist"
+                onKeyDown={handleTabKeyDown}
+                className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {/* ADR-0155: the start tab is the permanent first tab -- the
+                  session's content index and the manual toggle's landing. */}
                 <button
                   type="button"
                   role="tab"
-                  id={workingSetTabId}
-                  aria-selected={activeTab === "workingSet"}
-                  aria-controls={workingSetPanelId}
-                  tabIndex={activeTab === "workingSet" ? 0 : -1}
+                  id={`${tabBaseId}-tab-0`}
+                  aria-selected={activeIdx === 0}
+                  aria-controls={`${tabBaseId}-panel-0`}
+                  tabIndex={activeIdx === 0 ? 0 : -1}
                   className={cn(
-                    "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
-                    activeTab === "workingSet" && "active text-primary border-b-primary font-semibold",
+                    "shrink-0 px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
+                    activeIdx === 0 && "active text-primary border-b-primary font-semibold",
                   )}
-                  onClick={() => setTab("workingSet")}
+                  onClick={() => openInstance(START_RIGHT_SIDEBAR_TAB)}
                 >
-                  <FormattedMessage id="session.tab.workingSet" defaultMessage="Working set" />
+                  <FormattedMessage id="session.tab.start" defaultMessage="Start" />
+                </button>
+                {tabGroup.open.map((id, i) => {
+                  const idx = i + 1;
+                  const isActive = activeIdx === idx;
+                  const label = tabTitle(s.thread, s.datasets, id);
+                  // Truncation recovery rides the OS-native title (the
+                  // WorkingSetList posture -- no popper to keep
+                  // pointer-transparent); a result tab names the full
+                  // question AND its reference, per #1689's label contract.
+                  const tabTip =
+                    id.kind === "result"
+                      ? [label.question, id.referenceName].filter(Boolean).join(" · ")
+                      : label.title;
+                  return (
+                    <button
+                      key={tabKey(id)}
+                      type="button"
+                      role="tab"
+                      id={`${tabBaseId}-tab-${idx}`}
+                      aria-selected={isActive}
+                      aria-controls={`${tabBaseId}-panel-${idx}`}
+                      tabIndex={isActive ? 0 : -1}
+                      className={cn(
+                        "flex max-w-48 shrink-0 items-center gap-1 px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
+                        isActive && "active text-primary border-b-primary font-semibold",
+                      )}
+                      onClick={() => openInstance(id)}
+                      title={tabTip ?? undefined}
+                    >
+                      {id.kind === "viz" ? (
+                      // A viz tab: the spec has no title to take -- the
+                      // generic kind word (the extraction gate scans this
+                      // literal id, so no shared label record).
+                        <FormattedMessage id="session.tab.viz" defaultMessage="Chart" />
+                      ) : (
+                        <span className="min-w-0 truncate">{label.title}</span>
+                      )}
+                      {/* The close affordance: pointer-operable, aria-hidden
+                        inside the tab (a nested interactive would break the
+                        APG tab contract); the click stops short of the
+                        tab's activation. Keyboard close rides the same
+                        entry points that reopen a tab. */}
+                      <span
+                        aria-hidden
+                        className="-mr-1 ml-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/60 transition-colors hover:bg-transit hover:text-foreground"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCloseTab(id);
+                        }}
+                      >
+                        <X className="h-3 w-3" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {stripOverflow && (
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-foreground/70 transition-colors hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  aria-label={intl.formatMessage({
+                    id: "session.tab.scrollForward",
+                    defaultMessage: "Scroll tabs forward",
+                  })}
+                  onClick={() => scrollStrip(1)}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden />
                 </button>
               )}
             </div>
@@ -1029,74 +1214,83 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
             )}
 
             {/* ADR-0155: the start panel is always mounted -- the permanent
-                tab. The two content panels mount with their content (the
-                keep-alive note at the tab-id comment above). */}
+                tab. #1689: every instance panel mounts ONLY while its tab is
+                active -- a same-session switch remounts (landing at the
+                top), while the keep-alive session switch never remounts, so
+                the active tab's scroll survives crossing sessions. */}
             <div
-              id={startPanelId}
+              id={`${tabBaseId}-panel-0`}
               role="tabpanel"
-              aria-labelledby={startTabId}
-              hidden={activeTab !== "start"}
+              aria-labelledby={`${tabBaseId}-tab-0`}
+              hidden={activeIdx !== 0}
               className={cn("min-h-0 flex-1 text-sm", EDGE_DOCKED_SCROLL_CLASS)}
             >
               <RightSidebarStart
+                sessionId={sessionId}
                 recentResults={recentResults}
                 datasets={s.datasets}
+                activeName={s.activeName}
                 busy={s.loading}
-                onViewResult={s.handleSelectResult}
-                onOpenDataset={(referenceName) => {
-                  setWorkingSetPick(referenceName);
-                  s.handleOpenRightSidebar("workingSet");
-                }}
+                openResultTab={handleSelectResult}
+                openDatasetTab={(referenceName) => openInstance({ kind: "dataset", referenceName })}
+                onRename={ws.handleRename}
+                onReplace={ws.handleReplace}
+                onDelete={ws.handleDelete}
+                selectedDatasetRef={activeDatasetRef}
                 onAddFiles={ingestMany}
               />
             </div>
-            {s.rightSidebarContent !== null && (
+            {(activeId.kind === "result" || activeId.kind === "file" || activeId.kind === "viz") &&
+              activeContent !== null && (
               <div
-                id={resultPanelId}
+                id={`${tabBaseId}-panel-${activeIdx}`}
                 role="tabpanel"
-                aria-labelledby={resultTabId}
-                hidden={activeTab !== "result"}
+                aria-labelledby={`${tabBaseId}-tab-${activeIdx}`}
                 className={cn(
                   "min-h-0 flex-1 text-sm",
-                  s.rightSidebarContent.kind === "file"
+                  activeContent.kind === "file"
                     ? FILE_STAGE_CLASS
                     : EDGE_DOCKED_SCROLL_CLASS,
                 )}
               >
                 <RightSidebarResult
                   key={`result-${regionRetryEpoch}`}
-                  content={s.rightSidebarContent}
+                  content={activeContent}
                   sessionId={sessionId}
                   onResetRegion={resetSessionCache}
                   onResetArtifact={resetArtifactCache}
-                  onJumpToLatest={s.handleJumpToLatest}
+                  onJumpToLatest={handleJumpToLatest}
                   onRerun={handleAskAgain}
                   busy={s.loading}
                 />
               </div>
             )}
-            {hasDatasets && (
+            {activeId.kind === "dataset" &&
+              ws.shown !== null &&
+              ws.shown.reference_name === activeId.referenceName && (
               <div
-                id={workingSetPanelId}
+                id={`${tabBaseId}-panel-${activeIdx}`}
                 role="tabpanel"
-                aria-labelledby={workingSetTabId}
-                hidden={activeTab !== "workingSet"}
+                aria-labelledby={`${tabBaseId}-tab-${activeIdx}`}
                 // Same edge-docked posture as the result panel's scrolling
                 // branch (the constant above carries the why).
                 className={cn("min-h-0 flex-1 text-sm", EDGE_DOCKED_SCROLL_CLASS)}
               >
-                {/* ADR-0123: the tab consumes the useWorkingSet seam itself;
-                    the pane passes only session addressing, the execution-window
-                    busy gate (the seam's mutations round-trip through the
-                    pane-level union), the ingest entry, and the session-level
-                    mutation reporting surfaces. The detail pick is hoisted to
-                    the pane (ADR-0155): the start tab's dataset rows command it. */}
-                <RightSidebarWorkingSet
-                  sessionId={sessionId}
-                  busy={s.loading}
-                  selected={workingSetPick}
-                  onSelectPick={setWorkingSetPick}
-                  surfaces={workingSetSurfaces}
+                {/* #1689: the dataset instance tab -- the retired
+                    master-detail's detail face, alone at full width. The
+                    seam data rides the pane (the pick IS this tab, so the
+                    sample preview follows exactly the visible detail); the
+                    privacy + preview contracts are unchanged. A transient
+                    where the descriptor has not landed (a replace's cascade
+                    window) renders nothing -- the prune effect owns the
+                    real disappearance. */}
+                <DatasetDetail
+                  dataset={ws.shown}
+                  sample={ws.sample}
+                  sampleLoading={ws.sampleLoading}
+                  sampleError={ws.sampleError}
+                  loading={s.loading}
+                  onPrivacyChange={ws.handlePrivacyChange}
                 />
               </div>
             )}
@@ -1127,6 +1321,22 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
       </div>
 
       {/* --- Dialogs (guidance + active-source delete) ---------------------- */}
+      {pendingActiveDelete && (
+        // ADR-0123 Decision 4 (#1689 re-host): the confirm dialog mounts with
+        // the seam's machine at the pane -- the Radix portal escapes the
+        // panels, so the modal renders above everything whichever tab is
+        // visible. The machine itself is untouched (the start section's
+        // delete entry arms it).
+        <ActiveSourceDeleteDialog
+          sessionId={sessionId}
+          target={pendingActiveDelete}
+          candidates={ws.datasets.filter(
+            (d) => d.reference_name !== pendingActiveDelete.reference_name,
+          )}
+          onConfirm={ws.handleConfirmActiveDelete}
+          onCancel={ws.handleCancelActiveDelete}
+        />
+      )}
       {s.guidance && (
         // key={path} (#748): the batch auto-resume replaces the guidance with
         // the NEXT parked file; the dialog's `choices` init runs at mount
@@ -1146,10 +1356,12 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   );
 }
 
-// The results tab content: derived from (viewedResult, thread) via
-// rightSidebarContent. The hero empty state retired with ADR-0155: the pane
-// renders this only for a resolved view (the content-driven tab strip gates
-// the mount), so the component takes the non-null content union directly.
+// The active instance tab's stage content: derived per tab (the active
+// tab's identity mapped onto its ViewedResult shape, then resolved against
+// the thread) via deriveRightSidebarContent. The hero empty state retired
+// with ADR-0155: the pane renders this only for a resolved view (the
+// active-only mount gates it), so the component takes the non-null content
+// union directly.
 function RightSidebarResult({
   content,
   sessionId,

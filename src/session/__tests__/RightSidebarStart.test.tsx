@@ -6,13 +6,16 @@ import type { WorkingSetRow } from "../../types/dataset";
 import { mockDataset } from "../../components/dataset/__tests__/helpers";
 import { withIntl } from "../../components/common/__tests__/helpers";
 
-// The start tab's row-level render contract (ADR-0155): the recent-results
-// rows walk onViewResult with the row's reference name, the dataset rows
-// walk onOpenDataset, an empty working set collapses the section to its
-// add-data entry, and an all-empty session renders the add-data card. The
-// composition (the select twins via useSessionState, the pick hoist in the
-// pane) is pinned at the pane layer (SessionPane.test.tsx's dataset-row
-// pin); this file pins the index's own face.
+// The start tab's index contract (ADR-0155, calibrated by #1689): the
+// recent-results rows open (or focus) the row's result instance tab via
+// openResultTab, the dataset rows are WorkingSetList rows verbatim --
+// openDatasetTab on the select button, the management pill / context menu
+// riding onRename / onReplace / onDelete -- each section caps at
+// START_SECTION_LIMIT rows behind a view-more toggle, the section titles
+// count the whole index, and a row already open as a tab stays indexed.
+// The composition (the pane-hosted seam, the active-delete dialog) is
+// pinned at the pane layer (SessionPane.test.tsx's instance-strip pins);
+// this file pins the index's own face.
 
 vi.mock("../../components/dataset/pickDataFiles", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../components/dataset/pickDataFiles")>();
@@ -32,23 +35,44 @@ const ORDERS: WorkingSetRow = {
   provenance: "materialized",
 };
 
+// An ascending working set with distinct display names (the row's
+// accessible name leads with the display name, so /^ds_N/ addresses one
+// row unambiguously).
+function rowSet(prefix: string, count: number): WorkingSetRow[] {
+  return Array.from({ length: count }, (_, i) => ({
+    ...mockDataset,
+    reference_name: `${prefix}_${i + 1}`,
+    display_name: `${prefix}_${i + 1}`,
+    provenance: "materialized",
+  }));
+}
+
 function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]> = {}) {
-  const onViewResult = vi.fn();
-  const onOpenDataset = vi.fn();
+  const openResultTab = vi.fn();
+  const openDatasetTab = vi.fn();
+  const onRename = vi.fn();
+  const onReplace = vi.fn();
+  const onDelete = vi.fn();
   const onAddFiles = vi.fn();
   const view = render(
     withIntl(
       <RightSidebarStart
+        sessionId="sid-start"
         recentResults={RESULTS}
         datasets={[ORDERS]}
-        onViewResult={onViewResult}
-        onOpenDataset={onOpenDataset}
+        activeName={null}
+        openResultTab={openResultTab}
+        openDatasetTab={openDatasetTab}
+        onRename={onRename}
+        onReplace={onReplace}
+        onDelete={onDelete}
+        selectedDatasetRef={null}
         onAddFiles={onAddFiles}
         {...overrides}
       />,
     ),
   );
-  return { onViewResult, onOpenDataset, onAddFiles, ...view };
+  return { openResultTab, openDatasetTab, onRename, onReplace, onDelete, onAddFiles, ...view };
 }
 
 beforeEach(() => {
@@ -67,29 +91,79 @@ describe("RightSidebarStart", () => {
     expect(screen.getByText("result_1")).toBeInTheDocument();
   });
 
-  it("walks onViewResult with the row's reference name", () => {
-    const { onViewResult } = renderStart();
+  it("walks openResultTab with the row's reference name", () => {
+    const { openResultTab } = renderStart();
     fireEvent.click(screen.getByText("q:result_1").closest("button")!);
-    expect(onViewResult).toHaveBeenCalledWith("result_1");
+    expect(openResultTab).toHaveBeenCalledWith("result_1");
   });
 
-  it("indexes datasets with name + row count + provenance badge, click locates the pick", () => {
-    const { onOpenDataset } = renderStart();
+  it("indexes dataset rows with name + row count + provenance, click opens the dataset's tab", () => {
+    const { openDatasetTab } = renderStart();
     expect(screen.getByText("orders")).toBeInTheDocument();
-    expect(screen.getByText("9")).toBeInTheDocument();
-    // The shared one-mapping's letter, with its sr-only label carrier.
-    expect(screen.getByText("M", { selector: "[aria-hidden]" })).toBeInTheDocument();
+    expect(screen.getByText("9 行")).toBeInTheDocument();
+    // The shared one-mapping's letter badge, with its sr-only label carrier.
+    expect(screen.getByText("M", { selector: ".provenance-badge" })).toBeInTheDocument();
     expect(screen.getByText("物化结果", { selector: ".sr-only" })).toBeInTheDocument();
-    fireEvent.click(screen.getByText("orders").closest("button")!);
-    expect(onOpenDataset).toHaveBeenCalledWith("orders");
+    // The management pill rides the row (rename / replace / delete).
+    expect(screen.getByRole("button", { name: "重命名 orders" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "换源 orders" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "删除 orders" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^orders/ }));
+    expect(openDatasetTab).toHaveBeenCalledWith("orders");
   });
 
   it("renders the sr-only provenance carrier for a shared row too", () => {
     renderStart({
       datasets: [{ ...ORDERS, reference_name: "s1", display_name: "s1", provenance: "shared" }],
     });
-    expect(screen.getByText("S", { selector: "[aria-hidden]" })).toBeInTheDocument();
+    expect(screen.getByText("S", { selector: ".provenance-badge" })).toBeInTheDocument();
     expect(screen.getByText("共享数据集", { selector: ".sr-only" })).toBeInTheDocument();
+  });
+
+  it("caps each section at START_SECTION_LIMIT rows behind a view-more toggle; titles count the whole index", () => {
+    renderStart({
+      recentResults: Array.from({ length: 10 }, (_, i) => ({
+        referenceName: `result_${i + 1}`,
+        question: `q:result_${i + 1}`,
+      })).reverse(),
+      datasets: rowSet("ds", 9),
+    });
+    // Section titles count the WHOLE index, not the shown slice.
+    expect(screen.getByRole("region", { name: "最近结果（10）" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "工作集（9）" })).toBeInTheDocument();
+    // START_SECTION_LIMIT rows per section; the tail rows stay folded
+    // (ten newest-first results: the 8th shown is q:result_3, q:result_2/1
+    // fold under the toggle).
+    expect(screen.getByText("q:result_3")).toBeInTheDocument();
+    expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^ds_8/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^ds_9/ })).not.toBeInTheDocument();
+
+    // Each toggle names its folded count and expands to the full index; the
+    // collapse leg (收起) stays reachable while expanded -- the toggle rides
+    // the section overflowing the cap, not the hidden count.
+    fireEvent.click(screen.getByRole("button", { name: "查看更多（2）" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看更多（1）" }));
+    expect(screen.getByText("q:result_2")).toBeInTheDocument();
+    expect(screen.getByText("q:result_1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "收起" })).toHaveLength(2);
+
+    // Collapse returns the cap on the toggled section; the other section
+    // keeps its own expansion.
+    fireEvent.click(screen.getAllByRole("button", { name: "收起" })[0]!);
+    expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
+  });
+
+  it("keeps an open dataset's row in the index and rides the accent band on it", () => {
+    const { openDatasetTab } = renderStart({ selectedDatasetRef: "orders" });
+    const row = screen.getByRole("button", { name: /^orders/ });
+    // The open tab's row stays indexed (the cap slices the full list;
+    // nothing filters an open item out) and carries the selected band.
+    expect(row.closest("li")).toHaveClass("selected");
+    fireEvent.click(row);
+    expect(openDatasetTab).toHaveBeenCalledWith("orders");
   });
 
   it("collapses the working-set section to the add-data entry on an empty set", async () => {

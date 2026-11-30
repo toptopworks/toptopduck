@@ -659,12 +659,11 @@ export function WorkingSetList({
   // .active hook stays a pure selector anchor, and the accent band moved to
   // the selection with it).
   activeName: string | null;
-  // The detail pick (which row's detail the right pane shows): drives the
-  // accent band. The session face passes the RESOLVED pick
-  // (resolveWorkingSetDetail output), so the band rides the deleted-pick
-  // fallbacks (active, then first) with the pane and never diverges from
-  // what is shown; the right-sidebar panel resolves its own pick-then-first
-  // chain inline (no active pointer), under the same contract.
+  // The detail pick (which row's detail the pane shows): drives the accent
+  // band. The session face passes the ACTIVE DATASET TAB's reference -- the
+  // tab IS the pick (#1689), so the band marks the open dataset tab, and a
+  // null (no dataset tab open) carries no band. The resolved detail itself
+  // rides the seam's single pick-then-active-then-first chain.
   selectedName: string | null;
   onSelect: (referenceName: string) => void;
   // Display-only rename (ADR-0037, issue #8): the reference name is never

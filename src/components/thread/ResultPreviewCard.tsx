@@ -11,9 +11,9 @@ import type { DatasetDescriptor } from "../../types/dataset";
 //
 // Dual-view seam (ADR-0083): the card and the workspace result pane view the
 // SAME dataset. Clicking the card selects its result (the caller opens the
-// workspace + moves viewedResult); `active` mirrors the viewed selection back
-// onto the card, so the rail and the panel always agree on which dataset is
-// on stage.
+// workspace + lands the result's instance tab, #1689); `active` mirrors the
+// active tab back onto the card, so the rail and the panel always agree on
+// which dataset is on stage.
 
 export function ResultPreviewCard({
   dataset,

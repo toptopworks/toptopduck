@@ -11,33 +11,219 @@
 //    (stale / columns / rows / privacy). The stale anchor on a viewed result
 //    is read from the descriptor by the caller, never from the thread snapshot.
 
+import { fileBasename } from "../lib/basename";
 import type { DatasetDescriptor, StaleAnchor } from "../types/dataset";
 import type { ThreadEntry, TurnArtifact, VizSpec } from "../types/thread";
 
-/** The right-sidebar tab identities (ADR-0155). Start is permanent -- it is
- * the session's content index and the manual toggle's landing tab; the two
- * content tabs exist only while their content does (result: a resolvable
- * view; working set: at least one dataset), enforced by
- * `resolveActiveRightSidebarTab` at the render site. Module-level so the APG
- * keyboard handler can index/wrap it (issue #760), like the tab list before
- * it. */
-export const RIGHT_SIDEBAR_TABS = ["start", "result", "workingSet"] as const;
-export type RightSidebarTab = (typeof RIGHT_SIDEBAR_TABS)[number];
+/** The right-sidebar tab identities (ADR-0155, calibrated by #1689: the
+ * content-driven three-chip strip became the start-permanent + instance
+ * strip). `start` is the permanent first tab -- the session's content index
+ * and the manual toggle's landing. Every other identity is a USER-OPENED
+ * INSTANCE: one open tab per (kind, key), openable in parallel -- a rerun
+ * produces a new reference, hence a new tab, and the old tab stays. Identity
+ * is content identity, not position: a dataset tab keys on the reference
+ * name (a replace re-delivery refreshes it in place), a file tab on the
+ * manifest path (a regeneration re-delivery likewise), a viz tab on the
+ * fence's raw spec (self-contained per ADR-0120). */
+export type RightSidebarTabId =
+  | { kind: "start" }
+  | { kind: "result"; referenceName: string }
+  | { kind: "dataset"; referenceName: string }
+  | { kind: "file"; path: string }
+  | { kind: "viz"; spec: string };
+
+/** The permanent start tab's singleton. */
+export const START_RIGHT_SIDEBAR_TAB: RightSidebarTabId = { kind: "start" };
+
+/** The stable identity key for a tab: the open-list dedupe key and the
+ * active-pointer comparator. Pure structural identity -- two tabs with the
+ * same key ARE the same tab (same-identity focus does not reopen). */
+export function tabKey(id: RightSidebarTabId): string {
+  switch (id.kind) {
+    case "start":
+      return "start";
+    case "result":
+      return `result:${id.referenceName}`;
+    case "dataset":
+      return `dataset:${id.referenceName}`;
+    case "file":
+      return `file:${id.path}`;
+    case "viz":
+      return `viz:${id.spec}`;
+  }
+}
+
+/** The tab group (ADR-0155 calibrated by #1689): the pane-side open list
+ * plus the active pointer. Plain state owned by the session pane -- the
+ * pane is keyed + keep-alive per session, so the group is session-scoped by
+ * construction (a session switch shows another pane's group; a restart
+ * remounts and lands on start). Never persisted. */
+export interface RightSidebarTabGroup {
+  /** The open instance tabs in open order. Start is not a member -- it is
+   * permanent and always first in the strip. Readonly: the operations build
+   * fresh arrays, and the module-level INITIAL_TAB_GROUP below is shared as
+   * every pane's initial state -- a stray mutation must not compile. */
+  open: readonly RightSidebarTabId[];
+  /** The active tab; null reads as start. Always a member of `open` when
+   * non-null (the open/close/prune operations keep the invariant). */
+  active: RightSidebarTabId | null;
+}
+
+export const INITIAL_TAB_GROUP: RightSidebarTabGroup = { open: [], active: null };
+
+/** What a tab operation leaves behind: the new group plus the tab the focus
+ * should land on (null = the start tab's button). The caller owns the
+ * actual focus hand-off (a rAF after the state commit), so the strip's
+ * roving tabindex never strands. */
+export interface TabGroupTransition {
+  group: RightSidebarTabGroup;
+  /** The tab to focus after the commit; null = start. */
+  focus: RightSidebarTabId | null;
+}
+
+/** Open (or focus) an instance tab: same identity already open focuses it
+ * in place; a fresh identity appends at the strip's tail and activates. The
+ * start identity never joins the open list -- activating it just resets the
+ * pointer to start (the permanent first tab). */
+export function openTab(
+  group: RightSidebarTabGroup,
+  id: RightSidebarTabId,
+): TabGroupTransition {
+  if (id.kind === "start") {
+    return { group: { open: group.open, active: null }, focus: null };
+  }
+  const key = tabKey(id);
+  if (group.open.some((t) => tabKey(t) === key)) {
+    return { group: { open: group.open, active: id }, focus: id };
+  }
+  return { group: { open: [...group.open, id], active: id }, focus: id };
+}
+
+/** Close an instance tab: removal is unconditional; when the closed tab was
+ * active the pointer follows the neighbor chain -- right neighbor, then
+ * left neighbor, then start (#1689). */
+export function closeTab(
+  group: RightSidebarTabGroup,
+  id: RightSidebarTabId,
+): TabGroupTransition {
+  const key = tabKey(id);
+  const idx = group.open.findIndex((t) => tabKey(t) === key);
+  if (idx === -1) return { group, focus: group.active };
+  const open = group.open.filter((_, i) => i !== idx);
+  if (group.active === null || tabKey(group.active) !== key) {
+    return { group: { open, active: group.active }, focus: group.active };
+  }
+  const next =
+    open[idx] ?? // right neighbor took the closed slot
+    open[idx - 1] ?? // left neighbor
+    null; // start
+  return { group: { open, active: next }, focus: next };
+}
+
+/** Auto-close every open tab whose content no longer resolves (a GC'd
+ * result, a deleted dataset -- #1689). Pure: the caller supplies the
+ * liveness predicate. The focus chain rides the SAME neighbor rule as a
+ * manual close when the active tab dies; dying background tabs never move
+ * the pointer. */
+export function pruneTabs(
+  group: RightSidebarTabGroup,
+  isDead: (id: RightSidebarTabId) => boolean,
+): TabGroupTransition {
+  const deadKeys = new Set(
+    group.open.filter(isDead).map((t) => tabKey(t)),
+  );
+  if (deadKeys.size === 0) return { group, focus: group.active };
+  const open = group.open.filter((t) => !deadKeys.has(tabKey(t)));
+  const active = group.active;
+  if (active === null || !deadKeys.has(tabKey(active))) {
+    return { group: { open, active }, focus: active };
+  }
+  // The active tab died: the pointer follows its neighbor chain, computed
+  // against the pre-prune array (the slot it would have had among the
+  // survivors).
+  const activeKey = tabKey(active);
+  const activeIdx = group.open.findIndex((t) => tabKey(t) === activeKey);
+  const survivors = group.open
+    .map((t, i) => ({ t, i }))
+    .filter(({ t }) => !deadKeys.has(tabKey(t)));
+  const next =
+    survivors.find(({ i }) => i > activeIdx)?.t ??
+    survivors.find(({ i }) => i < activeIdx)?.t ??
+    null;
+  return { group: { open, active: next }, focus: next };
+}
+
+/** Does the tab's content still resolve? The liveness half of the auto-close
+ * rule (#1689): a result tab lives while a Materialized turn in the thread
+ * produced its reference, a dataset tab while the working set still holds
+ * it, a file tab while the manifest carries its path (the manifest is
+ * settle-frozen and the thread append-only, so file tabs hold in practice --
+ * the check stays for symmetry), a viz tab always (the spec is
+ * self-contained). */
+export function tabResolves(
+  thread: ThreadEntry[],
+  datasets: ReadonlyArray<DatasetDescriptor>,
+  id: RightSidebarTabId,
+): boolean {
+  switch (id.kind) {
+    case "start":
+      return true;
+    case "result":
+      return findMaterializedPayload(thread, id.referenceName) !== null;
+    case "dataset":
+      return datasets.some((d) => d.reference_name === id.referenceName);
+    case "file":
+      return findArtifact(thread, id.path) !== null;
+    case "viz":
+      return true;
+  }
+}
+
+/** The strip label facts for a tab identity. `title` is the raw label text;
+ * null = the kind's generic word (viz: the spec has no title to take) which
+ * the strip renders through i18n. Robust against transient races: a payload
+ * / descriptor that has not landed yet falls back to the raw identity key
+ * (the reference name / path basename), so the strip never blinks -- real
+ * disappearances close the tab via `pruneTabs`, not a label change. */
+export function tabTitle(
+  thread: ThreadEntry[],
+  datasets: ReadonlyArray<DatasetDescriptor>,
+  id: RightSidebarTabId,
+): { title: string | null; question: string | null } {
+  switch (id.kind) {
+    case "start":
+      return { title: null, question: null };
+    case "result": {
+      const payload = findMaterializedPayload(thread, id.referenceName);
+      return { title: payload?.question ?? id.referenceName, question: payload?.question ?? null };
+    }
+    case "dataset": {
+      const d = datasets.find((row) => row.reference_name === id.referenceName);
+      return { title: d ? d.display_name || d.reference_name : id.referenceName, question: null };
+    }
+    case "file": {
+      const resolved = findArtifact(thread, id.path);
+      const name = resolved?.artifact.file_name ?? fileBasename(id.path);
+      return { title: name, question: null };
+    }
+    case "viz":
+      return { title: null, question: null };
+  }
+}
 
 /** The user's right-sidebar view selection (ADR-0051, generalized by ADR-0124
- * Decision 3; the viz face is issue #1093): a thin reference to what the
- * result pane is showing -- a Materialized result (dataset), a delivered
- * artifact (file), or an in-stream fence chart (viz). The three are mutually
- * exclusive on the single stage; the last selection wins. A dataset view is
- * NEVER the active dataset (which is server truth) -- clicking a past result
- * moves ONLY this, never the backend active pointer. A file view names the
+ * Decision 3; the viz face is issue #1093): a thin reference to what a
+ * result-shaped tab is showing -- a Materialized result (dataset), a
+ * delivered artifact (file), or an in-stream fence chart (viz). Calibrated
+ * by #1689: no longer a single slot -- every result-shaped instance tab
+ * maps onto this shape and resolves its payload independently, so parallel
+ * tabs never overwrite each other. A dataset view is NEVER the active
+ * dataset (which is server truth) -- opening a past result moves only the
+ * tab strip, never the backend active pointer. A file view names the
  * manifest entry by its absolute path (settle-frozen, never rewritten), so
  * the display facts (file name) re-derive from the thread like the dataset
  * payload does. A viz view carries the fence's raw body text: the spec is
- * self-contained (ADR-0120), so the reference needs no resolution -- and
- * because the text rides the turn prose (thread truth), the view is pure
- * runtime state that never persists; a reopened session re-lands on a
- * dataset view per R5, never a viz. */
+ * self-contained (ADR-0120), so the reference needs no resolution. */
 export type ViewedResult =
   | { kind: "dataset"; referenceName: string }
   | { kind: "file"; path: string }
@@ -92,9 +278,9 @@ export function findMaterializedPayload(
  * a primary (the promotion chain's tail, ADR-0084). Trailing non-materialized
  * turns are skipped -- the right sidebar is inert to them (ADR-0114), so they
  * never age the viewed result -- as are promotion-less Materialized turns.
- * null when the thread materialized no primary. Shared by the R5 resume
- * landing (useViewedResult) and the "viewing a past result" fact below so the
- * two stay one scan, never two drifting implementations. */
+ * null when the thread materialized no primary. Shared by the first-content
+ * memo and the "back to latest" / auto-open moves so they stay one scan,
+ * never two drifting implementations. */
 export function findLatestMaterializedPrimary(thread: ThreadEntry[]): string | null {
   for (let i = thread.length - 1; i >= 0; i--) {
     const entry = thread[i];
@@ -276,29 +462,16 @@ export function listRecentResults(thread: ThreadEntry[]): RecentResult[] {
   return results;
 }
 
-/** The active tab clamped onto what actually renders (ADR-0155): a requested
- * content tab whose content vanished (the view resolved to nothing, the last
- * dataset left) falls back to start -- the permanent tab. The requested
- * tab stays untouched; the render site reads this clamped value, so the
- * correction is a derive-during-render, never an effect. */
-export function resolveActiveRightSidebarTab(
-  tab: RightSidebarTab,
-  hasResult: boolean,
-  hasDatasets: boolean,
-): RightSidebarTab {
-  if (tab === "result" && !hasResult) return "start";
-  if (tab === "workingSet" && !hasDatasets) return "start";
-  return tab;
-}
-
-/** Derive what the right sidebar shows right now (ADR-0062 R2, ADR-0114;
- * hero retired by ADR-0155). Pure in (thread, viewedResult, staleByReference)
- * -- the caller supplies the stale map derived from the working-set query
- * (runtime truth, ADR-0051), so this function reads no queries itself.
- * null when nothing viewable resolves: no view selection, or a selection
- * whose target is missing from the thread (optimistic append race, GC'd
- * result, foreign hand-set view). null drives the content-driven tab strip --
- * the result tab (and panel) do not render without a resolved view. */
+/** Derive what one result-shaped active tab shows (ADR-0062 R2, ADR-0114;
+ * hero retired by ADR-0155; calibrated by #1689 -- the single viewed slot
+ * became per-tab identity, so this derives ONE tab's stage content and the
+ * caller maps its active tab onto `viewedResult`). Pure in (thread,
+ * viewedResult, staleByReference) -- the caller supplies the stale map
+ * derived from the working-set query (runtime truth, ADR-0051), so this
+ * function reads no queries itself. null when the tab's target is missing
+ * from the thread (optimistic append race, GC'd result) -- a transient the
+ * panel answers by not mounting; the real disappearance closes the tab via
+ * `pruneTabs`. */
 export function deriveRightSidebarContent(
   thread: ThreadEntry[],
   viewedResult: ViewedResult | null,
@@ -350,9 +523,9 @@ export function deriveRightSidebarContent(
   return null;
 }
 
-/** The working-set tab's detail target (issue #792): the tab's own explicit
- * pick wins while it still resolves; a pick that no longer does (the dataset
- * was deleted) falls back to the ACTIVE dataset (server truth, ADR-0051),
+/** The working-set detail target (issue #792): an explicit pick wins while
+ * it still resolves; a pick that no longer does (the dataset was deleted)
+ * falls back to the ACTIVE dataset (server truth, ADR-0051),
  * then to the first list item. While the list is non-empty the detail always
  * shows SOMETHING -- the empty working set is the empty-state card, never a
  * placeholder detail pane. Pure in (datasets, selected, activeName). */

@@ -20,7 +20,9 @@ import {
 } from "../../api";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { pickDataFiles } from "../../components/dataset/pickDataFiles";
+import { embedOk } from "../../components/common/__tests__/helpers";
 import { open } from "@tauri-apps/plugin-dialog";
+import embed from "vega-embed";
 import { artifactTurn, failed, materialized, textual } from "./fixtures";
 import { log } from "../../lib/log";
 import type { ComposerSessionFields } from "../useComposerState";
@@ -80,6 +82,11 @@ vi.mock("../../components/dataset/pickDataFiles", () => ({
 // The row's replace path opens the plugin dialog directly (it never rides
 // pickDataFiles), so the same stubbing applies to it (#1512).
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+// A fence chart may ride a turn prose body; jsdom cannot run vega-embed --
+// stub it like the Thread suite so the fence's stage-link host stays
+// mounted for the click (the chart draw itself is out of jsdom's reach).
+vi.mock("vega-embed", () => ({ default: vi.fn() }));
 
 // Hoisted so the ArtifactView mock factory below can read it at import time.
 // The probe's recovered flag lets a test flip the crash off, so the
@@ -666,8 +673,8 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
     const view = renderPane();
 
     // Arm through the real card path: the all-empty face lives on the
-    // start tab now (ADR-0155 -- the working-set tab does not render on an
-    // empty set); pick through the card's button there.
+    // start tab (#1689 -- the retired working-set tab is gone); pick
+    // through the card's button there.
     fireEvent.click(screen.getByRole("tab", { name: "Start" }));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Add data file" }));
@@ -746,9 +753,8 @@ describe("SessionPane composer queue behind an in-flight replace (#1512)", () =>
     // empty, so the hint IS rendering before the replace arms.
     expect(await screen.findByText(RAIL_EMPTY)).toBeInTheDocument();
 
-    // Arm through the real row path: switch to the working-set tab and fire
-    // the row's replace action through the dialog stub.
-    fireEvent.click(screen.getByRole("tab", { name: "Working set" }));
+    // Arm through the real row path: the dataset rows live on the start
+    // index now (#1689), so fire the row's replace action in place.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Replace source people" })),
     );
@@ -796,9 +802,8 @@ describe("SessionPane composer queue behind an in-flight replace (#1512)", () =>
     vi.mocked(open).mockResolvedValue("/x/new.csv");
     const view = renderPane({ onSeedDraft, onSeedInvocations });
 
-    // The working-set tab is content-gated (ADR-0155): it appears once the
-    // descriptor query lands.
-    fireEvent.click(await screen.findByRole("tab", { name: "Working set" }));
+    // The start index's working-set section renders once the descriptor
+    // query lands (#1689: the rows left the retired working-set tab).
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Replace source people" })),
     );
@@ -955,11 +960,15 @@ describe("selection toolbar copy (#1573)", () => {
   });
 });
 
-// ADR-0155's clamp half: a requested content tab whose content vanishes
-// reads back as the start tab at derive time -- the tab unmounts, the panel
-// stays open, focus returns to the start button. The full-content rule's
-// other half (first landing expands) rides the hook + App-level pins.
-describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
+// The #1689 instance strip at the pane level. The pure tab-model pins
+// (openTab / closeTab / pruneTabs identities, liveness, labels) live in
+// workspace.test.ts; these pin the pane's WIRING: the auto-open seams
+// (settled production, artifact delivery, ingest silence), the prune
+// effect's auto-close + neighbor fallback, the active-only panel mounting,
+// the APG keyboard contract, and the strip's no-kind-chips shape. The
+// ADR-0155 derive-time clamp this describe used to pin is retired: a
+// vanished tab now auto-closes instead of clamping the pointer to start.
+describe("SessionPane instance strip (#1689)", () => {
   const dataset: DatasetDescriptor = {
     reference_name: "people",
     display_name: "people",
@@ -979,6 +988,7 @@ describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
     source_path: "/x/orders.csv",
     fingerprint: "0f".repeat(32),
   };
+  const REPORT = "C:/artifacts/out/report.md";
 
   beforeEach(() => {
     stubSessionApis();
@@ -994,83 +1004,399 @@ describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
     });
   });
 
-  it("clamps a vanished content tab back to the start tab, keeps the panel open, and moves focus", async () => {
-    // The R5 resume landing puts a resolved view on the stage; a rail
-    // result-link click requests the result tab AND opens the panel.
+  it("auto-opens the produced result's tab and makes it active on a settled Materialized turn", async () => {
+    // A fresh session asks; the settle continuation opens the primary's tab
+    // (open + jump) synchronously beside the first-content note, before the
+    // turn-end refetch lands the authoritative row.
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve((materialized("result_1").data as TurnRecord).outcome), 0),
+        ),
+    );
+    const view = renderPane();
+    // The turn-end refetch must land the committed turn, or the prune
+    // effect would close the fresh tab as unresolvable (mock thread state).
+    vi.mocked(conversation).mockResolvedValue([materialized("result_1")]);
+    view.ask();
+
+    const resultTab = await screen.findByRole("tab", { name: "q:result_1" });
+    expect(resultTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("opens a later produced tab without lifting the fold", async () => {
+    // ADR-0155's single rule: the fold follows the FIRST content only; the
+    // tab jump is unconditional. The resume mount starts spent, so the
+    // panel stays folded -- and the produced entry must move the tab group
+    // ONLY (unifying it with the manual open, which composes the expand,
+    // would steal the fold on every background arrival).
+    const view = renderPane({ thread: [materialized("result_1")] });
+    expect(view.container.querySelector(".right-sidebar-collapsed")).not.toBeNull();
+    await screen.findByRole("button", { name: /Result: result_1/ });
+
+    vi.mocked(conversation).mockResolvedValue([
+      materialized("result_1"),
+      materialized("result_2"),
+    ]);
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve((materialized("result_2").data as TurnRecord).outcome), 0),
+        ),
+    );
+    view.ask();
+
+    const secondTab = await screen.findByRole("tab", { name: "q:result_2" });
+    expect(secondTab).toHaveAttribute("aria-selected", "true");
+    expect(view.container.querySelector(".right-sidebar-collapsed")).not.toBeNull();
+  });
+
+  it("opens a second tab on a rerun's fresh reference and keeps the first", async () => {
     const view = renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    const resultTab = await screen.findByRole("tab", { name: "Results" });
-    expect(resultTab).toHaveAttribute("aria-selected", "true");
-    const startTab = screen.getByRole("tab", { name: "Start" });
-    const pane = document.querySelector(".session-pane")!;
-    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false);
+    const firstTab = await screen.findByRole("tab", { name: "q:result_1" });
 
-    // The content vanishes: an ingest Loaded clears the view
-    // (clearForNewSource) -- the result tab unmounts.
-    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: dataset });
+    // The rerun: a fresh turn materializes a NEW reference beside the old
+    // tab -- the old one is retained, not replaced.
+    vi.mocked(conversation).mockResolvedValue([
+      materialized("result_1"),
+      materialized("result_2"),
+    ]);
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve((materialized("result_2").data as TurnRecord).outcome), 0),
+        ),
+    );
+    view.ask();
+
+    const secondTab = await screen.findByRole("tab", { name: "q:result_2" });
+    expect(secondTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toBe(firstTab);
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+  });
+
+  it("one-shot opens a delivered file's tab; a mount-time manifest stays silent (resume)", async () => {
+    // Resume face: the delivered manifest is in the thread at mount -- the
+    // auto-open's init scan consumes it, no tab (#771 posture).
+    const view = renderPane({ thread: [artifactTurn([REPORT])] });
+    await screen.findByRole("button", { name: "Open report.md in the right sidebar" });
+    expect(screen.queryByRole("tab", { name: "report.md" })).not.toBeInTheDocument();
+
+    // Delivery face: a fresh turn's manifest (new signature) opens the
+    // file's tab one-shot and makes it active.
     await act(async () => {
-      void view.getComposerFields()!.handleIngestFiles(["/x/new.csv"]);
+      view.queryClient.setQueryData(sessionKeys.thread(SID), [
+        artifactTurn([REPORT]),
+        artifactTurn([REPORT]),
+      ]);
+    });
+    const fileTab = await screen.findByRole("tab", { name: "report.md" });
+    expect(fileTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps ONE file tab across a same-path re-delivery (a regeneration dedupes)", async () => {
+    const view = renderPane({ thread: [artifactTurn([REPORT])] });
+    // The mount fetch must land first, or its late resolve would overwrite
+    // the cache write below back to the already-consumed single turn.
+    await screen.findByRole("button", { name: "Open report.md in the right sidebar" });
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.thread(SID), [
+        artifactTurn([REPORT]),
+        artifactTurn([REPORT]),
+      ]);
+    });
+    await screen.findByRole("tab", { name: "report.md" });
+
+    // A third turn re-delivers the SAME path: the identity dedupes -- the
+    // tab focuses in place instead of reopening.
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.thread(SID), [
+        artifactTurn([REPORT]),
+        artifactTurn([REPORT]),
+        artifactTurn([REPORT]),
+      ]);
+    });
+    expect(await screen.findAllByRole("tab", { name: "report.md" })).toHaveLength(1);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+  });
+
+  it("wires the in-stream fence to a Chart tab: open, activate, mount the panel", async () => {
+    // The viz wiring: fence click -> the pane's select entry -> the
+    // spec-keyed instance tab -> the generic-word label -> the active
+    // panel. The stage link is the ONLY path to a viz tab (no auto-open
+    // face exists for viz), so this pin owns the whole chain.
+    vi.mocked(embed).mockResolvedValue(embedOk());
+    const BODY = JSON.stringify({ mark: "bar" });
+    renderPane({
+      thread: [materialized("result_1", "```vega-lite\n" + BODY + "\n```")],
+    });
+    const host = await screen.findByRole("button", { name: "View chart in the results pane" });
+    expect(screen.queryByRole("tab", { name: "Chart" })).not.toBeInTheDocument();
+    fireEvent.click(host);
+
+    const chartTab = await screen.findByRole("tab", { name: "Chart" });
+    expect(chartTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "false");
+    // The active tab's panel mounts -- the aria-controls target resolves.
+    expect(document.getElementById(chartTab.getAttribute("aria-controls")!)).not.toBeNull();
+  });
+
+  it("loading data stays silent: no tab opens and start keeps the pointer", async () => {
+    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: dataset });
+    const view = renderPane();
+
+    // Arm a real batch through the tracked ingestMany; the Loaded cascade
+    // lands the descriptor -- and opens nothing (#1689).
+    await act(async () => {
+      void view.getComposerFields()!.handleIngestFiles(["/x/big.csv"]);
+    });
+    await screen.findByRole("button", { name: /^people/ });
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("auto-closes a GC'd result's tab; with no neighbor the pointer falls back to start", async () => {
+    const view = renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    const startTab = screen.getByRole("tab", { name: "Start" });
+    await screen.findByRole("tab", { name: "q:result_1" });
+
+    // The backend GC'd the result: the turn-end refetch lands without the
+    // producing turn, and the prune effect closes the tab.
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.thread(SID), []);
     });
     await waitFor(() =>
-      expect(screen.queryByRole("tab", { name: "Results" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("tab", { name: "q:result_1" })).not.toBeInTheDocument(),
     );
 
-    // The clamp: start is the active tab, the panel did NOT close, and
-    // focus moved to the start button (the roving tabindex's focusable
-    // floor).
+    // The neighbor chain's floor: start takes the pointer AND the focus
+    // (the rAF hand-off lands on the strip's first child).
     expect(startTab).toHaveAttribute("aria-selected", "true");
-    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false);
+    await waitFor(() => expect(startTab).toHaveFocus());
+  });
+
+  it("keeps the tab group through the cache-reset window; a real GC still closes", async () => {
+    // The prune gate (#1689 review): the region retry's resetQueries drops
+    // the snapshots to the EMPTY fallback while the refetch is in flight --
+    // the gate skips that transient instead of reading it as a GC and
+    // wiping the group. When the truth lands empty for real, the tab
+    // closes through the same pass.
+    const view = renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    expect(await screen.findByRole("tab", { name: "q:result_1" })).toBeInTheDocument();
+
+    // The reset window: resetQueries drops the data and refetches -- hold
+    // that refetch in flight with a deferred promise (a refetchQueries leg
+    // here dedupes against the in-flight fetch instead of cancelling it,
+    // so the window closes by resolving the held fetch itself).
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refetchCalls = 0;
+    vi.mocked(conversation).mockImplementation(() => {
+      refetchCalls += 1;
+      if (refetchCalls === 1) return held.then(() => [] as ThreadEntry[]);
+      return Promise.resolve([]);
+    });
+    await act(async () => {
+      void view.queryClient.resetQueries({ queryKey: sessionKeys.thread(SID) });
+    });
+    // The tab SURVIVES the window (the gate); its label falls back to the
+    // bare reference while the question payload is unresolvable -- anchor
+    // the identity, not the window's label.
+    expect(screen.getByRole("tab", { name: /result_1/ })).toBeInTheDocument();
+
+    // The truth lands empty for real: the same pass closes the tab.
+    release();
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: /result_1/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("refreshes an open dataset tab in place when a replace re-delivers the source", async () => {
+    // #1512 under #1689: the replace flight re-delivers the SAME reference,
+    // so the open tab keys steady and its detail re-derives onto the fresh
+    // snapshot -- the cascade's landed descriptor is what the refetch
+    // writes, written straight into the cache here.
+    const view = renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    const tab = await screen.findByRole("tab", { name: "people" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    // The path rides an Intl interpolation (two text nodes) -- substring
+    // match, the rich-text query posture.
+    await screen.findByText("/x/big.csv", { exact: false });
+
+    const replaced: DatasetDescriptor = {
+      ...dataset,
+      source_path: "/x/big-v2.csv",
+      fingerprint: "aa".repeat(32),
+    };
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.workingSet(SID), [replaced]);
+    });
+
+    // The tab neither closes nor duplicates (same identity) and the detail
+    // follows the new snapshot in place.
+    expect(screen.getAllByRole("tab", { name: "people" })).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "people" })).toHaveAttribute("aria-selected", "true");
+    await screen.findByText("/x/big-v2.csv", { exact: false });
+  });
+
+  it("lands a fresh mount on start: seeded content opens nothing", async () => {
+    // Restart posture (#1689): the tab group is never persisted, so a pane
+    // mounting onto already-materialized content shows the start tab alone
+    // (the resume init scans spend silently, #771).
+    renderPane({ thread: [materialized("result_1")] });
+    await screen.findByRole("button", { name: /Result: result_1/ });
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("guards the close focus hand-off: an outside focus keeps its caret, a body focus lands on start", async () => {
+    // The #1686 rule re-homed onto the close path (#1689): the rAF hand-off
+    // moves focus only when focus lived in the sidebar (or on body) at
+    // hand-off time -- a focus outside (the rail here, the composer in real
+    // flows) must keep its caret through a close.
+    renderPane({ thread: [artifactTurn([REPORT])] });
+    const startTab = screen.getByRole("tab", { name: "Start" });
+    const closeX = () =>
+      screen.getByRole("tab", { name: "report.md" }).querySelector("span[aria-hidden]")!;
+
+    // Deny leg: focus parked on the rail card (outside the sidebar)
+    // survives the close.
+    const railCard = await screen.findByRole("button", {
+      name: "Open report.md in the right sidebar",
+    });
+    fireEvent.click(railCard);
+    await screen.findByRole("tab", { name: "report.md" });
+    railCard.focus();
+    fireEvent.click(closeX());
+    expect(screen.queryByRole("tab", { name: "report.md" })).not.toBeInTheDocument();
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    expect(railCard).toHaveFocus();
+    expect(startTab).not.toHaveFocus();
+
+    // Allow leg: focus back on body (jsdom route: blur the holder -- what
+    // the tab unmount itself leaves in real flows) hands off to the start
+    // button on the next close.
+    railCard.blur();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open report.md in the right sidebar" }),
+    );
+    await screen.findByRole("tab", { name: "report.md" });
+    fireEvent.click(closeX());
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
     expect(startTab).toHaveFocus();
   });
 
-  it("leaves an outside-sidebar focus alone when the clamp fires", async () => {
-    // The focus hand-off is guarded on where focus LIVES: only a focus
-    // inside the sidebar (or dropped to body by the unmount itself) moves
-    // to the start button. A focus outside -- the composer mid-keystroke
-    // during an ingest being the reachable case -- must keep its caret;
-    // the rail's result link stands in for the composer here (same
-    // outside-the-sidebar column).
-    const view = renderPane({ thread: [materialized("result_1")] });
-    const railLink = await screen.findByRole("button", { name: /Result: result_1/ });
-    fireEvent.click(railLink);
-    await screen.findByRole("tab", { name: "Results" });
-    railLink.focus();
+  it("auto-closes a deleted dataset's tab and falls back to start when it was the last", async () => {
+    const view = renderPane();
+    // The dataset tab opens from the start index's row.
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    await screen.findByRole("tab", { name: "people" });
 
-    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: dataset });
+    // The delete lands: the working-set cascade refetches without the
+    // descriptor -- the tab no longer resolves and drops.
     await act(async () => {
-      void view.getComposerFields()!.handleIngestFiles(["/x/new.csv"]);
+      view.queryClient.setQueryData(sessionKeys.workingSet(SID), []);
     });
     await waitFor(() =>
-      expect(screen.queryByRole("tab", { name: "Results" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("tab", { name: "people" })).not.toBeInTheDocument(),
     );
-
-    // The clamp still resolved (start is active) but the focus hand-off
-    // refused the steal: the rail link keeps focus, the start button never
-    // took it.
     expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
-    expect(railLink).toHaveFocus();
-    expect(screen.getByRole("tab", { name: "Start" })).not.toHaveFocus();
   });
 
-  it("opens the working-set tab located on the clicked start-tab dataset row", async () => {
-    // The start tab's dataset-row composition: the click pairs the hoisted
-    // pick with the working-set tab open in one transition. The pick must
-    // land on the CLICKED dataset -- not the seam's active ?? first
-    // fallback (people is both active and first here, so the assertion
-    // rides orders to make the pick matter).
+  it("mounts only the active instance's panel; a same-session switch unmounts the outgoing one", async () => {
+    renderPane({ thread: [artifactTurn([REPORT])] });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open report.md in the right sidebar" }),
+    );
+    expect(await screen.findByTestId("artifact-stub")).toBeInTheDocument();
+    // Two mounted panels while the file tab is active: the always-mounted
+    // start panel (hidden) + the file stage.
+    expect(screen.getAllByRole("tabpanel", { hidden: true })).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Start" }));
+    expect(screen.queryByTestId("artifact-stub")).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Start" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("tabpanel", { hidden: true })).toHaveLength(1);
+  });
+
+  it("walks the APG keys over start + instances: wrap on the ends, Home/End jump, selection follows", async () => {
+    renderPane({ thread: [materialized("result_1"), materialized("result_2")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_2/ }));
+
+    const startTab = screen.getByRole("tab", { name: "Start" });
+    const firstTab = screen.getByRole("tab", { name: "q:result_1" });
+    const secondTab = screen.getByRole("tab", { name: "q:result_2" });
+
+    // The move rides the ACTIVE tab (the roving tabindex's reality): from
+    // the tail, ArrowRight wraps to start; from start it lands on the
+    // first instance; ArrowLeft walks back and wraps to the tail.
+    fireEvent.keyDown(secondTab, { key: "ArrowRight" });
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(startTab, { key: "ArrowRight" });
+    expect(firstTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(firstTab, { key: "ArrowLeft" });
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(startTab, { key: "ArrowLeft" });
+    expect(secondTab).toHaveAttribute("aria-selected", "true");
+    // Home jumps to the head, End back to the tail.
+    fireEvent.keyDown(secondTab, { key: "Home" });
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(startTab, { key: "End" });
+    expect(secondTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("carries no kind chips: the strip is exactly start + one tab per open instance", async () => {
+    renderPane({ thread: [materialized("result_1")] });
+    // The dataset row first (the start panel is visible while start is
+    // active), then the rail's result link.
+    fireEvent.click(await screen.findByRole("button", { name: /^people/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Start", "people", "q:result_1"]);
+    // The retired chips' labels never come back as tabs.
+    expect(screen.queryByRole("tab", { name: "Results" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Working set" })).not.toBeInTheDocument();
+  });
+
+  it("opens the dataset tab located on the clicked start-index row and rides the accent band", async () => {
+    // The click opens the clicked dataset's own instance tab -- not the
+    // seam's active ?? first fallback (people is both active and first
+    // here, so the assertion rides orders to make the pick matter).
     vi.mocked(listWorkingSet).mockResolvedValue([dataset, orders]);
     renderPane({ thread: [] });
 
-    fireEvent.click(await screen.findByRole("button", { name: /orders/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^orders/ }));
 
-    const workingSetTab = await screen.findByRole("tab", { name: "Working set" });
-    expect(workingSetTab).toHaveAttribute("aria-selected", "true");
+    const datasetTab = await screen.findByRole("tab", { name: "orders" });
+    expect(datasetTab).toHaveAttribute("aria-selected", "true");
     expect(document.querySelector(".session-pane")!.classList.contains("right-sidebar-collapsed")).toBe(false);
-    // The resolved pick shows as the list's selected band: orders' row li
-    // carries the selected class, people's does not.
-    const ordersRow = screen.getAllByRole("listitem").find((li) => li.textContent?.includes("orders"));
+    // The opened tab shows as the list's selected band: orders' row li
+    // carries the selected class, people's does not. The start panel is
+    // hidden behind the active tab, so the rows need the hidden-inclusive
+    // query.
+    const ordersRow = screen
+      .getAllByRole("listitem", { hidden: true })
+      .find((li) => li.textContent?.includes("orders"));
     expect(ordersRow?.classList.contains("selected")).toBe(true);
-    const peopleRow = screen.getAllByRole("listitem").find((li) => li.textContent?.includes("people"));
+    const peopleRow = screen
+      .getAllByRole("listitem", { hidden: true })
+      .find((li) => li.textContent?.includes("people"));
     expect(peopleRow?.classList.contains("selected")).toBe(false);
   });
 });

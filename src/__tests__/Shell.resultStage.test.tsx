@@ -93,10 +93,11 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     vi.stubGlobal("navigator", { language: "zh-CN" });
   });
 
-  it("resume lands viewedResult on the last Materialized and shows the stale disclosure (ADR-0062 R5 / 0047)", async () => {
-    // A persisted session with two Materialized turns; result_2 is the last ->
-    // R5 points viewedResult at it on resume. result_2's source was replaced
-    // after materialization, so the right sidebar shows the old table + the
+  it("the last Materialized's tab stages the stale disclosure (ADR-0047)", async () => {
+    // A persisted session with two Materialized turns. The resume lands no
+    // view (#1689: the R5 landing retired) -- the user opens the LAST
+    // Materialized (result_2) from the start index. Its source was replaced
+    // after materialization, so the tab's stage shows the old table + the
     // stage-stale disclosure banner (ADR-0047 honest wording).
     vi.mocked(listSessions).mockResolvedValue([
       {
@@ -127,11 +128,10 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("季报")).toBeInTheDocument());
     fireEvent.click(screen.getByText("季报"));
-    // Surface the result stage: the panel is folded (cold start) and the
-    // manual open lands the start tab (ADR-0155) -- expand + select the tab.
+    // Open the last Materialized's tab from the start index (expanding the
+    // folded panel first, ADR-0083).
     fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "结果" }));
-    // R5: viewedResult lands on the LAST Materialized (result_2), not result_1.
+    fireEvent.click(await screen.findByRole("button", { name: /q:result_2/ }));
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
     );

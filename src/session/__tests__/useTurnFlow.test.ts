@@ -26,7 +26,7 @@ import type { SessionRuntimeChoice } from "../../types/runtime";
 // completed call rows merged with approval entries), the optimistic thread
 // append carrying the settled trace with selective invalidate (thread stays
 // un-invalidated, ADR-0051), and the viewed method call timing (markProduced
-// on Materialized, suppressInit on every outcome, issue #229). Drives the
+// on Materialized, issue #229). Drives the
 // hook through stub deps + a captured onTurnProgress callback so it runs
 // offline (jsdom has no Tauri event bus).
 
@@ -95,7 +95,7 @@ function setup() {
   // queryFn (only setQueryData was used), so invalidation marks stale without
   // triggering a refetch.
   const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-  const viewed = { markProduced: vi.fn(), suppressInit: vi.fn() };
+  const viewed = { markProduced: vi.fn() };
   const setTurnLoading = vi.fn();
   const setError = vi.fn();
   const pollPersistError = vi.fn(async () => {});
@@ -1989,19 +1989,7 @@ describe("useTurnFlow", () => {
     });
   });
 
-  describe("viewed method timing (issue #229 -- auto-select + R5 suppress)", () => {
-    it("calls suppressInit after the optimistic append on every outcome", async () => {
-      const { viewed, deps } = setup();
-      const { result } = renderHook(() => useTurnFlow(SID, deps));
-      vi.mocked(askQuestion).mockResolvedValue(textualOutcome("answer"));
-
-      await act(async () => {
-        await result.current.handleAsk("q");
-      });
-
-      expect(viewed.suppressInit).toHaveBeenCalledTimes(1);
-    });
-
+  describe("viewed method timing (issue #229 -- auto-select)", () => {
     it("calls markProduced on a Materialized outcome (auto-select)", async () => {
       const { viewed, deps } = setup();
       const { result } = renderHook(() => useTurnFlow(SID, deps));

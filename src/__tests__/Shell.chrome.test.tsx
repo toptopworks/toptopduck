@@ -506,11 +506,23 @@ describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
     // The follow pill rides the (zero-width) conversation track -- fullwidth
     // hides it outright, same family as the hidden collapse toggle.
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
-    // AC (issue #1685): both tabs stay reachable in the fullwidth posture --
-    // the panel is not inerted, so the tablist survives intact.
+    // AC (issue #1685, pinned under #1689): tabs stay reachable in the
+    // fullwidth posture -- the panel is not inerted, so the tablist
+    // survives intact. Instance tabs are user-opened now: both are opened
+    // from the start index and carried through the fullwidth roundtrip
+    // (the kind chips retired).
     expect(document.querySelector(".session-right-sidebar")).not.toHaveAttribute("inert");
-    expect(screen.getByRole("tab", { name: "结果" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "工作集" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "开始" })).toBeInTheDocument();
+    // The result row sits on the always-mounted start panel; after its
+    // click the panel goes hidden, so the dataset row is queried with
+    // hidden:true. The row's select button is the FIRST /people/ match in
+    // DOM order (the pill's aria-labels also carry the name).
+    fireEvent.click(await screen.findByRole("button", { name: /q:result_1/ }));
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /people/, hidden: true })[0],
+    );
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "people" })).toBeInTheDocument();
     // Exit fullwidth: the negotiated width returns.
     fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
     expect(
