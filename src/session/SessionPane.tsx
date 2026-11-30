@@ -1134,14 +1134,16 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                       title={tabTip ?? undefined}
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
-                        {id.kind === "viz" || id.kind === "start" ? (
+                        {id.kind === "viz" ? (
                         // Generic-word tabs (viz / start): the identity has
-                        // no title to take -- the extraction gate scans these
-                        // literal ids, so no shared label record.
-                          <FormattedMessage
-                            id={id.kind === "viz" ? "session.tab.viz" : "session.tab.start"}
-                            defaultMessage={id.kind === "viz" ? "Chart" : "Start"}
-                          />
+                        // no title to take -- the extraction gate scans
+                        // literal id attributes only (a conditional
+                        // expression reads as an uncataloged dynamic id and
+                        // fails the alignment guard), so each kind keeps its
+                        // own literal <FormattedMessage>.
+                          <FormattedMessage id="session.tab.viz" defaultMessage="Chart" />
+                        ) : id.kind === "start" ? (
+                          <FormattedMessage id="session.tab.start" defaultMessage="Start" />
                         ) : (
                           label.title
                         )}
