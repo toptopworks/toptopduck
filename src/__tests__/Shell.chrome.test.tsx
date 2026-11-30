@@ -10,7 +10,7 @@ import { toast, useToast } from "../components/ui/use-toast";
 import { catalogIntl } from "../components/common/__tests__/helpers";
 import { flowFailedMessage } from "../lib/error-presentation";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
-import { baseAppConfig, openSession, ROW_PAGE, buildDropWindowMock } from "./setup/shellFixtures";
+import { baseAppConfig, openSession, ROW_PAGE, buildDropWindowMock, src, materializedTurn } from "./setup/shellFixtures";
 import App from "../App";
 
 // Black-box shell tests. Drives the rendered three-column App
@@ -474,6 +474,10 @@ describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
   });
 
   it("mirrors the fullwidth class on the pane, main area, and bar slot, and resets it on fold", async () => {
+    // Content-driven tabs (ADR-0155): seed a result + a dataset so BOTH
+    // content tabs render -- the AC exercises the content tabs' reachability.
+    state.workingSet = [src("people")];
+    state.thread = [materializedTurn("result_1")];
     render(<App />);
     await openSession();
     // Expand the folded panel (the header fallback toggle).
@@ -499,6 +503,9 @@ describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
     expect(screen.queryByRole("button", { name: "收起右侧栏" })).toBeNull();
     // The conversation column drops out of the Tab sequence (inert).
     expect(document.querySelector(".session-conversation")).toHaveAttribute("inert");
+    // The follow pill rides the (zero-width) conversation track -- fullwidth
+    // hides it outright, same family as the hidden collapse toggle.
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
     // AC (issue #1685): both tabs stay reachable in the fullwidth posture --
     // the panel is not inerted, so the tablist survives intact.
     expect(document.querySelector(".session-right-sidebar")).not.toHaveAttribute("inert");

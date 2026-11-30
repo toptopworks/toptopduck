@@ -813,24 +813,30 @@ describe("App right-sidebar history indicator (issue #757)", () => {
     // Open the folded right sidebar (ADR-0083 cold-start posture) to reveal the R5
     // resume landing on the latest result.
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
+    // The manual open lands the library (ADR-0155); the result stage rides
+    // its hidden panel until the tab is chosen.
+    fireEvent.click(
+      await screen.findByRole(
+        "tab",
+        { name: catalogFor("zh-CN")["session.tab.result"] },
+      ),
+    );
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
     );
     expect(screen.queryByText(HISTORY_MESSAGE)).not.toBeInTheDocument();
   });
 
-  it("shows no indicator on the hero when there is no result", async () => {
-    // AC "(no result)": the hero owns the right sidebar and the indicator has no
-    // surface there (it rides the result branch of the derivation only).
+  it("renders no result tab (and no indicator surface) when nothing viewable resolves", async () => {
+    // AC "(no result)": ADR-0155 -- the indicator rides the result branch of
+    // the derivation, and the content-driven tab 条 renders no result tab
+    // (nor panel) without a resolved view.
     vi.mocked(conversation).mockResolvedValue([]);
     renderPane();
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
-    await waitFor(() =>
-      expect(
-        screen.getByText(catalogFor("zh-CN")["session.hero.hasData"]),
-      ).toBeInTheDocument(),
-    );
+    await screen.findByRole("tab", { name: catalogFor("zh-CN")["session.tab.start"] });
     expect(screen.queryByText(HISTORY_MESSAGE)).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "结果" })).not.toBeInTheDocument();
   });
 
   it("flags a history selection and the exit returns to the latest primary", async () => {
@@ -926,6 +932,14 @@ describe("App right-sidebar rerun/retry actions (issue #758)", () => {
     );
     renderPane();
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
+    // The stale banner rides the result panel -- content-gated + hidden while
+    // the manual open lands the library (ADR-0155); surface the tab first.
+    fireEvent.click(
+      await screen.findByRole(
+        "tab",
+        { name: catalogFor("zh-CN")["session.tab.result"] },
+      ),
+    );
     const rerun = await screen.findByRole("button", { name: RERUN_LABEL });
     fireEvent.click(rerun);
     await waitFor(() => expect(askQuestion).toHaveBeenCalledWith("sess-1", "q:result_1", []));
@@ -1002,13 +1016,16 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
   // The zh-CN catalog accessible names (issue #139 convention: resolve from
   // the catalog, never duplicate literals).
   const EXPAND_RIGHT_SIDEBAR = catalogFor("zh-CN")["rightSidebar.expand"];
+  const START_TAB = catalogFor("zh-CN")["session.tab.start"];
   const RESULT_TAB = catalogFor("zh-CN")["session.tab.result"];
   const WORKING_SET_TAB = catalogFor("zh-CN")["session.tab.workingSet"];
-  const HERO_HAS_DATA = catalogFor("zh-CN")["session.hero.hasData"];
 
   beforeEach(() => {
     vi.clearAllMocks();
     state.workingSet = [guidedDataset]; // a source is loaded
+    // A materialized primary so the result tab renders (ADR-0155: content-
+    // driven); the R5 resume init lands viewedResult on it at mount.
+    state.thread = [materialized("result_1")];
     vi.mocked(listWorkingSet).mockImplementation(async () => state.workingSet);
     vi.mocked(activeDataset).mockImplementation(async () => guidedDataset);
     vi.mocked(readRows).mockResolvedValue({
@@ -1018,18 +1035,23 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
       offset: 0,
       limit: 100,
     });
-    vi.mocked(conversation).mockResolvedValue([]);
+    vi.mocked(conversation).mockImplementation(async () => state.thread);
   });
 
-  /** Expand the folded right sidebar (ADR-0083 cold-start posture), await the tab row. */
+  /** Expand the folded right sidebar (ADR-0083 cold-start posture), await the
+   *  tab row. The manual open lands the start tab (ADR-0155). */
   async function openRightSidebarTabs(): Promise<{
+    startTab: HTMLElement;
     resultTab: HTMLElement;
     workingSetTab: HTMLElement;
   }> {
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
+    const startTab = await screen.findByRole("tab", { name: START_TAB });
+    // The content tabs are content-gated (ADR-0155): they appear once the
+    // thread / descriptor queries land, never synchronously with the row.
     const resultTab = await screen.findByRole("tab", { name: RESULT_TAB });
-    const workingSetTab = screen.getByRole("tab", { name: WORKING_SET_TAB });
-    return { resultTab, workingSetTab };
+    const workingSetTab = await screen.findByRole("tab", { name: WORKING_SET_TAB });
+    return { startTab, resultTab, workingSetTab };
   }
 
   /** The per-tab tabpanel the tab's aria-controls points at (a child of
@@ -1040,24 +1062,35 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
 
   it("keeps only the selected tab in the tab sequence (roving tabindex)", async () => {
     renderPane();
-    const { resultTab, workingSetTab } = await openRightSidebarTabs();
-    // The active tab stays in the Tab sequence; the inactive one is skipped.
-    expect(resultTab).toHaveAttribute("tabindex", "0");
+    const { startTab, resultTab, workingSetTab } = await openRightSidebarTabs();
+    // The manual open lands the library (ADR-0155): it holds tabindex 0,
+    // the content tabs are skipped.
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    expect(startTab).toHaveAttribute("tabindex", "0");
+    expect(resultTab).toHaveAttribute("tabindex", "-1");
     expect(workingSetTab).toHaveAttribute("tabindex", "-1");
   });
 
-  it("ArrowRight activates the working-set tab, moves focus, and the content follows", async () => {
+  it("ArrowRight walks start -> result -> working set, moving focus, content follows", async () => {
     renderPane();
-    const { resultTab } = await openRightSidebarTabs();
-    resultTab.focus();
-    fireEvent.keyDown(resultTab, { key: "ArrowRight" });
+    const { startTab, resultTab } = await openRightSidebarTabs();
+    startTab.focus();
+    fireEvent.keyDown(startTab, { key: "ArrowRight" });
 
+    // First stop: the result tab -- the viewed result's stage surfaces.
+    expect(resultTab).toHaveAttribute("aria-selected", "true");
+    expect(resultTab).toHaveFocus();
+    expect(startTab).toHaveAttribute("tabindex", "-1");
+    expect(resultTab).toHaveAttribute("tabindex", "0");
+    expect(
+      within(panelOf(resultTab)).getByRole("heading", { name: /q:result_1/ }),
+    ).toBeInTheDocument();
+
+    // Second stop: the working-set tab -- the loaded source surfaces.
+    fireEvent.keyDown(resultTab, { key: "ArrowRight" });
     const workingSetTab = screen.getByRole("tab", { name: WORKING_SET_TAB });
     expect(workingSetTab).toHaveAttribute("aria-selected", "true");
     expect(workingSetTab).toHaveFocus();
-    expect(resultTab).toHaveAttribute("tabindex", "-1");
-    expect(workingSetTab).toHaveAttribute("tabindex", "0");
-    // Content follows the activation: the loaded source surfaces in the panel.
     expect(
       within(panelOf(workingSetTab)).getByRole("button", { name: /^people/ }),
     ).toBeInTheDocument();
@@ -1065,9 +1098,9 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
 
   it("ArrowLeft wraps from the first tab back to the last", async () => {
     renderPane();
-    const { resultTab } = await openRightSidebarTabs();
-    resultTab.focus();
-    fireEvent.keyDown(resultTab, { key: "ArrowLeft" });
+    const { startTab } = await openRightSidebarTabs();
+    startTab.focus();
+    fireEvent.keyDown(startTab, { key: "ArrowLeft" });
 
     const workingSetTab = screen.getByRole("tab", { name: WORKING_SET_TAB });
     expect(workingSetTab).toHaveAttribute("aria-selected", "true");
@@ -1076,17 +1109,18 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
 
   it("ArrowRight wraps from the last tab back to the first", async () => {
     renderPane();
-    const { resultTab, workingSetTab } = await openRightSidebarTabs();
-    resultTab.focus();
-    // Two consecutive ArrowRights: the first activates the working-set tab,
-    // the second wraps from the last tab back to the first (a bare focus()
-    // on the inactive tab would not -- the handler reads the tab state, so
-    // the first press would just move to the working-set tab).
+    const { startTab, resultTab, workingSetTab } = await openRightSidebarTabs();
+    startTab.focus();
+    // Three consecutive ArrowRights walk library -> result -> working set,
+    // then wrap from the last tab back to the first (a bare focus() on an
+    // inactive tab would not -- the handler reads the tab state, so each
+    // press moves from the tab it activated).
+    fireEvent.keyDown(startTab, { key: "ArrowRight" });
     fireEvent.keyDown(resultTab, { key: "ArrowRight" });
     fireEvent.keyDown(workingSetTab, { key: "ArrowRight" });
 
-    expect(resultTab).toHaveAttribute("aria-selected", "true");
-    expect(resultTab).toHaveFocus();
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    expect(startTab).toHaveFocus();
     // Pins the aria-selected toggle's inactive half on the keyboard path;
     // the mouse test carried it alone before.
     expect(workingSetTab).toHaveAttribute("aria-selected", "false");
@@ -1094,13 +1128,13 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
 
   it("Home and End jump to the first and last tab", async () => {
     renderPane();
-    const { resultTab, workingSetTab } = await openRightSidebarTabs();
+    const { startTab, workingSetTab } = await openRightSidebarTabs();
     workingSetTab.focus();
     fireEvent.keyDown(workingSetTab, { key: "Home" });
-    expect(resultTab).toHaveAttribute("aria-selected", "true");
-    expect(resultTab).toHaveFocus();
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    expect(startTab).toHaveFocus();
 
-    fireEvent.keyDown(resultTab, { key: "End" });
+    fireEvent.keyDown(startTab, { key: "End" });
     expect(screen.getByRole("tab", { name: WORKING_SET_TAB })).toHaveFocus();
   });
 
@@ -1130,30 +1164,26 @@ describe("App right-sidebar tab keyboard contract (issue #760)", () => {
     const { resultTab, workingSetTab } = await openRightSidebarTabs();
     const resultPanel = panelOf(resultTab);
     const workingSetPanel = panelOf(workingSetTab);
-    // Wait for the working set to land: the hero flips to its hasData copy.
-    const hero = await within(resultPanel).findByText(HERO_HAS_DATA);
-    // Results active: its panel is exposed, the working set's is hidden.
+    // The library is the manual open's landing (ADR-0155): the result panel
+    // rides hidden until its tab is chosen -- role queries only see the
+    // visible one, so surface the tab first, then wait for the stage.
+    expect(resultPanel).toHaveAttribute("hidden");
+    fireEvent.click(resultTab);
     expect(resultPanel).not.toHaveAttribute("hidden");
     expect(workingSetPanel).toHaveAttribute("hidden");
+    await within(resultPanel).findByRole("heading", { name: /q:result_1/ });
 
+    // Keep-alive: the hidden panel keeps its DOM subtree -- the panel's
+    // stage child is the SAME node after a roundtrip, so the result view's
+    // state (viz view, per-panel scroll offset) rides it across tab
+    // switches. jsdom does no layout, so the scroll classes themselves carry
+    // no pin: panel survival is implied by this node-identity assertion (a
+    // remounted panel cannot return the same child).
+    const stage = resultPanel.firstElementChild;
     fireEvent.click(workingSetTab);
-    expect(workingSetPanel).not.toHaveAttribute("hidden");
     expect(resultPanel).toHaveAttribute("hidden");
-    // `hidden` drops the panel out of the accessibility tree: jest-dom's
-    // visibility walk sees it even through text queries (which ignore
-    // visibility). Focusability of hidden content is a browser-level fact
-    // (jsdom focuses anything); the attribute is what the UA stylesheet and
-    // jest-dom's visibility walk both key on (APG mandates the removal from
-    // the tree, not the attribute form).
-    expect(hero).not.toBeVisible();
-    // Keep-alive: the hidden panel keeps its DOM subtree -- the hero <p> is
-    // the SAME node after a roundtrip, so the result view's state (viz view,
-    // per-panel scroll offset) rides it across tab switches. jsdom does no
-    // layout, so the scroll classes themselves carry no pin: panel survival
-    // is implied by this node-identity assertion (a remounted panel cannot
-    // return the same child).
     fireEvent.click(resultTab);
-    expect(within(panelOf(resultTab)).getByText(HERO_HAS_DATA)).toBe(hero);
+    expect(panelOf(resultTab).firstElementChild).toBe(stage);
   });
 
   it("the working-set detail pick survives a tab roundtrip (issue #1060)", async () => {
@@ -1290,24 +1320,54 @@ describe("App working-set empty state (issue #792)", () => {
     vi.mocked(listWorkingSet).mockImplementation(async () => state.workingSet);
   });
 
-  it("routes the empty card's add entry through the ingest pipeline", async () => {
-    // AC2: the single empty-state card's inline button opens the file picker
-    // and the picked path enters the SAME handleIngestMany pipeline as the
-    // composer's + entry -- session identity + path are the contract.
+  it("routes the start tab's add-data entry through the ingest pipeline", async () => {
+    // AC2 (ADR-0155 re-homed): the all-empty library face's inline button
+    // opens the file picker and the picked path enters the SAME
+    // handleIngestMany pipeline as the composer's + entry -- session identity
+    // + path are the contract. The empty face lives on the start tab (the
+    // working-set tab does not render on an empty set).
     vi.mocked(open).mockResolvedValue("/x/a.csv");
     vi.mocked(ingestFile).mockImplementation(async () => {
       state.workingSet = [guidedDataset];
       return { kind: "Loaded", data: guidedDataset };
     });
     renderPane();
-    fireEvent.click(await screen.findByRole("tab", { name: "工作集" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "开始" }));
     fireEvent.click(await screen.findByRole("button", { name: "添加数据文件" }));
     await waitFor(() => expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/a.csv"));
-    // The load settles and the row replaces the empty card.
+    // The load settles: the library stops being the all-empty card and
+    // becomes a real index (the dataset row surfaces), and the content-
+    // driven tab 条 gains the working-set tab.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^people/ })).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/工作集为空/)).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "工作集" })).toBeInTheDocument();
+    expect(screen.queryByText(/这里还什么都没有/)).not.toBeInTheDocument();
+  });
+
+  it("auto-expands the folded panel onto the library on the first content landing", async () => {
+    // ADR-0155's ingest leg of the four switch semantics: a fresh session's
+    // first dataset load opens the cold-start-folded panel onto the library
+    // (the landing tab). The promotion leg rides the Shell.windowDnd pin.
+    vi.mocked(open).mockResolvedValue("/x/a.csv");
+    vi.mocked(ingestFile).mockImplementation(async () => {
+      state.workingSet = [guidedDataset];
+      return { kind: "Loaded", data: guidedDataset };
+    });
+    renderPane();
+    const pane = document.querySelector(".session-pane")!;
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(true);
+    // The all-empty face's button sits in the folded panel (mounted, inert
+    // in production; jsdom clicks through) -- the landing posture is what
+    // this pin owns, not the reach path.
+    fireEvent.click(screen.getByRole("button", { name: "添加数据文件" }));
+    await waitFor(() =>
+      expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false),
+    );
+    expect(screen.getByRole("tab", { name: "开始" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });
 

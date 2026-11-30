@@ -1,6 +1,6 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useIntl, FormattedMessage } from "react-intl";
+import { useIntl, FormattedMessage, type IntlShape } from "react-intl";
 import { Pencil, RefreshCw, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
@@ -29,7 +29,7 @@ import {
   type TipKey,
 } from "./rowHints";
 import { cn } from "../../lib/utils";
-import type { DatasetDescriptor, WorkingSetRow } from "../../types/dataset";
+import type { DatasetDescriptor, DatasetProvenance, WorkingSetRow } from "../../types/dataset";
 
 // ADR-0067 (issue #184): the .working-set button rule (all: unset + cursor +
 // padding + radius + display:block + width:100%) retired onto Tailwind
@@ -224,47 +224,13 @@ function DatasetRow({
         { name: d.stale.display_name, reason: d.stale.reason },
       )
     : undefined;
-  // The origin face (issue #1597): the badge's short tooltip label and its
-  // locale-neutral monogram letter as ONE mapping, so a future provenance
-  // variant can never render a stale letter -- the two axes move together.
-  // The label is formatted once for the tooltip AND the keyboard carrier
-  // (the #1062 one-source pattern: the sr-only aria-describedby node at the
-  // row level; the badge itself carries no aria-label). The long
-  // cross-reference sentence (the de-conflicted alias arm) retired with the
-  // letter swap -- the full origin stays on the detail face. An uploaded row
-  // derives null -- no badge, the quiet default.
-  const provenanceFace = (() => {
-    switch (d.provenance) {
-      case "shared":
-        return {
-          letter: "S",
-          label: intl.formatMessage({
-            id: "workingSet.provenance.sharedShort",
-            defaultMessage: "Shared dataset",
-          }),
-        };
-      case "materialized":
-        return {
-          letter: "M",
-          label: intl.formatMessage({
-            id: "workingSet.provenance.materializedShort",
-            defaultMessage: "Materialized result",
-          }),
-        };
-      case "uploaded":
-      case undefined:
-        // An uploaded row and the manifest face (a plain descriptor): no
-        // badge, the quiet default.
-        return null;
-      default: {
-        // Exhaustiveness guard: `d.provenance` narrows to never here, so a
-        // future provenance variant is a compile error instead of a silent
-        // badge gap (the ResumeProgress issue #205 posture).
-        const unhandled: never = d.provenance;
-        throw new Error(`Unhandled DatasetProvenance: ${JSON.stringify(unhandled)}`);
-      }
-    }
-  })();
+  // The origin face: the shared letter + message-id mapping above; the
+  // label is formatted once for the tooltip AND the keyboard carrier (the
+  // #1062 one-source pattern: the sr-only aria-describedby node at the row
+  // level; the badge itself carries no label). An uploaded row derives null
+  // -- no badge, the quiet default.
+  const face = provenanceFace(d.provenance, intl);
+  const provenanceLabel = face?.label ?? null;
   // The keyboard/a11y carriers (#1062): the sentences live in sr-only nodes
   // at the row level and ride the select button's aria-describedby -- the
   // badges sit INSIDE the button (phrasing content, hugging the label), and
@@ -273,7 +239,7 @@ function DatasetRow({
   // stop -- and without polluting the button's accessible name: the carriers
   // are button SIBLINGS, not button content.
   const originDescIds = [
-    provenanceFace !== null ? `${d.reference_name}-origin-desc` : null,
+    face !== null ? `${d.reference_name}-origin-desc` : null,
     d.stale ? `${d.reference_name}-stale-desc` : null,
   ].filter((id): id is string => id !== null);
   // The context menu captures its target from the row it opens on (#1570):
@@ -319,7 +285,7 @@ function DatasetRow({
               <span className="min-w-0 truncate" title={d.display_name}>
                 {d.display_name}
               </span>
-              {provenanceFace !== null && (
+              {face !== null && (
               // The origin badge (issue #1597): the single-letter S/M monogram
               // pill riding right after the label (never the row tail -- a
               // tail-side chip collides with the hover pill over narrow
@@ -341,14 +307,14 @@ function DatasetRow({
                       className="provenance-badge"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {provenanceFace.letter}
+                      {face.letter}
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent
                     data-hit-transparent
                     className="pointer-events-none data-[state=closed]:animate-none!"
                   >
-                    {provenanceFace.label}
+                    {provenanceLabel}
                   </TooltipContent>
                 </Tooltip>
               )}
@@ -467,9 +433,9 @@ function DatasetRow({
           by the select button's aria-describedby (see originDescIds). Row
           SIBLINGS, not button content -- a described-by target inside the
           button would join its accessible-name computation. */}
-          {provenanceFace !== null && (
+          {face !== null && (
             <span id={`${d.reference_name}-origin-desc`} className="sr-only">
-              {provenanceFace.label}
+              {provenanceLabel}
             </span>
           )}
           {d.stale && (
@@ -662,6 +628,54 @@ function WorkingSetDeleteDialog({
       </AlertDialogContent>
     </AlertDialog>
   );
+}
+
+export interface ProvenanceFace {
+  letter: string;
+  label: string;
+}
+
+/** The origin face (issue #1597): the badge's locale-neutral monogram letter
+ *  and its short label as ONE mapping, so a future provenance variant can
+ *  never render a stale letter -- the two axes move together. The label is
+ *  formatted HERE (static ids + literal defaults inside the switch -- the
+ *  extraction gate requires string literals at the call site) so every
+ *  consumer carries the same #1062 one-source pair: an sr-only node, the
+ *  badge itself carries no label. An uploaded row (and the manifest face's
+ *  plain descriptor, whose provenance is absent) derives null -- no badge,
+ *  the quiet default. */
+export function provenanceFace(
+  provenance: DatasetProvenance | undefined,
+  intl: IntlShape,
+): ProvenanceFace | null {
+  switch (provenance) {
+    case "shared":
+      return {
+        letter: "S",
+        label: intl.formatMessage({
+          id: "workingSet.provenance.sharedShort",
+          defaultMessage: "Shared dataset",
+        }),
+      };
+    case "materialized":
+      return {
+        letter: "M",
+        label: intl.formatMessage({
+          id: "workingSet.provenance.materializedShort",
+          defaultMessage: "Materialized result",
+        }),
+      };
+    case "uploaded":
+    case undefined:
+      return null;
+    default: {
+      // Exhaustiveness guard: `provenance` narrows to never here, so a
+      // future provenance variant is a compile error instead of a silent
+      // badge gap (the ResumeProgress issue #205 posture).
+      const unhandled: never = provenance;
+      throw new Error(`Unhandled DatasetProvenance: ${JSON.stringify(unhandled)}`);
+    }
+  }
 }
 
 export function WorkingSetList({

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowDown } from "lucide-react";
 import { useIntl, FormattedMessage } from "react-intl";
 import { useQueryClient } from "@tanstack/react-query";
@@ -36,7 +36,14 @@ import {
 } from "./useWorkingSet";
 import { cn } from "@/lib/utils";
 import type { ThreadEntry } from "../types/thread";
-import type { RightSidebarContent } from "./workspace";
+import {
+  RIGHT_SIDEBAR_TABS,
+  listRecentResults,
+  resolveActiveRightSidebarTab,
+  type RightSidebarContent,
+  type RightSidebarTab,
+} from "./workspace";
+import { RightSidebarStart } from "./RightSidebarStart";
 import { VizStageView } from "../components/viz/VizStageView";
 import { artifactKeys, sessionKeys } from "./queryKeys";
 import { useSkillsRegistry } from "../skills/registry";
@@ -158,10 +165,19 @@ interface SessionPaneProps {
 // stable prop for useSessionState / useTurnFlow (no every-render fresh []).
 const NO_APPROVALS: ApprovalEntry[] = [];
 
-// The right-sidebar tab order (ADR-0045): result first, working set second.
-// Module-level so the APG keyboard handler can index/wrap it (issue #760).
-const RIGHT_SIDEBAR_TABS = ["result", "workingSet"] as const;
-type RightSidebarTab = (typeof RIGHT_SIDEBAR_TABS)[number];
+// The right-sidebar tab identities (ADR-0155) live in workspace.ts next to
+// the content-driven derivations (RIGHT_SIDEBAR_TABS / RightSidebarTab /
+// resolveActiveRightSidebarTab); the pane is a thin caller.
+
+// The tab identities' DOM-id slugs: the useId-scoped element ids are
+// hand-written kebab (`${base}-working-set-tab`), the identities camelCase
+// -- the keyboard handler resolves focus targets through this map so the
+// two spellings never drift.
+const RIGHT_SIDEBAR_TAB_SLUGS: Record<RightSidebarTab, string> = {
+  start: "start",
+  result: "result",
+  workingSet: "working-set",
+};
 
 // #1323 edge-docked scroll containers: both postures break the tabpanel out
 // of the right-sidebar-body's p-4 (the host flex column is not a scroll
@@ -350,22 +366,35 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot per payload key: the tracked ingestMany / hold / s.handleAsk are stable inside useSessionState + useComposerQueue, the consumed callbacks are useCallback-stable in useShellSessions
   }, [pendingIngestPaths, pendingQuestion, pendingSkillInvocations, sessionId, onSeedDraft, onSeedInvocations]);
 
-  // Right-sidebar tab (ADR-0045: 工作集 is a right-sidebar tab, not a persistent
-  // column). 结果 = the derived chart+table stage; 工作集 = source management.
-  const [tab, setTab] = useState<RightSidebarTab>("result");
-
+  // Right-sidebar tabs (ADR-0155): the requested tab lives in the session
+  // state (the select entries + the first-content rule command it from
+  // inside useSessionState); this pane derives what RENDERS. Content-driven:
+  // start is permanent, the result tab exists while a view resolves,
+  // the working-set tab while the session holds datasets. The requested tab
+  // clamps onto the rendered set at derive time -- a content tab whose
+  // content vanished reads as the library without touching the requested
+  // state (a derive-during-render, never an effect).
+  const hasResult = s.rightSidebarContent !== null;
+  const hasDatasets = s.datasets.length > 0;
+  const activeTab = resolveActiveRightSidebarTab(s.rightSidebarTab, hasResult, hasDatasets);
+  const setTab = s.handleOpenRightSidebar;
+  const renderedTabs = RIGHT_SIDEBAR_TABS.filter((t) =>
+    t === "start" ? true : t === "result" ? hasResult : hasDatasets,
+  );
+  const recentResults = useMemo(() => listRecentResults(s.thread), [s.thread]);
   // Issue #760: the WAI-ARIA APG tabs contract for the right-sidebar tab row.
   // useId-scoped stable ids wire each tab's aria-controls to its own panel.
-  // Issue #1060: both panels stay mounted and the inactive one carries the
-  // `hidden` attribute, so the working set's detail pick and the result view
-  // state survive tab roundtrips -- #760's shared panel was the honest shape
-  // only while the branches were conditionally rendered. (RuntimeSection's
-  // always-mounted shape, but hiding via the attribute rather than its
-  // `hidden` class: the preflight's [hidden] rule keeps a future display
-  // utility from ever beating the hide.)
+  // Issue #1060 keep-alive, recalibrated by ADR-0155: the panels stay mounted
+  // WHILE their content exists (a content-gated mount is the content-driven
+  // model itself), and the inactive-but-present one carries the `hidden`
+  // attribute, so the working set's detail pick and the result view state
+  // survive tab roundtrips. When a tab's content disappears entirely the
+  // panel unmounts with it -- there is nothing left to keep alive.
   const tabBaseId = useId();
+  const startTabId = `${tabBaseId}-start-tab`;
   const resultTabId = `${tabBaseId}-result-tab`;
   const workingSetTabId = `${tabBaseId}-working-set-tab`;
+  const startPanelId = `${tabBaseId}-start-panel`;
   const resultPanelId = `${tabBaseId}-result-panel`;
   const workingSetPanelId = `${tabBaseId}-working-set-panel`;
 
@@ -373,27 +402,29 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // tablist implements): ArrowLeft/Right wrap around and activate on move
   // (selection follows focus); Home/End jump to the first/last tab. Roving
   // tabindex -- only the active tab holds tabIndex 0 -- is set in the JSX.
+  // The wrap rides the RENDERED tabs (ADR-0155): the content tabs may be
+  // absent, so the cycle is over renderedTabs, never the full identity list.
   function handleTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    // The tablist owns ONLY the two tabs (the toggle cluster lives on a
+    // The tablist owns ONLY the tabs (the toggle cluster lives on a
     // sibling inside the same visual row), so the guard below is
     // belt-and-suspenders -- but a future child must not silently re-arm
     // the arrow-key hijack: the handler preventDefaults and steals focus
     // on every Arrow/Home/End press, which is correct for a tab and a
     // no-op violation on anything else.
     if (!(e.target instanceof HTMLElement) || e.target.closest("[role='tab']") === null) return;
-    const idx = RIGHT_SIDEBAR_TABS.indexOf(tab);
+    const idx = renderedTabs.indexOf(activeTab);
     let next: RightSidebarTab | null = null;
-    if (e.key === "ArrowRight") next = RIGHT_SIDEBAR_TABS[(idx + 1) % RIGHT_SIDEBAR_TABS.length];
-    else if (e.key === "ArrowLeft") next = RIGHT_SIDEBAR_TABS[(idx - 1 + RIGHT_SIDEBAR_TABS.length) % RIGHT_SIDEBAR_TABS.length];
-    else if (e.key === "Home") next = RIGHT_SIDEBAR_TABS[0];
-    else if (e.key === "End") next = RIGHT_SIDEBAR_TABS[RIGHT_SIDEBAR_TABS.length - 1];
+    if (e.key === "ArrowRight") next = renderedTabs[(idx + 1) % renderedTabs.length];
+    else if (e.key === "ArrowLeft") next = renderedTabs[(idx - 1 + renderedTabs.length) % renderedTabs.length];
+    else if (e.key === "Home") next = renderedTabs[0];
+    else if (e.key === "End") next = renderedTabs[renderedTabs.length - 1];
 
     if (next) {
       e.preventDefault();
       setTab(next);
       // Focus rides the DOM id: the handler lives on the tablist, so the
       // next tab is not guaranteed to be the event target.
-      document.getElementById(next === "result" ? resultTabId : workingSetTabId)?.focus();
+      document.getElementById(`${tabBaseId}-${RIGHT_SIDEBAR_TAB_SLUGS[next]}-tab`)?.focus();
     }
   }
 
@@ -412,6 +443,26 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     const survivor = s.rightSidebarCollapsed ? rightSidebarToggleRef : headerToggleRef;
     requestAnimationFrame(() => survivor.current?.focus());
   }
+
+  // ADR-0155: when the requested content tab got clamped (its content
+  // vanished), keyboard focus moves back to the start tab -- the roving
+  // tabindex needs a focusable tab, and the button that held focus just
+  // unmounted. Firing while the clamp holds is harmless (focusing the
+  // already-focused button is a no-op; the folded panel's inert content
+  // refuses focus the same way).
+  useEffect(() => {
+    if (s.rightSidebarTab !== activeTab) {
+      document.getElementById(startTabId)?.focus();
+    }
+  }, [s.rightSidebarTab, activeTab, startTabId]);
+
+  // ADR-0155: the working-set tab's detail pick, hoisted from
+  // RightSidebarWorkingSet (ADR-0123 Decision 2 recalibrated): the start tab's
+  // dataset rows command the pick (click a row -> the tab opens located on
+  // that dataset), so the state must live above both surfaces. The pick's
+  // semantics are unchanged -- the pane supplies the same picked/unpicked
+  // pair the component used to own.
+  const [workingSetPick, setWorkingSetPick] = useState<string | null>(null);
 
   // --- Selection surface (#1573) ------------------------------------------
   // The conversation column is the surface root: the gesture machine scopes
@@ -770,7 +821,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
             class stay for selector / test stability; twMerge picks
             border-b-primary over border-b-transparent when the tab is active. */}
           <div className="right-sidebar-tabs flex h-(--session-header-height) items-center gap-2 px-4 border-b">
-            {/* The tablist owns ONLY the two tabs (APG required ownership):
+            {/* The tablist owns ONLY the tabs (APG required ownership):
                 the badge + toggle cluster is a sibling inside the same
                 visual row, so arrows on the toggle stay a no-op instead of
                 bubbling into the tab activation handler. */}
@@ -779,36 +830,60 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
               onKeyDown={handleTabKeyDown}
               className="flex items-center gap-2"
             >
+              {/* ADR-0155: the library is the permanent first tab -- the
+                  session's content index and the manual toggle's landing.
+                  The content tabs mount with their content; the labels keep
+                  literal intl ids at the call sites (the extraction gate
+                  scans those, so no shared label record). */}
               <button
                 type="button"
                 role="tab"
-                id={resultTabId}
-                aria-selected={tab === "result"}
-                aria-controls={resultPanelId}
-                tabIndex={tab === "result" ? 0 : -1}
+                id={startTabId}
+                aria-selected={activeTab === "start"}
+                aria-controls={startPanelId}
+                tabIndex={activeTab === "start" ? 0 : -1}
                 className={cn(
                   "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
-                  tab === "result" && "active text-primary border-b-primary font-semibold",
+                  activeTab === "start" && "active text-primary border-b-primary font-semibold",
                 )}
-                onClick={() => setTab("result")}
+                onClick={() => setTab("start")}
               >
-                <FormattedMessage id="session.tab.result" defaultMessage="Results" />
+                <FormattedMessage id="session.tab.start" defaultMessage="Start" />
               </button>
-              <button
-                type="button"
-                role="tab"
-                id={workingSetTabId}
-                aria-selected={tab === "workingSet"}
-                aria-controls={workingSetPanelId}
-                tabIndex={tab === "workingSet" ? 0 : -1}
-                className={cn(
-                  "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
-                  tab === "workingSet" && "active text-primary border-b-primary font-semibold",
-                )}
-                onClick={() => setTab("workingSet")}
-              >
-                <FormattedMessage id="session.tab.workingSet" defaultMessage="Working set" />
-              </button>
+              {hasResult && (
+                <button
+                  type="button"
+                  role="tab"
+                  id={resultTabId}
+                  aria-selected={activeTab === "result"}
+                  aria-controls={resultPanelId}
+                  tabIndex={activeTab === "result" ? 0 : -1}
+                  className={cn(
+                    "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
+                    activeTab === "result" && "active text-primary border-b-primary font-semibold",
+                  )}
+                  onClick={() => setTab("result")}
+                >
+                  <FormattedMessage id="session.tab.result" defaultMessage="Results" />
+                </button>
+              )}
+              {hasDatasets && (
+                <button
+                  type="button"
+                  role="tab"
+                  id={workingSetTabId}
+                  aria-selected={activeTab === "workingSet"}
+                  aria-controls={workingSetPanelId}
+                  tabIndex={activeTab === "workingSet" ? 0 : -1}
+                  className={cn(
+                    "px-3 py-1.5 text-sm border-b-2 border-b-transparent text-muted-foreground",
+                    activeTab === "workingSet" && "active text-primary border-b-primary font-semibold",
+                  )}
+                  onClick={() => setTab("workingSet")}
+                >
+                  <FormattedMessage id="session.tab.workingSet" defaultMessage="Working set" />
+                </button>
+              )}
             </div>
             {/* active (server truth, ADR-0051/0060) shown read-only here so the
                 user sees what the next question targets by default. Naming it
@@ -940,60 +1015,91 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
               </Alert>
             )}
 
+            {/* ADR-0155: the library panel is always mounted -- the permanent
+                tab. The two content panels mount with their content (the
+                keep-alive note at the tab-id comment above). */}
             <div
-              id={resultPanelId}
+              id={startPanelId}
               role="tabpanel"
-              aria-labelledby={resultTabId}
-              hidden={tab !== "result"}
-              className={cn(
-                "min-h-0 flex-1 text-sm",
-                s.rightSidebarContent.kind === "file"
-                  ? FILE_STAGE_CLASS
-                  : EDGE_DOCKED_SCROLL_CLASS,
-              )}
-            >
-              <RightSidebarResult
-                key={`result-${regionRetryEpoch}`}
-                content={s.rightSidebarContent}
-                sessionId={sessionId}
-                hasData={s.datasets.length > 0}
-                onResetRegion={resetSessionCache}
-                onResetArtifact={resetArtifactCache}
-                onJumpToLatest={s.handleJumpToLatest}
-                onRerun={handleAskAgain}
-                busy={s.loading}
-              />
-            </div>
-            <div
-              id={workingSetPanelId}
-              role="tabpanel"
-              aria-labelledby={workingSetTabId}
-              hidden={tab !== "workingSet"}
-              // Same edge-docked posture as the result panel's scrolling
-              // branch (the constant above carries the why).
+              aria-labelledby={startTabId}
+              hidden={activeTab !== "start"}
               className={cn("min-h-0 flex-1 text-sm", EDGE_DOCKED_SCROLL_CLASS)}
             >
-              {/* ADR-0123: the tab consumes the useWorkingSet seam itself;
-                  the pane passes only session addressing, the execution-window
-                  busy gate (the seam's mutations round-trip through the
-                  pane-level union), the empty card's ingest entry (issue #792:
-                  it rides the same pipeline as the composer's + entry), and
-                  the session-level mutation reporting surfaces. */}
-              <RightSidebarWorkingSet
-                sessionId={sessionId}
+              <RightSidebarStart
+                recentResults={recentResults}
+                datasets={s.datasets}
                 busy={s.loading}
+                onViewResult={s.handleSelectResult}
+                onOpenDataset={(referenceName) => {
+                  setWorkingSetPick(referenceName);
+                  s.handleOpenRightSidebar("workingSet");
+                }}
                 onAddFiles={ingestMany}
-                surfaces={workingSetSurfaces}
               />
             </div>
+            {s.rightSidebarContent !== null && (
+              <div
+                id={resultPanelId}
+                role="tabpanel"
+                aria-labelledby={resultTabId}
+                hidden={activeTab !== "result"}
+                className={cn(
+                  "min-h-0 flex-1 text-sm",
+                  s.rightSidebarContent.kind === "file"
+                    ? FILE_STAGE_CLASS
+                    : EDGE_DOCKED_SCROLL_CLASS,
+                )}
+              >
+                <RightSidebarResult
+                  key={`result-${regionRetryEpoch}`}
+                  content={s.rightSidebarContent}
+                  sessionId={sessionId}
+                  onResetRegion={resetSessionCache}
+                  onResetArtifact={resetArtifactCache}
+                  onJumpToLatest={s.handleJumpToLatest}
+                  onRerun={handleAskAgain}
+                  busy={s.loading}
+                />
+              </div>
+            )}
+            {hasDatasets && (
+              <div
+                id={workingSetPanelId}
+                role="tabpanel"
+                aria-labelledby={workingSetTabId}
+                hidden={activeTab !== "workingSet"}
+                // Same edge-docked posture as the result panel's scrolling
+                // branch (the constant above carries the why).
+                className={cn("min-h-0 flex-1 text-sm", EDGE_DOCKED_SCROLL_CLASS)}
+              >
+                {/* ADR-0123: the tab consumes the useWorkingSet seam itself;
+                    the pane passes only session addressing, the execution-window
+                    busy gate (the seam's mutations round-trip through the
+                    pane-level union), the ingest entry, and the session-level
+                    mutation reporting surfaces. The detail pick is hoisted to
+                    the pane (ADR-0155): the start tab's dataset rows command it. */}
+                <RightSidebarWorkingSet
+                  sessionId={sessionId}
+                  busy={s.loading}
+                  selected={workingSetPick}
+                  onSelectPick={setWorkingSetPick}
+                  surfaces={workingSetSurfaces}
+                />
+              </div>
+            )}
           </div>
         </section>
 
         {/* The follow pill (#1307): the paused posture's visible exit; an
             absolute grid item on .session-body (styles.css owns the
             placement). Icon only; the accessible name carries the label
-            (no tooltip). */}
-        {!isFollowing && (
+            (no tooltip). Issue #1685's fullwidth posture hides the pill
+            outright: the conversation track collapses to zero width and
+            goes inert, so the pill would overflow that track and float
+            over the panel with nothing to scroll back to -- the exit
+            fullwidth toggle is the way back, same family as the hidden
+            collapse toggle. */}
+        {!isFollowing && !s.rightSidebarFullwidth && (
           <Button
             type="button"
             variant="outline"
@@ -1028,12 +1134,12 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
 }
 
 // The "结果" tab content: derived from (viewedResult, thread) via
-// rightSidebarContent. Two states per ADR-0062 R2 (calibrated by ADR-0114):
-// a resolving viewed result, or the hero.
+// rightSidebarContent. The hero empty state retired with ADR-0155: the pane
+// renders this only for a resolved view (the content-driven tab 条 gates the
+// mount), so the component takes the non-null content union directly.
 function RightSidebarResult({
   content,
   sessionId,
-  hasData,
   onResetRegion,
   onResetArtifact,
   onJumpToLatest,
@@ -1042,7 +1148,6 @@ function RightSidebarResult({
 }: {
   content: RightSidebarContent;
   sessionId: string;
-  hasData: boolean;
   /** ADR-0058 L2 result-partition retry: remove the session slice so a
    *  remounted ResultView re-fetches fresh rows instead of re-throwing against
    *  the stale page that crashed it. */
@@ -1061,32 +1166,6 @@ function RightSidebarResult({
   busy: boolean;
 }) {
   switch (content.kind) {
-    case "hero":
-      // Hero empty state (ADR-0061). The standalone "pick a data file" button
-      // that lived here retired into the composer "+" panel's file section
-      // (ADR-0083, issue #351); window-level drag-and-drop stays the shortcut
-      // path, so the hero is now the drop hint + the ask-a-question pivot once
-      // a source is loaded (hasData).
-      // ADR-0067 (issue #173): the .right-sidebar-hero visual rule (flex column,
-      // centered, gap, padding, text-align) retired from styles.css onto
-      // utility; the .right-sidebar-hero hook stays for selector stability.
-      return (
-        <div className="right-sidebar-hero flex flex-col items-center gap-4 p-8 text-center">
-          <p className="text-muted-foreground">
-            {hasData ? (
-              <FormattedMessage
-                id="session.hero.hasData"
-                defaultMessage="Data loaded. Ask a question below to start analyzing, or manage it in the Working set tab."
-              />
-            ) : (
-              <FormattedMessage
-                id="session.hero.empty"
-                defaultMessage="Drop a data file onto the window to start analyzing, or add one with the + button."
-              />
-            )}
-          </p>
-        </div>
-      );
     case "result":
       // The chart + table for the viewed Materialized result (ADR-0062 R4).
       // ADR-0058 L2 result partition: a render crash inside ResultView (Vega's

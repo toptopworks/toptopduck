@@ -17,8 +17,10 @@ import { useRightSidebarCollapse } from "./useRightSidebarCollapse";
 import type { ApprovalEntry } from "./useApprovalEvents";
 import {
   deriveRightSidebarContent,
+  findLatestMaterializedPrimary,
   type ViewedResult,
   type RightSidebarContent,
+  type RightSidebarTab,
 } from "./workspace";
 import type { AppError, SessionFlowKind } from "../types/error";
 import type { DatasetDescriptor, GuidanceRequest, SheetGuidance, StaleAnchor } from "../types/dataset";
@@ -70,16 +72,23 @@ export interface UseSessionState {
   queryErrors: ReadonlyArray<Error>;
   // Client UI state.
   viewedResult: ViewedResult | null;
-  rightSidebarContent: RightSidebarContent;
+  /** The resolved right-sidebar stage content, or null when nothing viewable
+   *  resolves (ADR-0155: the hero fallback retired -- null is the content-
+   *  driven tab 条's "no result tab" fact). */
+  rightSidebarContent: RightSidebarContent | null;
   /** ADR-0083 (issue #298): the right sidebar's fold. Cold-start collapsed;
-   *  the first result_N promotion auto-expands once, then it is manual. The
-   *  one-shot is session-scoped (issue #771): a remount onto an
-   *  already-materialized session does not re-arm it. */
+   *  the session's first content landing auto-expands a closed panel once
+   *  (ADR-0155's single rule, subsuming the ADR-0083 one-shot and its #771
+   *  init scan), then it is manual. */
   rightSidebarCollapsed: boolean;
   /** Issue #1685: the expanded panel's fullwidth posture (session-ephemeral,
    *  reset by the fold). The pane renders it as the session-body's
    *  .right-sidebar-fullwidth class + reports it to the shell-level bar. */
   rightSidebarFullwidth: boolean;
+  /** ADR-0155: the requested right-sidebar tab. The pane clamps it onto the
+   *  rendered tabs at derive time (a vanished content tab reads as start)
+   *  -- this state stays the last requested tab. */
+  rightSidebarTab: RightSidebarTab;
   /** Derived union (turnLoading || mutationLoading): the pane-consumption
    *  ADR-0040 execution-window gate -- either domain in flight disables. */
   loading: boolean;
@@ -142,6 +151,10 @@ export interface UseSessionState {
    *  [offset, offset + limit) of the parked workbook's sheet, served from
    *  the backend retention (zero re-parse per page). */
   fetchGuidanceWindow: (sheetName: string, offset: number, limit: number) => Promise<string[][]>;
+  /** ADR-0155: the conversation-entry open -- move the requested tab and
+   *  expand in one transition (the start tab's row clicks compose the same
+   *  open through their select twins). */
+  handleOpenRightSidebar: (tab: RightSidebarTab) => void;
   handleSelectResult: (referenceName: string) => void;
   /** ADR-0124 Decision 3 (issue #1088): rail artifact-card row click --
    *  moves viewedResult onto the file view and opens the right sidebar (the
@@ -244,25 +257,34 @@ export function useSessionState(
     suppressInit,
     jumpToLatest,
   } = useViewedResult(thread);
-  // Right-sidebar fold (ADR-0083, issue #298): cold-start collapsed, the first
-  // promotion auto-expands once, then purely manual. Session-ephemeral plain
-  // state -- never persisted, reset on every pane mount (new / resume); the
-  // one-shot consumption derives from the thread (issue #771), so a remount
-  // onto an already-materialized session stays spent.
+  // Right-sidebar fold + requested tab (ADR-0083 fold, ADR-0155 tabs):
+  // cold-start collapsed; the session's FIRST content landing auto-expands a
+  // closed panel once, then purely manual. Session-ephemeral plain state --
+  // never persisted, reset on every pane mount (new / resume). The
+  // first-content truth rides the hasContent memo below into the hook
+  // (mount pin + forward-only tracking), so a resume onto an
+  // already-materialized session starts spent (issue #771).
+  const hasContent = useMemo(
+    () => findLatestMaterializedPrimary(thread) !== null || datasets.length > 0,
+    [thread, datasets],
+  );
   const {
     rightSidebarCollapsed,
     rightSidebarFullwidth,
-    expandRightSidebar,
+    rightSidebarTab,
     toggleRightSidebar,
+    openRightSidebar,
     toggleRightSidebarFullwidth,
-    notePromotion,
-  } = useRightSidebarCollapse(thread);
+    noteContentLanded,
+  } = useRightSidebarCollapse(hasContent);
   // ADR-0124 Decision 3 (issue #1088): the artifact auto-open one-shot.
   // Composed here (like markProducedWithExpand below) so each hook keeps
   // owning exactly one state domain: this fusion watches the thread for a
   // freshly delivered manifest and moves the view + fold through the two
-  // semantic methods above.
-  useArtifactAutoOpen(thread, selectFile, expandRightSidebar);
+  // semantic methods above. The open lands the result tab -- the delivered
+  // file IS the stage's content (ADR-0155).
+  const expandToResult = useCallback(() => openRightSidebar("result"), [openRightSidebar]);
+  useArtifactAutoOpen(thread, selectFile, expandToResult);
   // Two loading domains (kept apart so the shell bar keys off the turn domain
   // only -- a dataset mutation's loading flag leaking into the shell bar made
   // the Ask/Stop button flip for the mutation's whole in-flight window):
@@ -340,8 +362,14 @@ export function useSessionState(
       } catch (refreshErr) {
         setError(toAppError(refreshErr, intl, kind, { refreshFailed: true }));
       }
+      // ADR-0155: the "load" kind is the ingest domain's Loaded cascade -- the
+      // only refresh that lands dataset content -- so it is the ingest leg of
+      // the first-content auto-expand seam (the promotion leg rides
+      // markProducedWithExpand below). The hook's first-content guard makes
+      // later loads no-ops.
+      if (kind === "load") noteContentLanded("start");
     },
-    [queryClient, sessionId, intl, setError],
+    [queryClient, sessionId, intl, setError, noteContentLanded],
   );
 
   // --- Actions -------------------------------------------------------------
@@ -352,21 +380,25 @@ export function useSessionState(
   // Driven through injected deps; this hook never reaches for
   // the raw queryClient / viewed setters for turn work.
   // A settled Materialized turn moves viewedResult (the useViewedResult seam)
-  // AND spends the right sidebar's auto-expand one-shot (ADR-0083, issue #298):
-  // the session's first result_N opens the panel with the produced dataset,
-  // later promotions never steal focus. Composed here (not inside either
-  // hook) so each hook keeps owning exactly one state domain.
-  // INVARIANT: markProduced must run unconditionally before notePromotion --
-  // notePromotion spends the one-shot whether or not viewedResult actually
-  // moved, so any future guard inside markProduced would desync the two
-  // ("one-shot spent but the panel points nowhere"). useViewedResult's
-  // markProduced is unconditional by contract; keep it so.
+  // AND rides the right sidebar's first-content auto-expand (ADR-0155's single
+  // rule, replacing the ADR-0083 one-shot): the session's first content opens
+  // the closed panel onto the result tab; later promotions never steal focus.
+  // Composed here (not inside either hook) so each hook keeps owning exactly
+  // one state domain.
+  // INVARIANT: markProduced must run unconditionally before noteContentLanded
+  // -- noteContentLanded spends the first-content guard whether or not the
+  // panel actually moved (its own closed-panel check), so any future guard
+  // inside markProduced would desync the two ("content seen but the panel
+  // points nowhere"). useViewedResult's markProduced is unconditional by
+  // contract; keep it so. The guard itself reads the PRE-landing truth: the
+  // settle continuation runs before React re-renders on the cache write, so
+  // the hook's tracked ref still holds the pre-landing value here.
   const markProducedWithExpand = useCallback(
     (referenceName: string) => {
       markProduced(referenceName);
-      notePromotion();
+      noteContentLanded("result");
     },
-    [markProduced, notePromotion],
+    [markProduced, noteContentLanded],
   );
   const {
     liveTurn,
@@ -446,21 +478,23 @@ export function useSessionState(
     },
   );
 
-  // Rail result selection (preview card / result link, ADR-0083 issue #298):
-  // moves viewedResult (the move rule lives in useViewedResult) AND opens the
-  // right sidebar when folded -- the rail and the panel are dual views of the
-  // same dataset, so a rail selection must surface its panel half.
+  // Rail result selection (preview card / result link / the start tab's
+  // recent results, ADR-0083 issue #298 + ADR-0155): moves viewedResult (the move
+  // rule lives in useViewedResult) AND opens the right sidebar onto the
+  // result tab -- the selection's content IS that tab, so the open lands
+  // there whether the panel was folded or showing another tab.
   // INVARIANT: callers must pass a referenceName that exists in the thread --
-  // selectResult is unconditional, so a stale / foreign name would expand the
-  // panel onto an empty right sidebar. Both current callers (result-link +
-  // preview card) source the name from primary.dataset.reference_name, which
-  // is always in-thread; add a guard here if that ever changes.
+  // selectResult is unconditional, so a stale / foreign name would open the
+  // panel onto a clamped-to-start tab (the content never resolves). Both
+  // current callers (result-link + preview card + the start tab's derivation)
+  // source the name from primary.dataset.reference_name, which is always
+  // in-thread; add a guard here if that ever changes.
   const handleSelectResult = useCallback(
     (referenceName: string) => {
       selectResult(referenceName);
-      expandRightSidebar();
+      openRightSidebar("result");
     },
-    [selectResult, expandRightSidebar],
+    [selectResult, openRightSidebar],
   );
 
   // The artifact twin (ADR-0124 Decision 3): a rail artifact-card row moves
@@ -471,9 +505,9 @@ export function useSessionState(
   const handleSelectFile = useCallback(
     (path: string) => {
       selectFile(path);
-      expandRightSidebar();
+      openRightSidebar("result");
     },
-    [selectFile, expandRightSidebar],
+    [selectFile, openRightSidebar],
   );
 
   // The viz twin (issue #1093): an in-stream fence click moves the view onto
@@ -484,9 +518,9 @@ export function useSessionState(
   const handleSelectViz = useCallback(
     (spec: string) => {
       selectViz(spec);
-      expandRightSidebar();
+      openRightSidebar("result");
     },
-    [selectViz, expandRightSidebar],
+    [selectViz, openRightSidebar],
   );
 
   const clearError = useCallback(() => setError(null), []);
@@ -507,6 +541,7 @@ export function useSessionState(
     rightSidebarContent,
     rightSidebarCollapsed,
     rightSidebarFullwidth,
+    rightSidebarTab,
     loading,
     turnLoading,
     liveTurn,
@@ -525,6 +560,7 @@ export function useSessionState(
     handleGuidedSubmit,
     handleGuidedCancel,
     fetchGuidanceWindow,
+    handleOpenRightSidebar: openRightSidebar,
     handleSelectResult,
     handleSelectFile,
     handleSelectViz,

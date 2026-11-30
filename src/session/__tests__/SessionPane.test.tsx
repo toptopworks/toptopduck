@@ -21,7 +21,7 @@ import {
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { pickDataFiles } from "../../components/dataset/pickDataFiles";
 import { open } from "@tauri-apps/plugin-dialog";
-import { artifactTurn, failed, textual } from "./fixtures";
+import { artifactTurn, failed, materialized, textual } from "./fixtures";
 import { log } from "../../lib/log";
 import type { ComposerSessionFields } from "../useComposerState";
 import type { ApprovalEntry } from "../useApprovalEvents";
@@ -665,9 +665,10 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
     vi.mocked(pickDataFiles).mockResolvedValue(["/x/big.csv"]);
     const view = renderPane();
 
-    // Arm through the real card path: switch to the working-set tab (its
-    // panel is hidden at mount) and pick through the empty card's button.
-    fireEvent.click(screen.getByRole("tab", { name: "Working set" }));
+    // Arm through the real card path: the all-empty face lives on the
+    // library tab now (ADR-0155 -- the working-set tab does not render on an
+    // empty set); pick through the card's button there.
+    fireEvent.click(screen.getByRole("tab", { name: "Start" }));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Add data file" }));
     });
@@ -795,7 +796,9 @@ describe("SessionPane composer queue behind an in-flight replace (#1512)", () =>
     vi.mocked(open).mockResolvedValue("/x/new.csv");
     const view = renderPane({ onSeedDraft, onSeedInvocations });
 
-    fireEvent.click(screen.getByRole("tab", { name: "Working set" }));
+    // The working-set tab is content-gated (ADR-0155): it appears once the
+    // descriptor query lands.
+    fireEvent.click(await screen.findByRole("tab", { name: "Working set" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Replace source people" })),
     );
@@ -949,5 +952,67 @@ describe("selection toolbar copy (#1573)", () => {
     // Nothing was copied, so nothing may close.
     expect(document.querySelector("[data-selection-toolbar]")).not.toBeNull();
     warn.mockRestore();
+  });
+});
+
+// ADR-0155's clamp half: a requested content tab whose content vanishes
+// reads back as the library at derive time -- the tab unmounts, the panel
+// stays open, focus returns to the library button. The full-content rule's
+// other half (first landing expands) rides the hook + App-level pins.
+describe("SessionPane content-driven tab clamp (ADR-0155)", () => {
+  const dataset: DatasetDescriptor = {
+    reference_name: "people",
+    display_name: "people",
+    source_path: "/x/big.csv",
+    row_count: 1,
+    fingerprint: "ff".repeat(32),
+    size_bytes: 0,
+    columns: [{ name: "id", canonical_type: "BIGINT" }],
+    sample: [["1"]],
+    rectify: { kind: "NotApplicable" },
+    privacy: { send_samples: true, type_only_columns: [] },
+  };
+
+  beforeEach(() => {
+    stubSessionApis();
+    vi.mocked(askQuestion).mockClear();
+    vi.mocked(listWorkingSet).mockResolvedValue([dataset]);
+    vi.mocked(activeDataset).mockResolvedValue(dataset);
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "id", canonical_type: "BIGINT" }],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 20,
+    });
+  });
+
+  it("clamps a vanished content tab back to the library, keeps the panel open, and moves focus", async () => {
+    // The R5 resume landing puts a resolved view on the stage; a rail
+    // result-link click requests the result tab AND opens the panel.
+    const view = renderPane({ thread: [materialized("result_1")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    const resultTab = await screen.findByRole("tab", { name: "Results" });
+    expect(resultTab).toHaveAttribute("aria-selected", "true");
+    const startTab = screen.getByRole("tab", { name: "Start" });
+    const pane = document.querySelector(".session-pane")!;
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false);
+
+    // The content vanishes: an ingest Loaded clears the view
+    // (clearForNewSource) -- the result tab unmounts.
+    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: dataset });
+    await act(async () => {
+      void view.getComposerFields()!.handleIngestFiles(["/x/new.csv"]);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "Results" })).not.toBeInTheDocument(),
+    );
+
+    // The clamp: start is the active tab, the panel did NOT close, and
+    // focus moved to the start button (the roving tabindex's focusable
+    // floor).
+    expect(startTab).toHaveAttribute("aria-selected", "true");
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false);
+    expect(startTab).toHaveFocus();
   });
 });

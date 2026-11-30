@@ -95,7 +95,7 @@ describe("useArtifactAutoOpen", () => {
 
   it("spends silently on resume: a thread that already carries a manifest", () => {
     // The #771 mirror -- a remount onto a session whose manifest already
-    // landed has nothing to auto-open; the hero posture holds.
+    // landed has nothing to auto-open; the no-view posture holds.
     const h = harness([artifactTurn(["/a/page.html"])]);
     expect(h.selectFile).not.toHaveBeenCalled();
     expect(h.expandRightSidebar).not.toHaveBeenCalled();

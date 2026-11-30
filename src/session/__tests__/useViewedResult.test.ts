@@ -25,7 +25,7 @@ function datasetRefOf(
 
 describe("useViewedResult", () => {
   describe("R5 resume init (ADR-0062 R5)", () => {
-    it("starts on hero (viewedResult null) when the thread is empty", () => {
+    it("starts with no view (viewedResult null) when the thread is empty", () => {
       const { result } = renderHook(({ thread }) => useViewedResult(thread), {
         initialProps: { thread: [] as ThreadEntry[] },
       });
@@ -42,7 +42,7 @@ describe("useViewedResult", () => {
       expect(datasetRefOf(result.current.viewedResult)).toBe("result_2");
     });
 
-    it("stays on hero when the thread has no Materialized turn", () => {
+    it("stays viewless when the thread has no Materialized turn", () => {
       const { result, rerender } = renderHook(({ thread }) => useViewedResult(thread), {
         initialProps: { thread: [] as ThreadEntry[] },
       });
@@ -181,10 +181,10 @@ describe("useViewedResult", () => {
       expect(datasetRefOf(result.current.viewedResult)).toBe("result_2");
     });
 
-    it("falls back to hero when the thread materialized no primary", () => {
+    it("falls back to no view when the thread materialized no primary", () => {
       // Defensive landing: the exit button is only reachable while a result is
       // showing (so some Materialized turn exists), but the move itself must
-      // degrade to hero rather than crash on a primary-less thread. Selecting
+      // degrade to the no-view landing rather than crash on a primary-less thread. Selecting
       // a ghost first makes the null landing observable -- a no-op fallback
       // would strand viewedResult on the stale selection.
       const { result } = renderHook(() => useViewedResult([textual("which?")]));

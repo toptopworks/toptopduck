@@ -6,6 +6,8 @@ import {
   findLatestMaterializedPrimary,
   findMaterializedPayload,
   latestArtifactCandidate,
+  listRecentResults,
+  resolveActiveRightSidebarTab,
   resolveWorkingSetDetail,
 } from "../workspace";
 import { artifactTurn, materialized, src, textual } from "./fixtures";
@@ -98,22 +100,51 @@ describe("findLatestMaterializedPrimary (issue #757)", () => {
   });
 });
 
-describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
-  it("shows hero when there is no viewed result", () => {
-    expect(deriveRightSidebarContent([], null, new Map())).toEqual({ kind: "hero" });
-    // A last Materialized turn with viewedResult null also -> hero (the user
-    // has not opened the result pane).
-    expect(deriveRightSidebarContent([materialized("result_1")], null, new Map())).toEqual({
-      kind: "hero",
-    });
+describe("listRecentResults (ADR-0155 library index)", () => {
+  it("lists one newest-first entry per Materialized turn primary", () => {
+    const thread = [materialized("result_1"), textual("follow-up"), materialized("result_2")];
+    expect(listRecentResults(thread)).toEqual([
+      { referenceName: "result_2", question: "q:result_2" },
+      { referenceName: "result_1", question: "q:result_1" },
+    ]);
+  });
+
+  it("skips promotion-less Materialized turns and non-turn entries", () => {
+    const thread = [materialized("result_1"), noPrimaryTurn, textual("which?")];
+    expect(listRecentResults(thread)).toEqual([
+      { referenceName: "result_1", question: "q:result_1" },
+    ]);
+    expect(listRecentResults([])).toEqual([]);
+  });
+});
+
+describe("resolveActiveRightSidebarTab (ADR-0155 content-driven clamp)", () => {
+  it("passes every rendered tab through untouched", () => {
+    expect(resolveActiveRightSidebarTab("start", true, true)).toBe("start");
+    expect(resolveActiveRightSidebarTab("result", true, false)).toBe("result");
+    expect(resolveActiveRightSidebarTab("workingSet", false, true)).toBe("workingSet");
+  });
+
+  it("falls back to the library when the requested content tab has no content", () => {
+    expect(resolveActiveRightSidebarTab("result", false, true)).toBe("start");
+    expect(resolveActiveRightSidebarTab("workingSet", true, false)).toBe("start");
+    // Both content kinds gone: the library is the only floor.
+    expect(resolveActiveRightSidebarTab("result", false, false)).toBe("start");
+  });
+});
+
+describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-0155)", () => {
+  it("resolves to null when there is no viewed result (nothing viewable)", () => {
+    expect(deriveRightSidebarContent([], null, new Map())).toBeNull();
+    // A last Materialized turn with viewedResult null also -> null (the user
+    // has not opened the result pane; the library indexes it instead).
+    expect(deriveRightSidebarContent([materialized("result_1")], null, new Map())).toBeNull();
   });
 
   it("is inert to a non-materialized last turn (B/C/D never reach the right sidebar)", () => {
     // ADR-0114: the rail is the full read surface for turn content. A B/C/D
-    // last turn produces no right-sidebar content -- no viewedResult, hero.
-    expect(deriveRightSidebarContent([textual("which?")], null, new Map())).toEqual({
-      kind: "hero",
-    });
+    // last turn produces no right-sidebar content -- no viewedResult, null.
+    expect(deriveRightSidebarContent([textual("which?")], null, new Map())).toBeNull();
   });
 
   it("keeps showing the viewed result when the last turn goes B/C/D", () => {
@@ -121,8 +152,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
     // result stays until a new Materialized or another selection moves it.
     const thread = [materialized("result_1"), textual("which name?")];
     const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, new Map());
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") {
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") {
       expect(content.referenceName).toBe("result_1");
     }
   });
@@ -130,8 +161,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
   it("shows the viewed result chart + table for a history selection", () => {
     const thread = [materialized("result_1"), materialized("result_2")];
     const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, new Map());
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") {
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") {
       expect(content.referenceName).toBe("result_1");
       expect(content.assumption).toBeNull();
       expect(content.viz).toBeNull();
@@ -146,8 +177,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
       { kind: "dataset", referenceName: "result_1" },
       new Map(),
     );
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") expect(content.question).toBe("q:result_1");
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") expect(content.question).toBe("q:result_1");
   });
 
   it("carries the stale anchor from the working-set map (runtime truth)", () => {
@@ -156,16 +187,16 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
       ["result_1", { reference_name: "orders", display_name: "orders", reason: "Deleted" as const }],
     ]);
     const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, staleByReference);
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") {
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") {
       expect(content.staleAnchor?.reason).toBe("Deleted");
       expect(content.staleAnchor?.display_name).toBe("orders");
     }
   });
 
-  it("falls back to hero when viewedResult points at a turn not in the thread", () => {
+  it("falls back to null when viewedResult points at a turn not in the thread", () => {
     // viewedResult set but the producing turn was GC'd / not yet appended.
-    expect(deriveRightSidebarContent([], { kind: "dataset", referenceName: "result_1" }, new Map()).kind).toBe("hero");
+    expect(deriveRightSidebarContent([], { kind: "dataset", referenceName: "result_1" }, new Map())).toBeNull();
   });
 
   describe("viewingHistory (issue #757 derived fact)", () => {
@@ -175,8 +206,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
         { kind: "dataset", referenceName: "result_2" },
         new Map(),
       );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(false);
+      expect(content?.kind).toBe("result");
+      if (content?.kind === "result") expect(content.viewingHistory).toBe(false);
     });
 
     it("is true when the viewed result is an older result", () => {
@@ -185,8 +216,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
         { kind: "dataset", referenceName: "result_1" },
         new Map(),
       );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(true);
+      expect(content?.kind).toBe("result");
+      if (content?.kind === "result") expect(content.viewingHistory).toBe(true);
     });
 
     it("stays false when a non-materialized turn trails the viewed latest primary", () => {
@@ -197,8 +228,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
         { kind: "dataset", referenceName: "result_1" },
         new Map(),
       );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(false);
+      expect(content?.kind).toBe("result");
+      if (content?.kind === "result") expect(content.viewingHistory).toBe(false);
     });
 
     it("stays false when the latest Materialized turn carries no primary", () => {
@@ -210,8 +241,8 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
         { kind: "dataset", referenceName: "result_1" },
         new Map(),
       );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(false);
+      expect(content?.kind).toBe("result");
+      if (content?.kind === "result") expect(content.viewingHistory).toBe(false);
     });
 
     it("is true when viewing a non-tail promotion of the latest turn", () => {
@@ -238,11 +269,11 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
         },
       };
       const antecedent = deriveRightSidebarContent([multiPromotion], { kind: "dataset", referenceName: "scratch_1" }, new Map());
-      expect(antecedent.kind).toBe("result");
-      if (antecedent.kind === "result") expect(antecedent.viewingHistory).toBe(true);
+      expect(antecedent?.kind).toBe("result");
+      if (antecedent?.kind === "result") expect(antecedent.viewingHistory).toBe(true);
       const tail = deriveRightSidebarContent([multiPromotion], { kind: "dataset", referenceName: "result_1" }, new Map());
-      expect(tail.kind).toBe("result");
-      if (tail.kind === "result") expect(tail.viewingHistory).toBe(false);
+      expect(tail?.kind).toBe("result");
+      if (tail?.kind === "result") expect(tail.viewingHistory).toBe(false);
     });
   });
 });
@@ -393,13 +424,13 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       expect(datasetPick?.kind).toBe("result");
     });
 
-    it("a file view naming a path no turn carries degrades to hero", () => {
+    it("a file view naming a path no turn carries degrades to null", () => {
       const content = deriveRightSidebarContent(
         [artifactTurn([HTML])],
         { kind: "file", path: "/a/foreign.pdf" },
         new Map(),
       );
-      expect(content).toEqual({ kind: "hero" });
+      expect(content).toBeNull();
     });
   });
 
