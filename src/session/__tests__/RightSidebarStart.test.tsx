@@ -10,8 +10,9 @@ import { withIntl } from "../../components/common/__tests__/helpers";
 // rows walk onViewResult with the row's reference name, the dataset rows
 // walk onOpenDataset, an empty working set collapses the section to its
 // add-data entry, and an all-empty session renders the add-data card. The
-// composition (select twins, pick hoist) lives in useSessionState and is
-// pinned at the pane/App layer; this file pins the index's own face.
+// composition (the select twins via useSessionState, the pick hoist in the
+// pane) is pinned at the pane layer (SessionPane.test.tsx's dataset-row
+// pin); this file pins the index's own face.
 
 vi.mock("../../components/dataset/pickDataFiles", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../components/dataset/pickDataFiles")>();
