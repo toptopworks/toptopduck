@@ -21,9 +21,10 @@ import type { ThreadEntry, TurnArtifact, VizSpec } from "../types/thread";
  * strip is its entry). Every identity is a chip candidate: one open tab
  * per (kind, key), openable in parallel -- a rerun produces a new
  * reference, hence a new tab, and the old tab stays. Identity is content
- * identity, not position: a dataset tab keys on the reference name (a
- * replace re-delivery refreshes it in place), a file tab on the manifest
- * path (a regeneration re-delivery likewise), a viz tab on the fence's raw
+ * identity, not position: a result tab keys on the Materialized
+ * reference, a dataset tab keys on the reference name (a replace
+ * re-delivery refreshes it in place), a file tab on the manifest path
+ * (a regeneration re-delivery likewise), a viz tab on the fence's raw
  * spec (self-contained per ADR-0120). */
 export type RightSidebarTabId =
   | { kind: "start" }
@@ -238,19 +239,19 @@ export function stripRevealDelta(
 
 /** The user's right-sidebar view selection (ADR-0051, generalized by ADR-0124
  * Decision 3; the viz face is issue #1093): a thin reference to what a
- * result-shaped tab is showing -- a Materialized result (dataset), a
+ * result-shaped tab is showing -- a Materialized result, a
  * delivered artifact (file), or an in-stream fence chart (viz). Calibrated
  * by #1689: no longer a single slot -- every result-shaped instance tab
  * maps onto this shape and resolves its payload independently, so parallel
- * tabs never overwrite each other. A dataset view is NEVER the active
+ * tabs never overwrite each other. A result view is NEVER the active
  * dataset (which is server truth) -- opening a past result moves only the
  * tab strip, never the backend active pointer. A file view names the
  * manifest entry by its absolute path (settle-frozen, never rewritten), so
- * the display facts (file name) re-derive from the thread like the dataset
+ * the display facts (file name) re-derive from the thread like the result
  * payload does. A viz view carries the fence's raw body text: the spec is
  * self-contained (ADR-0120), so the reference needs no resolution. */
 export type ViewedResult =
-  | { kind: "dataset"; referenceName: string }
+  | { kind: "result"; referenceName: string }
   | { kind: "file"; path: string }
   | { kind: "viz"; spec: string };
 
@@ -351,7 +352,7 @@ export interface ResolvedArtifact {
 }
 
 /** Look up a manifest entry by its absolute path (the viewed file's thin
- * reference, ADR-0124 Decision 3). Tail-first like the dataset scans: the
+ * reference, ADR-0124 Decision 3). Tail-first like the result scans: the
  * same path re-delivered by a later turn resolves to that turn's entry --
  * the newest delivery owns the display facts. The owning turn's thread
  * position rides along as `delivery`. null when no turn in the thread
@@ -372,7 +373,7 @@ export function findArtifact(
 
 /** The auto-open candidate (ADR-0124 Decision 3): the LATEST turn carrying a
  * non-empty manifest, scanned tail-first. Non-artifact turns are skipped
- * like the dataset scans -- a trailing turn that delivered nothing never
+ * like the result scans -- a trailing turn that delivered nothing never
  * re-arms an older turn's auto-open. */
 export interface ArtifactAutoOpenCandidate {
   /** The one-shot consumption key: the owning turn's thread position plus
@@ -385,7 +386,7 @@ export interface ArtifactAutoOpenCandidate {
    * a stored flag). */
   primaryPath: string;
   /** The candidate turn ALSO materialized a result: the existing promotion
-   * semantics own the stage (the view follows the produced dataset), so the
+   * semantics own the stage (the view follows the produced result), so the
    * artifact auto-open must not steal it. */
   turnMaterialized: boolean;
 }
