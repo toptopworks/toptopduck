@@ -34,7 +34,7 @@ import type { ThreadEntry } from "../types/thread";
 // session pane (the active dataset tab's detail face -- the master-detail
 // tab retired, #1689). This hook stays the turn-flow orchestration --
 // it re-exposes the read slice's descriptors for the pane's own surfaces
-// (rail badges, Targets chip, error aggregation) and hands the
+// (rail badges, error aggregation) and hands the
 // ingest flow + the pane the mutation surfaces (error banner / busy union /
 // persist poll) that keep cross-domain reporting pane-level.
 

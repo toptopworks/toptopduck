@@ -27,7 +27,6 @@ import { SelectionToolbar } from "../components/thread/SelectionToolbar";
 import { TechnicalDetailsFold } from "../components/common/TechnicalDetailsFold";
 import { Thread } from "../components/thread/Thread";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
-import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/use-toast";
 import { useWorkingSet, type ReplaceFlightInfo, type ReplaceProgress, type UseWorkingSetSurfaces } from "./useWorkingSet";
@@ -1196,36 +1195,13 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                 </button>
               )}
             </div>
-            {/* active (server truth, ADR-0051/0060) shown read-only here so the
-                user sees what the next question targets by default. Naming it
-                here, not in QuestionBar, keeps QuestionBar presentational. */}
-            {/* The right cluster: the active chip ahead of the right-sidebar
-                toggle, parked at the row's far edge by the container's single
-                ml-auto -- the toggle stays pinned whether or not the chip
-                renders. While the panel is folded the toggle falls back to
-                the session header (see the conversation column's header), so
-                only the chip rides this cluster. */}
+            {/* The right cluster: the right-sidebar toggles, parked at the
+                row's far edge by the container's single ml-auto. While the
+                panel is folded the toggle falls back to the session header
+                (see the conversation column's header), so this cluster
+                renders empty in the folded posture (#1696 retired the
+                always-on active chip that used to ride it). */}
             <div className="ml-auto flex items-center gap-2">
-              {s.activeName && (
-                <Badge
-                  variant="default"
-                  className="active-chip"
-                  title={intl.formatMessage({
-                    id: "session.activeChip.title",
-                    defaultMessage: "The next question targets this table by default",
-                  })}
-                >
-                  <FormattedMessage
-                    id="session.activeChip.label"
-                    defaultMessage="Targets {name}"
-                    values={{
-                      name:
-                      s.datasets.find((d) => d.reference_name === s.activeName)?.display_name ??
-                      s.activeName,
-                    }}
-                  />
-                </Badge>
-              )}
               {!s.rightSidebarCollapsed && (
                 <>
                   {/* Issue #1685: the fullwidth posture toggle rides the
@@ -1351,7 +1327,6 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                 onRename={ws.handleRename}
                 onReplace={ws.handleReplace}
                 onDelete={ws.handleDelete}
-                selectedDatasetRef={activeDatasetRef}
                 onAddFiles={ingestMany}
               />
             </div>

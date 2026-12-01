@@ -1512,7 +1512,7 @@ describe("SessionPane instance strip (#1689)", () => {
     expect(screen.queryByRole("tab", { name: "Working set" })).not.toBeInTheDocument();
   });
 
-  it("opens the dataset tab located on the clicked start-index row and rides the accent band", async () => {
+  it("opens the dataset tab located on the clicked start-index row", async () => {
     // The click opens the clicked dataset's own instance tab -- not the
     // seam's active ?? first fallback (people is both active and first
     // here, so the assertion rides orders to make the pick matter).
@@ -1524,17 +1524,8 @@ describe("SessionPane instance strip (#1689)", () => {
     const datasetTab = await screen.findByRole("tab", { name: "orders" });
     expect(datasetTab).toHaveAttribute("aria-selected", "true");
     expect(document.querySelector(".session-pane")!.classList.contains("right-sidebar-collapsed")).toBe(false);
-    // The opened tab shows as the list's selected band: orders' row li
-    // carries the selected class, people's does not. The start panel is
-    // hidden behind the active tab, so the rows need the hidden-inclusive
-    // query.
-    const ordersRow = screen
-      .getAllByRole("listitem", { hidden: true })
-      .find((li) => li.textContent?.includes("orders"));
-    expect(ordersRow?.classList.contains("selected")).toBe(true);
-    const peopleRow = screen
-      .getAllByRole("listitem", { hidden: true })
-      .find((li) => li.textContent?.includes("people"));
-    expect(peopleRow?.classList.contains("selected")).toBe(false);
+    // The old accent-band leg retired with the start page's unreachable
+    // pick (#1696): the band could only render in this keep-alive panel
+    // while it is hidden, never on a visible surface.
   });
 });
