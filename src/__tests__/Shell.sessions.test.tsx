@@ -503,7 +503,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
         screen.queryByRole("button", { name: /MCP/ }),
       ).not.toBeInTheDocument();
       // The "+" file button + the auth-mode chip.
-      expect(bar.contains(screen.getByRole("button", { name: "添加文件" }))).toBe(true);
+      expect(bar.contains(screen.getByRole("button", { name: "添加数据" }))).toBe(true);
       expect(
         bar.contains(await screen.findByRole("button", { name: /授权模式/ })),
       ).toBe(true);
@@ -557,7 +557,12 @@ describe("App multi-session shell (issue #81 ACs)", () => {
 
       // Files draft: the "+" pick queues into the pending list — the chip
       // shows the queue; nothing ingests yet.
-      fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+      // ADR-0156: the file entry sits behind the + data menu; the trigger
+      // query waits for the bar to finish mounting.
+      const dataTrigger = await screen.findByRole("button", { name: "添加数据" });
+      fireEvent.pointerDown(dataTrigger);
+      fireEvent.click(dataTrigger);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "添加文件" }));
       await waitFor(() =>
         expect(screen.getByLabelText(/1 个文件已排队/)).toBeInTheDocument(),
       );
