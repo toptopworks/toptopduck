@@ -42,8 +42,8 @@ import type {
 // tab retired, #1689; the pane passes it session addressing, the
 // cross-domain busy gate, the empty card's ingest entry, and the mutation
 // reporting surfaces -- nothing else); useSessionState renders the read slice below
-// for the pane's own surfaces (rail badges, Targets chip, error
-// aggregation, hero empties); useIngestFlow reaches the cascade through
+// for the pane's own surfaces (rail badges, error aggregation, hero
+// empties); useIngestFlow reaches the cascade through
 // useSessionState's refreshServerState wrapper around the exported
 // full-cascade entry (ingest stays an orchestration consumer, never an
 // owner -- ADR-0123 Decision 3); useTurnFlow reaches the turn-end entry

@@ -72,15 +72,15 @@ describe("WorkingSetList", () => {
     expect(screen.getByRole("button", { name: /^people/ })).toBeInTheDocument();
   });
 
-  it("bands the selected row and bolds the active row -- the band follows the pick, not the active dataset", () => {
+  it("bands the selected row -- the band follows the pick, not the active dataset", () => {
     // The accent band is the SELECTION state (which row's detail the right
     // pane shows) and must move with a management click; before this split
     // it was keyed to the active dataset, so picking another row left the
-    // highlight stranded on the active one. The active dataset keeps the
-    // in-list font-semibold label -- its authoritative identity is the tab
-    // header's Targets chip, and since #793 retired the " · current table"
-    // suffix, bold is the row's only visual in-list active marker (the
-    // .active hook stays a pure selector anchor).
+    // highlight stranded on the active one. The active dataset's leading
+    // icon carries the teal -- since #793 retired the " · current table"
+    // suffix and #1696 retired the header's Targets chip and then the label
+    // weight, the icon's tint is the in-list active marker (the .active hook
+    // stays a pure selector anchor).
     const orders: DatasetDescriptor = {
       ...mockDataset,
       reference_name: "orders",
@@ -99,15 +99,9 @@ describe("WorkingSetList", () => {
     const ordersRow = screen.getByRole("button", { name: /^orders/ }).closest("li")!;
     expect(ordersRow.className.split(/\s+/)).toContain("bg-accent");
     expect(ordersRow.className.split(/\s+/)).toContain("selected");
-    expect(
-      screen.getByRole("button", { name: /^orders/ }).className.split(/\s+/),
-    ).not.toContain("font-semibold");
     const peopleRow = screen.getByRole("button", { name: /^people/ }).closest("li")!;
     expect(peopleRow.className.split(/\s+/)).not.toContain("bg-accent");
     expect(peopleRow.className.split(/\s+/)).toContain("active");
-    expect(
-      screen.getByRole("button", { name: /^people/ }).className.split(/\s+/),
-    ).toContain("font-semibold");
 
     // The band follows the pick across rerenders (rows keep their keys, so
     // the li references stay live).
@@ -1288,13 +1282,13 @@ describe("WorkingSetList", () => {
     );
     const select = screen.getByRole("button", { name: /^people/ });
     const rowClasses = select.closest("li")!.className.split(/\s+/);
-    expect(rowClasses).toContain("hover:bg-transit");
+    expect(rowClasses).toContain("hover:bg-accent");
     // bg-clip-content keeps a py-gutter between adjacent rows' bands (padding
     // carries the gap, not margin -- a margin gap is a hover dead zone).
     expect(rowClasses).toContain("bg-clip-content");
     expect(rowClasses).not.toContain("transition-colors");
     expect(rowClasses).toContain("rounded-md");
-    expect(select.className.split(/\s+/)).not.toContain("hover:bg-transit");
+    expect(select.className.split(/\s+/)).not.toContain("hover:bg-accent");
   });
 
   it("rests the icon glyphs muted, highlights the hot icon, and stays clear of per-site cursor classes", () => {
@@ -1333,7 +1327,7 @@ describe("WorkingSetList", () => {
       // would be a per-site cursor-default class, so absence is pinned both
       // ways (the base rule is the hand, not any local class).
       expect(classes).not.toContain("cursor-default");
-      expect(classes).not.toContain("hover:bg-transit");
+      expect(classes).not.toContain("hover:bg-accent");
     }
     // The select button takes the same base hand as the strip -- its click
     // is the row's selection. The label's truncation-recovery affordance is
@@ -1496,14 +1490,15 @@ describe("WorkingSetList", () => {
     expect(order.indexOf(count)).toBeGreaterThan(order.indexOf(badge));
   });
 
-  it("retires the ' · current table' suffix; the active fact rides the bold label alone (issue #793)", () => {
+  it("retires the ' · current table' suffix; the active fact rides the row icon's tint (issue #793)", () => {
     // AC2: active was stated three ways (row suffix + tab-row Targets badge +
-    // row highlight). The suffix is deleted, and since the band moved to the
-    // selection, the bold label and the Targets badge keep the two remaining
-    // surfaces. The label pins to exactly the display name so a restored
-    // suffix fails in either locale: the zh catalog supplies the zh word when
-    // the key exists, and the en defaultMessage covers the partial revert
-    // where only the source hunk comes back and the catalog keys stay
+    // row highlight). The suffix is deleted, the band moved to the selection,
+    // and #1696 retired the header badge and then the label weight -- the
+    // row icon's tint is the surface standing. The label pins to exactly the
+    // display name so a
+    // restored suffix fails in either locale: the zh catalog supplies the zh
+    // word when the key exists, and the en defaultMessage covers the partial
+    // revert where only the source hunk comes back and the catalog keys stay
     // deleted.
     renderList(
       <WorkingSetList
@@ -1518,14 +1513,39 @@ describe("WorkingSetList", () => {
     const select = screen.getByRole("button", { name: /^people/ });
     expect(select.querySelector(".truncate")).toHaveTextContent(/^people$/);
     // No selection here, so no band: active alone carries NO accent -- the
-    // in-list active fact is the font-semibold label (+ the li's .active
-    // hook), the band is the selection's.
+    // in-list active fact is the leading icon's teal (+ the li's .active
+    // hook); the band is the selection's.
     const rowClasses = select.closest("li")!.className.split(/\s+/);
     expect(rowClasses).toContain("active");
     expect(rowClasses).not.toContain("bg-accent");
     const classes = select.className.split(/\s+/);
-    expect(classes).toContain("font-semibold");
+    expect(classes).not.toContain("font-semibold");
     expect(classes).not.toContain("bg-accent");
+  });
+
+  it("tints the active row's leading icon and carries aria-current; inactive rows stay muted (#1696)", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[
+          mockDataset,
+          { ...mockDataset, reference_name: "result_1", display_name: "derivative" },
+        ]}
+        activeName="people"
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    // The active row's leading table icon carries the teal; the inactive
+    // row's stays muted. The button's aria-current is the assistive-tech
+    // half of the same active fact.
+    const active = screen.getByRole("button", { name: /^people/ });
+    expect(active.querySelector("svg")).toHaveClass("text-primary");
+    expect(active).toHaveAttribute("aria-current", "true");
+    const inactive = screen.getByRole("button", { name: /^derivative/ });
+    expect(inactive.querySelector("svg")).toHaveClass("text-muted-foreground");
+    expect(inactive).not.toHaveAttribute("aria-current");
   });
 });
 

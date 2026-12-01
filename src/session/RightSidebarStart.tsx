@@ -53,7 +53,6 @@ export function RightSidebarStart({
   onRename,
   onReplace,
   onDelete,
-  selectedDatasetRef,
   onAddFiles,
 }: {
   /** Session addressing for the delete dialog's impact preview (the
@@ -79,9 +78,6 @@ export function RightSidebarStart({
   onRename: (referenceName: string, newDisplay: string) => void;
   onReplace: (referenceName: string, path: string) => void;
   onDelete: (referenceName: string) => void;
-  /** The dataset reference whose tab is currently active (the WorkingSetList
-   *  accent band rides it -- the band shows which dataset is open). */
-  selectedDatasetRef: string | null;
   /** The add-data entry: the pane's tracked ingestMany (the composer +
    *  pipeline -- guided load, error banner, batch queue all apply). */
   onAddFiles: (paths: string[]) => void;
@@ -108,7 +104,17 @@ export function RightSidebarStart({
   }
 
   const shownResults = resultsExpanded ? recentResults : recentResults.slice(0, START_SECTION_LIMIT);
-  const shownDatasets = datasetsExpanded ? datasets : datasets.slice(0, START_SECTION_LIMIT);
+  // The active row is exempt from the cap (#1696): it is usually the newest
+  // result -- the deepest row in insertion order -- so the tail cap would
+  // fold exactly the row the leading icon's teal marks. Beyond the window
+  // it takes the window's last slot (the displaced row folds with the
+  // rest); the visible count and the view-more arithmetic stay untouched.
+  const cappedDatasets = datasets.slice(0, START_SECTION_LIMIT);
+  const activeIndex = datasets.findIndex((d) => d.reference_name === activeName);
+  let shownDatasets = datasetsExpanded ? datasets : cappedDatasets;
+  if (!datasetsExpanded && activeIndex >= START_SECTION_LIMIT) {
+    shownDatasets = [...cappedDatasets.slice(0, START_SECTION_LIMIT - 1), datasets[activeIndex]];
+  }
   const hiddenResults = recentResults.length - shownResults.length;
   const hiddenDatasets = datasets.length - shownDatasets.length;
 
@@ -116,7 +122,7 @@ export function RightSidebarStart({
     <div className="flex flex-col gap-4">
       {recentResults.length > 0 && (
         <section
-          aria-label={intl.formatMessage({ id: "session.start.recentResults", defaultMessage: "Recent results" }, { count: recentResults.length })}
+          aria-label={intl.formatMessage({ id: "session.start.recentResults", defaultMessage: "Recent results ({count})" }, { count: recentResults.length })}
         >
           <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
             <FormattedMessage
@@ -156,7 +162,7 @@ export function RightSidebarStart({
       )}
       {datasets.length > 0 ? (
         <section
-          aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" }, { count: datasets.length })}
+          aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: datasets.length })}
         >
           <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
             <FormattedMessage
@@ -166,16 +172,14 @@ export function RightSidebarStart({
             />
           </h3>
           {/* The WorkingSetList rows verbatim (#1689): row click opens the
-              dataset's tab, the pill carries the management actions, the
+              dataset's tab, the pill carries the management actions, and the
               dialogs (rename / delete + impact preview) mount with the
-              list, and the accent band rides the active dataset tab. The
-              slice caps the index view; management + the full inventory
-              stay intact (an open tab never removes its row). */}
+              list. The slice caps the index view; management + the full
+              inventory stay intact (an open tab never removes its row). */}
           <WorkingSetList
             sessionId={sessionId}
             datasets={shownDatasets}
             activeName={activeName}
-            selectedName={selectedDatasetRef}
             onSelect={openDatasetTab}
             onRename={onRename}
             onReplace={onReplace}
@@ -191,7 +195,7 @@ export function RightSidebarStart({
           )}
         </section>
       ) : (
-        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" }, { count: 0 })}>
+        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: 0 })}>
           {/* The working set is empty while the session already has results:
               the section shrinks to its entry point -- the same pipeline the
               card above rides. */}

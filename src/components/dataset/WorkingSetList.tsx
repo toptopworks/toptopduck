@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useIntl, FormattedMessage } from "react-intl";
-import { Pencil, RefreshCw, Trash2, X } from "lucide-react";
+import { Pencil, RefreshCw, Table2, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
 import { Button } from "../ui/button";
@@ -45,8 +45,7 @@ import type { DatasetDescriptor, WorkingSetRow } from "../../types/dataset";
 const BUTTON_CHROME = "appearance-none border-0 rounded-md";
 // The select button: fills the row's leftover width (flex-1 + min-w-0 so the
 // label can truncate inside), compact padding, left alignment (UA button text
-// is centered). The active dataset's font-semibold emphasis layers on via
-// cn() at the call site. The selection band and the hover tint are NOT here:
+// is centered). The selection band and the hover tint are NOT here:
 // both live on the row <li> (see DatasetRow) so the pointer anywhere on the
 // row -- the action pill included -- lights the same full-height band. The
 // row's content splits left/right inside the button: the label plus its
@@ -54,7 +53,9 @@ const BUTTON_CHROME = "appearance-none border-0 rounded-md";
 // grow), the row count pins to the far right (ml-auto) and is the pill's
 // only cover target on hover -- the session sidebar row's
 // actions-over-timestamp posture.
-const SELECT_BUTTON_BASE = `${BUTTON_CHROME} p-[0.4rem_0.5rem] flex-1 min-w-0 flex items-center gap-1 text-left`;
+// Spacing rides the recent-results row template (px-2 py-1.5 + gap-2, #1696):
+// the two start-page sections read as one row rhythm.
+const SELECT_BUTTON_BASE = `${BUTTON_CHROME} px-2 py-1.5 flex-1 min-w-0 flex items-center gap-2 text-left`;
 // The row-actions overlay: the rename/replace/delete actions sit in an
 // absolutely-positioned pill anchored inside the label-tail wrapper (the
 // flow child holding the select button, see DatasetRow), floating ABOVE the
@@ -69,7 +70,7 @@ const SELECT_BUTTON_BASE = `${BUTTON_CHROME} p-[0.4rem_0.5rem] flex-1 min-w-0 fl
 // areas). The wrapper spans exactly the row's bg-clip-content band (the li's
 // py frames it), so inset-y-0 puts hover band, selected band and action
 // strip all at one height. The pill carries NO ground of its own: the
-// hover band underneath (the li's transit tint) shows straight through, so
+// hover band underneath (the li's accent tint) shows straight through, so
 // the strip reads as part of the row rather than a floating widget -- a
 // translucent pill would double-tint over the band, and an opaque one can
 // never match an alpha band. When the count is narrower than the strip
@@ -97,8 +98,8 @@ const ROW_ACTIONS_OVERLAY = `working-set-row-actions absolute inset-y-0 right-1 
 // wrapping a 14px glyph -- the #774 header-chrome spec. Visibility is owned
 // by the ROW_ACTIONS_OVERLAY container (see above); the buttons carry only
 // the per-icon emphasis: the glyph rests muted and highlights to foreground
-// on hover / keyboard focus -- on the pill's transit ground there is no
-// further background tint to layer (a hover:bg-transit would be invisible
+// on hover / keyboard focus -- on the pill's accent ground there is no
+// further background tint to layer (a hover:bg-accent would be invisible
 // against it), so color alone marks the hot icon. The hand rides the
 // app.css base rule; the loading state dims like every
 // other action surface (disabled:opacity-50, the sidebar / result forms) --
@@ -186,9 +187,9 @@ function DatasetRow({
   onPickReplace,
 }: {
   d: WorkingSetRow;
-  // The ACTIVE dataset (server truth): bolds the label. The accent band is
-  // NOT this state's -- it follows the selection (see isSelected), since a
-  // management click must move the highlight with the detail pane.
+  // The ACTIVE dataset (server truth): tints the leading icon. The accent
+  // band is NOT this state's -- it follows the selection (see isSelected),
+  // since a management click must move the highlight with the detail pane.
   isActive: boolean;
   // The detail pick: which row's detail the right pane shows. Puts the
   // accent band on the row -- the same element that carries the hover band,
@@ -257,9 +258,9 @@ function DatasetRow({
           ref={rowRef}
           tabIndex={-1}
           className={cn(
-            "group relative flex items-center gap-1 rounded-md py-[0.1rem] bg-clip-content hover:bg-transit",
+            "group relative flex items-center gap-2 rounded-md py-[0.1rem] bg-clip-content hover:bg-accent",
             isActive && "active",
-            isSelected && "selected bg-accent hover:bg-accent",
+            isSelected && "selected bg-accent",
             d.stale && "stale",
           )}
         >
@@ -272,7 +273,8 @@ function DatasetRow({
           <div className="relative flex-1 min-w-0 flex">
             <button
               type="button"
-              className={cn(SELECT_BUTTON_BASE, isActive && "font-semibold")}
+              className={SELECT_BUTTON_BASE}
+              aria-current={isActive ? true : undefined}
               onClick={() => onSelect(d.reference_name)}
               aria-describedby={originDescIds.length > 0 ? originDescIds.join(" ") : undefined}
             >
@@ -284,6 +286,13 @@ function DatasetRow({
             surfaces only its own text, so the OS chrome costs nothing. The
             hand cursor on the button below no longer flips when the
             affordance surfaces -- a native title never touches the cursor. */}
+              <Table2
+                className={cn(
+                  "size-4 shrink-0",
+                  isActive ? "text-primary" : "text-muted-foreground",
+                )}
+                aria-hidden
+              />
               <span className="min-w-0 truncate" title={d.display_name}>
                 {d.display_name}
               </span>
@@ -348,8 +357,8 @@ function DatasetRow({
                   </TooltipContent>
                 </Tooltip>
               )}
-              {/* font-normal overrides the active button's font-semibold so the
-            row-count annotation stays muted-weight in either state;
+              {/* font-normal keeps the row-count annotation at the base
+            weight no matter what emphasis its ancestors carry;
             shrink-0 + nowrap keep truncation from ever eliding the note.
             text-xs pins the caption token: the preflight small rule (80%)
             would resolve an unsized small at 11.2px under the panel's 14px
@@ -652,19 +661,19 @@ export function WorkingSetList({
   // renders without the impact preview.
   sessionId?: string;
   datasets: WorkingSetRow[];
-  // The ACTIVE dataset (server truth, ADR-0051): bolds the row's label. The
-  // authoritative naming is the tab header's Targets chip; bold is the row's
-  // only VISUAL in-list active marker (since #793 retired the " · current
-  // table" suffix, the label weight is the sole visual carrier -- the
-  // .active hook stays a pure selector anchor, and the accent band moved to
-  // the selection with it).
+  // The ACTIVE dataset (server truth, ADR-0051): tints the row's leading
+  // icon. Since #793 retired the " · current table" suffix, #1696 retired
+  // the header's Targets chip and then the label weight, the icon's teal is
+  // the in-list active carrier (the .active hook stays a pure selector
+  // anchor, and the accent band moved to the selection with it).
   activeName: string | null;
   // The detail pick (which row's detail the pane shows): drives the accent
-  // band. The session face passes the ACTIVE DATASET TAB's reference -- the
-  // tab IS the pick (#1689), so the band marks the open dataset tab, and a
-  // null (no dataset tab open) carries no band. The resolved detail itself
-  // rides the seam's single pick-then-active-then-first chain.
-  selectedName: string | null;
+  // band. Optional -- the only surviving host is the workspace dialog's
+  // list+detail pair (the session start page's tab-ization made its band
+  // unreachable: the start tab being active means no dataset tab is, so the
+  // pick is permanently null there, #1696). The resolved detail itself rides
+  // the seam's single pick-then-active-then-first chain.
+  selectedName?: string | null;
   onSelect: (referenceName: string) => void;
   // Display-only rename (ADR-0037, issue #8): the reference name is never
   // touched, so selection / SQL / active references all stay valid.
@@ -756,14 +765,17 @@ export function WorkingSetList({
     // small visuals ride Tailwind utility on each element below + the
     // BUTTON_CHROME-derived constants above (select + icon actions, issue
     // #790). Two row states layer via cn(): the SELECTION puts the accent
-    // band on the row <li> (see DatasetRow's isSelected for the band
-    // contract), and the ACTIVE dataset bolds the select button's label.
+    // band on the row <li> -- alive only in hosts whose detail face follows
+    // the pick (the workspace dialog; the start page's tab-ization made the
+    // band unreachable there, #1696) -- and the ACTIVE dataset tints the
+    // row's leading icon (the button's aria-current carries the
+    // assistive-tech half).
     // The class hooks (.working-set
     // / .rename / .replace / .delete / .active / .selected / .stale) stay on
     // the elements as anchor points for selector queries and future
     // migration slices.
     <>
-      <ul ref={listRef} tabIndex={-1} className="working-set list-none m-0 p-0 outline-none">
+      <ul ref={listRef} tabIndex={-1} className="working-set flex list-none flex-col gap-0.5 m-0 p-0 outline-none">
         {datasets.map((d) => (
           <DatasetRow
             key={d.reference_name}
