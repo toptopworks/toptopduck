@@ -604,6 +604,69 @@ fn a_removal_lets_a_same_name_manual_ingest_start_reader_clean() {
     );
 }
 
+/// A watermark hit must still EXECUTE the shared attach on reopen. The hit
+/// restores the shared-attach DESCRIPTOR from the settled meta, but
+/// restore_hit mounts only recipe.sources -- shared attaches live in the
+/// history events, not in sources -- so the reopen must run the ATTACH (from
+/// the workspace store) for the working-set row to be readable at all. A
+/// session that referenced a workspace shared dataset mid-turn, closed, and
+/// reopened must serve its rows; skipping the attach leaves a healthy-looking
+/// descriptor whose every read dies at DuckDB under a catalog error.
+#[test]
+fn a_watermark_hit_re_attaches_shared_datasets_and_serves_reads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A workspace store holding one shared entry.
+    let ws = dir.path().join("ws");
+    fs::create_dir_all(&ws).expect("ws dir");
+    let csv = dir.path().join("people.csv");
+    fs::copy(fixture("people.csv"), &csv).expect("copy fixture");
+    toptopduck_lib::workspace::datasets::add(&ws, &csv).expect("shared entry lands");
+
+    let duck = dir.path().join("s.json");
+    let provider = FakeProvider::new().scripted_tool_turn_seq(
+        "多少人",
+        productive("SELECT COUNT(*) AS n FROM \"people\".data"),
+    );
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "共享分析".into())
+        .expect("bind");
+    session.set_workspace(ws.canonicalize().expect("canonical ws"));
+    let _ = session.ask("多少人");
+    assert!(
+        session.get("people").is_some(),
+        "the turn lazily attached the shared dataset"
+    );
+    drop(session); // clean close: the companion captured the shared descriptor
+
+    // The reopen is a watermark hit (the shared attach sits in the history,
+    // so no source re-reads and no replay) ...
+    let (events, cb) = collect_events();
+    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("hit reopen");
+    assert!(
+        events.borrow().is_empty(),
+        "the reopen hits (got {:?})",
+        events.borrow()
+    );
+
+    // ... and the shared dataset's rows answer: the attach re-landed on the
+    // reopened admin engine.
+    let page = resumed
+        .read_rows("people", 0, 10)
+        .expect("shared dataset readable after the hit reopen");
+    assert_eq!(page.rows.len(), 5, "the store's rows are served");
+    assert_eq!(page.total, 5, "the descriptor's row count matches");
+    assert!(
+        page.rows.iter().flatten().any(|c| c.contains("Alice")),
+        "the served rows carry the store's content"
+    );
+    // The turn's materialized result rides the same companion -- readable
+    // beside the re-attached source.
+    resumed
+        .read_rows("result_1", 0, 10)
+        .expect("the mirrored result stays readable");
+}
+
 /// A replace settles the REPLACEMENT into the tree: the retire step must
 /// remove the old snapshot and promote the swap inside `snapshots/` (a
 /// temp-dir formal path would strand the stale file in the tree while the

@@ -161,8 +161,22 @@ fn link_into_tree(store: &Path, dest: &Path) -> Result<(), String> {
     })
 }
 
+/// Seat a descriptor under its reference name: an already-held name swaps in
+/// place (a second registration would shadow the fresh entry in
+/// get()/list()), a fresh name registers; the active pointer is preserved
+/// either way (an attach or a restore landing is not a user upload).
+fn land_descriptor(working_set: &mut WorkingSet, descriptor: DatasetDescriptor) {
+    let prev_active = working_set.active_name().map(str::to_string);
+    if working_set.taken(&descriptor.reference_name) {
+        working_set.replace(descriptor);
+    } else {
+        working_set.register(descriptor);
+    }
+    working_set.set_active_source(prev_active.as_deref());
+}
+
 /// Attach one shared dataset into the session: link + ATTACH READ_ONLY +
-/// register (active pointer preserved -- a lazy attach is not a user upload).
+/// seat the descriptor under its name.
 fn attach_shared(
     engine: &AdminEngine,
     source_files: &mut HashMap<String, PathBuf>,
@@ -185,17 +199,7 @@ fn attach_shared(
         return Err(format!("failed to attach shared dataset {name}: {e}"));
     }
     source_files.insert(name.to_string(), dest);
-    let descriptor = attached_descriptor(name, entry, None);
-    let prev_active = working_set.active_name().map(str::to_string);
-    if working_set.taken(name) {
-        // A re-attach swaps the content under the held name -- replace the
-        // descriptor, never a second registration (a duplicate entry would
-        // shadow the fresh one in get()/list()).
-        working_set.replace(descriptor);
-    } else {
-        working_set.register(descriptor);
-    }
-    working_set.set_active_source(prev_active.as_deref());
+    land_descriptor(working_set, attached_descriptor(name, entry, None));
     Ok(())
 }
 
@@ -456,8 +460,12 @@ impl super::Session {
     /// or a failed re-attach registers the 挂名 stale so the replayed SQL
     /// refuses as a stale reference instead of an unknown name or a
     /// misleading DuckDB catalog error.
-    /// Idempotent against the companion hit path (an already-attached 挂名
-    /// only records its table entry).
+    /// The companion hit path needs this too: its descriptor restore
+    /// registers the shared row from the settled meta WITHOUT mounting the
+    /// snapshot (restore_hit mounts only recipe.sources; shared attaches
+    /// live in the history events), so the ATTACH always runs here -- for a
+    /// name the hit already registered, `attach_shared` swaps the content in
+    /// place under the held name.
     pub(super) fn restore_shared_attaches(
         &mut self,
         history: &[crate::persistence::recipe::RecipeEntry],
@@ -506,13 +514,11 @@ impl super::Session {
                     fingerprint: event.fingerprint.clone(),
                 },
             );
-            if self.working_set.taken(&event.reference_name) {
-                continue; // companion hit already attached this attach
-            }
             match entry_by_name(&event.entry_name)
                 .filter(|entry| entry.fingerprint == event.fingerprint)
             {
                 Some(entry) => {
+                    // Runs on the companion hit path too -- see the doc above.
                     if let Err(detail) = attach_shared(
                         &self.admin_engine,
                         &mut self.source_files,
@@ -528,26 +534,25 @@ impl super::Session {
                             event.reference_name
                         );
                         // D9 honesty: the triple must not vanish silently.
-                        // Register the 挂名 stale-anchored so the replayed
-                        // SQL refuses at the gate with the stale wording
-                        // instead of passing preflight and dying at DuckDB
-                        // execution under a misleading catalog error; a
-                        // panel re-add or replace revives the name.
+                        // Anchor the 挂名 stale so the replayed SQL refuses
+                        // at the gate with the stale wording instead of
+                        // passing preflight and dying at DuckDB execution
+                        // under a misleading catalog error; a panel re-add
+                        // or replace revives the name.
                         let anchor = StaleAnchor {
                             reference_name: entry.reference_name.clone(),
                             display_name: entry.display_name.clone(),
                             reason: StaleReason::Replaced,
                         };
-                        let placeholder =
-                            attached_descriptor(&event.reference_name, entry, Some(anchor));
-                        let prev_active = self.working_set.active_name().map(str::to_string);
-                        self.working_set.register(placeholder);
-                        self.working_set.set_active_source(prev_active.as_deref());
+                        land_descriptor(
+                            &mut self.working_set,
+                            attached_descriptor(&event.reference_name, entry, Some(anchor)),
+                        );
                     }
                 }
                 None => {
-                    // Mismatch or gone: register the 挂名 with a stale anchor
-                    // so its SQL refuses honestly (D9).
+                    // Mismatch or gone: anchor the 挂名 stale so its SQL
+                    // refuses honestly (D9).
                     let gone = entry_by_name(&event.entry_name).is_none();
                     let anchor = StaleAnchor {
                         reference_name: event.entry_name.clone(),
@@ -558,28 +563,28 @@ impl super::Session {
                             StaleReason::Replaced
                         },
                     };
-                    let placeholder = attached_descriptor(
-                        &event.reference_name,
-                        {
-                            // No entry to mirror: a minimal shape carrying the
-                            // recorded identity fields.
-                            &DatasetEntry {
-                                reference_name: event.entry_name.clone(),
-                                display_name: event.entry_name.clone(),
-                                fingerprint: event.fingerprint.clone(),
-                                size_bytes: 0,
-                                columns: Vec::new(),
-                                row_count: 0,
-                                sample: Vec::new(),
-                                privacy: Default::default(),
-                                source_path: String::new(),
-                            }
-                        },
-                        Some(anchor),
+                    land_descriptor(
+                        &mut self.working_set,
+                        attached_descriptor(
+                            &event.reference_name,
+                            {
+                                // No entry to mirror: a minimal shape carrying the
+                                // recorded identity fields.
+                                &DatasetEntry {
+                                    reference_name: event.entry_name.clone(),
+                                    display_name: event.entry_name.clone(),
+                                    fingerprint: event.fingerprint.clone(),
+                                    size_bytes: 0,
+                                    columns: Vec::new(),
+                                    row_count: 0,
+                                    sample: Vec::new(),
+                                    privacy: Default::default(),
+                                    source_path: String::new(),
+                                }
+                            },
+                            Some(anchor),
+                        ),
                     );
-                    let prev_active = self.working_set.active_name().map(str::to_string);
-                    self.working_set.register(placeholder);
-                    self.working_set.set_active_source(prev_active.as_deref());
                 }
             }
         }
@@ -997,6 +1002,140 @@ mod tests {
             anchor.reason,
             StaleReason::Replaced,
             "a live entry mismatching the fingerprint is Replaced, not Deleted"
+        );
+    }
+
+    /// The companion hit registers the shared descriptor WITHOUT the attach
+    /// (restore_hit mounts only recipe.sources), so restore must execute the
+    /// attach even over the held name -- and a fingerprint MISS over a held
+    /// name must REPLACE the stale anchor in place, never double-register.
+    #[test]
+    fn restore_over_a_held_name_attaches_or_replaces_never_duplicates() {
+        let (workspace, _tree) = ws();
+        let entry = add_people(workspace.path());
+        let mut session = crate::session::Session::with_provider(Box::new(
+            crate::provider::fake::FakeProvider::new(),
+        ))
+        .expect("session");
+        session.set_workspace(std::fs::canonicalize(workspace.path()).expect("canonical"));
+        // The companion-hit shape: the descriptor is held, the engine is not
+        // attached (a bare descriptor registration, metadata only).
+        let held = attached_descriptor("people", &entry, None);
+        session.working_set.register(held);
+        // A differently-named member owns the active pointer: every landing
+        // below must preserve it (an attach or a stale anchor is not a user
+        // upload).
+        session
+            .working_set
+            .register(attached_descriptor("base", &entry, None));
+        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
+            SharedAttachEvent {
+                reference_name: "people".into(),
+                entry_name: "people".into(),
+                fingerprint: entry.fingerprint.clone(),
+            },
+        )]);
+        let list = session.list();
+        assert_eq!(
+            list.iter().filter(|d| d.reference_name == "people").count(),
+            1,
+            "the attach over the held name replaced, not duplicated"
+        );
+        let descriptor = list.iter().find(|d| d.reference_name == "people").unwrap();
+        assert!(descriptor.stale.is_none(), "the matched attach is live");
+        assert!(
+            session.source_files.contains_key("people"),
+            "the matched arm executed the attach, not a skip"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the attach landing preserved the active pointer"
+        );
+
+        // A mismatch over the (now attached) name: the stale anchor lands in
+        // place, still exactly one row.
+        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
+            SharedAttachEvent {
+                reference_name: "people".into(),
+                entry_name: "people".into(),
+                fingerprint: "deadbeef".into(),
+            },
+        )]);
+        let list = session.list();
+        assert_eq!(
+            list.iter().filter(|d| d.reference_name == "people").count(),
+            1,
+            "the stale anchor over the held name replaced, not duplicated"
+        );
+        let descriptor = list.iter().find(|d| d.reference_name == "people").unwrap();
+        assert_eq!(
+            descriptor.stale.as_ref().map(|a| a.reason),
+            Some(StaleReason::Replaced),
+            "the mismatch staled the held name in place"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the mismatch landing preserved the active pointer"
+        );
+
+        // The attach-failure arm over a held name: the manifest entry intact
+        // with its fingerprint matching, but the store file gone -- the
+        // stale anchor replaces in place, still exactly one row.
+        let store = datasets::entry_file(workspace.path(), &entry).expect("store path");
+        std::fs::remove_file(&store).expect("drop the store file");
+        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
+            SharedAttachEvent {
+                reference_name: "people".into(),
+                entry_name: "people".into(),
+                fingerprint: entry.fingerprint.clone(),
+            },
+        )]);
+        let list = session.list();
+        assert_eq!(
+            list.iter().filter(|d| d.reference_name == "people").count(),
+            1,
+            "the attach-failure anchor over the held name replaced, not duplicated"
+        );
+        let descriptor = list.iter().find(|d| d.reference_name == "people").unwrap();
+        assert_eq!(
+            descriptor.stale.as_ref().map(|a| a.reason),
+            Some(StaleReason::Replaced),
+            "the failed attach staled the held name in place"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the attach-failure landing preserved the active pointer"
+        );
+
+        // The gone-entry arm over a held name: the manifest entry deleted --
+        // the Deleted anchor replaces in place, still exactly one row.
+        datasets::remove(workspace.path(), "people").expect("remove the entry");
+        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
+            SharedAttachEvent {
+                reference_name: "people".into(),
+                entry_name: "people".into(),
+                fingerprint: entry.fingerprint.clone(),
+            },
+        )]);
+        let list = session.list();
+        assert_eq!(
+            list.iter().filter(|d| d.reference_name == "people").count(),
+            1,
+            "the gone-entry anchor over the held name replaced, not duplicated"
+        );
+        let descriptor = list.iter().find(|d| d.reference_name == "people").unwrap();
+        assert_eq!(
+            descriptor.stale.as_ref().map(|a| a.reason),
+            Some(StaleReason::Deleted),
+            "the gone entry staled the held name as Deleted"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the gone-entry landing preserved the active pointer"
         );
     }
 
