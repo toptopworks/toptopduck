@@ -122,7 +122,7 @@ export function RightSidebarStart({
     <div className="flex flex-col gap-4">
       {recentResults.length > 0 && (
         <section
-          aria-label={intl.formatMessage({ id: "session.start.recentResults", defaultMessage: "Recent results" }, { count: recentResults.length })}
+          aria-label={intl.formatMessage({ id: "session.start.recentResults", defaultMessage: "Recent results ({count})" }, { count: recentResults.length })}
         >
           <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
             <FormattedMessage
@@ -162,7 +162,7 @@ export function RightSidebarStart({
       )}
       {datasets.length > 0 ? (
         <section
-          aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" }, { count: datasets.length })}
+          aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: datasets.length })}
         >
           <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
             <FormattedMessage
@@ -195,7 +195,7 @@ export function RightSidebarStart({
           )}
         </section>
       ) : (
-        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set" }, { count: 0 })}>
+        <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: 0 })}>
           {/* The working set is empty while the session already has results:
               the section shrinks to its entry point -- the same pipeline the
               card above rides. */}
