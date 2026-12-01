@@ -176,7 +176,7 @@ fn land_descriptor(working_set: &mut WorkingSet, descriptor: DatasetDescriptor) 
 }
 
 /// Attach one shared dataset into the session: link + ATTACH READ_ONLY +
-/// register (active pointer preserved -- a lazy attach is not a user upload).
+/// seat the descriptor under its name.
 fn attach_shared(
     engine: &AdminEngine,
     source_files: &mut HashMap<String, PathBuf>,
@@ -1022,6 +1022,12 @@ mod tests {
         // attached (a bare descriptor registration, metadata only).
         let held = attached_descriptor("people", &entry, None);
         session.working_set.register(held);
+        // A differently-named member owns the active pointer: every landing
+        // below must preserve it (an attach or a stale anchor is not a user
+        // upload).
+        session
+            .working_set
+            .register(attached_descriptor("base", &entry, None));
         session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
             SharedAttachEvent {
                 reference_name: "people".into(),
@@ -1037,6 +1043,15 @@ mod tests {
         );
         let descriptor = list.iter().find(|d| d.reference_name == "people").unwrap();
         assert!(descriptor.stale.is_none(), "the matched attach is live");
+        assert!(
+            session.source_files.contains_key("people"),
+            "the matched arm executed the attach, not a skip"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the attach landing preserved the active pointer"
+        );
 
         // A mismatch over the (now attached) name: the stale anchor lands in
         // place, still exactly one row.
@@ -1058,6 +1073,11 @@ mod tests {
             descriptor.stale.as_ref().map(|a| a.reason),
             Some(StaleReason::Replaced),
             "the mismatch staled the held name in place"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the mismatch landing preserved the active pointer"
         );
 
         // The attach-failure arm over a held name: the manifest entry intact
@@ -1084,6 +1104,11 @@ mod tests {
             Some(StaleReason::Replaced),
             "the failed attach staled the held name in place"
         );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the attach-failure landing preserved the active pointer"
+        );
 
         // The gone-entry arm over a held name: the manifest entry deleted --
         // the Deleted anchor replaces in place, still exactly one row.
@@ -1106,6 +1131,11 @@ mod tests {
             descriptor.stale.as_ref().map(|a| a.reason),
             Some(StaleReason::Deleted),
             "the gone entry staled the held name as Deleted"
+        );
+        assert_eq!(
+            session.working_set.active_name(),
+            Some("base"),
+            "the gone-entry landing preserved the active pointer"
         );
     }
 

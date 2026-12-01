@@ -910,9 +910,9 @@ impl super::Session {
         }
         // ADR-0141 D9: restore the recorded shared attaches before any
         // replay consumption -- a fingerprint match re-attaches from the
-        // workspace store (zero conversion), a miss or a gone entry
-        // registers the 挂名 stale so replay SQL refuses honestly (the
-        // companion hit path runs the attach too; see
+        // workspace store (zero conversion), a miss, a gone entry, or a
+        // failed re-attach registers the 挂名 stale so replay SQL refuses
+        // honestly (the companion hit path runs the attach too; see
         // restore_shared_attaches). This runs AFTER the companion probe,
         // not before: the attach's ATTACH statement activates the admin
         // engine's RW handle on the companion file itself, and a read-only
