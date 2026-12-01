@@ -1529,3 +1529,222 @@ describe("SessionPane instance strip (#1689)", () => {
     // while it is hidden, never on a visible surface.
   });
 });
+
+// A right-click at the chip claims the trigger's contextmenu event (the
+// ADR-0149 policy exemption posture); the menu opens in a portal.
+function triggerContextMenu(target: Element): boolean {
+  let prevented = false;
+  act(() => {
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    prevented = !target.dispatchEvent(event);
+  });
+  return prevented;
+}
+
+describe("SessionPane chip context menu + drag reorder (#1698)", () => {
+  beforeEach(stubSessionApis);
+
+  // Two result tabs via the start index: open [q:result_1, q:result_2],
+  // the second active (openFromStart lands on the picked tab). The second
+  // row rides hidden:true -- the first open flips the start panel to its
+  // hidden keep-alive posture, and role queries exclude hidden surfaces.
+  async function openTwoResultTabs() {
+    const view = renderPane({ thread: [materialized("result_1"), materialized("result_2")] });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Result: result_2/, hidden: true }));
+    await screen.findByRole("tab", { name: "q:result_1" });
+    await screen.findByRole("tab", { name: "q:result_2" });
+    return view;
+  }
+
+  // Fixed-width chip rects in the CURRENT DOM order, bound per element so
+  // every handler re-read answers the same geometry in jsdom (no layout).
+  // The strip's own rect and viewport width join the stub: the caret x
+  // subtracts the former and clamps against the latter (jsdom reports 0).
+  function stubChipRects(width = 100) {
+    const strip = screen.getByRole("tablist");
+    vi.spyOn(strip, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 2 * width,
+      top: 0,
+      bottom: 28,
+      width: 2 * width,
+      height: 28,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    vi.spyOn(strip, "clientWidth", "get").mockReturnValue(2 * width);
+    const tabs = screen.getAllByRole("tab");
+    tabs.forEach((el, i) => {
+      vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+        left: i * width,
+        right: (i + 1) * width,
+        top: 0,
+        bottom: 28,
+        width,
+        height: 28,
+        x: i * width,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+    });
+    return tabs;
+  }
+
+  it("opens the three-item close menu on a chip's contextmenu and claims the event", async () => {
+    await openTwoResultTabs();
+    const prevented = triggerContextMenu(screen.getByRole("tab", { name: "q:result_1" }));
+    expect(prevented).toBe(true);
+    expect(screen.getByRole("menuitem", { name: "Close" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Close other tabs" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Close tabs to the right" })).toBeInTheDocument();
+  });
+
+  it("close other tabs keeps only the anchor and lands the pointer on it", async () => {
+    await openTwoResultTabs();
+    triggerContextMenu(screen.getByRole("tab", { name: "q:result_1" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("close to the right drops the right side; the pointer falls to the anchor when taken", async () => {
+    await openTwoResultTabs();
+    // The tail (q:result_2) is active; anchoring the head takes it.
+    triggerContextMenu(screen.getByRole("tab", { name: "q:result_1" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close tabs to the right" }));
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a sole start chip disables every menu item", async () => {
+    renderPane({ thread: [] });
+    // The empty strip's start face shows the "+" pin; opening it joins the
+    // start chip as the strip's sole member.
+    fireEvent.click(await screen.findByRole("button", { name: "Start" }));
+    await screen.findByRole("tab", { name: "Start" });
+
+    triggerContextMenu(screen.getByRole("tab", { name: "Start" }));
+    // The close face withholds on the sole start chip -- the same guard as
+    // the inline x -- and a sole member has no others and no right side.
+    expect(screen.getByRole("menuitem", { name: "Close" })).toHaveAttribute("data-disabled");
+    expect(screen.getByRole("menuitem", { name: "Close other tabs" })).toHaveAttribute("data-disabled");
+    expect(screen.getByRole("menuitem", { name: "Close tabs to the right" })).toHaveAttribute("data-disabled");
+  });
+
+  it("the rightmost chip disables close-to-the-right; the others stay live", async () => {
+    await openTwoResultTabs();
+    triggerContextMenu(screen.getByRole("tab", { name: "q:result_2" }));
+    expect(screen.getByRole("menuitem", { name: "Close tabs to the right" })).toHaveAttribute("data-disabled");
+    expect(screen.getByRole("menuitem", { name: "Close other tabs" })).not.toHaveAttribute("data-disabled");
+    expect(screen.getByRole("menuitem", { name: "Close" })).not.toHaveAttribute("data-disabled");
+  });
+
+  it("drag previews through a drop caret and commits once on release; the drag's click dies", async () => {
+    await openTwoResultTabs();
+    const tabs = stubChipRects();
+    expect(tabs.map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+
+    // Press the head; inside the sibling's left half (mid 150) the target
+    // folds back to the chip's own slot -- the row holds still, but the
+    // caret still points at the gap right of the dragged chip (the pointer
+    // crossed its own midpoint).
+    const drag = tabs[0];
+    fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    const selfCaret = document.querySelector<HTMLElement>("[data-drop-index]")!;
+    expect(selfCaret).toHaveAttribute("data-drop-index", "0");
+    expect(selfCaret.style.transform).toBe("translateX(100px)");
+    // The carried chip fades while the drag holds it.
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveClass("opacity-50");
+
+    // Clearing the midpoint (160) names the tail gap: the caret moves to the
+    // sibling's right edge, clamped into the 200px viewport (198), and the
+    // row STILL never moves.
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160 });
+    const caret = document.querySelector<HTMLElement>("[data-drop-index]")!;
+    expect(caret).toHaveAttribute("data-drop-index", "1");
+    expect(caret.style.transform).toBe("translateX(198px)");
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+
+    // The release commits ONCE: the swap lands, the caret and the fade go.
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2", "q:result_1"]);
+    expect(document.querySelector("[data-drop-index]")).toBeNull();
+    expect(screen.getByRole("tab", { name: "q:result_1" })).not.toHaveClass("opacity-50");
+    // The reorder is layout, not selection: q:result_2 stays active.
+    expect(screen.getByRole("tab", { name: "q:result_2" })).toHaveAttribute("aria-selected", "true");
+
+    // Dragging the tail back left names the head gap from its LEFT edge
+    // (the mirror branch of the caret x), and its release commits too.
+    stubChipRects();
+    const tail = screen.getByRole("tab", { name: "q:result_1" });
+    fireEvent.pointerDown(tail, { button: 0, pointerId: 2, clientX: 150 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 2, clientX: 40 });
+    const leftCaret = document.querySelector<HTMLElement>("[data-drop-index]")!;
+    expect(leftCaret).toHaveAttribute("data-drop-index", "0");
+    expect(leftCaret.style.transform).toBe("translateX(0px)");
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 2 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+
+    // The end gaps name themselves too: past the head the caret sits on the
+    // first edge, past the tail it clamps to the viewport's inner edge (the
+    // probe's live case: a strip a few px under its content buries the last
+    // gap) -- feedback all the way out, always inside the clip.
+    stubChipRects();
+    const head = screen.getByRole("tab", { name: "q:result_1" });
+    fireEvent.pointerDown(head, { button: 0, pointerId: 3, clientX: 50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: -50 });
+    expect(document.querySelector<HTMLElement>("[data-drop-index]")!.style.transform).toBe("translateX(0px)");
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: 500 });
+    expect(document.querySelector<HTMLElement>("[data-drop-index]")!.style.transform).toBe("translateX(198px)");
+    expect(document.querySelector("[data-drop-index]")!.getAttribute("data-drop-index")).toBe("1");
+    // Releasing past the tail is a no-op: the chip already lives in the
+    // slot the caret named (dropIndex == its own), so the order holds.
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 3 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2", "q:result_1"]);
+
+    // The release's synthesized click is eaten (one-shot suppressor)...
+    fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
+    expect(screen.getByRole("tab", { name: "q:result_2" })).toHaveAttribute("aria-selected", "true");
+    // ...and the NEXT click activates again.
+    fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a press under the drag threshold stays an ordinary click", async () => {
+    await openTwoResultTabs();
+    const tabs = stubChipRects();
+    const drag = tabs[0];
+    fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 52 });
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
+
+    // No swap, no caret, no suppression: the release activates the chip.
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(document.querySelector("[data-drop-index]")).toBeNull();
+    expect(drag).not.toHaveClass("opacity-50");
+    fireEvent.click(drag);
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a cancelled drag commits nothing and leaves the next click alive", async () => {
+    await openTwoResultTabs();
+    const tabs = stubChipRects();
+    const drag = tabs[0];
+    fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160 });
+    expect(document.querySelector("[data-drop-index]")).not.toBeNull();
+
+    // The cancel retires the preview without the commit, and since a
+    // cancelled pointer synthesizes no click, the suppressor stays unarmed.
+    fireEvent.pointerCancel(screen.getByRole("tablist"), { pointerId: 1 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(document.querySelector("[data-drop-index]")).toBeNull();
+    expect(drag).not.toHaveClass("opacity-50");
+    fireEvent.click(drag);
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+});
