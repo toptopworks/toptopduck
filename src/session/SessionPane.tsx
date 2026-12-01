@@ -431,7 +431,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     if (activeId.kind === "start" || activeId.kind === "dataset") return null;
     const viewed: ViewedResult =
       activeId.kind === "result"
-        ? { kind: "dataset", referenceName: activeId.referenceName }
+        ? { kind: "result", referenceName: activeId.referenceName }
         : activeId.kind === "file"
           ? { kind: "file", path: activeId.path }
           : { kind: "viz", spec: activeId.spec };

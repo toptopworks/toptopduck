@@ -286,7 +286,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
     // ADR-0114: non-materialized turns do not disturb the current view; the
     // result stays until a new Materialized or another selection moves it.
     const thread = [materialized("result_1"), textual("which name?")];
-    const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, new Map());
+    const content = deriveRightSidebarContent(thread, { kind: "result", referenceName: "result_1" }, new Map());
     expect(content?.kind).toBe("result");
     if (content?.kind === "result") {
       expect(content.referenceName).toBe("result_1");
@@ -295,7 +295,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
 
   it("shows the viewed result chart + table for a history selection", () => {
     const thread = [materialized("result_1"), materialized("result_2")];
-    const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, new Map());
+    const content = deriveRightSidebarContent(thread, { kind: "result", referenceName: "result_1" }, new Map());
     expect(content?.kind).toBe("result");
     if (content?.kind === "result") {
       expect(content.referenceName).toBe("result_1");
@@ -309,7 +309,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
     // never re-scans the thread itself (one scan, ADR-0051).
     const content = deriveRightSidebarContent(
       [materialized("result_1")],
-      { kind: "dataset", referenceName: "result_1" },
+      { kind: "result", referenceName: "result_1" },
       new Map(),
     );
     expect(content?.kind).toBe("result");
@@ -321,7 +321,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
     const staleByReference = new Map([
       ["result_1", { reference_name: "orders", display_name: "orders", reason: "Deleted" as const }],
     ]);
-    const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, staleByReference);
+    const content = deriveRightSidebarContent(thread, { kind: "result", referenceName: "result_1" }, staleByReference);
     expect(content?.kind).toBe("result");
     if (content?.kind === "result") {
       expect(content.staleAnchor?.reason).toBe("Deleted");
@@ -331,14 +331,14 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
 
   it("falls back to null when viewedResult points at a turn not in the thread", () => {
     // viewedResult set but the producing turn was GC'd / not yet appended.
-    expect(deriveRightSidebarContent([], { kind: "dataset", referenceName: "result_1" }, new Map())).toBeNull();
+    expect(deriveRightSidebarContent([], { kind: "result", referenceName: "result_1" }, new Map())).toBeNull();
   });
 
   describe("viewingHistory (issue #757 derived fact)", () => {
     it("is false when the viewed result is the latest Materialized primary", () => {
       const content = deriveRightSidebarContent(
         [materialized("result_1"), materialized("result_2")],
-        { kind: "dataset", referenceName: "result_2" },
+        { kind: "result", referenceName: "result_2" },
         new Map(),
       );
       expect(content?.kind).toBe("result");
@@ -348,7 +348,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
     it("is true when the viewed result is an older result", () => {
       const content = deriveRightSidebarContent(
         [materialized("result_1"), materialized("result_2")],
-        { kind: "dataset", referenceName: "result_1" },
+        { kind: "result", referenceName: "result_1" },
         new Map(),
       );
       expect(content?.kind).toBe("result");
@@ -360,7 +360,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
       // B/C/D turn leaves the view on the latest result (ADR-0114).
       const content = deriveRightSidebarContent(
         [materialized("result_1"), textual("which name?")],
-        { kind: "dataset", referenceName: "result_1" },
+        { kind: "result", referenceName: "result_1" },
         new Map(),
       );
       expect(content?.kind).toBe("result");
@@ -373,7 +373,7 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
       // target (pinned here at the derivation level, not just the helper).
       const content = deriveRightSidebarContent(
         [materialized("result_1"), noPrimaryTurn],
-        { kind: "dataset", referenceName: "result_1" },
+        { kind: "result", referenceName: "result_1" },
         new Map(),
       );
       expect(content?.kind).toBe("result");
@@ -403,10 +403,10 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
           trace: [], provenance: { skills: [] },
         },
       };
-      const antecedent = deriveRightSidebarContent([multiPromotion], { kind: "dataset", referenceName: "scratch_1" }, new Map());
+      const antecedent = deriveRightSidebarContent([multiPromotion], { kind: "result", referenceName: "scratch_1" }, new Map());
       expect(antecedent?.kind).toBe("result");
       if (antecedent?.kind === "result") expect(antecedent.viewingHistory).toBe(true);
-      const tail = deriveRightSidebarContent([multiPromotion], { kind: "dataset", referenceName: "result_1" }, new Map());
+      const tail = deriveRightSidebarContent([multiPromotion], { kind: "result", referenceName: "result_1" }, new Map());
       expect(tail?.kind).toBe("result");
       if (tail?.kind === "result") expect(tail.viewingHistory).toBe(false);
     });
@@ -546,17 +546,17 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       });
     });
 
-    it("a dataset view and a file view are the same selection domain -- last wins", () => {
+    it("a result view and a file view are the same selection domain -- last wins", () => {
       const thread = [artifactTurn([HTML]), materialized("result_1")];
       const filePick = deriveRightSidebarContent(thread, { kind: "file", path: HTML }, new Map());
       expect(filePick?.kind).toBe("file");
-      // Re-selecting the dataset moves the SAME slot back -- no tabs, no stack.
-      const datasetPick = deriveRightSidebarContent(
+      // Re-selecting the result moves the SAME slot back -- no tabs, no stack.
+      const resultPick = deriveRightSidebarContent(
         thread,
-        { kind: "dataset", referenceName: "result_1" },
+        { kind: "result", referenceName: "result_1" },
         new Map(),
       );
-      expect(datasetPick?.kind).toBe("result");
+      expect(resultPick?.kind).toBe("result");
     });
 
     it("a file view naming a path no turn carries degrades to null", () => {

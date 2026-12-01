@@ -6,7 +6,7 @@
 
 2. **产物清单入档 `TurnRecord`，settle 冻结、绝对路径存储、呈现期校验。** 清单在 Rust 侧 settle 后一次算出（非流式），作为 `TurnRecord` 新字段持久化（recipe schema 迁移；旧记录无字段即空清单，降级不显示）。条目存绝对路径与文件名；文件存在性是运行时事实，呈现期校验——文件被删则产物卡降级为不可打开，不回写清单。绝对路径防御未来共享工作区引入时的解析基准漂移（相对路径会把清单绑死会话 cwd 语义）。解析后落在会话临时工作目录内的命中，settle 时物化拷贝至 per-session 持久目录（会话目录的 `artifacts/` 子目录），清单存物化后路径——对齐派生源的既有 temp 迁移通道；用户目录中的绝对路径命中原位不拷（应用不复制用户文件）。
 
-3. **结果页单舞台泛化，产物与结果互斥上位。** workspace 的选中状态泛化为 dataset | file 判别联合，最后点击的上位，不引入 tab 或并排分栏。自动打开分情形：turn 仅有产物（无 Materialized 结果）时展开 workspace 并自动打开 primary 产物（一次性触发，以校验签名入 key 防晚到候选重复消费）；两者并存时遵循既有结果提升语义，产物只展开不抢位。
+3. **结果页单舞台泛化，产物与结果互斥上位。** workspace 的选中状态泛化为 result | file 判别联合，最后点击的上位，不引入 tab 或并排分栏。自动打开分情形：turn 仅有产物（无 Materialized 结果）时展开 workspace 并自动打开 primary 产物（一次性触发，以校验签名入 key 防晚到候选重复消费）；两者并存时遵循既有结果提升语义，产物只展开不抢位。
 
 4. **渲染矩阵按格式分层，信任边界收在 iframe 隔离壳，文件头恒守舞台。** HTML 经 asset 协议以 `iframe sandbox="allow-scripts"`（无同源）内嵌渲染——脚本可执行（交互式报告可用）但运行于 opaque origin，读不到应用页面与凭据。pdf 经同一 asset 协议 iframe 内嵌且不加 sandbox：WebView 自带查看器是文档渲染器而非可执行 agent HTML，无脚本面需要关进 opaque origin。md 经 IPC 读文本内嵌渲染（复用 prose 渲染器，不开 asset 面）。assetProtocol scope 限 per-session artifacts 物化目录，html/pdf 的 scope 外产物或文件缺失降级为主体图标脸，docx/xlsx/pptx 维持不可内嵌的主体图标脸。文件舞台恒为「文件头+主体」两段式——文件头恒显文件名与外部打开入口（存在性门控），一切降级（scope 外、缺失、读取拒绝）只替换主体不吞舞台 chrome；平台无内置查看器时主体留白（Linux WebKitGTK、旧 WKWebView），文件头的外部打开即逃生门。
 
