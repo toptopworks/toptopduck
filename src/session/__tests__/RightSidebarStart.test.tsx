@@ -167,10 +167,19 @@ describe("RightSidebarStart", () => {
     first.unmount();
 
     // Within the cap the slice is the plain head.
-    renderStart({ datasets: rowSet("ds", 9), activeName: "ds_4" });
+    const second = renderStart({ datasets: rowSet("ds", 9), activeName: "ds_4" });
     expect(screen.getByRole("button", { name: /^ds_4/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^ds_8/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^ds_9/ })).not.toBeInTheDocument();
+    second.unmount();
+
+    // Expanded, the exemption stands down and the full list serves:
+    // dropping the guard's collapsed-half would swap the expanded view
+    // back to the truncated window and lose the displaced row mid-browse.
+    renderStart({ datasets: rowSet("ds", 9), activeName: "ds_9" });
+    fireEvent.click(screen.getByRole("button", { name: "查看更多（1）" }));
+    expect(screen.getByRole("button", { name: /^ds_8/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
   });
 
   it("collapses the working-set section to the add-data entry on an empty set", async () => {

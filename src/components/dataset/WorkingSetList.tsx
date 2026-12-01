@@ -98,8 +98,8 @@ const ROW_ACTIONS_OVERLAY = `working-set-row-actions absolute inset-y-0 right-1 
 // wrapping a 14px glyph -- the #774 header-chrome spec. Visibility is owned
 // by the ROW_ACTIONS_OVERLAY container (see above); the buttons carry only
 // the per-icon emphasis: the glyph rests muted and highlights to foreground
-// on hover / keyboard focus -- on the pill's transit ground there is no
-// further background tint to layer (a hover:bg-transit would be invisible
+// on hover / keyboard focus -- on the pill's accent ground there is no
+// further background tint to layer (a hover:bg-accent would be invisible
 // against it), so color alone marks the hot icon. The hand rides the
 // app.css base rule; the loading state dims like every
 // other action surface (disabled:opacity-50, the sidebar / result forms) --
@@ -187,9 +187,9 @@ function DatasetRow({
   onPickReplace,
 }: {
   d: WorkingSetRow;
-  // The ACTIVE dataset (server truth): bolds the label. The accent band is
-  // NOT this state's -- it follows the selection (see isSelected), since a
-  // management click must move the highlight with the detail pane.
+  // The ACTIVE dataset (server truth): tints the leading icon. The accent
+  // band is NOT this state's -- it follows the selection (see isSelected),
+  // since a management click must move the highlight with the detail pane.
   isActive: boolean;
   // The detail pick: which row's detail the right pane shows. Puts the
   // accent band on the row -- the same element that carries the hover band,
@@ -357,8 +357,8 @@ function DatasetRow({
                   </TooltipContent>
                 </Tooltip>
               )}
-              {/* font-normal overrides the active button's font-semibold so the
-            row-count annotation stays muted-weight in either state;
+              {/* font-normal keeps the row-count annotation at the base
+            weight no matter what emphasis its ancestors carry;
             shrink-0 + nowrap keep truncation from ever eliding the note.
             text-xs pins the caption token: the preflight small rule (80%)
             would resolve an unsized small at 11.2px under the panel's 14px
@@ -767,8 +767,9 @@ export function WorkingSetList({
     // #790). Two row states layer via cn(): the SELECTION puts the accent
     // band on the row <li> -- alive only in hosts whose detail face follows
     // the pick (the workspace dialog; the start page's tab-ization made the
-    // band unreachable there, #1696) -- and the ACTIVE dataset bolds the
-    // select button's label.
+    // band unreachable there, #1696) -- and the ACTIVE dataset tints the
+    // row's leading icon (the button's aria-current carries the
+    // assistive-tech half).
     // The class hooks (.working-set
     // / .rename / .replace / .delete / .active / .selected / .stale) stay on
     // the elements as anchor points for selector queries and future

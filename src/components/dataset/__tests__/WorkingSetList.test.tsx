@@ -1523,7 +1523,7 @@ describe("WorkingSetList", () => {
     expect(classes).not.toContain("bg-accent");
   });
 
-  it("tints the active row's leading icon; inactive rows stay muted (#1696)", () => {
+  it("tints the active row's leading icon and carries aria-current; inactive rows stay muted (#1696)", () => {
     renderList(
       <WorkingSetList
         sessionId="s1"
@@ -1538,11 +1538,14 @@ describe("WorkingSetList", () => {
       />,
     );
     // The active row's leading table icon carries the teal; the inactive
-    // row's stays muted.
+    // row's stays muted. The button's aria-current is the assistive-tech
+    // half of the same active fact.
     const active = screen.getByRole("button", { name: /^people/ });
     expect(active.querySelector("svg")).toHaveClass("text-primary");
+    expect(active).toHaveAttribute("aria-current", "true");
     const inactive = screen.getByRole("button", { name: /^derivative/ });
     expect(inactive.querySelector("svg")).toHaveClass("text-muted-foreground");
+    expect(inactive).not.toHaveAttribute("aria-current");
   });
 });
 
