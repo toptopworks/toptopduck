@@ -97,12 +97,14 @@ describe("ComposerContextPanel (+ data menu)", () => {
   // --- Cold-start draft mode (#500 / ADR-0156 D2): the directory entry is
   // session-only; the pending file queue chip --------------------------------
 
-  it("disables the directory entry on the cold-start bar", () => {
+  it("disables the directory entry on the cold-start bar with a visible reason", () => {
     renderMenu({ pendingFiles: ["/x/a.csv"] });
     openMenu();
-    const entry = screen.getByRole("menuitem", { name: "Add data directory" });
+    const entry = screen.getByRole("menuitem", { name: /Add data directory/ });
     expect(entry).toHaveAttribute("aria-disabled", "true");
-    expect(entry).toHaveAttribute("title", "Available once a session has started");
+    // The reason is visible ON the entry (a title tooltip never fires on a
+    // disabled item -- it ignores pointer events).
+    expect(entry).toHaveTextContent("Available once a session has started");
     expect(screen.getByRole("menuitem", { name: "Add files" })).not.toHaveAttribute(
       "aria-disabled",
       "true",

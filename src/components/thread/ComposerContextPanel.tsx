@@ -42,9 +42,10 @@ const TRIGGER_CLASS =
 const PENDING_CHIP_CLASS =
   "composer-context-pending inline-flex max-w-40 items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground";
 
-// The menu entry chrome: the 16px icon + 13px label read as one compact row
-// (the dropdown's own padding carries the hit area).
-const ITEM_CLASS = "flex items-center gap-2 cursor-pointer";
+// The menu entry chrome: the icon + label read as one compact row (the
+// dropdown's own padding carries the hit area, and app.css's [role=menuitem]
+// baseline already sets the pointer hand).
+const ITEM_CLASS = "flex items-center gap-2";
 
 export type ComposerContextPanelProps = {
   /** Hand the picked paths to the ingest pipeline (useIngestFlow's
@@ -100,12 +101,14 @@ export function ComposerContextPanel({
     defaultMessage: "Add data directory",
   });
   // v1 is session-private (ADR-0156 D2): the directory entry exists only on
-  // a session-active bar. The title keeps the disabled state honest about
-  // WHY rather than looking broken.
-  const directoryDisabledTitle = intl.formatMessage({
+  // a session-active bar. The reason rides as a visible sub-line on the
+  // entry itself -- a title tooltip would never fire, because the disabled
+  // item ignores pointer events.
+  const directoryDisabledNote = intl.formatMessage({
     id: "composer.contextPanel.addDirectorySessionOnly",
     defaultMessage: "Available once a session has started",
   });
+  const isColdStart = pendingFiles !== undefined;
 
   const pendingCount = pendingFiles?.length ?? 0;
   const pendingLabel =
@@ -134,12 +137,18 @@ export function ComposerContextPanel({
           </DropdownMenuItem>
           <DropdownMenuItem
             className={ITEM_CLASS}
-            disabled={pendingFiles !== undefined}
-            title={pendingFiles !== undefined ? directoryDisabledTitle : undefined}
+            disabled={isColdStart}
             onSelect={() => void pickDirectory()}
           >
             <FolderPlus className="size-4" aria-hidden />
-            {directoryLabel}
+            <span className="flex min-w-0 flex-col">
+              <span>{directoryLabel}</span>
+              {isColdStart && (
+                <span className="text-muted-foreground text-xs">
+                  {directoryDisabledNote}
+                </span>
+              )}
+            </span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

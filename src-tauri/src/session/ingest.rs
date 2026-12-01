@@ -55,6 +55,14 @@ impl GuidanceRetention {
     }
 }
 
+/// Derive the sanitized reference name off the path stem or fail with the
+/// shared Io error -- one wording for both the file and directory faces.
+fn reference_name_or_fail(path: &Path) -> Result<String, LoadError> {
+    ingest::derive_reference_name(path).ok_or_else(|| LoadError::Io {
+        detail: "无法从路径推导数据集名".into(),
+    })
+}
+
 impl super::Session {
     /// Ingest a file. Transactional: on any failure the working set is unchanged
     /// (bad files never pollute the session -- PRD AC7). CSV/Parquet/JSON share
@@ -91,19 +99,15 @@ impl super::Session {
     /// admin engine, and registers. Transactional like [`Self::ingest`]: on
     /// any failure the working set is unchanged.
     pub fn ingest_directory(&mut self, path: &Path) -> LoadOutcome {
-        let reference_name = match ingest::derive_reference_name(path) {
+        let reference_name = match reference_name_or_fail(path) {
             // ADR-0141 D6: the private face yields to the shared vocabulary.
-            Some(n) => super::shared_datasets::deconflict_with_shared(
+            Ok(n) => super::shared_datasets::deconflict_with_shared(
                 &n,
                 &self.working_set,
                 self.runtime_facts.workspace.as_deref(),
                 Some(&self.shared_attaches),
             ),
-            None => {
-                return LoadOutcome::Error(LoadError::Io {
-                    detail: "无法从路径推导数据集名".into(),
-                })
-            }
+            Err(e) => return LoadOutcome::Error(e),
         };
         // ADR-0037 display label: the readable directory name, de-conflicted
         // at the display layer like every source.
@@ -264,19 +268,15 @@ impl super::Session {
     }
 
     fn ingest_structured(&mut self, path: &Path, reader: &str) -> LoadOutcome {
-        let reference_name = match ingest::derive_reference_name(path) {
+        let reference_name = match reference_name_or_fail(path) {
             // ADR-0141 D6: the private face yields to the shared vocabulary.
-            Some(n) => super::shared_datasets::deconflict_with_shared(
+            Ok(n) => super::shared_datasets::deconflict_with_shared(
                 &n,
                 &self.working_set,
                 self.runtime_facts.workspace.as_deref(),
                 Some(&self.shared_attaches),
             ),
-            None => {
-                return LoadOutcome::Error(LoadError::Io {
-                    detail: "无法从路径推导数据集名".into(),
-                })
-            }
+            Err(e) => return LoadOutcome::Error(e),
         };
 
         // copy-in must succeed before the working set is touched.

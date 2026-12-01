@@ -315,39 +315,40 @@ export function DatasetDetail({
           shows the directory path with its own label and NO fingerprint line
           -- a live source tracks no content identity, so an empty fingerprint
           would render a blank mono code span. */}
-      {dataset.source_path !== "" && dataset.source_kind === "directory_view" && (
-        <p className="source text-muted-foreground text-[0.85rem] break-all">
-          <FormattedMessage
-            id="workingSet.detail.sourceDirectory"
-            defaultMessage="Source directory: {path}"
-            values={{ path: dataset.source_path }}
-          />
-        </p>
-      )}
-      {dataset.source_path !== "" && dataset.source_kind !== "directory_view" && (
+      {dataset.source_path !== "" && (
         <>
           <p className="source text-muted-foreground text-[0.85rem] break-all">
-            <FormattedMessage
-              id="workingSet.detail.sourceFile"
-              defaultMessage="Source file: {path}"
-              values={{ path: dataset.source_path }}
-            />
+            {dataset.source_kind === "directory_view" ? (
+              <FormattedMessage
+                id="workingSet.detail.sourceDirectory"
+                defaultMessage="Source directory: {path}"
+                values={{ path: dataset.source_path }}
+              />
+            ) : (
+              <FormattedMessage
+                id="workingSet.detail.sourceFile"
+                defaultMessage="Source file: {path}"
+                values={{ path: dataset.source_path }}
+              />
+            )}
           </p>
-          <p className="fingerprint text-muted-foreground text-[0.85rem] break-all">
-            <FormattedMessage
-              id="workingSet.detail.fingerprint"
-              defaultMessage="Fingerprint: {fingerprint}"
-              values={{
-                // The hex value rides the {typography.code} mono token (the
-                // schema-type <code> form): a long data identifier (bare hex
-                // on the shared face, v2-prefixed on the private face) reads
-                // best monospaced, the prose prefix stays in the body font.
-                fingerprint: (
-                  <code className="font-mono text-[13px]">{dataset.fingerprint}</code>
-                ),
-              }}
-            />
-          </p>
+          {dataset.source_kind !== "directory_view" && (
+            <p className="fingerprint text-muted-foreground text-[0.85rem] break-all">
+              <FormattedMessage
+                id="workingSet.detail.fingerprint"
+                defaultMessage="Fingerprint: {fingerprint}"
+                values={{
+                  // The hex value rides the {typography.code} mono token (the
+                  // schema-type <code> form): a long data identifier (bare hex
+                  // on the shared face, v2-prefixed on the private face) reads
+                  // best monospaced, the prose prefix stays in the body font.
+                  fingerprint: (
+                    <code className="font-mono text-[13px]">{dataset.fingerprint}</code>
+                  ),
+                }}
+              />
+            </p>
+          )}
         </>
       )}
     </section>
