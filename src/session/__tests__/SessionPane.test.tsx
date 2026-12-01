@@ -1607,6 +1607,11 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
     expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    // The focus hand-off rides the transition's landing: the anchor
+    // receives focus, the same pin the single close carries.
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveFocus(),
+    );
   });
 
   it("close to the right drops the right side; the pointer falls to the anchor when taken", async () => {
@@ -1652,7 +1657,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     // crossed its own midpoint).
     const drag = tabs[0];
     fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120, buttons: 1 });
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
     const selfCaret = document.querySelector<HTMLElement>("[data-drop-index]")!;
     expect(selfCaret).toHaveAttribute("data-drop-index", "0");
@@ -1663,7 +1668,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     // Clearing the midpoint (160) names the tail gap: the caret moves to the
     // sibling's right edge, clamped into the 200px viewport (198), and the
     // row STILL never moves.
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160, buttons: 1 });
     const caret = document.querySelector<HTMLElement>("[data-drop-index]")!;
     expect(caret).toHaveAttribute("data-drop-index", "1");
     expect(caret.style.transform).toBe("translateX(198px)");
@@ -1682,7 +1687,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     stubChipRects();
     const tail = screen.getByRole("tab", { name: "q:result_1" });
     fireEvent.pointerDown(tail, { button: 0, pointerId: 2, clientX: 150 });
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 2, clientX: 40 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 2, clientX: 40, buttons: 1 });
     const leftCaret = document.querySelector<HTMLElement>("[data-drop-index]")!;
     expect(leftCaret).toHaveAttribute("data-drop-index", "0");
     expect(leftCaret.style.transform).toBe("translateX(0px)");
@@ -1696,9 +1701,9 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     stubChipRects();
     const head = screen.getByRole("tab", { name: "q:result_1" });
     fireEvent.pointerDown(head, { button: 0, pointerId: 3, clientX: 50 });
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: -50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: -50, buttons: 1 });
     expect(document.querySelector<HTMLElement>("[data-drop-index]")!.style.transform).toBe("translateX(0px)");
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: 500 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: 500, buttons: 1 });
     expect(document.querySelector<HTMLElement>("[data-drop-index]")!.style.transform).toBe("translateX(198px)");
     expect(document.querySelector("[data-drop-index]")!.getAttribute("data-drop-index")).toBe("1");
     // Releasing past the tail is a no-op: the chip already lives in the
@@ -1712,6 +1717,20 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     // ...and the NEXT click activates again.
     fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
     expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+
+    // A fresh PRESS also disarms: re-arm through another drag's release,
+    // then press the sibling (no bare click first) -- the press must leave
+    // the click live, the leak path being a release whose synthesized
+    // click never reaches a chip (a release on an open menu item).
+    stubChipRects();
+    const again = screen.getByRole("tab", { name: "q:result_1" });
+    fireEvent.pointerDown(again, { button: 0, pointerId: 4, clientX: 50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 4, clientX: 160, buttons: 1 });
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 4 });
+    const sibling = screen.getByRole("tab", { name: "q:result_2" });
+    fireEvent.pointerDown(sibling, { button: 0, pointerId: 5, clientX: 150 });
+    fireEvent.click(sibling);
+    expect(screen.getByRole("tab", { name: "q:result_2" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("a press under the drag threshold stays an ordinary click", async () => {
@@ -1719,7 +1738,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     const tabs = stubChipRects();
     const drag = tabs[0];
     fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 52 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 52, buttons: 1 });
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
 
     // No swap, no caret, no suppression: the release activates the chip.
@@ -1735,7 +1754,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     const tabs = stubChipRects();
     const drag = tabs[0];
     fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
-    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160, buttons: 1 });
     expect(document.querySelector("[data-drop-index]")).not.toBeNull();
 
     // The cancel retires the preview without the commit, and since a
@@ -1745,6 +1764,76 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     expect(document.querySelector("[data-drop-index]")).toBeNull();
     expect(drag).not.toHaveClass("opacity-50");
     fireEvent.click(drag);
+    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a buttonless move retires the drag: a lost terminal up strands no phantom caret", async () => {
+    await openTwoResultTabs();
+    const tabs = stubChipRects();
+    const drag = tabs[0];
+    fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 160, buttons: 1 });
+    expect(document.querySelector("[data-drop-index]")).not.toBeNull();
+
+    // The capture died (an unmounted chip released it) and the release
+    // landed outside the strip: the next move carries no buttons, and the
+    // drag must retire instead of letting the hover drive a phantom caret.
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120 });
+    expect(document.querySelector("[data-drop-index]")).toBeNull();
+    expect(screen.getByRole("tab", { name: "q:result_1" })).not.toHaveClass("opacity-50");
+    // A later release on the strip commits nothing -- the state is gone.
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+  });
+
+  it("a mid-drag prune re-resolves the slot instead of indexing stale rects", async () => {
+    const view = await openTwoResultTabs();
+    stubChipRects();
+    const drag = screen.getByRole("tab", { name: "q:result_2" });
+    fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 150 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120, buttons: 1 });
+    expect(document.querySelector("[data-drop-index]")).not.toBeNull();
+
+    // The head's result is GC'd under the held pointer. The dragged tab
+    // survives, and its slot must re-read from the group -- a frozen index
+    // would read past the shortened rects and throw on every move.
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.thread(SID), [materialized("result_2")]);
+    });
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 40, buttons: 1 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2"]);
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2"]);
+  });
+
+  it("a mid-drag prune of the dragged tab itself cancels the drag", async () => {
+    const view = await openTwoResultTabs();
+    stubChipRects();
+    const drag = screen.getByRole("tab", { name: "q:result_2" });
+    fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 150 });
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120, buttons: 1 });
+    expect(document.querySelector("[data-drop-index]")).not.toBeNull();
+
+    // The dragged tab is GC'd under the held pointer: the next move finds
+    // no slot for it, cancels the drag, and the release has nothing to
+    // commit.
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.thread(SID), [materialized("result_1")]);
+    });
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 60, buttons: 1 });
+    expect(document.querySelector("[data-drop-index]")).toBeNull();
+    fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1"]);
+  });
+
+  it("the menu is the keyboard's close path: Enter on an item closes the tab", async () => {
+    await openTwoResultTabs();
+    triggerContextMenu(screen.getByRole("tab", { name: "q:result_2" }));
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Close" }), { key: "Enter" });
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    // The closed tail was active; the neighbor chain lands on the head.
     expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
   });
 });

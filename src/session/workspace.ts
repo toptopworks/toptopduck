@@ -301,7 +301,7 @@ export function stripRevealDelta(
  * current slot; the result is a `moveTab` insertion index (counted against
  * the list with the dragged chip removed), and hovering the dragged chip's
  * own slot folds to that same slot -- a no-op feed into `moveTab`. Pure
- * geometry so the swap rule has a runnable check; the caller re-reads the
+ * geometry so the slot rule has a runnable check; the caller re-reads the
  * live rects per move event. */
 export function dragDropIndex(
   rects: ReadonlyArray<{ left: number; right: number }>,

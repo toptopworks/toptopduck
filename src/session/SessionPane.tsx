@@ -587,7 +587,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
       else delete box.dataset.stripScroll;
     };
     const reveal = () => {
-      const chip = box.children[activeIdx] as HTMLElement | undefined;
+      // Role-scoped like the drag stream's query: the drop caret span lives
+      // in this strip while a drag holds, and a positional children index
+      // would run one chip off.
+      const chip = Array.from(box.querySelectorAll<HTMLElement>("[role='tab']"))[activeIdx];
       if (chip === undefined) return;
       const delta = stripRevealDelta(
         box.getBoundingClientRect(),
@@ -708,20 +711,50 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
 
   const handleChipPointerDown = useCallback((id: RightSidebarTabId, index: number, e: PointerEvent) => {
     if (e.button !== 0) return;
+    // A fresh press disarms any standing suppression: a release whose
+    // synthesized click can never reach a chip (a release on an open menu
+    // item, a release after the chip unmounted) leaves the flag armed with
+    // no consumer, and the next genuine press would pay for it.
+    suppressChipClickRef.current = false;
     dragStateRef.current = { id, index, pointerId: e.pointerId, startX: e.clientX, moved: false, dropIndex: index, lastCaretX: null };
   }, []);
 
+  // The cancel leg retires bookkeeping WITHOUT the commit and WITHOUT arming
+  // the suppressor: a cancelled pointer never synthesizes a click, and a
+  // standing flag would eat the user's next genuine press.
+  const cancelChipDrag = useCallback(() => {
+    dragStateRef.current = null;
+    setDragFace(null);
+  }, []);
+
   // The move stream rides the tablist (events bubble from the chips; the
-  // implicit capture on the dragged chip keeps the stream alive when the
+  // capture taken on the dragged chip keeps the stream alive when the
   // pointer outruns the row). Optional-chained capture: jsdom has no
   // implementation, and tests drive the gesture through the handler contract.
   const handleStripPointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
     const st = dragStateRef.current;
     if (!st || st.pointerId !== e.pointerId) return;
+    // A buttonless move means the terminal up was lost to this strip (the
+    // capture died with an unmounted chip, or was never taken): retire the
+    // drag instead of letting a later hover drive a phantom caret.
+    if (e.buttons === 0) {
+      cancelChipDrag();
+      return;
+    }
+    // Membership can shift under a held pointer (a prune, an auto-open), so
+    // the dragged tab's slot is re-read from the group every move -- a tab
+    // that no longer resolves cancels the drag rather than indexing stale
+    // rects.
+    const slot = tabGroup.open.findIndex((t) => tabKey(t) === tabKey(st.id));
+    if (slot === -1) {
+      cancelChipDrag();
+      return;
+    }
+    st.index = slot;
     if (!st.moved) {
       if (Math.abs(e.clientX - st.startX) < DRAG_THRESHOLD_PX) return;
       st.moved = true;
-      const el = tablistRef.current?.querySelectorAll<HTMLElement>("[role='tab']")[st.index];
+      const el = tablistRef.current?.querySelectorAll<HTMLElement>("[role='tab']")[slot];
       el?.setPointerCapture?.(st.pointerId);
     }
     const strip = tablistRef.current;
@@ -734,7 +767,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     const rects = Array.from(strip.querySelectorAll<HTMLElement>("[role='tab']")).map(
       (c) => c.getBoundingClientRect(),
     );
-    const toIndex = dragDropIndex(rects, st.index, e.clientX);
+    const toIndex = dragDropIndex(rects, slot, e.clientX);
     // The caret sits at the gap the release would open, and it draws on
     // EVERY targeted gap -- the end gaps included (dragging past the head
     // or the tail still shows where the chip would land), and the chip's
@@ -742,11 +775,11 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // feedback is constant, "the caret is where the pointer is". Content
     // coordinates (viewport delta + scrollLeft) keep the
     // absolutely-positioned caret aligned inside the scrolling strip.
-    const mid = (rects[st.index].left + rects[st.index].right) / 2;
+    const mid = (rects[slot].left + rects[slot].right) / 2;
     const gapX =
-      toIndex < st.index ? rects[toIndex].left
-        : toIndex > st.index ? rects[toIndex].right
-          : e.clientX < mid ? rects[st.index].left : rects[st.index].right;
+      toIndex < slot ? rects[toIndex].left
+        : toIndex > slot ? rects[toIndex].right
+          : e.clientX < mid ? rects[slot].left : rects[slot].right;
     // The gap's content x clamps INTO the viewport: a strip a few pixels
     // narrower than its content puts the last gap outside the clip, and an
     // unclamped caret dies exactly there (the CDP probe caught it: caret at
@@ -760,30 +793,37 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     st.dropIndex = toIndex;
     st.lastCaretX = caretX;
     setDragFace({ key: tabKey(st.id), dropIndex: toIndex, caretX });
-  }, []);
+  }, [tabGroup, cancelChipDrag]);
 
   // The commit leg: the reorder lands ONCE here -- the drag's whole preview
   // was caret-only. The capture releases implicitly on pointer up / cancel
   // (the spec's implicit-release rule); this retires the bookkeeping, arms
-  // the click suppressor for the synthesized click, and commits.
-  const endChipDrag = useCallback(() => {
+  // the click suppressor for the synthesized click, and commits. The
+  // pointerid check mirrors the move stream's: a second pointer's release
+  // on the strip must not end the first pointer's drag.
+  const endChipDrag = useCallback((e: PointerEvent<HTMLDivElement>) => {
     const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
     dragStateRef.current = null;
     setDragFace(null);
-    if (!st?.moved) return;
+    if (!st.moved) return;
     suppressChipClickRef.current = true;
+    // The sentinel is a cross-unit coincidence, not an identity: dropIndex
+    // counts gaps in the list WITHOUT the dragged tab, index is its item
+    // slot -- hovering the chip's own slot makes them coincide, which is
+    // the no-op case moveTab folds back to.
     if (st.dropIndex !== st.index) {
       setTabGroup((g) => moveTab(g, st.id, st.dropIndex));
     }
   }, []);
 
-  // The cancel leg retires bookkeeping WITHOUT the commit and WITHOUT arming
-  // the suppressor: a cancelled pointer never synthesizes a click, and a
-  // standing flag would eat the user's next genuine press.
-  const cancelChipDrag = useCallback(() => {
-    dragStateRef.current = null;
-    setDragFace(null);
-  }, []);
+  // The cancel leg's DOM entry: the same pointerid guard as the commit leg
+  // (an unrelated pointercancel must not retire a live drag).
+  const handleStripPointerCancel = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    cancelChipDrag();
+  }, [cancelChipDrag]);
 
   // The strip-empty fold (the guide model's empty-column posture, #1693):
   // closing the last CONTENT chip -- by hand or through the prune's
@@ -836,8 +876,11 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // Focus rides the DOM position (the handler lives on the tablist, so
     // the next tab is not guaranteed to be the event target); the
     // scroll follows through the reveal effect above, riding the pointer
-    // move this activation just made.
-    const el = (tablistRef.current?.children[nextIdx] as HTMLElement | undefined) ?? null;
+    // move this activation just made. Role-scoped like the drag stream's
+    // query -- the caret span would shift a positional index.
+    const el = Array.from(
+      tablistRef.current?.querySelectorAll<HTMLElement>("[role='tab']") ?? [],
+    )[nextIdx] ?? null;
     el?.focus();
   }
 
@@ -1239,7 +1282,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                 onKeyDown={handleTabKeyDown}
                 onPointerMove={handleStripPointerMove}
                 onPointerUp={endChipDrag}
-                onPointerCancel={cancelChipDrag}
+                onPointerCancel={handleStripPointerCancel}
                 className="session-tab-strip relative flex min-w-0 flex-initial items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               >
                 {/* The drop caret (#1698): a 2px brand hair naming the gap a
@@ -1355,8 +1398,9 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
                       )}
                     </button>
                   );
-                  // The chip's context menu (#1698, the dsh three-item
-                  // shape): close / close the others / close to the right.
+                  // The chip's context menu (#1698, the reference
+                  // three-item shape): close / close the others / close to
+                  // the right.
                   // The Radix trigger's preventDefault is the shell policy's
                   // exemption (ADR-0149), so no shell-side registration.
                   // The menu is also the keyboard's close path -- the inline
