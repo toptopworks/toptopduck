@@ -136,6 +136,10 @@ export interface UseSessionState {
    *  the cold-start auto-ask on it. The bar's handleIngestFiles consumer
    *  accepts it via void-return covariance. */
   handleIngestMany: (paths: string[]) => Promise<boolean>;
+  /** Load ONE external directory as a reference-form dataset (ADR-0156):
+   *  the composer "+" menu's add-directory entry. Two-way LoadOutcome
+   *  routing (no guidance branch on this face); see useIngestFlow. */
+  handleIngestDirectory: (path: string) => Promise<void>;
   handleGuidedSubmit: (sheetGuidance: SheetGuidance[]) => void;
   handleGuidedCancel: () => void;
   /** Preview-window pager feed for the GuidedLoadDialog (issue #750): rows
@@ -433,6 +437,7 @@ export function useSessionState(
     haltedRemaining,
     ingestProgress,
     handleIngest,
+    handleIngestDirectory,
     handleIngestMany,
     handleGuidedSubmit,
     handleGuidedCancel,
@@ -479,6 +484,7 @@ export function useSessionState(
     handleCancel,
     hasLiveTurn,
     handleIngest,
+    handleIngestDirectory,
     handleIngestMany,
     handleGuidedSubmit,
     handleGuidedCancel,

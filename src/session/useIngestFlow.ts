@@ -1,6 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 import type { IntlShape } from "react-intl";
-import { discardGuidedRetention, guidanceWindow, ingestFile, ingestFileGuided } from "../api";
+import {
+  discardGuidedRetention,
+  guidanceWindow,
+  ingestDirectory,
+  ingestFile,
+  ingestFileGuided,
+} from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { loadErrorDisplay } from "../lib/loadErrorDisplay";
 import { log } from "../lib/log";
@@ -99,6 +105,12 @@ export interface UseIngestFlow {
   // through TypeScript's void-return covariance once useSessionState
   // re-exports it.
   handleIngest: (path: string) => Promise<void>;
+  /** Load ONE external directory as a reference-form dataset (ADR-0156):
+   *  the composer "+" menu's add-directory entry routes here. Synchronous
+   *  LoadOutcome routing (Loaded refreshes, Error surfaces the banner) --
+   *  the directory face has no NeedsGuidance branch, so no batch parking
+   *  and no guidance state exist on this path. */
+  handleIngestDirectory: (path: string) => Promise<void>;
   /** Multi-file ingest (ADR-0083, issue #351; #748 auto-resume): the composer
    *  "+" file section picks N files and hands them here. Files ingest
    *  SEQUENTIALLY through the same LoadOutcome routing as handleIngest; on a
@@ -377,6 +389,35 @@ export function useIngestFlow(
     [sessionId, routeIngestOutcome, refreshServerState, pollPersistError, intl, setMutationLoading, setError],
   );
 
+  // Load one external directory as a reference-form dataset (ADR-0156).
+  // The single-item twin of handleIngest's non-guidance half: same progress
+  // block shape (1 of 1, the directory path as the current path), same
+  // Loaded refresh / Error banner routing. NeedsGuidance cannot occur on
+  // this face, so the outcome routing is a two-way split.
+  const handleIngestDirectory = useCallback(
+    async (path: string) => {
+      setHaltedRemaining(null);
+      setMutationLoading(true);
+      setError(null);
+      batchStartedAtRef.current = Date.now();
+      setIngestProgress({ currentPath: path, index: 1, total: 1, startedAt: batchStartedAtRef.current });
+      try {
+        const route = routeIngestOutcome(await ingestDirectory(sessionId, path), path);
+        if (route === "Loaded") {
+          await refreshServerState("load");
+        }
+      } catch (e) {
+        setError(toAppError(e, intl, "load"));
+      } finally {
+        setMutationLoading(false);
+        setIngestProgress(null);
+        batchStartedAtRef.current = null;
+        void pollPersistError();
+      }
+    },
+    [sessionId, routeIngestOutcome, refreshServerState, pollPersistError, intl, setMutationLoading, setError],
+  );
+
   // Load a multi-select batch (ADR-0083, issue #351; #748 auto-resume) -- see
   // the interface doc for the park / resume / halt semantics. The Promise is
   // minted here and settled by runBatchSegment: either synchronously within
@@ -532,6 +573,7 @@ export function useIngestFlow(
     haltedRemaining,
     ingestProgress,
     handleIngest,
+    handleIngestDirectory,
     handleIngestMany,
     handleGuidedSubmit,
     handleGuidedCancel,

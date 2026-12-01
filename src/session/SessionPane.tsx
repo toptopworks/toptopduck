@@ -364,6 +364,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
       handleAsk: queuedHandleAsk,
       handleCancel: s.handleCancel,
       handleIngestFiles: ingestMany,
+      handleIngestDirectory: s.handleIngestDirectory,
       rightSidebarCollapsed: s.rightSidebarCollapsed,
       rightSidebarFullwidth: s.rightSidebarFullwidth,
     });
@@ -374,6 +375,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     queuedHandleAsk,
     s.handleCancel,
     ingestMany,
+    s.handleIngestDirectory,
     s.rightSidebarCollapsed,
     s.rightSidebarFullwidth,
     onComposerFields,

@@ -34,6 +34,11 @@ export interface ComposerSessionFields {
    *  Routed through useComposerQueue's tracked ingestMany (wrapping
    *  useIngestFlow's handleIngestMany) inside SessionPane. */
   handleIngestFiles: (paths: string[]) => void;
+  /** Load ONE external directory as a reference-form dataset (ADR-0156):
+   *  the composer "+" menu's add-directory entry, routed to
+   *  useIngestFlow's handleIngestDirectory inside SessionPane. A no-op on
+   *  the idle (cold-start) fields -- the entry renders disabled there. */
+  handleIngestDirectory: (path: string) => void;
   /** The session pane's right-sidebar fold (ADR-0083). Bar-shaping, not
    *  turn-flow: the shell-level bar slot mirrors the pane's conversation-column
    *  geometry (rail width when the right sidebar is open, the full-width fold
@@ -109,6 +114,7 @@ const idleHandleAsk = async (question: string): Promise<void> => {
 };
 const idleHandleCancel = async (): Promise<void> => {};
 const idleHandleIngestFiles = (): void => {};
+const idleHandleIngestDirectory = (): void => {};
 /** Idle bar fields. The default bar state when no session is active (cold
  *  start). All handlers are no-ops; loading is false. The shell
  *  uses this as the fallback when activeSessionId is null or the active
@@ -119,6 +125,7 @@ export const IDLE_SESSION_FIELDS: ComposerSessionFields = {
   handleAsk: idleHandleAsk,
   handleCancel: idleHandleCancel,
   handleIngestFiles: idleHandleIngestFiles,
+  handleIngestDirectory: idleHandleIngestDirectory,
   rightSidebarCollapsed: false,
   rightSidebarFullwidth: false,
 };

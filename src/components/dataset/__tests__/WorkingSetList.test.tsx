@@ -514,6 +514,32 @@ describe("WorkingSetList", () => {
     expect(dialog).toHaveTextContent(/不可撤销/);
   });
 
+  it("wording for a directory dataset says only the reference is removed (ADR-0156 D6)", () => {
+    const directoryDataset: typeof mockDataset = {
+      ...mockDataset,
+      source_kind: "directory_view",
+    };
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[directoryDataset]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    const dialog = screen.getByRole("alertdialog");
+    // The directory description (workingSet.delete.directoryDescription):
+    // the external directory is untouched, and the copy-in re-upload wording
+    // must NOT render.
+    expect(dialog).toHaveTextContent(/仅移除引用/);
+    expect(dialog).toHaveTextContent(/外部目录/);
+    expect(dialog).not.toHaveTextContent(/不可撤销/);
+  });
+
   it("confirms the delete and forwards the stable reference name (issue #38, #759)", () => {
     const onDelete = vi.fn();
     renderList(
