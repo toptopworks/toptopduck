@@ -319,7 +319,7 @@ pub fn read_recipe(path: &Path) -> Result<Recipe, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{RectifyProvenance, SourceKind};
+    use crate::model::RectifyProvenance;
     use crate::persistence::recipe::{
         RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
     };

@@ -1253,6 +1253,31 @@ pub async fn ingest_file(
     Ok(outcome)
 }
 
+/// Ingest an external directory as a reference-form dataset (ADR-0156) into
+/// the named session: the user-exclusive creation face (directory picker +
+/// dedicated command -- the agent's DDL-banned SQL face never routes here).
+/// Footer-level validation + metadata compute may walk thousands of files,
+/// so it runs off the async/UI thread like `ingest_file`. Returns the
+/// outcome descriptor or a self-correcting error (zero match / schema
+/// mismatch, D2).
+#[tauri::command]
+pub async fn ingest_directory(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    path: String,
+) -> Result<LoadOutcome, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    let handle = Arc::clone(&handle);
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let mut s = handle.session_lock()?;
+        Ok::<LoadOutcome, SessionError>(s.ingest_directory(Path::new(&path)))
+    })
+    .await
+    .map_err(|e| SessionError::Engine(e.to_string()))??;
+    Ok(outcome)
+}
+
 /// Re-ingest an Excel workbook with the user's guided rectify choices
 /// (ADR-0015/0042) into the named session. Called after a `NeedsGuidance`
 /// outcome once the UI has gathered header/skip choices per sheet. Runs off the

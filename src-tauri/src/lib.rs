@@ -665,6 +665,7 @@ pub fn run() {
             commands::get_workspace_auto_extraction,
             commands::set_workspace_auto_extraction,
             commands::get_workspace_extraction_status,
+            commands::ingest_directory,
             commands::ingest_file,
             commands::ingest_file_guided,
             commands::guidance_window,

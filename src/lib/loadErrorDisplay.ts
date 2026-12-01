@@ -52,6 +52,25 @@ export function loadErrorDisplay(
         ),
         detail: null,
       };
+    case "DirectoryNoParquet":
+      // Self-correcting (ADR-0156 D2): the wording names the format
+      // constraint so the user can pick a directory that has parquet files.
+      return {
+        message: intl.formatMessage({
+          id: "error.load.directoryNoParquet",
+          defaultMessage:
+            "No parquet files found in the directory; directory datasets support parquet files only",
+        }),
+        detail: null,
+      };
+    case "DirectorySchemaMismatch":
+      return {
+        message: intl.formatMessage({
+          id: "error.load.directorySchemaMismatch",
+          defaultMessage: "The parquet files in this directory disagree on columns",
+        }),
+        detail: err.data.detail,
+      };
     case "Parse":
       return {
         message: intl.formatMessage({

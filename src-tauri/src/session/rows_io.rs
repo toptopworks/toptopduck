@@ -16,9 +16,7 @@ use std::fs;
 
 use crate::cancel::CancelToken;
 use crate::ingest::schema::quote_ident;
-use crate::model::{
-    ColumnSchema, ExportIoStep, ExportRowsError, RowPage, RowReadError, SourceKind,
-};
+use crate::model::{ColumnSchema, ExportIoStep, ExportRowsError, RowPage, RowReadError};
 use crate::workingset::WorkingSet;
 
 use super::engine::AdminEngine;

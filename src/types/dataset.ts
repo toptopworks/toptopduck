@@ -144,6 +144,8 @@ export type LoadError =
   | { kind: "Parse"; data: { detail: string } }
   | { kind: "Io"; data: { detail: string } }
   | { kind: "UnknownDataset"; data: { reference_name: string } }
+  | { kind: "DirectoryNoParquet" }
+  | { kind: "DirectorySchemaMismatch"; data: { detail: string } }
   | { kind: "Other"; data: { detail: string } };
 
 // Why auto-tidy couldn't confidently rectify a sheet (issue #750): mirrors

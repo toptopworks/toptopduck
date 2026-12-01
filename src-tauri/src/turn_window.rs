@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use crate::model::{ColumnSchema, DatasetDescriptor, SourceKind, TurnOutcome, TurnRecord};
+use crate::model::{ColumnSchema, DatasetDescriptor, TurnOutcome, TurnRecord};
 use crate::provider::output_cap::OUTPUT_TOKEN_CAP;
 use crate::provider::prompt::{
     build_acp_context_block, build_tool_system_prompt, render_history_messages, render_response,
@@ -500,8 +500,8 @@ mod tests {
     use super::*;
     use crate::approval::OperationKind;
     use crate::model::{
-        DatasetPrivacy, Promotion, RectifyProvenance, TextKind, TraceEntryView, TraceRound,
-        TurnFailure, TurnOutcome, TurnProvenance,
+        DatasetPrivacy, Promotion, RectifyProvenance, SourceKind, TextKind, TraceEntryView,
+        TraceRound, TurnFailure, TurnOutcome, TurnProvenance,
     };
 
     /// Build column schemas from (name, type) pairs.

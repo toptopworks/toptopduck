@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, RenameError, SourceKind, StaleAnchor,
+    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, RenameError, StaleAnchor,
 };
 
 /// Hard ceiling on the number of registered `result_N` (ADR-0013 M=100). When

@@ -25,7 +25,7 @@ use duckdb::{params, AccessMode, Config, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{DatasetDescriptor, RectifyProvenance, SourceKind, StaleAnchor};
+use crate::model::{DatasetDescriptor, RectifyProvenance, StaleAnchor};
 use crate::persistence::recipe::{
     Recipe, RecipeEntry, RecipeOutcome, RecipePromotion, RECIPE_FORMAT_VERSION,
 };
@@ -324,7 +324,7 @@ pub(super) fn discard(recipe_path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::RectifyProvenance;
+    use crate::model::{RectifyProvenance, SourceKind};
     use crate::persistence::recipe::{Recipe, RecipePromotion, RecipeTurn, SourceRef};
 
     fn recipe_with(sql: &str) -> Recipe {

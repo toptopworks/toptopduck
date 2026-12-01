@@ -24,7 +24,7 @@ use crate::analysis_tools::definitions;
 use crate::analysis_tools::ToolPayload;
 use crate::cancel::CancelToken;
 use crate::guardrail::{ExecError, ExecErrorKind};
-use crate::model::{DatasetDescriptor, Promotion, RenameError, SourceKind};
+use crate::model::{DatasetDescriptor, Promotion, RenameError};
 use crate::session::materializer::{DispatchDeps, Materializer};
 
 /// Parse the tool input + drive the materializer to promote the SQL's result.
@@ -191,7 +191,7 @@ fn err_message(result_name: &str, e: ExecError) -> String {
 mod tests {
     use super::*;
     use crate::analysis_tools::test_support::{inert_deps, inert_deps_with_temp};
-    use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance, SourceKind};
     use crate::session::engine::AdminEngine;
 
     /// A descriptor factory for the payload-shape test.

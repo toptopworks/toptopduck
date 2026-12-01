@@ -412,6 +412,18 @@ pub enum LoadError {
     UnknownDataset {
         reference_name: String,
     },
+    /// The picked directory holds no parquet files (ADR-0156 D2:
+    /// parquet-only in v1). Surfaced distinctly so the UI can name the
+    /// format constraint and the user can self-correct by picking a
+    /// directory that has parquet files.
+    DirectoryNoParquet,
+    /// The directory's parquet files disagree on the column schema
+    /// (ADR-0156 D2: `union_by_name` is off, a mismatch fails ingest).
+    /// The detail names the odd file and its difference -- English
+    /// technical text for the frontend's folded details region.
+    DirectorySchemaMismatch {
+        detail: String,
+    },
     Other {
         detail: String,
     },
@@ -431,6 +443,12 @@ impl std::fmt::Display for LoadError {
             Self::Io { detail } => write!(f, "read failed: {detail}"),
             Self::UnknownDataset { reference_name } => {
                 write!(f, "dataset not found: {reference_name}")
+            }
+            Self::DirectoryNoParquet => {
+                write!(f, "directory holds no parquet files (parquet-only in v1)")
+            }
+            Self::DirectorySchemaMismatch { detail } => {
+                write!(f, "directory schema mismatch: {detail}")
             }
             Self::Other { detail } => write!(f, "load failed: {detail}"),
         }

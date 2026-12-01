@@ -125,6 +125,24 @@ pub(crate) fn attach_sources(
         if working_set.is_result(&d.reference_name) {
             continue; // results are mirrored separately, not attached
         }
+        if d.source_kind == crate::model::SourceKind::DirectoryView {
+            // Reference-form (ADR-0156 D4): no snapshot to attach -- the
+            // view IS the face, created here so the reference name resolves
+            // like any attached source. Every query reads the directory's
+            // current files (live-source semantics, D3); the CREATE's
+            // read_parquet bind re-checks existence per turn.
+            let sql = crate::ingest::directory::directory_view_sql(
+                &d.reference_name,
+                std::path::Path::new(&d.source_path),
+            );
+            sandbox.execute_batch(&sql).map_err(|e| {
+                ExecError::new(
+                    classify_duckdb_error(&e.to_string()),
+                    format!("沙箱建目录视图「{}」失败：{e}", d.reference_name),
+                )
+            })?;
+            continue;
+        }
         // Every registered source records its file at attach, so a miss is an
         // invariant break -- surface it honestly rather than silently skip.
         let file = source_files.get(&d.reference_name).ok_or_else(|| {

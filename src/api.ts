@@ -451,6 +451,13 @@ export async function ingestFile(sessionId: string, path: string): Promise<LoadO
   return invoke<LoadOutcome>("ingest_file", { sessionId, path });
 }
 
+// Ingest an external directory as a reference-form dataset (ADR-0156):
+// the user-exclusive creation face. Synchronous LoadOutcome -- no
+// NeedsGuidance branch exists on the directory face.
+export async function ingestDirectory(sessionId: string, path: string): Promise<LoadOutcome> {
+  return invoke<LoadOutcome>("ingest_directory", { sessionId, path });
+}
+
 // Re-ingest an Excel workbook with the user's guided rectify choices
 // (ADR-0015/0042), after a NeedsGuidance outcome.
 export async function ingestFileGuided(

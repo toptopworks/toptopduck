@@ -3,6 +3,7 @@
 //! the reader function differs); Excel (.xlsx) is handled by [`excel`] (calamine
 //! -> per-sheet copy-in). Unsupported formats are rejected with a clear error.
 
+pub mod directory;
 pub mod excel;
 pub mod loader;
 pub mod schema;
