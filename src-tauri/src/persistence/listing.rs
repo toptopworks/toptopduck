@@ -406,7 +406,7 @@ mod tests {
     //! `read_recipe` uses, so the listing reads exactly what resume reads.
 
     use super::*;
-    use crate::model::{SourceLifecycleEvent, SourceLifecycleKind};
+    use crate::model::{SourceKind, SourceLifecycleEvent, SourceLifecycleKind};
     use crate::persistence::recipe::{
         RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
     };
@@ -422,6 +422,7 @@ mod tests {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: format!("fp-{name}"),
             reader: None,
+            source_kind: SourceKind::File,
         }
     }
 

@@ -20,7 +20,7 @@ use toptopduck_lib::persistence::{
     list_session_metadata, save_atomic, Recipe, RecipeEntry, RecipeOutcome, RecipePath, RecipeTurn,
     SourceRef, RECIPE_FORMAT_VERSION,
 };
-use toptopduck_lib::RectifyProvenance;
+use toptopduck_lib::{RectifyProvenance, SourceKind};
 
 /// Build a minimal one-source recipe (one productive turn) and persist it to
 /// `dir/file`, returning the path string. Mirrors what a real `create_session`
@@ -34,6 +34,7 @@ fn write_recipe(dir: &std::path::Path, file: &str, session_name: &str, src: &str
         rectify: RectifyProvenance::NotApplicable,
         fingerprint: format!("fp-{src}"),
         reader: None,
+        source_kind: SourceKind::File,
     };
     let recipe = Recipe::build(
         session_name.into(),

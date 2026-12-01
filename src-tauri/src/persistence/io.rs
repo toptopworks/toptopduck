@@ -319,7 +319,7 @@ pub fn read_recipe(path: &Path) -> Result<Recipe, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::RectifyProvenance;
+    use crate::model::{RectifyProvenance, SourceKind};
     use crate::persistence::recipe::{
         RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
     };
@@ -339,6 +339,7 @@ mod tests {
                 rectify: RectifyProvenance::NotApplicable,
                 fingerprint: "fp".into(),
                 reader: None,
+                source_kind: SourceKind::File,
             }],
             vec![RecipeEntry::Turn(RecipeTurn::without_audit(
                 "q",

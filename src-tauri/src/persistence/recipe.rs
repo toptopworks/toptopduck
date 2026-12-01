@@ -24,7 +24,7 @@ use crate::approval::OperationKind;
 use crate::model::ThinkingTrace;
 use crate::model::{
     CancelledReason, RectifyProvenance, SkillLifecycleEvent, SkillLifecycleKind, SkillProvenance,
-    SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, TextKind, TurnFailure,
+    SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, TextKind, TurnFailure,
 };
 
 /// Recipe format version (ADR-0036). Opening routes on this value: equal
@@ -192,6 +192,14 @@ pub struct SourceRef {
     /// file's extension-dispatched reader (the #433 fallback posture).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader: Option<String>,
+    /// The static source-form axis (ADR-0156 D1): a copy-in file source vs
+    /// a reference-form directory dataset. Decides the resume split -- a
+    /// directory source rebuilds its view instead of re-reading a snapshot,
+    /// and probes skip the tree-snapshot check (no snapshot exists).
+    /// `#[serde(default)]` keeps older recipes deserializing to the copy-in
+    /// form.
+    #[serde(default)]
+    pub source_kind: SourceKind,
 }
 
 /// One productive turn in the replayable chain (ADR-0034): the `result_N`
@@ -1144,6 +1152,7 @@ mod tests {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: fp.to_string(),
             reader: None,
+            source_kind: SourceKind::File,
         }
     }
 

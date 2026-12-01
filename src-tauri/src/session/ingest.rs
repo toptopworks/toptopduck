@@ -105,11 +105,43 @@ impl super::Session {
                 })
             }
         };
+        // ADR-0037 display label: the readable directory name, de-conflicted
+        // at the display layer like every source.
+        let raw_display = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(reference_name.as_str());
+        let display_name = self.working_set.deconflict_display(raw_display);
 
+        let descriptor = match self.ingest_directory_as(path, &reference_name, &display_name) {
+            Ok(d) => d,
+            Err(e) => return LoadOutcome::Error(e),
+        };
+        // ADR-0040: the add rides the same lifecycle event as a file upload.
+        self.append_source_event(
+            SourceLifecycleKind::Added,
+            &descriptor.reference_name,
+            &descriptor.display_name,
+        );
+        LoadOutcome::Loaded(descriptor)
+    }
+
+    /// The rebuild half of the directory face, shared by the private ingest
+    /// and the resume replay (which owns the reference name + display label
+    /// already -- `resume_ingest_at`'s contract, no derive / de-conflict /
+    /// event). Validates fail-fast, computes metadata from parquet footers
+    /// (the replay path has no companion to carry it), binds the view, and
+    /// registers; on any failure the working set is unchanged.
+    pub(super) fn ingest_directory_as(
+        &mut self,
+        path: &Path,
+        reference_name: &str,
+        display_name: &str,
+    ) -> Result<DatasetDescriptor, LoadError> {
         // All engine reads happen before any working-set mutation, in one
         // immutable borrow scope -- the register half below needs `&mut`.
         let glob = ingest::directory::directory_glob(path);
-        let (columns, row_count, sample) = match (|| -> Result<_, LoadError> {
+        let (columns, row_count, sample) = (|| -> Result<_, LoadError> {
             let conn = self.admin_engine.acquire().map_err(|e| LoadError::Other {
                 detail: format!("engine unavailable: {e}"),
             })?;
@@ -124,37 +156,20 @@ impl super::Session {
             let row_count = ingest::directory::count_glob_rows(conn, &glob)?;
             let sample = ingest::directory::read_glob_sample(conn, &columns, &glob)?;
             Ok((columns, row_count, sample))
-        })() {
-            Ok(v) => v,
-            Err(e) => return LoadOutcome::Error(e),
-        };
+        })()?;
 
         // Bind the view: the CREATE's read_parquet bind is the existence
         // check (D3). A race between the listing above and this statement
         // (every file deleted in between) surfaces here as an honest Io.
-        if let Err(e) = self
-            .admin_engine
-            .execute_batch(&ingest::directory::directory_view_sql(
-                &reference_name,
-                path,
-            ))
-        {
-            return LoadOutcome::Error(LoadError::Io {
+        self.admin_engine
+            .execute_batch(&ingest::directory::directory_view_sql(reference_name, path))
+            .map_err(|e| LoadError::Io {
                 detail: format!("failed to bind directory view: {e}"),
-            });
-        }
-
-        // ADR-0037 display label: the readable directory name, de-conflicted
-        // at the display layer like every source.
-        let raw_display = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(reference_name.as_str());
-        let display_name = self.working_set.deconflict_display(raw_display);
+            })?;
 
         let descriptor = DatasetDescriptor {
-            reference_name: reference_name.clone(),
-            display_name,
+            reference_name: reference_name.to_string(),
+            display_name: display_name.to_string(),
             source_path: path.to_string_lossy().to_string(),
             columns,
             row_count,
@@ -172,13 +187,7 @@ impl super::Session {
             source_kind: SourceKind::DirectoryView,
         };
         self.working_set.register(descriptor.clone());
-        // ADR-0040: the add rides the same lifecycle event as a file upload.
-        self.append_source_event(
-            SourceLifecycleKind::Added,
-            &descriptor.reference_name,
-            &descriptor.display_name,
-        );
-        LoadOutcome::Loaded(descriptor)
+        Ok(descriptor)
     }
 
     /// Detach a source's read-only snapshot + drop it from the working set,

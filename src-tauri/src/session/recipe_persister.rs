@@ -205,6 +205,9 @@ impl RecipePersister {
                     // The recorded fn-named reader (ADR-0137 D4): replay
                     // re-reads by it. Absent for manual-ingest sources.
                     reader: self.source_readers.get(&d.reference_name).cloned(),
+                    // The static form rides the descriptor verbatim
+                    // (ADR-0156): resume splits on it.
+                    source_kind: d.source_kind,
                 }
             })
             .collect();

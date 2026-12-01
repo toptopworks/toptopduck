@@ -1729,6 +1729,12 @@ impl Session {
         // false-positive a "changed" notice.
         let mut source_stats = std::collections::HashMap::new();
         for src in &recipe.sources {
+            // A live source tracks no (mtime, size) (ADR-0156 D3): statting
+            // an external directory would only mint false "changed"
+            // notices -- its degradation is the rebuild-time stale mark.
+            if src.source_kind == SourceKind::DirectoryView {
+                continue;
+            }
             if let Ok(path) = Self::resolve_source_path(&recipe_path, src) {
                 if let Some(stat) = companion::source_stat(&path) {
                     source_stats.insert(src.reference_name.clone(), stat);
