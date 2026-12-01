@@ -125,6 +125,63 @@ export function closeTab(
   return { group: { open, active: next }, focus: next };
 }
 
+/** Move a tab to a new slot in the open list (the strip's drag reorder,
+ * #1698). `toIndex` is the insertion slot counted against the list WITH the
+ * tab already removed (0-based, clamped), so callers can speak in gaps:
+ * 0 heads the list, `open.length - 1` tails it. The active pointer never
+ * moves -- a reorder is layout, not selection. The miss branch (no matching
+ * member) returns the group untouched, same contract as `closeTab`. */
+export function moveTab(
+  group: RightSidebarTabGroup,
+  id: RightSidebarTabId,
+  toIndex: number,
+): RightSidebarTabGroup {
+  const key = tabKey(id);
+  const fromIndex = group.open.findIndex((t) => tabKey(t) === key);
+  if (fromIndex === -1) return group;
+  const rest = group.open.filter((_, i) => i !== fromIndex);
+  const at = Math.min(Math.max(toIndex, 0), rest.length);
+  return {
+    open: [...rest.slice(0, at), group.open[fromIndex], ...rest.slice(at)],
+    active: group.active,
+  };
+}
+
+/** Close every tab except `id` (the context menu's "close other tabs",
+ * #1698): the anchor is the survivor and the pointer lands on it -- the
+ * strip shows exactly one chip, and showing it means selecting it. The
+ * miss branch returns the group untouched. */
+export function closeOtherTabs(
+  group: RightSidebarTabGroup,
+  id: RightSidebarTabId,
+): TabGroupTransition {
+  const key = tabKey(id);
+  if (!group.open.some((t) => tabKey(t) === key)) {
+    return { group, focus: group.active };
+  }
+  return { group: { open: [id], active: id }, focus: id };
+}
+
+/** Close every tab after `id` (the context menu's "close tabs to the
+ * right", #1698). The pointer survives when it is on or left of the anchor
+ * and lands on the anchor when the closure took it. The miss branch returns
+ * the group untouched. */
+export function closeRightTabs(
+  group: RightSidebarTabGroup,
+  id: RightSidebarTabId,
+): TabGroupTransition {
+  const key = tabKey(id);
+  const idx = group.open.findIndex((t) => tabKey(t) === key);
+  if (idx === -1) return { group, focus: group.active };
+  const open = group.open.slice(0, idx + 1);
+  const active = group.active;
+  const next =
+    active !== null && open.some((t) => tabKey(t) === tabKey(active))
+      ? active
+      : id;
+  return { group: { open, active: next }, focus: next };
+}
+
 /** Auto-close every open tab whose content no longer resolves (a GC'd
  * result, a deleted dataset -- #1689). Pure: the caller supplies the
  * liveness predicate. The focus chain rides the SAME neighbor rule as a
@@ -235,6 +292,28 @@ export function stripRevealDelta(
   if (chip.left < box.left) return chip.left - box.left - fadePx;
   if (chip.right > box.right) return chip.right - box.right + fadePx;
   return 0;
+}
+
+/** The drop slot for a chip drag at pointer `x` (#1698): the first sibling
+ * whose midpoint sits right of the pointer claims the slot before it; the
+ * pointer clearing every midpoint folds to the tail. `rects` are the
+ * strip's chip rects in open-list order, `fromIndex` the dragged chip's
+ * current slot; the result is a `moveTab` insertion index (counted against
+ * the list with the dragged chip removed), and hovering the dragged chip's
+ * own slot folds to that same slot -- a no-op feed into `moveTab`. Pure
+ * geometry so the slot rule has a runnable check; the caller re-reads the
+ * live rects per move event. */
+export function dragDropIndex(
+  rects: ReadonlyArray<{ left: number; right: number }>,
+  fromIndex: number,
+  x: number,
+): number {
+  for (let i = 0; i < rects.length; i++) {
+    if (i === fromIndex) continue;
+    const mid = (rects[i].left + rects[i].right) / 2;
+    if (x < mid) return i > fromIndex ? i - 1 : i;
+  }
+  return rects.length - 1;
 }
 
 /** The user's right-sidebar view selection (ADR-0051, generalized by ADR-0124

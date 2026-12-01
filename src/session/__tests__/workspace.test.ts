@@ -2,13 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   INITIAL_TAB_GROUP,
   artifactRenderKind,
+  closeOtherTabs,
+  closeRightTabs,
   closeTab,
   deriveRightSidebarContent,
+  dragDropIndex,
   findArtifact,
   findLatestMaterializedPrimary,
   findMaterializedPayload,
   latestArtifactCandidate,
   listRecentResults,
+  moveTab,
   openTab,
   pruneTabs,
   resolveWorkingSetDetail,
@@ -213,6 +217,96 @@ describe("openTab / closeTab / pruneTabs (the #1689 instance strip)", () => {
     const t2 = pruneTabs(openTab(g, result2).group, (id) => tabKey(id) === tabKey(result1));
     expect(t2.group.active).toBe(result2);
     expect(t2.focus).toBe(result2);
+  });
+});
+
+describe("moveTab / closeOtherTabs / closeRightTabs / dragDropIndex (#1698)", () => {
+  const result1 = { kind: "result" as const, referenceName: "result_1" };
+  const result2 = { kind: "result" as const, referenceName: "result_2" };
+  const dataset1 = { kind: "dataset" as const, referenceName: "people" };
+  const foreign = { kind: "viz" as const, spec: "{}" };
+  // [result1, result2, dataset1], active dataset1.
+  const three = () =>
+    openTab(
+      openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group,
+      dataset1,
+    ).group;
+
+  it("moveTab reorders; the insertion slot counts the list WITHOUT the dragged tab, and the pointer never moves", () => {
+    const g = three();
+    // Drag result1 to the tail: rest is [result2, dataset1], slot 2 appends.
+    const m = moveTab(g, result1, 2);
+    expect(m.open).toEqual([result2, dataset1, result1]);
+    expect(m.active).toBe(dataset1);
+    // Drag dataset1 to the head.
+    expect(moveTab(g, dataset1, 0).open).toEqual([dataset1, result1, result2]);
+    // Its own slot folds back to the same order.
+    expect(moveTab(g, result2, 1).open).toEqual([result1, result2, dataset1]);
+  });
+
+  it("moveTab clamps an out-of-range slot and returns the group untouched on a foreign id", () => {
+    const g = three();
+    expect(moveTab(g, result1, 99).open).toEqual([result2, dataset1, result1]);
+    expect(moveTab(g, dataset1, -5).open).toEqual([dataset1, result1, result2]);
+    // Same-reference miss: layout is a no-op, the group object survives.
+    expect(moveTab(g, foreign, 0)).toBe(g);
+  });
+
+  it("closeOtherTabs keeps only the anchor; the pointer lands on it", () => {
+    const t = closeOtherTabs(three(), result2);
+    expect(t.group.open).toEqual([result2]);
+    expect(t.group.active).toBe(result2);
+    expect(t.focus).toBe(result2);
+    // Foreign anchor: untouched.
+    const g = three();
+    const t2 = closeOtherTabs(g, foreign);
+    expect(t2.group).toBe(g);
+    expect(t2.focus).toBe(g.active);
+  });
+
+  it("closeRightTabs keeps the anchor's left side; a survivor pointer stays, a closed pointer lands on the anchor", () => {
+    const g = three();
+    // Anchor result2 keeps [result1, result2]; the pointer sat on the tail
+    // (dataset1), which the closure took -- it lands on the anchor.
+    const t = closeRightTabs(g, result2);
+    expect(t.group.open).toEqual([result1, result2]);
+    expect(t.group.active).toBe(result2);
+    expect(t.focus).toBe(result2);
+    // Pointer on a survivor (the head) never moves.
+    const headActive = { ...g, active: result1 };
+    const t2 = closeRightTabs(headActive, result2);
+    expect(t2.group.open).toEqual([result1, result2]);
+    expect(t2.group.active).toBe(result1);
+    expect(t2.focus).toBe(result1);
+  });
+
+  it("closeRightTabs on the tail keeps everything; a foreign anchor is untouched", () => {
+    const g = three();
+    const t = closeRightTabs(g, dataset1);
+    expect(t.group.open).toEqual([result1, result2, dataset1]);
+    expect(t.group.active).toBe(dataset1);
+    const t2 = closeRightTabs(g, foreign);
+    expect(t2.group).toBe(g);
+    expect(t2.focus).toBe(g.active);
+  });
+
+  it("dragDropIndex: the first sibling midpoint right of the pointer claims the slot before it", () => {
+    const rects = [
+      { left: 0, right: 100 },
+      { left: 100, right: 200 },
+      { left: 200, right: 300 },
+    ];
+    // Drag the tail over the head's left half: it lands before the head.
+    expect(dragDropIndex(rects, 2, 40)).toBe(0);
+    // Drag the head between the others (past the first midpoint): it lands
+    // after the first sibling -- the slot shifts once for its own removal.
+    expect(dragDropIndex(rects, 0, 150)).toBe(1);
+    // Clearing every midpoint folds to the tail.
+    expect(dragDropIndex(rects, 0, 299)).toBe(2);
+    // The dragged chip's own slot is skipped, so hovering it is a no-op.
+    expect(dragDropIndex(rects, 1, 150)).toBe(1);
+    // A sole chip has nothing to compare: its own slot.
+    expect(dragDropIndex([{ left: 0, right: 100 }], 0, 50)).toBe(0);
   });
 });
 
