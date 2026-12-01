@@ -298,7 +298,7 @@ mod tests {
     /// produced, no admin write).
     #[test]
     fn explore_runs_against_a_mirrored_result_and_leaves_no_trace() {
-        use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+        use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
 
         let engine = AdminEngine::materialized();
         engine
@@ -331,6 +331,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let mut sources = std::collections::HashMap::new();
         let mut refs = std::collections::HashMap::new();
@@ -385,7 +386,7 @@ mod tests {
     /// self-correct from (ADR-0077) -- the message carries the engine detail.
     #[test]
     fn explore_surfaces_sql_error_as_tool_error() {
-        use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+        use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
 
         let engine = AdminEngine::materialized();
         engine
@@ -408,6 +409,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let mut sources = std::collections::HashMap::new();
         let mut refs = std::collections::HashMap::new();
@@ -786,7 +788,8 @@ mod tests {
     #[test]
     fn explore_refuses_stale_reference_anchor() {
         use crate::model::{
-            DatasetDescriptor, DatasetPrivacy, RectifyProvenance, StaleAnchor, StaleReason,
+            DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind, StaleAnchor,
+            StaleReason,
         };
         let engine = AdminEngine::materialized();
         let mut ws = crate::workingset::WorkingSet::default();
@@ -809,6 +812,7 @@ mod tests {
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
             }),
+            source_kind: SourceKind::File,
         });
         let mut sources = std::collections::HashMap::new();
         let mut refs = std::collections::HashMap::new();

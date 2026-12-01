@@ -27,7 +27,7 @@ use crate::ingest;
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, LoadError, LoadOutcome, RectifyProvenance, SheetGuidance,
-    SourceLifecycleKind,
+    SourceKind, SourceLifecycleKind,
 };
 
 /// The parsed sheets of a workbook parked on the guided-load dialog (issue
@@ -205,6 +205,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         self.working_set.register(descriptor.clone());
         // ADR-0040: a successful add appends a source lifecycle event -- a
@@ -531,6 +532,7 @@ impl super::Session {
             rectify,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         })
     }
 

@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use crate::model::{ColumnSchema, DatasetDescriptor, TurnOutcome, TurnRecord};
+use crate::model::{ColumnSchema, DatasetDescriptor, SourceKind, TurnOutcome, TurnRecord};
 use crate::provider::output_cap::OUTPUT_TOKEN_CAP;
 use crate::provider::prompt::{
     build_acp_context_block, build_tool_system_prompt, render_history_messages, render_response,
@@ -529,6 +529,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -546,6 +547,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 

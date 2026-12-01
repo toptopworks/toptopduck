@@ -16,7 +16,9 @@ use std::fs;
 
 use crate::cancel::CancelToken;
 use crate::ingest::schema::quote_ident;
-use crate::model::{ColumnSchema, ExportIoStep, ExportRowsError, RowPage, RowReadError};
+use crate::model::{
+    ColumnSchema, ExportIoStep, ExportRowsError, RowPage, RowReadError, SourceKind,
+};
 use crate::workingset::WorkingSet;
 
 use super::engine::AdminEngine;
@@ -408,7 +410,7 @@ fn export_io(step: ExportIoStep, path: &str, e: impl std::fmt::Display) -> Expor
 mod tests {
     use super::*;
     use crate::app_config::model::EngineDefaults;
-    use crate::model::DatasetDescriptor;
+    use crate::model::{DatasetDescriptor, SourceKind};
 
     /// The rows-IO seam fixture (ADR-0053 Decision 6): materialize a physical
     /// `result_1` table (ADR-0024 main-DB form) in a `:memory:` engine, register
@@ -442,6 +444,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         (working_set, engine, CancelToken::new())
     }

@@ -27,7 +27,7 @@ use duckdb::Connection;
 use crate::cancel::CancelToken;
 use crate::guardrail::{ExecError, ExecErrorKind};
 use crate::ingest::schema::quote_ident;
-use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
 use crate::sandbox_sql::{
     preflight_read_sql, run_sandboxed_read, PreflightError, SandboxDeps, SandboxExecError,
 };
@@ -417,6 +417,7 @@ impl Materializer for RealMaterializer {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         // Record the just-materialized result's provenance (issue #40,
         // ADR-0025): the dependency set the pre-check computed. The cascade

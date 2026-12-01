@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use crate::ingest;
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::model::{
-    DatasetDescriptor, LoadError, LoadOutcome, RectifyProvenance, RemoveSourceError,
+    DatasetDescriptor, LoadError, LoadOutcome, RectifyProvenance, RemoveSourceError, SourceKind,
     SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason,
 };
 
@@ -455,6 +455,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: existing.privacy,
             stale: None,
+            source_kind: SourceKind::File,
         };
         // `replace` returns `false` only on an unregistered name -- a logic bug,
         // not a user error (the `existing` lookup at the top confirmed

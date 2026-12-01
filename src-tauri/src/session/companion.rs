@@ -25,7 +25,7 @@ use duckdb::{params, AccessMode, Config, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{DatasetDescriptor, RectifyProvenance, StaleAnchor};
+use crate::model::{DatasetDescriptor, RectifyProvenance, SourceKind, StaleAnchor};
 use crate::persistence::recipe::{
     Recipe, RecipeEntry, RecipeOutcome, RecipePromotion, RECIPE_FORMAT_VERSION,
 };
@@ -383,6 +383,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         stamp(&conn, &recipe, &ws, HashMap::new()).expect("stamp");
         drop(conn);

@@ -1132,7 +1132,8 @@ impl Recipe {
 mod tests {
     use super::*;
     use crate::model::{
-        SkillLifecycleActor, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason,
+        SkillLifecycleActor, SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor,
+        StaleReason,
     };
 
     fn csv_source(name: &str, fp: &str) -> SourceRef {

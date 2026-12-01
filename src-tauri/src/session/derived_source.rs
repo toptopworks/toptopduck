@@ -52,7 +52,7 @@ use crate::analysis_tools::read_paths::{extract_read_paths, is_file_function};
 use crate::guardrail::{ExecError, ExecErrorKind};
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::ingest::{self, loader};
-use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
 use crate::session::materializer::{CachedDerivedRef, DispatchDeps};
 use crate::session::snapshot::{snapshot_len, Snapshot};
 use crate::session::TOOL_OUTPUT_DIR_NAME;
@@ -514,6 +514,7 @@ fn attach_and_register(
         rectify: RectifyProvenance::NotApplicable,
         privacy: DatasetPrivacy::default(),
         stale: None,
+        source_kind: SourceKind::File,
     };
     deps.working_set.register(descriptor);
 

@@ -45,8 +45,9 @@ use crate::cancel::CancelToken;
 use crate::ingest::schema::quote_ident;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DatasetProvenance, DeleteImpactEntry, ExportRowsError,
-    RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance, SourceLifecycleEvent,
-    ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord, TurnRuntime, WorkingSetRow,
+    RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance, SourceKind,
+    SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord,
+    TurnRuntime, WorkingSetRow,
 };
 use crate::persistence::recipe::{
     LastRuntime, Recipe, RecipeTraceRound, RecipeTurn, RuntimeKind,
@@ -1355,6 +1356,12 @@ impl Session {
                 let name = d.reference_name.as_str();
                 let (provenance, shared_entry_name) = if self.working_set.is_result(name) {
                     (DatasetProvenance::Materialized, None)
+                } else if d.source_kind == SourceKind::DirectoryView {
+                    // The reference-form arm (ADR-0156 D1): the static
+                    // source-kind axis decides it -- a directory view can
+                    // never be a shared attach (the manifest carries no
+                    // external paths), so no shared lookup is needed.
+                    (DatasetProvenance::DirectoryView, None)
                 } else {
                     match self.shared_attaches.record(name) {
                         Some(record) => {
@@ -2007,7 +2014,7 @@ mod tests {
     use super::{clamp_settle, Session, TOOL_OUTPUT_DIR_NAME};
     use std::path::Path;
 
-    use crate::model::{ThreadEntry, TurnFailure, TurnOutcome, TurnRuntime};
+    use crate::model::{SourceKind, ThreadEntry, TurnFailure, TurnOutcome, TurnRuntime};
     use crate::provider::fake::FakeProvider;
     use crate::provider::tool_calling::{ToolTurnMessage, ToolTurnReply, ToolUse};
     use crate::provider::ProviderError;
@@ -4329,6 +4336,7 @@ mod tests {
                 privacy: crate::model::DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             });
 
         let duck_dir = tempfile::tempdir().expect("duck dir");
@@ -4401,6 +4409,7 @@ mod tests {
                 privacy: crate::model::DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             });
         session.persist_if_bound();
         drop(session); // the TempDir wipe kills the staging file
@@ -4676,6 +4685,7 @@ mod tests {
             privacy: crate::model::DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -4739,6 +4749,29 @@ mod tests {
             Some("people"),
             "the alias rides its manifest entry name"
         );
+    }
+
+    /// The reference-form arm (ADR-0156 D1): a descriptor whose static
+    /// source-kind says directory view derives `DirectoryView` -- ahead of
+    /// the shared lookup, which it can never match (the manifest carries no
+    /// external paths).
+    #[test]
+    fn list_rows_derives_directory_view_from_the_static_axis() {
+        let mut session = Session::new().expect("session");
+        let mut dir = provenance_descriptor("logs");
+        dir.source_kind = SourceKind::DirectoryView;
+        session.working_set.register(dir);
+
+        let rows = session.list_rows();
+        let row = rows
+            .iter()
+            .find(|r| r.descriptor.reference_name == "logs")
+            .expect("row present");
+        assert_eq!(
+            row.provenance,
+            crate::model::DatasetProvenance::DirectoryView
+        );
+        assert!(row.shared_entry_name.is_none());
     }
 
     /// A stale attach keeps its shared origin (issue #1597): the attach record

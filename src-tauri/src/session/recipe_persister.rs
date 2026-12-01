@@ -625,8 +625,8 @@ impl Default for RecipePersister {
 mod tests {
     use super::*;
     use crate::model::{
-        CancelledReason, DatasetDescriptor, SourceLifecycleEvent, SourceLifecycleKind, TextKind,
-        TurnOutcome, TurnRecord,
+        CancelledReason, DatasetDescriptor, SourceKind, SourceLifecycleEvent, SourceLifecycleKind,
+        TextKind, TurnOutcome, TurnRecord,
     };
     use crate::persistence::recipe::{
         RecipeEntry, RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RuntimeKind,
@@ -651,6 +651,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 

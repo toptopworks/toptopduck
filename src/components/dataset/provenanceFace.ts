@@ -38,6 +38,14 @@ export function provenanceFace(
           defaultMessage: "Materialized result",
         }),
       };
+    case "directory_view":
+      return {
+        letter: "D",
+        label: intl.formatMessage({
+          id: "workingSet.provenance.directoryShort",
+          defaultMessage: "External directory",
+        }),
+      };
     case "uploaded":
     case undefined:
       return null;

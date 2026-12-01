@@ -111,6 +111,12 @@ export function DatasetDetail({
           id: "workingSet.detail.provenance.materialized",
           defaultMessage: "SQL query result materialized in this session",
         });
+      case "directory_view":
+        return intl.formatMessage({
+          id: "workingSet.detail.provenance.directory",
+          defaultMessage:
+            "References an external directory; queries always read the directory's current files",
+        });
       case "uploaded":
       case undefined:
         // An uploaded row is the session default -- no origin line; the
@@ -305,8 +311,20 @@ export function DatasetDetail({
           fingerprint sits directly under the path so a troubleshooting check
           needs no hover. Both lines break-all: a long path / the long
           fingerprint (up to ~81 chars on the private face) wrap instead of
-          stretching the panel. */}
-      {dataset.source_path !== "" && (
+          stretching the panel. A reference-form directory dataset (ADR-0156)
+          shows the directory path with its own label and NO fingerprint line
+          -- a live source tracks no content identity, so an empty fingerprint
+          would render a blank mono code span. */}
+      {dataset.source_path !== "" && dataset.source_kind === "directory_view" && (
+        <p className="source text-muted-foreground text-[0.85rem] break-all">
+          <FormattedMessage
+            id="workingSet.detail.sourceDirectory"
+            defaultMessage="Source directory: {path}"
+            values={{ path: dataset.source_path }}
+          />
+        </p>
+      )}
+      {dataset.source_path !== "" && dataset.source_kind !== "directory_view" && (
         <>
           <p className="source text-muted-foreground text-[0.85rem] break-all">
             <FormattedMessage

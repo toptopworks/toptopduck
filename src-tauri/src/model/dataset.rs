@@ -171,6 +171,33 @@ pub struct DatasetDescriptor {
     /// byte-identical to pre-#40 (an active result never carried the field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<StaleAnchor>,
+    /// The static source-form axis (ADR-0156 D1): a copy-in file source (the
+    /// every-existing kind) vs a reference-form directory dataset (the
+    /// directory glob is the definition; no copy, no freeze). Known at
+    /// ingest time and never drifts -- the static twin of the runtime
+    /// provenance derivation, which carries its own reference-form arm.
+    /// `#[serde(default)]` keeps older manifests and recipes deserializing
+    /// to the copy-in form.
+    #[serde(default)]
+    pub source_kind: SourceKind,
+}
+
+/// The dataset's source form (ADR-0156 D1): how the data body relates to
+/// its origin. A copy-in source freezes content into a session-tree
+/// snapshot at ingest; a directory view references the directory's current
+/// parquet files by glob -- every query reads the directory as it stands
+/// now (live-source semantics, ADR-0156 D3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// A copy-in source: the data body is a frozen snapshot (uploaded,
+    /// derived, or shared-store attached).
+    #[default]
+    File,
+    /// A reference-form directory dataset: the definition is the directory
+    /// root plus the fixed recursive parquet glob; the view binds the glob
+    /// and existence is checked only at ingest and resume rebuild.
+    DirectoryView,
 }
 
 /// Why a result_N went stale and which kind of source event invalidated it
@@ -246,6 +273,10 @@ pub enum DatasetProvenance {
     Shared,
     /// A materialized turn result (`result_N`, main-DB physical table).
     Materialized,
+    /// A reference-form directory dataset (ADR-0156 D1): the descriptor's
+    /// static source-kind axis says the entry is a live view over an
+    /// external parquet directory, not a copy-in snapshot.
+    DirectoryView,
 }
 
 /// One row of the session working-set list face (issue #1597): the descriptor

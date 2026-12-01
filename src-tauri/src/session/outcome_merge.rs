@@ -315,7 +315,7 @@ mod tests {
     use super::{merge_outcomes, no_progress_kill_summary, turn_outcome_from_loop, GatewayOutcome};
     use crate::approval::OperationKind;
     use crate::model::{
-        CancelledReason, DatasetDescriptor, ThinkingTrace, TurnFailure, TurnOutcome,
+        CancelledReason, DatasetDescriptor, SourceKind, ThinkingTrace, TurnFailure, TurnOutcome,
     };
     use crate::session::loop_contract::{
         LoopOutcome, LoopRound, NoProgressDetail, Termination, TraceEntry,
@@ -339,6 +339,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 

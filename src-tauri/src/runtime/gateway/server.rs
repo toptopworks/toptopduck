@@ -1144,7 +1144,7 @@ mod tests {
     use crate::guardrail::ExecError;
     use crate::ingest::schema::quote_ident;
     use crate::mcp::meta_tools;
-    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
     use crate::provider::keychain::KeychainStore;
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::FakeMaterializer;
@@ -1334,6 +1334,7 @@ mod tests {
                 privacy: DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             };
             deps.working_set.register_result(descriptor);
             panic!("simulated post-register panic in tool dispatch")
@@ -1369,6 +1370,7 @@ mod tests {
                 privacy: DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             })
         }
     }
@@ -3802,6 +3804,7 @@ mod tests {
                     privacy: DatasetPrivacy::default(),
                     size_bytes: 0,
                     stale: None,
+                    source_kind: SourceKind::File,
                 },
             )])));
         let mut ctx = gate_ctx_with_materializer(fake, Vec::new(), approval, sink);

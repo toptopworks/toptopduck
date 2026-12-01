@@ -24,7 +24,7 @@ use crate::analysis_tools::definitions;
 use crate::analysis_tools::ToolPayload;
 use crate::cancel::CancelToken;
 use crate::guardrail::{ExecError, ExecErrorKind};
-use crate::model::{DatasetDescriptor, Promotion, RenameError};
+use crate::model::{DatasetDescriptor, Promotion, RenameError, SourceKind};
 use crate::session::materializer::{DispatchDeps, Materializer};
 
 /// Parse the tool input + drive the materializer to promote the SQL's result.
@@ -211,6 +211,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1067,6 +1068,7 @@ mod tests {
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
             }),
+            source_kind: SourceKind::File,
         });
         let mut sources = std::collections::HashMap::new();
         let mut refs = std::collections::HashMap::new();

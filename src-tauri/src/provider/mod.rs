@@ -409,7 +409,9 @@ mod tests {
     /// point 1 says a recent turn ships the provider's prior response).
     #[test]
     fn response_payload_projection_carries_the_materialized_body() {
-        use crate::model::{DatasetDescriptor, Promotion, RectifyProvenance, TurnOutcome};
+        use crate::model::{
+            DatasetDescriptor, Promotion, RectifyProvenance, SourceKind, TurnOutcome,
+        };
         let dataset = DatasetDescriptor {
             reference_name: "result_1".into(),
             display_name: "result_1".into(),
@@ -422,6 +424,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         };
         let outcome = TurnOutcome::Materialized {
             promotions: vec![Promotion {

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, RenameError, StaleAnchor,
+    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, RenameError, SourceKind, StaleAnchor,
 };
 
 /// Hard ceiling on the number of registered `result_N` (ADR-0013 M=100). When
@@ -640,7 +640,7 @@ pub(crate) fn deconflict_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ColumnSchema, RectifyProvenance, StaleAnchor, StaleReason};
+    use crate::model::{ColumnSchema, RectifyProvenance, SourceKind, StaleAnchor, StaleReason};
 
     fn descriptor(name: &str) -> DatasetDescriptor {
         descriptor_with(name, name)
@@ -665,6 +665,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -953,6 +954,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 

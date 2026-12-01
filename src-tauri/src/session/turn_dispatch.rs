@@ -1413,7 +1413,7 @@ mod tests {
     use super::*;
     use crate::approval::{ApprovalRequestBody, ApprovalResponse, ApprovalSink};
     use crate::guardrail::ExecError;
-    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::RealMaterializer;
     use crate::workingset::WorkingSet;
@@ -3722,6 +3722,7 @@ mod tests {
                 privacy: DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             };
             deps.working_set.register_result(descriptor);
             panic!("simulated post-register panic in tool dispatch")

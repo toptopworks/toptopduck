@@ -39,8 +39,8 @@ use super::{
 use crate::cancel::CancelToken;
 use crate::ingest::schema::attach_sql;
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, LoadError, RectifyProvenance, TraceEntryView, TraceRound,
-    TurnFailure, TurnOutcome, TurnProvenance, TurnRecord, TurnRuntime,
+    DatasetDescriptor, DatasetPrivacy, LoadError, RectifyProvenance, SourceKind, TraceEntryView,
+    TraceRound, TurnFailure, TurnOutcome, TurnProvenance, TurnRecord, TurnRuntime,
 };
 use crate::persistence::read_recipe;
 use crate::persistence::recipe::{
@@ -744,6 +744,7 @@ fn register_stale_placeholders(working_set: &mut WorkingSet, recipe: &Recipe, en
                 rectify: RectifyProvenance::NotApplicable,
                 privacy: DatasetPrivacy::default(),
                 stale: Some(anchor.clone()),
+                source_kind: SourceKind::File,
             };
             working_set.register_result(placeholder);
         }
@@ -1418,6 +1419,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         self.working_set.register(descriptor.clone());
         Ok(descriptor)
@@ -1568,6 +1570,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1585,6 +1588,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 

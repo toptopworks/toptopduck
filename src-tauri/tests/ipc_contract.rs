@@ -12,7 +12,7 @@ use toptopduck_lib::commands::LiveSessionEntry;
 use toptopduck_lib::{
     DatasetDescriptor, DatasetPrivacy, GuidanceReason, GuidanceRequest, GuidanceSheet,
     GuidanceSheetState, LoadError, LoadOutcome, RectifyProvenance, SessionId, SheetRectify,
-    Tunables,
+    SourceKind, Tunables,
 };
 
 /// Serialize `value`, assert the JSON equals `expected` (the pinned wire
@@ -114,6 +114,7 @@ fn sample_descriptor() -> DatasetDescriptor {
         privacy: DatasetPrivacy::default(),
         size_bytes: 0,
         stale: None,
+        source_kind: SourceKind::File,
     }
 }
 

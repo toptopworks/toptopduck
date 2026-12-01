@@ -43,6 +43,7 @@ const mockDataset: DatasetDescriptor = {
   row_count: 5,
   fingerprint: "abc123def4560000000000000000000000000000000000000000000000000999",
   size_bytes: 0,
+  source_kind: "file",
   columns: [
     { name: "id", canonical_type: "BIGINT" },
     { name: "name", canonical_type: "VARCHAR" },
