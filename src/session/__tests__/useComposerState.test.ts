@@ -14,7 +14,7 @@ const SESSION_FIELDS: ComposerSessionFields = {
   handleAsk: vi.fn(),
   handleCancel: vi.fn(),
   handleIngestFiles: vi.fn(),
-  handleIngestDirectory: vi.fn(),
+  handleDataCommit: vi.fn(),
   rightSidebarCollapsed: false,
   rightSidebarFullwidth: false,
 };
@@ -216,5 +216,81 @@ describe("quote staging (#1573)", () => {
     act(() => result.current.stageQuote("sess-2", "elsewhere"));
     rerender({ sid: "sess-1" });
     expect(result.current.quotes).toEqual([]);
+  });
+});
+
+describe("data staging (ADR-0157)", () => {
+  it("cold-start scope stages files and directories into the shell-held lists", () => {
+    const { result } = renderHook(() => useComposerState(null));
+    act(() => result.current.stageFiles(null, ["/a.csv", "/b.csv"]));
+    act(() => result.current.stageDirectories(null, ["/ds"]));
+    expect(result.current.stagedFiles).toEqual(["/a.csv", "/b.csv"]);
+    expect(result.current.stagedDirectories).toEqual(["/ds"]);
+    // Reads follow the null scope only: a session reads its own slot.
+    const { result: sessionResult } = renderHook(() =>
+      useComposerState("sess-1", SESSION_FIELDS),
+    );
+    expect(sessionResult.current.stagedFiles).toEqual([]);
+    expect(sessionResult.current.stagedDirectories).toEqual([]);
+  });
+
+  it("staging accumulates merge-unique: a duplicate path is absorbed", () => {
+    const { result } = renderHook(() =>
+      useComposerState("sess-1", SESSION_FIELDS),
+    );
+    act(() => result.current.stageFiles("sess-1", ["/a.csv"]));
+    act(() => result.current.stageFiles("sess-1", ["/a.csv", "/b.csv"]));
+    expect(result.current.stagedFiles).toEqual(["/a.csv", "/b.csv"]);
+    act(() => result.current.stageDirectories("sess-1", ["/ds"]));
+    act(() => result.current.stageDirectories("sess-1", ["/ds", "/ds2"]));
+    expect(result.current.stagedDirectories).toEqual(["/ds", "/ds2"]);
+  });
+
+  it("per-session slots are independent and survive session switches", () => {
+    const { result, rerender } = renderHook(
+      ({ sid }) => useTestComposerState(sid, SESSION_FIELDS),
+      { initialProps: { sid: "sess-1" as string | null } },
+    );
+    act(() => result.current.stageFiles("sess-1", ["/a.csv"]));
+    act(() => result.current.stageDirectories("sess-1", ["/ds"]));
+    rerender({ sid: "sess-2" });
+    expect(result.current.stagedFiles).toEqual([]);
+    expect(result.current.stagedDirectories).toEqual([]);
+    rerender({ sid: "sess-1" });
+    expect(result.current.stagedFiles).toEqual(["/a.csv"]);
+    expect(result.current.stagedDirectories).toEqual(["/ds"]);
+  });
+
+  it("removeStagedFile / removeStagedDirectory withdraw one chip by path", () => {
+    const { result } = renderHook(() =>
+      useComposerState("sess-1", SESSION_FIELDS),
+    );
+    act(() => result.current.stageFiles("sess-1", ["/a.csv", "/b.csv"]));
+    act(() => result.current.stageDirectories("sess-1", ["/ds1", "/ds2"]));
+    act(() => result.current.removeStagedFile("sess-1", "/a.csv"));
+    expect(result.current.stagedFiles).toEqual(["/b.csv"]);
+    act(() => result.current.removeStagedDirectory("sess-1", "/ds1"));
+    expect(result.current.stagedDirectories).toEqual(["/ds2"]);
+    // Removing an absent path is a no-op (identity stays stable).
+    act(() => result.current.removeStagedFile("sess-1", "/absent.csv"));
+    expect(result.current.stagedFiles).toEqual(["/b.csv"]);
+  });
+
+  it("clearStagedData empties a scope's whole staging (submit boundary / teardown)", () => {
+    const { result, rerender } = renderHook(
+      ({ sid }) => useTestComposerState(sid, SESSION_FIELDS),
+      { initialProps: { sid: "sess-1" as string | null } },
+    );
+    act(() => result.current.stageFiles("sess-1", ["/a.csv"]));
+    act(() => result.current.stageDirectories("sess-1", ["/ds"]));
+    act(() => result.current.clearStagedData("sess-1"));
+    expect(result.current.stagedFiles).toEqual([]);
+    expect(result.current.stagedDirectories).toEqual([]);
+    // The cold-start lists are a different scope: untouched.
+    act(() => result.current.stageFiles(null, ["/cold.csv"]));
+    rerender({ sid: null });
+    expect(result.current.stagedFiles).toEqual(["/cold.csv"]);
+    act(() => result.current.clearStagedData(null));
+    expect(result.current.stagedFiles).toEqual([]);
   });
 });

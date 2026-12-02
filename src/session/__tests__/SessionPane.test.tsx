@@ -161,6 +161,7 @@ function renderPane(opts?: {
   approvals?: ApprovalEntry[];
   thread?: ThreadEntry[];
   pendingIngestPaths?: string[];
+  pendingDirectories?: string[];
   onSeedDraft?: (sid: string, question: string) => void;
   onSeedInvocations?: (sid: string, names: string[]) => void;
   onStageQuote?: (sid: string, text: string) => void;
@@ -197,11 +198,13 @@ function renderPane(opts?: {
             sessionId={SID}
             isActive
             pendingIngestPaths={opts?.pendingIngestPaths ?? []}
+            pendingDirectories={opts?.pendingDirectories ?? []}
             onIngestConsumed={noop}
             pendingQuestion={null}
             pendingSkillInvocations={[]}
             onQuestionConsumed={noop}
             onSeedDraft={opts?.onSeedDraft ?? noop}
+            onSeedData={() => {}}
             onSeedInvocations={opts?.onSeedInvocations ?? noop}
             onStageQuote={opts?.onStageQuote ?? noop}
             onComposerFields={(_sid, fields) => {

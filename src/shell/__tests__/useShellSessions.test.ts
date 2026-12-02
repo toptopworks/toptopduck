@@ -6,19 +6,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Issue #195: useShellSessions owns the runtime OPEN set + every mutating
 // action. These tests pin the contracts hardest to assert through the App
-// black-box (Shell.test.tsx): registerOpen + activate, onWebviewDrop routing
-// (cold-start vs active), clearPendingIngest, and closeOpen's synchronous
-// unmount + background closeSession. The deps (intl, queryClient,
-// refreshSessions, setShellError) are injected, so the hook is exercised in
-// isolation from <App>. The api mock stubs the Tauri invoke wrappers; the
-// reject path runs the real toAppError + fmtError (imported from
-// lib/error-presentation, outside the api mock).
+// black-box (Shell.test.tsx): registerOpen + activate, the webview drop
+// listener's forwarding to onDropPaths (ADR-0157's single staging route),
+// clearPendingIngest, and closeOpen's synchronous unmount + background
+// closeSession. The deps (intl, queryClient, refreshSessions, setShellError,
+// onDropPaths) are injected, so the hook is exercised in isolation from
+// <App>. The api mock stubs the Tauri invoke wrappers; the reject path runs
+// the real toAppError + fmtError (imported from lib/error-presentation,
+// outside the api mock).
 
 // The drop-listener effect registers onDragDropEvent on mount (busy=false) and
 // tears it down when busy flips true (issue #204 busy-gate). The hoisted slot
 // captures the registered callback + clears it on unlisten so a test can assert
-// listener (un)registration and fire a synthetic drop payload. Other tests
-// exercise routing via onWebviewDrop directly and ignore the slot.
+// listener (un)registration and fire a synthetic drag event payload. The
+// routing itself moved up to App's onDropPaths (staging, ADR-0157) -- the hook
+// only forwards paths + drives the drag-over hint.
 type DragDropEvent = {
   payload: { type: string; paths: string[]; position?: { x: number; y: number } };
 };
@@ -111,7 +113,6 @@ import {
   setSessionRuntime,
 } from "../../api";
 import { log } from "../../lib/log";
-import { mountComposerBarStub } from "../../__tests__/setup/barRectStub";
 import { useShellSessions } from "../useShellSessions";
 import type { PendingComposerPosture } from "../useShellSessions";
 import { AUTH_MODE_DEFAULT } from "../../types/approval";
@@ -135,11 +136,6 @@ function reply(sid: string) {
   return { session_id: sid, recipe_path: `/sessions/${sid}/recipe.json` };
 }
 
-// The #501 drop tests pin the composer bar's geometry via the shared
-// barRectStub (jsdom has no layout); jsdom's devicePixelRatio is 1, so CSS
-// px == the physical drop positions the tests fire.
-const BAR_RECT = { left: 100, top: 200, right: 400, bottom: 300 };
-
 /** Render the hook. An optional wrapper (e.g. StrictMode, passed directly --
  *  an arrow-function host around it does NOT trigger the double-invoke)
  *  exercises mount-lifecycle postures the default bare render cannot reach. */
@@ -149,11 +145,19 @@ function renderSessions(wrapper?: ComponentType<{ children: ReactNode }>) {
   });
   const refreshSessions = vi.fn();
   const setShellError = vi.fn();
+  const onDropPaths = vi.fn();
   const helpers = renderHook(
-    () => useShellSessions({ intl, queryClient, refreshSessions, setShellError }),
+    () =>
+      useShellSessions({
+        intl,
+        queryClient,
+        refreshSessions,
+        setShellError,
+        onDropPaths,
+      }),
     wrapper ? { wrapper } : undefined,
   );
-  return { ...helpers, refreshSessions, setShellError, queryClient };
+  return { ...helpers, refreshSessions, setShellError, onDropPaths, queryClient };
 }
 
 describe("useShellSessions", () => {
@@ -163,8 +167,6 @@ describe("useShellSessions", () => {
     // listener's unlisten), but reset defensively so a test starts from null.
     dropListener.current = null;
     namedListener.current = null;
-    // Drop any prior test's `.question-bar` hit-test stub (#501).
-    document.body.innerHTML = "";
   });
 
   it("starts cold: empty open set, null active id, not busy", () => {
@@ -188,6 +190,7 @@ describe("useShellSessions", () => {
         [],
         DEFAULT_POSTURE,
         [],
+        [],
       );
     });
     expect(result.current.openSessions[0]).toMatchObject({
@@ -209,7 +212,7 @@ describe("useShellSessions", () => {
     const { result } = renderSessions();
     let created = false;
     await act(async () => {
-      created = await result.current.createSessionWithQuestion("how many rows?", [], DEFAULT_POSTURE, []);
+      created = await result.current.createSessionWithQuestion("how many rows?", [], DEFAULT_POSTURE, [], []);
     });
     expect(created).toBe(true);
     expect(createSession).toHaveBeenCalledTimes(1);
@@ -218,7 +221,7 @@ describe("useShellSessions", () => {
       sid: "s1",
       name: "",
       path: "/sessions/s1/recipe.json",
-      pendingIngestPaths: [],
+      pendingIngestPaths: [], pendingDirectories: [],
       pendingQuestion: "how many rows?",
     });
     expect(result.current.activeSessionId).toBe("s1");
@@ -240,7 +243,7 @@ describe("useShellSessions", () => {
         runtime: { kind: "external", data: "gemini" },
         modelPosture: null,
         authMode: "no_confirmation",
-      }, []);
+      }, [], []);
     });
     expect(setSessionRuntime).toHaveBeenCalledWith("s1", { kind: "external", data: "gemini" });
     expect(setAuthorizationMode).toHaveBeenCalledWith("s1", "no_confirmation");
@@ -252,7 +255,7 @@ describe("useShellSessions", () => {
     vi.mocked(createSession).mockResolvedValue(reply("s1"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     expect(setSessionRuntime).not.toHaveBeenCalled();
     expect(setSessionPosture).not.toHaveBeenCalled();
@@ -271,6 +274,7 @@ describe("useShellSessions", () => {
         modelPosture: { model: "fake-sonnet", thought_level: "high" },
         authMode: AUTH_MODE_DEFAULT,
       },
+      [],
       [],
       );
     });
@@ -293,6 +297,7 @@ describe("useShellSessions", () => {
         modelPosture: { model: "fake-sonnet", thought_level: null },
         authMode: AUTH_MODE_DEFAULT,
       },
+      [],
       [],
       );
     });
@@ -317,6 +322,7 @@ describe("useShellSessions", () => {
         modelPosture: { model: "fake-sonnet", thought_level: "high" },
         authMode: AUTH_MODE_DEFAULT,
       },
+      [],
       [],
       );
     });
@@ -343,6 +349,7 @@ describe("useShellSessions", () => {
         authMode: AUTH_MODE_DEFAULT,
       },
       [],
+      [],
       );
     });
     expect(setSessionRuntime).toHaveBeenCalledWith("s1", { kind: "built_in" });
@@ -361,6 +368,7 @@ describe("useShellSessions", () => {
         ["data-cleaning", "charting"],
         DEFAULT_POSTURE,
         [],
+        [],
       );
     });
     expect(result.current.openSessions[0]).toMatchObject({
@@ -374,7 +382,7 @@ describe("useShellSessions", () => {
     const { result, setShellError } = renderSessions();
     let created = true;
     await act(async () => {
-      created = await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      created = await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     expect(created).toBe(false);
     expect(setShellError).toHaveBeenCalled();
@@ -391,65 +399,114 @@ describe("useShellSessions", () => {
     await act(async () => {
       created = await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE,
         ["/x/a.csv", "/x/b.parquet"],
+        [],
       );
     });
     expect(created).toBe(true);
     expect(result.current.openSessions[0]).toMatchObject({
       sid: "s1",
-      pendingIngestPaths: ["/x/a.csv", "/x/b.parquet"],
+      pendingIngestPaths: ["/x/a.csv", "/x/b.parquet"], pendingDirectories: [],
       pendingQuestion: "q",
     });
     expect(result.current.activeSessionId).toBe("s1");
   });
 
-  it("onWebviewDrop on cold start (activeSessionId null) mints via dropFile with the path as a one-element pendingIngestPaths (#81 A1)", async () => {
-    vi.mocked(createSession).mockResolvedValue(reply("drop-sid"));
-    const { result } = renderSessions();
+  it("forwards EVERY dropped path to onDropPaths -- the single staging route (ADR-0157)", () => {
+    const { result, onDropPaths } = renderSessions();
     expect(result.current.activeSessionId).toBeNull();
+    // Fire the drop through the bound Tauri listener: multi-file drops land
+    // whole (the retired first-path-only truncation is gone), no mint fires
+    // on any posture -- staging is App's route now.
     act(() => {
-      result.current.onWebviewDrop("/x/foo.csv");
+      dropListener.current!({
+        payload: { type: "drop", paths: ["/x/a.csv", "/x/b.parquet", "/x/ds"] },
+      });
     });
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(result.current.activeSessionId).toBe("drop-sid"));
-    expect(result.current.openSessions[0].pendingIngestPaths).toEqual(["/x/foo.csv"]);
+    expect(onDropPaths).toHaveBeenCalledTimes(1);
+    expect(onDropPaths).toHaveBeenCalledWith(["/x/a.csv", "/x/b.parquet", "/x/ds"]);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(result.current.openSessions).toEqual([]);
   });
 
-  it("onWebviewDrop on an active session routes to its pendingIngestPaths (no new mint, #81)", async () => {
+  it("no hit-test, no posture branch: an active session's drop forwards the same way (ADR-0157)", async () => {
     vi.mocked(createSession).mockResolvedValueOnce(reply("s1"));
-    const { result } = renderSessions();
+    const { result, onDropPaths } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     const mintsBefore = vi.mocked(createSession).mock.calls.length;
-    // Drop while s1 is active -> the file lands on s1's ingest pipe, no new mint.
     act(() => {
-      result.current.onWebviewDrop("/x/new.csv");
+      dropListener.current!({ payload: { type: "drop", paths: ["/x/new.csv"] } });
     });
+    expect(onDropPaths).toHaveBeenCalledWith(["/x/new.csv"]);
     expect(vi.mocked(createSession).mock.calls.length).toBe(mintsBefore);
-    expect(result.current.openSessions[0].pendingIngestPaths).toEqual(["/x/new.csv"]);
+    // The session entry is untouched by the drop itself: staging happens in
+    // App's composer scope, not the open-set entry.
+    expect(result.current.openSessions[0].pendingIngestPaths).toEqual([]);
   });
 
-  it("clearPendingIngest drops the consumed path so a remount cannot re-ingest (#81 A1)", async () => {
+  it("enter/leave drive the drag-over hint; drop clears it", () => {
+    const { result, onDropPaths } = renderSessions();
+    expect(result.current.dragOver).toBe(false);
+    act(() => {
+      dropListener.current!({ payload: { type: "enter", paths: ["/x/a.csv"] } });
+    });
+    expect(result.current.dragOver).toBe(true);
+    act(() => {
+      dropListener.current!({ payload: { type: "leave", paths: [] } });
+    });
+    expect(result.current.dragOver).toBe(false);
+    act(() => {
+      dropListener.current!({ payload: { type: "enter", paths: ["/x/a.csv"] } });
+    });
+    act(() => {
+      dropListener.current!({ payload: { type: "drop", paths: ["/x/a.csv"] } });
+    });
+    expect(result.current.dragOver).toBe(false);
+    expect(onDropPaths).toHaveBeenCalledTimes(1);
+  });
+
+  it("clearPendingIngest drops the consumed paths AND directories so a remount cannot re-ingest (#81 A1, ADR-0157)", async () => {
     vi.mocked(createSession).mockResolvedValueOnce(reply("s1"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
-    });
-    act(() => {
-      result.current.onWebviewDrop("/x/new.csv");
-    });
-    expect(result.current.openSessions[0].pendingIngestPaths).toEqual(["/x/new.csv"]);
-    act(() => {
-      result.current.clearPendingIngest("s1");
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], ["/x/ds"]);
     });
     expect(result.current.openSessions[0].pendingIngestPaths).toEqual([]);
+    act(() => {
+      // Mint-carrying directories ride pendingDirectories; clear wipes both
+      // lists (the length guard keeps the entry identity-stable when the
+      // payload is already empty).
+      result.current.clearPendingIngest("s1");
+    });
+    expect(result.current.openSessions[0].pendingDirectories).toEqual([]);
+  });
+
+  it("createSessionWithQuestion carries the staged directories as pendingDirectories (ADR-0157)", async () => {
+    vi.mocked(createSession).mockResolvedValueOnce(reply("s1"));
+    const { result } = renderSessions();
+    await act(async () => {
+      await result.current.createSessionWithQuestion(
+        "q",
+        [],
+        DEFAULT_POSTURE,
+        ["/x/a.csv"],
+        ["/x/ds1", "/x/ds2"],
+      );
+    });
+    expect(result.current.openSessions[0]).toMatchObject({
+      sid: "s1",
+      pendingIngestPaths: ["/x/a.csv"],
+      pendingDirectories: ["/x/ds1", "/x/ds2"],
+      pendingQuestion: "q",
+    });
   });
 
   it("closeOpen unmounts synchronously + fires closeSession in the background (ADR-0055)", async () => {
     vi.mocked(createSession).mockResolvedValueOnce(reply("s1"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
       await result.current.closeOpen("s1");
@@ -464,7 +521,7 @@ describe("useShellSessions", () => {
     vi.mocked(closeSession).mockResolvedValueOnce(true);
     const { result, refreshSessions } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
       await result.current.closeOpen("s1");
@@ -479,7 +536,7 @@ describe("useShellSessions", () => {
     vi.mocked(closeSession).mockResolvedValueOnce(false);
     const { result, refreshSessions } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     refreshSessions.mockClear();
     await act(async () => {
@@ -496,7 +553,7 @@ describe("useShellSessions", () => {
     vi.mocked(closeSession).mockRejectedValueOnce(new Error("backend gone"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
       await result.current.closeOpen("s1");
@@ -515,7 +572,7 @@ describe("useShellSessions", () => {
     vi.mocked(closeSession).mockRejectedValueOnce({ kind: "NotFound" });
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
       await result.current.closeOpen("s1");
@@ -539,7 +596,7 @@ describe("useShellSessions", () => {
     });
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
       await result.current.closeOpen("s1");
@@ -765,64 +822,29 @@ describe("useShellSessions", () => {
     vi.mocked(closeSessionAndWaitRelease).mockImplementationOnce(
       () => new Promise<void>((resolve) => { releaseWait = resolve; }),
     );
-    vi.mocked(createSession).mockResolvedValue(reply("drop-sid"));
-    const { result } = renderSessions();
+    const { result, onDropPaths } = renderSessions();
     // Enter busy: deletePersisted holds persistenceBusy true while the
-    // wait-release promise is pending (cold start -> activeSessionId null ->
-    // a routed drop mints).
+    // wait-release promise is pending.
     act(() => {
       void result.current.deletePersisted("/x/a.json", "s1");
     });
     await waitFor(() => expect(result.current.busy).toBe(true));
     // While busy the listener is unbound, so a drop payload has nowhere to
-    // route -- the cold-start mint never fires (the suppress half).
+    // route -- onDropPaths never fires (the suppress half).
     await waitFor(() => expect(dropListener.current).toBeNull());
-    expect(createSession).not.toHaveBeenCalled();
+    expect(onDropPaths).not.toHaveBeenCalled();
     // Resolve the wait -> busy clears -> the effect re-binds the listener.
     await act(async () => {
       releaseWait();
     });
     await waitFor(() => expect(result.current.busy).toBe(false));
-    // The re-bound listener now routes a drop to dropFile -> createSession
-    // (the re-bind half): fire the payload through the bound seam.
+    // The re-bound listener now forwards a drop to onDropPaths (the re-bind
+    // half): fire the payload through the bound seam.
     await waitFor(() => expect(dropListener.current).not.toBeNull());
     await act(async () => {
       dropListener.current!({ payload: { type: "drop", paths: ["/x/a.csv"] } });
     });
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
-    expect(result.current.activeSessionId).toBe("drop-sid");
-  });
-
-  it("ignores a second drop while createSession is in flight and re-arms after it resolves (#204)", async () => {
-    // A second cold-start drop while the first createSession is still in flight
-    // is ignored (no second mint); the guard re-arms once the first mint
-    // resolves, so a later drop mints again.
-    let resolveCreate: (val: { session_id: string; recipe_path: string }) => void = () => {};
-    vi.mocked(createSession).mockImplementation(
-      () => new Promise((resolve) => { resolveCreate = resolve; }),
-    );
-    const { result } = renderSessions();
-    // First drop: createSession pending, droppingRef held true.
-    act(() => {
-      void result.current.dropFile("/a");
-    });
-    // Second drop while the first is in flight: guarded, no second mint.
-    act(() => {
-      void result.current.dropFile("/b");
-    });
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
-    // Resolve the first mint: droppingRef releases in the finally block.
-    await act(async () => {
-      resolveCreate(reply("s1"));
-    });
-    await waitFor(() => expect(result.current.activeSessionId).toBe("s1"));
-    // The guard has re-armed: a subsequent drop mints again.
-    vi.mocked(createSession).mockResolvedValueOnce(reply("s2"));
-    await act(async () => {
-      await result.current.dropFile("/c");
-    });
-    expect(createSession).toHaveBeenCalledTimes(2);
-    expect(result.current.openSessions).toHaveLength(2);
+    expect(onDropPaths).toHaveBeenCalledWith(["/x/a.csv"]);
   });
 
   it("closeOpen falls back to the FIRST remaining session when the active one closes (multi-session, #204)", async () => {
@@ -836,13 +858,13 @@ describe("useShellSessions", () => {
       .mockResolvedValueOnce(reply("s3"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     expect(result.current.activeSessionId).toBe("s3");
     await act(async () => {
@@ -856,40 +878,6 @@ describe("useShellSessions", () => {
   // These pin the domain decision + the merged-state invariant the refactor
   // introduced, on paths the earlier black-box-style tests do not exercise.
 
-  it("onWebviewDrop routes a drop onto an active PERSISTED session -- path + pendingIngestPaths coexist (#205)", async () => {
-    // Domain decision (issue #205): a drop onto an ALREADY-active session
-    // routes to that session's ingest even when the session is resumed /
-    // recipe.json-bound (path !== null). `path` and `pendingIngestPaths` are
-    // independent -- the resumed + pending-drop combination is legal, not a
-    // type error. This pins the decision so a future "tighten OpenSession into
-    // a discriminated union" refactor cannot silently break the active-session
-    // drop route (#81 A1).
-    vi.mocked(createSession).mockResolvedValueOnce(reply("p1"));
-    vi.mocked(openRecipe).mockResolvedValueOnce();
-    const { result } = renderSessions();
-    await act(async () => {
-      await result.current.openPersisted("/x/a.json", "a");
-    });
-    expect(result.current.activeSessionId).toBe("p1");
-    expect(result.current.openSessions[0]).toMatchObject({
-      sid: "p1",
-      path: "/x/a.json",
-      pendingIngestPaths: [],
-    });
-    const mintsBefore = vi.mocked(createSession).mock.calls.length;
-    // Drop while the persisted p1 is active -> routes to p1's ingest pipe, no
-    // new mint, and pendingIngestPaths now coexists with a bound path.
-    act(() => {
-      result.current.onWebviewDrop("/x/drop.csv");
-    });
-    expect(vi.mocked(createSession).mock.calls.length).toBe(mintsBefore);
-    expect(result.current.openSessions[0]).toMatchObject({
-      sid: "p1",
-      path: "/x/a.json",
-      pendingIngestPaths: ["/x/drop.csv"],
-    });
-  });
-
   it("closeOpen on a NON-active session leaves the active id unchanged (merged-state invariant, #205)", async () => {
     // The merged { sessions, activeId } state enforces activeId ∈ sessions at
     // the single `apply` chokepoint. Closing a session that is NOT the active
@@ -902,10 +890,10 @@ describe("useShellSessions", () => {
       .mockResolvedValueOnce(reply("s2"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     expect(result.current.activeSessionId).toBe("s2");
     // Close the NON-active s1 -> active id stays on s2.
@@ -928,10 +916,10 @@ describe("useShellSessions", () => {
     vi.mocked(createSession).mockResolvedValueOnce(reply("s1")).mockResolvedValueOnce(reply("s2"));
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     expect(result.current.activeSessionId).toBe("s2");
     // Valid sid -> switch.
@@ -958,7 +946,7 @@ describe("useShellSessions", () => {
     vi.mocked(renameSession).mockResolvedValueOnce("Landed");
     const { result } = renderSessions();
     await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
+      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
     expect(result.current.openSessions[0].name).toBe("");
 
@@ -967,83 +955,6 @@ describe("useShellSessions", () => {
     });
 
     expect(result.current.openSessions[0].name).toBe("Landed");
-  });
-
-  // --- Issue #501: cold-start empty-state drop zone -------------------------
-  // ADR-0092 Decision 2: on cold start the empty-state main area around the
-  // centered bar keeps the ADR-0061 drop-to-create, but the bar itself is
-  // inert -- a drop ON the composer must not mint a session by accident.
-  // Active-session drops route to the session's ingest regardless of where
-  // the drop landed (AC #4: the per-session path is unchanged).
-
-  it("onWebviewDrop on cold start ignores a drop landing on the composer bar (#501)", async () => {
-    mountComposerBarStub(BAR_RECT);
-    vi.mocked(createSession).mockResolvedValue(reply("drop-sid"));
-    const { result } = renderSessions();
-    expect(result.current.activeSessionId).toBeNull();
-    act(() => {
-      result.current.onWebviewDrop("/x/foo.csv", { x: 250, y: 250 });
-    });
-    // The guard runs synchronously before dropFile; no mint fires and the
-    // shell stays on the centered empty state.
-    expect(createSession).not.toHaveBeenCalled();
-    expect(result.current.openSessions).toEqual([]);
-    expect(result.current.activeSessionId).toBeNull();
-  });
-
-  it("onWebviewDrop on cold start mints when the drop lands outside the composer bar (#501)", async () => {
-    mountComposerBarStub(BAR_RECT);
-    vi.mocked(createSession).mockResolvedValue(reply("drop-sid"));
-    const { result } = renderSessions();
-    act(() => {
-      // Clear of the bar rect -> the ADR-0061 drop-to-create path.
-      result.current.onWebviewDrop("/x/foo.csv", { x: 20, y: 20 });
-    });
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(result.current.activeSessionId).toBe("drop-sid"));
-    expect(result.current.openSessions[0].pendingIngestPaths).toEqual(["/x/foo.csv"]);
-  });
-
-  it("onWebviewDrop routes an active-session drop even when it lands over the bar (#501)", async () => {
-    mountComposerBarStub(BAR_RECT);
-    vi.mocked(createSession).mockResolvedValueOnce(reply("s1"));
-    const { result } = renderSessions();
-    await act(async () => {
-      await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, []);
-    });
-    const mintsBefore = vi.mocked(createSession).mock.calls.length;
-    act(() => {
-      // Same position the cold-start guard swallows -- with a session active
-      // it routes to that session's ingest (the guard is cold-start only).
-      result.current.onWebviewDrop("/x/new.csv", { x: 250, y: 250 });
-    });
-    expect(vi.mocked(createSession).mock.calls.length).toBe(mintsBefore);
-    expect(result.current.openSessions[0].pendingIngestPaths).toEqual(["/x/new.csv"]);
-  });
-
-  it("the drop listener threads the payload position through the bar guard (#501)", async () => {
-    // Drive the real Tauri event seam (not onWebviewDrop directly): the
-    // listener must hand the drop position to the router so the guard can
-    // hit-test it.
-    mountComposerBarStub(BAR_RECT);
-    vi.mocked(createSession).mockResolvedValue(reply("drop-sid"));
-    const { result } = renderSessions();
-    await waitFor(() => expect(dropListener.current).not.toBeNull());
-    // Over the bar: inert.
-    act(() => {
-      dropListener.current!({
-        payload: { type: "drop", paths: ["/x/a.csv"], position: { x: 250, y: 250 } },
-      });
-    });
-    expect(createSession).not.toHaveBeenCalled();
-    // Off the bar: mints.
-    act(() => {
-      dropListener.current!({
-        payload: { type: "drop", paths: ["/x/a.csv"], position: { x: 20, y: 20 } },
-      });
-    });
-    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(result.current.activeSessionId).toBe("drop-sid"));
   });
 });
 
@@ -1077,7 +988,7 @@ describe("useShellSessions startup re-adoption sweep (issue #842)", () => {
       sid: "a",
       name: "分析",
       path: "/sessions/a/recipe.json",
-      pendingIngestPaths: [],
+      pendingIngestPaths: [], pendingDirectories: [],
       pendingQuestion: null,
     });
     expect(result.current.openSessions[1]).toMatchObject({ sid: "b", name: "" });
@@ -1198,6 +1109,7 @@ describe("useShellSessions startup re-adoption sweep (issue #842)", () => {
         [],
         DEFAULT_POSTURE,
         [],
+        [],
         "/w/demo",
       );
     });
@@ -1207,6 +1119,7 @@ describe("useShellSessions startup re-adoption sweep (issue #842)", () => {
         "again?",
         [],
         DEFAULT_POSTURE,
+        [],
         [],
       );
     });

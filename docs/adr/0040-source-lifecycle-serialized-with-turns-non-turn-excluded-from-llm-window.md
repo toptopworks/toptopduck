@@ -1,5 +1,7 @@
 # Source lifecycle ops serialized with turns; the event is first-class in thread but not a turn — excluded from the LLM turn-window
 
+> 部分被 [ADR-0157](./0157-composer-unified-staging.md) 取代：Decision 1「在飞期间**源管理 UI 全禁用**」在 composer 添加面**退役**——挂暂存零接入不构成并发面，接入的执行窗口门收敛到提交边界与右栏面；右栏源管理面的在飞禁用**保留**。详见 ADR-0157。
+
 ## Decision
 
 源生命周期操作（加源 ADR-0022 / 换源 ADR-0025 / 删源）是**会突变工作集 / recipe 结构的操作**，与"创作新轮"在运行态**互斥**（会话内线性化）：
@@ -44,3 +46,4 @@ ADR-0034 把"轮终态写"的崩溃窗口钉死（= 在飞那轮），但对"源
 - **CONTEXT 已更新**：新增「源生命周期事件（Source Lifecycle Event）」术语；「轮次」条目追加交叉引用（对话 thread 含此类非轮事件）。
 - 实现侧：执行窗口内源管理 UI 禁用、源操作达终态整文件重写、对话历史序列化含源事件（操作类型 + 源引用名 + 时序位）、stale result 记"被哪条源事件失效"以溯源。
 - **未闭合依赖（下一支）**：换源级联失效后，失效轮的 SQL 被裁出可重放链（0034）但保留于对话历史展示；若用户换源后"用新源重算刚才那个"——SQL 在对话历史却不在 LLM 窗口，LLM 如何取到？留待下一 ADR。
+- **被 ADR-0157 校准 (#1705)**：Decision 1 的在飞期间源管理 UI 全禁用在 composer 添加面退役——挂暂存零接入不构成并发面；接入的执行窗口门收敛到提交边界（提交链在队列窗口内先目录后文件、持问排队既有），右栏源管理面的在飞禁用保留。见 ADR-0157。

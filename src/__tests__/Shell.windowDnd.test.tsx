@@ -631,23 +631,24 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     ).toBe(false);
   });
 
-  it("drops a file onto an active session as an added source (ADR-0062 R3)", async () => {
-    // The bisection's ACTIVE-session branch: with a session open, a drop adds
-    // the file to that session's working set (ADR-0022 source event) -- it does
-    // NOT mint a new session. createSession is called once (for openSession),
-    // never again for the drop.
+  it("drops a file onto an active session as staged chips (ADR-0157's single route)", async () => {
+    // ADR-0157 collapsed the bisection into ONE route: with a session open, a
+    // drop STAGES -- the file appears as a named chip on the composer bar
+    // (basename), no ingest, no mint. createSession is called once (for
+    // openSession), never again for the drop; ingestFile waits for the
+    // commit boundary.
     vi.mocked(createSession).mockResolvedValueOnce({ session_id: "sess-1", recipe_path: "/sessions/sess-1/recipe.json" });
     vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: src("dropped") });
     render(<App />);
     await openSession();
-    // Simulate a webview drop while sess-1 is active. The position rides the
-    // payload as Tauri always sends it (#501); the active-session route
-    // ignores it (the bar-inert guard is cold-start only).
+    // Simulate a webview drop while sess-1 is active.
     dropEvent.handler!({ payload: { type: "drop", paths: ["/x/new.csv"], position: { x: 5, y: 5 } } });
+    // The drop stages: the chip lands on the active bar (basename display),
+    // ingest waits for the commit boundary, no mint.
     await waitFor(() =>
-      expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/new.csv"),
+      expect(screen.getByRole("button", { name: "移除文件：new.csv" })).toBeInTheDocument(),
     );
-    // The drop did NOT mint a new session (only the openSession create fired).
+    expect(ingestFile).not.toHaveBeenCalled();
     expect(createSession).toHaveBeenCalledTimes(1);
   });
 

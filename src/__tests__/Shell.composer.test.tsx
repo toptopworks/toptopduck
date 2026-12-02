@@ -213,13 +213,12 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
   // retired — triggered via .session-entry-menu; management moved to
   // .session-header (slice 2, #512).
 
-  it("degraded [+] opens the multi-select dialog and ingests every picked file", async () => {
+  it("degraded [+] opens the multi-select dialog and stages every picked file (ADR-0157)", async () => {
     vi.mocked(open).mockResolvedValue(["/a.csv", "/b.csv"]);
     vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: src("people") });
     render(<App />);
     await openSession();
 
-    // ADR-0156: the file entry sits behind the + data menu.
     // ADR-0156: the file entry sits behind the + data menu. The trigger may
     // still be mounting when openSession resolves, so the query waits.
     const trigger = await screen.findByRole("button", { name: "添加数据" });
@@ -227,10 +226,13 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("menuitem", { name: "添加文件" }));
 
-    // The batch rides the existing ingest pipeline, one call per file, in
-    // pick order (handleIngestMany, issue #351).
-    await waitFor(() => expect(ingestFile).toHaveBeenCalledWith("sess-1", "/a.csv"));
-    await waitFor(() => expect(ingestFile).toHaveBeenCalledWith("sess-1", "/b.csv"));
+    // ADR-0157: the pick STAGES -- both files land as named chips on the
+    // bar, ingest waits for the commit boundary (no immediate batch).
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "移除文件：a.csv" })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "移除文件：b.csv" })).toBeInTheDocument();
+    expect(ingestFile).not.toHaveBeenCalled();
   });
 
   it("no trigger chips render with configured MCP servers (ADR-0106, #962)", async () => {

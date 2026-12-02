@@ -28,16 +28,17 @@ export interface OpenSession {
    *  since ADR-0089: createSession binds immediately. */
   path: string;
   /** Pending data-file paths routed to this session's ingest but not yet
-   *  kicked off (ADR-0061, #81 A1; issue #205; #500 draft-mode file list).
-   *  Three routes set it: a cold-start drop mints a new session carrying the
-   *  dropped path, a drop onto an ALREADY-active session (new or resumed)
-   *  routes the file there via the shell's single webview-level drop router,
-   *  and a cold-start composer "+" pick accumulates the shell-level pending
-   *  file list which the first submit carries onto the minted session (#500).
-   *  The SessionPane consumes it via handleIngestMany, then clears it through
-   *  onIngestConsumed. Empty once consumed or when the session was opened by
-   *  a non-drop / non-cold-start action. */
+   *  kicked off (#81 A1; issue #205; #500; ADR-0157). One route sets it now:
+   *  a cold-start composer submit carries its staged files onto the minted
+   *  session. The SessionPane consumes it through the commit chain, then
+   *  clears it through onIngestConsumed. Empty once consumed or for
+   *  sessions opened by any other action. */
   pendingIngestPaths: string[];
+  /** The staged directories riding the same mint (ADR-0157): the commit
+   *  chain's leading leg, consumed before pendingIngestPaths through the
+   *  same pending channel and cleared by onIngestConsumed. Empty for
+   *  sessions opened by any other action. */
+  pendingDirectories: string[];
   /** A pending question from the shell-level cold-start bar (ADR-0092). When
    *  the user submits from the centered bar with no active session, the shell
    *  creates a session carrying the question here; SessionPane consumes it via

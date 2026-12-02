@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { ArrowDownToLine } from "lucide-react";
 import { FormattedMessage, IntlProvider } from "react-intl";
 import { SessionPane } from "./session/SessionPane";
 import { SessionSearchDialog } from "./session/SessionSearchDialog";
@@ -37,6 +38,8 @@ import { ComposerWorkspacePicker } from "./components/thread/ComposerWorkspacePi
 import type { PendingWorkspace } from "./components/thread/ComposerWorkspacePicker";
 import { ComposerOccupancy } from "./components/thread/OccupancyRing";
 import { ComposerContextPanel } from "./components/thread/ComposerContextPanel";
+import { ComposerDataChips } from "./components/thread/ComposerDataChips";
+import { partitionDroppedPaths } from "./components/dataset/pickDataFiles";
 import { ComposerSkillChips } from "./components/thread/ComposerSkillChips";
 import { ComposerQuoteChips } from "./components/thread/ComposerQuoteChips";
 import {
@@ -282,6 +285,17 @@ export default function App() {
   const [showArchived, setShowArchived] = useState(false);
   const { sessions, archivedSessions, sessionsError, sessionsLoaded, refreshSessions } =
     usePersistedSessions({ intl });
+  // The staging router's late-bound seam (ADR-0157): the real handler closes
+  // over activeSessionId + the staging mutators, which only exist AFTER the
+  // useShellSessions / useComposerState calls below -- a declaration cycle.
+  // The busyRef idiom resolves it: useShellSessions receives this
+  // identity-stable dispatcher, and an effect below (declared after the
+  // composer state exists) keeps the ref pointed at the live handler.
+  const dropRouterRef = useRef<(paths: string[]) => void>(() => {});
+  const handleShellDropPaths = useCallback(
+    (paths: string[]) => dropRouterRef.current(paths),
+    [],
+  );
   const {
     openSessions,
     activeSessionId,
@@ -291,6 +305,7 @@ export default function App() {
     resumeStatus,
     createSessionWithQuestion,
     openPersisted,
+    dragOver,
     clearPendingIngest,
     clearPendingQuestion,
     closeOpen,
@@ -300,7 +315,13 @@ export default function App() {
     syncSessionName,
     setPinned,
     setArchived,
-  } = useShellSessions({ intl, queryClient, refreshSessions, setShellError });
+  } = useShellSessions({
+    intl,
+    queryClient,
+    refreshSessions,
+    setShellError,
+    onDropPaths: handleShellDropPaths,
+  });
 
   // System tray events (issue #1140, ADR-0125): routes the tray menu's
   // open-session / new-session clicks onto the shell's existing session
@@ -405,6 +426,18 @@ export default function App() {
   // The quote staging (#1573): the active session's entries drive the bar's
   // quote chips; the mutators are identity-stable (useComposerState).
   const { quotes: composerQuotes, stageQuote, removeQuote, clearQuotes } = composer;
+  // The data staging (ADR-0157): the active scope's files + directories
+  // drive the bar's data chips; the mutators are identity-stable and take
+  // `string | null` (null = the cold-start shell-held lists).
+  const {
+    stagedFiles: composerStagedFiles,
+    stagedDirectories: composerStagedDirectories,
+    stageFiles,
+    stageDirectories,
+    removeStagedFile,
+    removeStagedDirectory,
+    clearStagedData,
+  } = composer;
   // The active pane's fold mirrored onto the shell-level layout (.main-area
   // class + the bar slot's right-sidebar-collapsed). Defaults to COLLAPSED while the
   // pane has not reported its fields yet (the activation -> mount-report
@@ -448,7 +481,6 @@ export default function App() {
   // facets at the mint submit and consumes them on success.
   const [pendingAuthMode, setPendingAuthMode] =
     useState<AuthMode>(AUTH_MODE_DEFAULT);
-  const [pendingFiles, setPendingFiles] = useState<string[]>([]);
   // The session-creation workspace selector's pending value (ADR-0137/0138,
   // issue #1384): the directory the NEXT minted session binds, consumed once
   // by createSession's directory parameter and reset to unbound afterwards.
@@ -543,6 +575,26 @@ export default function App() {
         const intents = readInvocations(activeSessionId);
         consumeView();
         clearQuotes(activeSessionId);
+        // ADR-0157: a non-empty data staging routes the submit through the
+        // pane's commit chain -- directories ingest first (failure stops the
+        // chain, the staging seeds back through onSeedData), then the
+        // tracked file batch, the question holding in the queue slot either
+        // way. The staging snapshots leave the composer HERE (the submit
+        // boundary): clearStagedData after capturing them, same atomic shape
+        // as the quotes above. Empty staging keeps the direct ask.
+        if (
+          composerStagedFiles.length > 0 ||
+          composerStagedDirectories.length > 0
+        ) {
+          clearStagedData(activeSessionId);
+          fields.handleDataCommit(
+            composerStagedDirectories,
+            composerStagedFiles,
+            question,
+            intents,
+          );
+          return;
+        }
         fireShellAsk(fields, question, intents);
         return;
       }
@@ -570,12 +622,17 @@ export default function App() {
           : null;
       const authMode = pendingAuthMode;
       const invocations = readInvocations(null);
-      const files = pendingFiles;
+      // ADR-0157: the cold-start data staging rides the mint -- files onto
+      // pendingIngestPaths, directories onto pendingDirectories (the same
+      // pending channel, the commit chain's leading leg on mount).
+      const files = composerStagedFiles;
+      const directories = composerStagedDirectories;
       void createSessionWithQuestion(
         question,
         invocations,
         { runtime, modelPosture, authMode },
-        files,
+        [...files],
+        [...directories],
         pendingWorkspace?.path ?? null,
       ).then((created) => {
         if (created) {
@@ -587,7 +644,11 @@ export default function App() {
           consumeColdStart();
           setPendingAuthMode(AUTH_MODE_DEFAULT);
           consumeCold();
-          setPendingFiles([]);
+          // The data staging rode the mint the same way -- the null-keyed
+          // clear still hits the cold-start lists (the staging is
+          // un-persisted shell memory; the minted session carries the
+          // payload now).
+          clearStagedData(null);
           // Issue #1384: the workspace selection is one-shot -- consumed by
           // the mint, the pill returns to unbound for the next session.
           setPendingWorkspace(null);
@@ -632,7 +693,9 @@ export default function App() {
       pendingModelPosture,
       consumeColdStart,
       pendingAuthMode,
-      pendingFiles,
+      composerStagedFiles,
+      composerStagedDirectories,
+      clearStagedData,
       pendingWorkspace,
       builtInGateOpen,
       profileKeys.activeProfileId,
@@ -729,10 +792,12 @@ export default function App() {
 
   // Backspace at the draft's start withdraws the most recent intent: the
   // chips seat before the draft's first char, so the last chip deletes like
-  // a text char (ADR-0112 Decision 3). The quote chips (#1573) seat BEFORE
-  // the skill chips, so the chain runs skills-first -- the element adjacent
-  // to the caret is the last skill chip; the quotes follow once the skill
-  // staging is empty.
+  // a text char (ADR-0112 Decision 3). The row order is data -> quotes ->
+  // skills -> textarea (ADR-0157), so the chain runs skills-first -- the
+  // element adjacent to the caret is the last skill chip; quotes follow
+  // once the skill staging is empty, then the data staging (last file
+  // first -- files render after directories, so they sit nearer the
+  // quotes).
   const handleChipBackspace = useCallback(() => {
     const last = pendingInvocations[pendingInvocations.length - 1];
     if (last !== undefined) {
@@ -740,12 +805,30 @@ export default function App() {
       return;
     }
     const lastQuote = composerQuotes[composerQuotes.length - 1];
-    if (lastQuote !== undefined) handleRemoveQuote(lastQuote.id);
+    if (lastQuote !== undefined) {
+      handleRemoveQuote(lastQuote.id);
+      return;
+    }
+    const lastFile = composerStagedFiles[composerStagedFiles.length - 1];
+    if (lastFile !== undefined) {
+      removeStagedFile(activeSessionId, lastFile);
+      return;
+    }
+    const lastDirectory =
+      composerStagedDirectories[composerStagedDirectories.length - 1];
+    if (lastDirectory !== undefined) {
+      removeStagedDirectory(activeSessionId, lastDirectory);
+    }
   }, [
     pendingInvocations,
     handleRemoveInvocation,
     composerQuotes,
     handleRemoveQuote,
+    composerStagedFiles,
+    composerStagedDirectories,
+    removeStagedFile,
+    removeStagedDirectory,
+    activeSessionId,
   ]);
 
   // The cross-session running-turn view (issue #1629): each pane reports its
@@ -816,6 +899,9 @@ export default function App() {
     dropSession(sid);
     // The quote staging (#1573) is unreachable the same way.
     composer.clearQuotes(sid);
+    // The data staging (ADR-0157) is unreachable the same way -- pending,
+    // un-submitted staging dies with the session.
+    clearStagedData(sid);
   };
 
   // Symmetric teardown for "delete a session" (issue #1319): the pane
@@ -828,6 +914,7 @@ export default function App() {
       composer.dropDraft(sid);
       dropSession(sid);
       composer.clearQuotes(sid);
+      clearStagedData(sid);
     }
   };
 
@@ -873,40 +960,54 @@ export default function App() {
     void setArchived(path, archived, sid);
   };
 
-  // ADR-0092 (#500): shell-level file ingest. When active, delegate to the
-  // session's handleIngestMany. On cold start the picked files accumulate in
-  // the shell-level pending file list (draft mode, Decision 6) — the bar's
-  // "+" chip shows the queued count, and the first submit carries the whole
-  // list onto the minted session (pendingIngestPaths), where the pane ingests
-  // it BEFORE firing the pending question. Duplicates (the same path picked
-  // twice) are dropped at accumulation time.
-  const handleShellIngestFiles = useCallback(
+  // ADR-0157: the composer menu's add actions STAGE -- both postures, no
+  // immediate ingest. The mutators are identity-stable and take the active
+  // scope (null = the cold-start lists); duplicates absorb at accumulation.
+  const handleStageFiles = useCallback(
     (paths: string[]) => {
-      if (activeSessionId !== null) {
-        const fields = readFields(activeSessionId);
-        if (fields) fields.handleIngestFiles(paths);
-        return;
-      }
-      setPendingFiles((prev) => {
-        const known = new Set(prev);
-        const fresh = paths.filter((p) => !known.has(p));
-        return fresh.length === 0 ? prev : [...prev, ...fresh];
-      });
+      stageFiles(activeSessionId, paths);
     },
-    [activeSessionId, readFields],
+    [activeSessionId, stageFiles],
+  );
+  const handleStageDirectory = useCallback(
+    (path: string) => {
+      stageDirectories(activeSessionId, [path]);
+    },
+    [activeSessionId, stageDirectories],
   );
 
-  // ADR-0156: shell-level directory ingest. Session-only by design (v1 is
-  // the session-private face): the menu entry renders disabled on cold
-  // start, and the idle fallback is a no-op, so this branch only fires with
-  // an active session.
-  const handleShellIngestDirectory = useCallback(
-    (path: string) => {
-      if (activeSessionId === null) return;
-      const fields = readFields(activeSessionId);
-      if (fields) fields.handleIngestDirectory(path);
+  // The window drop's staging router (ADR-0157): the single route for every
+  // webview drop -- classify by extension and stage onto the active scope
+  // (cold start's lists or the session's). No mint, no immediate ingest.
+  // Bound to dropRouterRef below: useShellSessions receives the
+  // identity-stable dispatcher declared beside the ref.
+  const handleShellDropPathsImpl = useCallback(
+    (paths: string[]) => {
+      const { files, directories } = partitionDroppedPaths(paths);
+      stageFiles(activeSessionId, files);
+      stageDirectories(activeSessionId, directories);
     },
-    [activeSessionId, readFields],
+    [activeSessionId, stageFiles, stageDirectories],
+  );
+
+  // Late-bound seam sync (the busyRef idiom): keep the dispatcher's ref
+  // pointed at the live handler. Declared after both hooks the handler
+  // closes over.
+  useEffect(() => {
+    dropRouterRef.current = handleShellDropPathsImpl;
+  }, [handleShellDropPathsImpl]);
+
+  // The directory-leg failure's data seed-back (ADR-0157): the commit
+  // chain's failed leg returns the whole staging to the session's composer
+  // staging (merge-unique), so a resubmit after fixing the directory
+  // carries the full intent. The seed-prop precedent -- identity-stable,
+  // sid-addressed.
+  const handleSeedData = useCallback(
+    (sid: string, directories: readonly string[], files: readonly string[]) => {
+      if (directories.length > 0) stageDirectories(sid, directories);
+      if (files.length > 0) stageFiles(sid, files);
+    },
+    [stageDirectories, stageFiles],
   );
 
   // --- In-app navigation history (issue #288) -----------------------------
@@ -1211,6 +1312,31 @@ export default function App() {
                     translateY(0)), so the bar glides centered <-> bottom on
                     first submit / "+" navigation without resizing the pane
                     host. */}
+                {dragOver && (
+                  // ADR-0157: the drag-over hint -- one quiet line naming the
+                  // unified route (every drop point stages now). Fixed at the
+                  // window's top center so it reads in both bar postures and
+                  // over any pane; pointer-events-none keeps it transparent
+                  // to the drop (the route is the window-level listener, not
+                  // DOM hit-testing). The face rides the inverted floating
+                  // tier (DESIGN.md: the transient-hint face -- dark in both
+                  // themes, no border, shadow carries elevation). No
+                  // fullscreen animation, no count copy -- the ADR's
+                  // light-touch ruling.
+                  <div
+                    className="pointer-events-none fixed left-1/2 top-12 z-50 -translate-x-1/2"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <span className="flex items-center gap-1.5 rounded-md bg-inverted px-3 py-1.5 text-xs text-inverted-foreground shadow-md">
+                      <ArrowDownToLine className="size-3.5" aria-hidden />
+                      <FormattedMessage
+                        id="composer.dropHint"
+                        defaultMessage="Release to add to the composer"
+                      />
+                    </span>
+                  </div>
+                )}
                 <main
                   ref={mainAreaRef}
                   className={`main-area${activeRightSidebarCollapsed ? " right-sidebar-collapsed" : ""}${activeRightSidebarFullwidth ? " right-sidebar-fullwidth" : ""}`}
@@ -1250,6 +1376,7 @@ export default function App() {
                             sessionId={s.sid}
                             isActive={s.sid === activeSessionId}
                             pendingIngestPaths={s.pendingIngestPaths}
+                            pendingDirectories={s.pendingDirectories}
                             onIngestConsumed={() => clearPendingIngest(s.sid)}
                             pendingQuestion={s.pendingQuestion}
                             pendingSkillInvocations={s.pendingSkillInvocations}
@@ -1257,6 +1384,7 @@ export default function App() {
                               clearPendingQuestion(s.sid)}
                             onSeedDraft={composer.seedDraft}
                             onSeedInvocations={handleSeedInvocations}
+                            onSeedData={handleSeedData}
                             onStageQuote={stageQuote}
                             onComposerFields={report}
                             onComposerFieldsUnmount={reportUnmount}
@@ -1344,6 +1472,24 @@ export default function App() {
                             onBackspace: handleChipBackspace,
                           },
                         }}
+                        dataChips={{
+                          // The data chips (ADR-0157) seat first in the
+                          // input row -- the staging is the question's
+                          // input material ahead of the quote and skill
+                          // staging. Backspace withdrawal shares the skill
+                          // bundle's single draft-start channel -- the
+                          // chain lives in handleChipBackspace above.
+                          node: (
+                            <ComposerDataChips
+                              directories={composerStagedDirectories}
+                              files={composerStagedFiles}
+                              onRemoveDirectory={(path) =>
+                                removeStagedDirectory(activeSessionId, path)}
+                              onRemoveFile={(path) =>
+                                removeStagedFile(activeSessionId, path)}
+                            />
+                          ),
+                        }}
                         quoteChips={{
                           // The quote chips (#1573) seat before the skill
                           // chips: the quote is the question's leading
@@ -1378,11 +1524,8 @@ export default function App() {
                         )}
                       >
                         <ComposerContextPanel
-                          onIngestFiles={handleShellIngestFiles}
-                          onIngestDirectory={handleShellIngestDirectory}
-                          loading={composer.loading}
-                          pendingFiles={isColdStart ? pendingFiles : undefined}
-                          onClearPendingFiles={() => setPendingFiles([])}
+                          onStageFiles={handleStageFiles}
+                          onStageDirectory={handleStageDirectory}
                         />
                         <ComposerAuthModeChip
                           sessionId={activeSessionId}

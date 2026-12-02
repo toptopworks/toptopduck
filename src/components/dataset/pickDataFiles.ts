@@ -31,3 +31,29 @@ export async function pickDataDirectory(): Promise<string | null> {
   const selected = await open({ directory: true, multiple: false });
   return typeof selected === "string" ? selected : null;
 }
+
+// The window drop's kind classifier (ADR-0157): the staging has two kind
+// slots (files / directories) and the OS drop event carries bare paths with
+// no kind info, so classification rides extension membership in the
+// accepted list -- the same list the ingest pipeline dispatches by. Ceiling:
+// a directory whose name carries a data extension misroutes to the file
+// slot (fails at ingest like today's whole-path ingestFile error), and an
+// unsupported-extension file misroutes to the directory slot (fails with
+// the no-parquet banner) -- both misroutes land in the same error-banner
+// failure shape the old router had; a stat probe IPC is the upgrade path if
+// the Rust face ever reopens (none exists today).
+export function partitionDroppedPaths(
+  paths: string[],
+): { files: string[]; directories: string[] } {
+  const extensions = new Set(DATA_FILE_EXTENSIONS);
+  const files: string[] = [];
+  const directories: string[] = [];
+  for (const path of paths) {
+    const dot = path.lastIndexOf(".");
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const ext = dot > slash ? path.slice(dot + 1).toLowerCase() : "";
+    if (ext !== "" && extensions.has(ext)) files.push(path);
+    else directories.push(path);
+  }
+  return { files, directories };
+}

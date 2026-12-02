@@ -184,8 +184,8 @@ function renderShell(ui: ReactElement) {
 // (buildSidebarModel stamps `now` for unsaved sessions).
 function twoOpenSessions(): OpenSession[] {
   return [
-    { sid: "sess-active", name: "Active", path: "/sessions/sess-active/recipe.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
-    { sid: "sess-bg", name: "Background", path: "/sessions/sess-bg/recipe.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+    { sid: "sess-active", name: "Active", path: "/sessions/sess-active/recipe.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
+    { sid: "sess-bg", name: "Background", path: "/sessions/sess-bg/recipe.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
   ];
 }
 
@@ -1547,7 +1547,7 @@ describe("SessionSidebar row actions menu (ADR-0133, issue #1319)", () => {
         { recipe_path: "/x/cold.json", display_name: "Cold One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0, turn_count: 1 }, format_version: 1, pinned: false, archived: false, workspace: null },
       ],
       openSessions: [
-        { sid: "sess-1", name: "Open One", path: "/x/open.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+        { sid: "sess-1", name: "Open One", path: "/x/open.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
       ],
       activeSessionId: null,
       disabled: false,
@@ -1950,7 +1950,7 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
       sid,
       name,
       path,
-      pendingIngestPaths: [],
+      pendingIngestPaths: [], pendingDirectories: [],
       pendingQuestion: null,
       pendingSkillInvocations: [],
     });

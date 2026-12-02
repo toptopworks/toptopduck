@@ -209,11 +209,13 @@ function renderPane(
         sessionId="sess-1"
         isActive={isActive}
         pendingIngestPaths={[]}
+        pendingDirectories={[]}
         pendingSkillInvocations={[]}
         onIngestConsumed={() => {}}
         pendingQuestion={null}
         onQuestionConsumed={() => {}}
         onSeedDraft={() => {}}
+        onSeedData={() => {}}
         onSeedInvocations={() => {}}
         onStageQuote={() => {}}
         onComposerFields={(_sid, fields) => {
@@ -1492,6 +1494,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
 
   interface PendingPayload {
     pendingIngestPaths?: string[];
+    pendingDirectories?: string[];
     pendingQuestion?: string | null;
     pendingSkillInvocations?: string[];
     strictMode?: boolean;
@@ -1523,11 +1526,13 @@ describe("SessionPane pending-payload consumption (#500)", () => {
         sessionId="sess-1"
         isActive={true}
         pendingIngestPaths={payload.pendingIngestPaths ?? []}
+        pendingDirectories={payload.pendingDirectories ?? []}
         pendingSkillInvocations={payload.pendingSkillInvocations ?? []}
         onIngestConsumed={onIngestConsumed}
         pendingQuestion={payload.pendingQuestion ?? null}
         onQuestionConsumed={onQuestionConsumed}
         onSeedDraft={onSeedDraft}
+        onSeedData={() => {}}
         onSeedInvocations={onSeedInvocations}
         onStageQuote={() => {}}
         onComposerFields={() => {}}
@@ -1552,11 +1557,13 @@ describe("SessionPane pending-payload consumption (#500)", () => {
           sessionId="sess-1"
           isActive={true}
           pendingIngestPaths={next.pendingIngestPaths ?? []}
+          pendingDirectories={next.pendingDirectories ?? []}
           pendingSkillInvocations={next.pendingSkillInvocations ?? []}
           onIngestConsumed={onIngestConsumed}
           pendingQuestion={next.pendingQuestion ?? null}
           onQuestionConsumed={onQuestionConsumed}
           onSeedDraft={onSeedDraft}
+          onSeedData={() => {}}
           onSeedInvocations={onSeedInvocations}
           onStageQuote={() => {}}
           onComposerFields={() => {}}
@@ -1603,7 +1610,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: loadedDataset,
     });
     const { onIngestConsumed, onQuestionConsumed } = renderPaneWithPending({
-      pendingIngestPaths: ["/x/a.csv", "/x/b.csv"],
+      pendingIngestPaths: ["/x/a.csv", "/x/b.csv"], pendingDirectories: [],
       pendingQuestion: "how many rows?",
     });
 
@@ -1636,7 +1643,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: loadedDataset,
     });
     const { onIngestConsumed } = renderPaneWithPending({
-      pendingIngestPaths: ["/x/drop.csv"],
+      pendingIngestPaths: ["/x/drop.csv"], pendingDirectories: [],
     });
     await waitFor(() =>
       expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/drop.csv"),
@@ -1653,7 +1660,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
     // seeded back into the session's draft so it is never silently lost.
     mockBatchParksOnGuidance();
     const { onSeedDraft } = renderPaneWithPending({
-      pendingIngestPaths: ["/x/a.csv", "/x/m.xlsx"],
+      pendingIngestPaths: ["/x/a.csv", "/x/m.xlsx"], pendingDirectories: [],
       pendingQuestion: "how many rows?",
     });
 
@@ -1681,7 +1688,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: loadedDataset,
     });
     renderPaneWithPending({
-      pendingIngestPaths: ["/x/a.csv", "/x/m.xlsx"],
+      pendingIngestPaths: ["/x/a.csv", "/x/m.xlsx"], pendingDirectories: [],
       pendingQuestion: "how many rows?",
     });
 
@@ -1712,7 +1719,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: { kind: "Parse", data: { detail: "bad csv" } },
     });
     const { onSeedDraft } = renderPaneWithPending({
-      pendingIngestPaths: ["/x/bad.csv"],
+      pendingIngestPaths: ["/x/bad.csv"], pendingDirectories: [],
       pendingQuestion: "how many rows?",
     });
 
@@ -1728,7 +1735,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: { kind: "Parse", data: { detail: "bad csv" } },
     });
     const { onSeedDraft, onSeedInvocations } = renderPaneWithPending({
-      pendingIngestPaths: ["/x/bad.csv"],
+      pendingIngestPaths: ["/x/bad.csv"], pendingDirectories: [],
       pendingQuestion: "how many rows?",
       pendingSkillInvocations: ["charting", "sql-coach"],
     });
@@ -1753,7 +1760,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: loadedDataset,
     });
     renderPaneWithPending({
-      pendingIngestPaths: ["/x/a.csv"],
+      pendingIngestPaths: ["/x/a.csv"], pendingDirectories: [],
       pendingQuestion: "once only",
       strictMode: true,
     });
@@ -1772,7 +1779,7 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       data: loadedDataset,
     });
     const { rerender, onIngestConsumed } = renderPaneWithPending({
-      pendingIngestPaths: ["/x/a.csv"],
+      pendingIngestPaths: ["/x/a.csv"], pendingDirectories: [],
     });
 
     // First payload consumed.

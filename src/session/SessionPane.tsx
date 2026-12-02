@@ -13,7 +13,7 @@ import { useRailFollow } from "./useRailFollow";
 import { useSelectionSurface } from "./useSelectionSurface";
 import { useSessionState } from "./useSessionState";
 import { useComposerQueue, type VerdictThunk } from "./useComposerQueue";
-import { consumePendingPayload } from "./pendingPayload";
+import { consumePendingPayload, runCommitChain } from "./pendingPayload";
 import type { ComposerSessionFields } from "./useComposerState";
 import type { ApprovalEntry, UseApprovalEvents } from "./useApprovalEvents";
 import type { ApprovalResponse } from "../types/approval";
@@ -85,13 +85,16 @@ interface SessionPaneProps {
    *  session-switch re-alignment on the false -> true transition and never
    *  writes scroll geometry while hidden. */
   isActive: boolean;
-  /** Pending data-file paths routed to this session's ingest (ADR-0061,
-   *  #81 A1; issue #205; #500). Set by a cold-start drop (one path, ingested
-   *  once on mount), a drop onto an already-active session (ingested when the
-   *  prop changes), or a cold-start "+" file list carried onto the minted
-   *  session by the first submit (#500). Empty once consumed or for sessions
-   *  opened by any other action. */
+  /** Pending data-file paths routed to this session's ingest (#81 A1;
+   *  issue #205; #500; ADR-0157). One route sets it now: a cold-start
+   *  submit carries its staged files onto the minted session (ingested once
+   *  on mount through the commit chain). Empty once consumed or for
+   *  sessions opened by any other action. */
   pendingIngestPaths: string[];
+  /** The staged directories riding the same mint (ADR-0157): the commit
+   *  chain's leading leg, consumed BEFORE pendingIngestPaths. Cleared by
+   *  the same onIngestConsumed. */
+  pendingDirectories: string[];
   /** Shell callback after the pending ingest is kicked off, so OpenSession is
    *  cleared and a remount cannot re-ingest (#81 A1). */
   onIngestConsumed: () => void;
@@ -120,6 +123,15 @@ interface SessionPaneProps {
    *  re-seed -- the staged names go back into the session's composer
    *  staging, so a resubmit carries the pick + question pair whole. */
   onSeedInvocations: (sessionId: string, names: string[]) => void;
+  /** The directory-leg failure's data seed-back (ADR-0157): the staged
+   *  directories AND the un-started files return to the session's composer
+   *  staging (merge-unique), so a resubmit carries the whole intent. The
+   *  seed-prop precedent -- identity-stable, sid-addressed. */
+  onSeedData: (
+    sessionId: string,
+    directories: readonly string[],
+    files: readonly string[],
+  ) => void;
   /** Stage a selection-surface quote onto this session's composer staging
    *  (#1573): the toolbar's quote action appends to the per-session list the
    *  shell bar displays as chips and materializes at submit. The seed-prop
@@ -211,7 +223,7 @@ const DRAG_THRESHOLD_PX = 4;
  * exactly at the viewport edge. */
 const CARET_INSET_PX = 2;
 
-export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestConsumed, pendingQuestion, pendingSkillInvocations, onQuestionConsumed, onSeedDraft, onSeedInvocations, onStageQuote, onComposerFields, onComposerFieldsUnmount, sessionName, onFirstTurnSettled, approvalEvents, recipePath, onRename, onClose, onDelete, onTurnRunningChange, disabled }: SessionPaneProps) {
+export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDirectories, onIngestConsumed, pendingQuestion, pendingSkillInvocations, onQuestionConsumed, onSeedDraft, onSeedInvocations, onSeedData, onStageQuote, onComposerFields, onComposerFieldsUnmount, sessionName, onFirstTurnSettled, approvalEvents, recipePath, onRename, onClose, onDelete, onTurnRunningChange, disabled }: SessionPaneProps) {
   // This session's slice of the app-level approval map + the two stable
   // sessionId-bound callbacks (ADR-0056 addressing: the channel is global,
   // the pane acts on its own session only). The respond / clearSession
@@ -277,15 +289,17 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
   // the working-set tab's add entry (issue #792), and the pendingPayload
   // consumption below all route through it, so a cold-start batch gates the
   // bar exactly like a manual one; the replace flight arms the same window
-  // separately, through armReplace below. The pendingPayload
-  // chain's held question occupies the SAME slot (hold below), so the
-  // session can never carry two pending questions and the bar honestly
-  // shows the queued posture during the chain window. The wrapped
-  // handleAsk is the fire for BOTH the bar and the ask-again sink (issue
-  // #1503: a rail retry / banner rerun mid-batch enters the same slot
-  // instead of silently parking on the backend session lock). onSeedDraft /
-  // onSeedInvocations are useCallback-stable in the shell (the #991
-  // atomic-rollback channels).
+  // separately, through armReplace below. ADR-0157 adds the third arming
+  // shape: the commit chain (runCommitChain) arms ONE window over
+  // directories-then-files and its held question occupies the SAME slot
+  // (hold below), so the session can never carry two pending questions and
+  // the bar honestly shows the queued posture during the chain window. The
+  // wrapped handleAsk is the fire for BOTH the bar and the ask-again sink
+  // (issue #1503: a rail retry / banner rerun mid-batch enters the same
+  // slot instead of silently parking on the backend session lock).
+  // onSeedDraft / onSeedInvocations / onSeedData are useCallback-stable in
+  // the shell (the #991 atomic-rollback channels + the directory-leg data
+  // seed-back).
   const { queued, ingestMany, armWindow, handleAsk: queuedHandleAsk, hold } = useComposerQueue({
     sessionId,
     ingestMany: s.handleIngestMany,
@@ -294,6 +308,34 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     onSeedInvocations,
     hasLiveTurn: s.hasLiveTurn,
   });
+  // The commit chain's in-session entry (ADR-0157): the shell submit hands a
+  // non-empty data staging + question here; runCommitChain arms ONE queue
+  // window over directories-then-files and holds the question into the slot.
+  // The raw (un-tracked) batch goes in -- the chain's armWindow owns the
+  // window identity; a nested tracked arming would steal it. The directory
+  // failure seeds the staging back through onSeedData (identity-stable in
+  // the shell, the seed-prop precedent).
+  const handleDataCommit = useCallback(
+    (
+      directories: readonly string[],
+      files: readonly string[],
+      question: string,
+      invocations: string[],
+    ): void => {
+      runCommitChain({
+        directories,
+        files,
+        question,
+        invocations,
+        ingestDirectories: s.handleIngestDirectory,
+        ingestMany: s.handleIngestMany,
+        armWindow,
+        hold,
+        onSeedData: (dirs, fs) => onSeedData(sessionId, dirs, fs),
+      });
+    },
+    [armWindow, hold, onSeedData, sessionId, s.handleIngestDirectory, s.handleIngestMany],
+  );
   // The replace window's arming + the rail's progress line (#1512): the
   // working-set seam hands the verdict thunk here at entry; armWindow mints
   // the progress stamp (ONE clock per flight, minted in the arming tick),
@@ -364,7 +406,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
       handleAsk: queuedHandleAsk,
       handleCancel: s.handleCancel,
       handleIngestFiles: ingestMany,
-      handleIngestDirectory: s.handleIngestDirectory,
+      handleDataCommit,
       rightSidebarCollapsed: s.rightSidebarCollapsed,
       rightSidebarFullwidth: s.rightSidebarFullwidth,
     });
@@ -375,7 +417,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     queuedHandleAsk,
     s.handleCancel,
     ingestMany,
-    s.handleIngestDirectory,
+    handleDataCommit,
     s.rightSidebarCollapsed,
     s.rightSidebarFullwidth,
     onComposerFields,
@@ -396,22 +438,28 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, onIngestC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount-only: sessionId is constant (keyed component) + onComposerFieldsUnmount is useCallback-stable
   }, []);
 
-  // ADR-0092 (#500): the pending payload consumption machine lives in pendingPayload.ts (consumePendingPayload).
+  // ADR-0092 (#500) / ADR-0157: the pending payload consumption machine lives
+  // in pendingPayload.ts (consumePendingPayload) and arms the same commit
+  // chain the in-session submit uses (runCommitChain).
   const consumedPendingRef = useRef<string | null>(null);
   useEffect(() => {
     void consumePendingPayload({
       paths: pendingIngestPaths,
+      directories: pendingDirectories,
       question: pendingQuestion,
       invocations: pendingSkillInvocations,
       consumedRef: consumedPendingRef,
       onIngestConsumed,
       onQuestionConsumed,
-      ingestMany,
+      ingestDirectories: s.handleIngestDirectory,
+      ingestMany: s.handleIngestMany,
+      armWindow,
       hold,
+      onSeedData: (dirs, files) => onSeedData(sessionId, dirs, files),
       ask: s.handleAsk,
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot per payload key: the tracked ingestMany / hold / s.handleAsk are stable inside useSessionState + useComposerQueue, the consumed callbacks are useCallback-stable in useShellSessions
-  }, [pendingIngestPaths, pendingQuestion, pendingSkillInvocations, sessionId, onSeedDraft, onSeedInvocations]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot per payload key: s.handleIngestMany / s.handleIngestDirectory / armWindow / hold / s.handleAsk are stable inside useSessionState + useComposerQueue, the consumed callbacks are useCallback-stable in useShellSessions
+  }, [pendingIngestPaths, pendingDirectories, pendingQuestion, pendingSkillInvocations, sessionId, onSeedDraft, onSeedInvocations, onSeedData]);
 
   // --- Right-sidebar instance strip (ADR-0155, #1689, #1693) ---------------
   // Every strip member is an openable, closable chip -- the start face
