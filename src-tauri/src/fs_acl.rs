@@ -245,7 +245,9 @@ fn resolve(requested: &str, mode: AccessMode) -> Result<PathBuf, FsAclReason> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{
+        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind,
+    };
     use crate::workingset::WorkingSet;
     use std::fs;
     use tempfile::{NamedTempFile, TempDir};
@@ -269,6 +271,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         ws
     }

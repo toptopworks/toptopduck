@@ -27,7 +27,7 @@ use crate::ingest;
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, LoadError, LoadOutcome, RectifyProvenance, SheetGuidance,
-    SourceLifecycleKind,
+    SourceKind, SourceLifecycleKind,
 };
 
 /// The parsed sheets of a workbook parked on the guided-load dialog (issue
@@ -53,6 +53,14 @@ impl GuidanceRetention {
     fn is_for(&self, path: impl AsRef<Path>) -> bool {
         self.source_path == path.as_ref().to_string_lossy()
     }
+}
+
+/// Derive the sanitized reference name off the path stem or fail with the
+/// shared Io error -- one wording for both the file and directory faces.
+fn reference_name_or_fail(path: &Path) -> Result<String, LoadError> {
+    ingest::derive_reference_name(path).ok_or_else(|| LoadError::Io {
+        detail: "无法从路径推导数据集名".into(),
+    })
 }
 
 impl super::Session {
@@ -83,6 +91,115 @@ impl super::Session {
         }
     }
 
+    /// Ingest an external directory as a reference-form dataset (ADR-0156):
+    /// the definition is the directory root + the fixed recursive parquet
+    /// glob -- no copy-in, no snapshot, no `source_files` entry. Validates
+    /// fail-fast (zero match, schema uniformity, D2/D3), computes the
+    /// descriptor metadata from parquet footers (D5), binds the view on the
+    /// admin engine, and registers. Transactional like [`Self::ingest`]: on
+    /// any failure the working set is unchanged.
+    pub fn ingest_directory(&mut self, path: &Path) -> LoadOutcome {
+        let reference_name = match reference_name_or_fail(path) {
+            // ADR-0141 D6: the private face yields to the shared vocabulary.
+            Ok(n) => super::shared_datasets::deconflict_with_shared(
+                &n,
+                &self.working_set,
+                self.runtime_facts.workspace.as_deref(),
+                Some(&self.shared_attaches),
+            ),
+            Err(e) => return LoadOutcome::Error(e),
+        };
+        // ADR-0037 display label: the readable directory name, de-conflicted
+        // at the display layer like every source.
+        let raw_display = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(reference_name.as_str());
+        let display_name = self.working_set.deconflict_display(raw_display);
+
+        let descriptor = match self.ingest_directory_as(path, &reference_name, &display_name) {
+            Ok(d) => d,
+            Err(e) => return LoadOutcome::Error(e),
+        };
+        // ADR-0040: the add rides the same lifecycle event as a file upload.
+        self.append_source_event(
+            SourceLifecycleKind::Added,
+            &descriptor.reference_name,
+            &descriptor.display_name,
+        );
+        LoadOutcome::Loaded(descriptor)
+    }
+
+    /// The rebuild half of the directory face, shared by the private ingest
+    /// and the resume replay (which owns the reference name + display label
+    /// already -- `resume_ingest_at`'s contract, no derive / de-conflict /
+    /// event). Validates fail-fast, computes metadata from parquet footers
+    /// (the replay path has no companion to carry it), binds the view, and
+    /// registers; on any failure the working set is unchanged.
+    pub(super) fn ingest_directory_as(
+        &mut self,
+        path: &Path,
+        reference_name: &str,
+        display_name: &str,
+    ) -> Result<DatasetDescriptor, LoadError> {
+        // All engine reads happen before any working-set mutation, in one
+        // immutable borrow scope -- the register half below needs `&mut`.
+        // Glob metacharacters in the raw path (ADR-0156 D2) would make the
+        // recursive glob misread the picked root -- refuse before any
+        // engine read so the working set stays untouched either way.
+        if ingest::directory::root_has_glob_metacharacters(path) {
+            return Err(LoadError::DirectoryGlobEscape);
+        }
+        let glob = ingest::directory::directory_glob(path);
+        let (columns, row_count, sample) = (|| -> Result<_, LoadError> {
+            let conn = self.admin_engine.acquire().map_err(|e| LoadError::Other {
+                detail: format!("engine unavailable: {e}"),
+            })?;
+            let files = ingest::directory::list_parquet_files(conn, &glob)?;
+            if files.is_empty() {
+                // Zero match (D3's ingest-time existence check): fail fast
+                // with the self-correcting wording the UI owns.
+                return Err(LoadError::DirectoryNoParquet);
+            }
+            let columns = ingest::directory::verify_schema_uniform(conn, &files)
+                .map_err(|detail| LoadError::DirectorySchemaMismatch { detail })?;
+            let row_count = ingest::directory::count_glob_rows(conn, &glob)?;
+            let sample = ingest::directory::read_glob_sample(conn, &columns, &glob)?;
+            Ok((columns, row_count, sample))
+        })()?;
+
+        // Bind the view: the CREATE's read_parquet bind is the existence
+        // check (D3). A race between the listing above and this statement
+        // (every file deleted in between) surfaces here as an honest Io.
+        self.admin_engine
+            .execute_batch(&ingest::directory::directory_view_sql(reference_name, path))
+            .map_err(|e| LoadError::Io {
+                detail: format!("failed to bind directory view: {e}"),
+            })?;
+
+        let descriptor = DatasetDescriptor {
+            reference_name: reference_name.to_string(),
+            display_name: display_name.to_string(),
+            source_path: path.to_string_lossy().to_string(),
+            columns,
+            row_count,
+            sample,
+            // A live source tracks no content identity (ADR-0156 D3):
+            // the reference name IS the identity, like a materialized
+            // result's.
+            fingerprint: String::new(),
+            // No snapshot exists to size: 0 renders no size line (issue
+            // #1485's never-a-fake-value contract).
+            size_bytes: 0,
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: DatasetPrivacy::default(),
+            stale: None,
+            source_kind: SourceKind::DirectoryView,
+        };
+        self.working_set.register(descriptor.clone());
+        Ok(descriptor)
+    }
+
     /// Detach a source's read-only snapshot + drop it from the working set,
     /// WITHOUT appending a lifecycle event or cascading stale. Used during
     /// resume re-link / drift retry: the source is being re-ingested under
@@ -103,6 +220,28 @@ impl super::Session {
     /// attachment or a stray temp file, but the working set (source of truth)
     /// still reflects the removal; the session temp dir is wiped on drop.
     pub(super) fn release_snapshot(&mut self, reference_name: &str) {
+        // Reference-form removal (ADR-0156 D6): drop the session's view;
+        // the external directory is untouched -- no snapshot to DETACH, no
+        // file to delete, no reader provenance. The next per-turn sandbox
+        // stops creating the view once the working-set entry is gone.
+        let is_directory_view = self
+            .working_set
+            .get(reference_name)
+            .map(|d| d.source_kind == SourceKind::DirectoryView)
+            .unwrap_or(false);
+        if is_directory_view {
+            if let Err(e) = self.admin_engine.execute_batch(&format!(
+                "DROP VIEW IF EXISTS {};",
+                quote_ident(reference_name)
+            )) {
+                log::warn!(
+                    target: "toptopduck::session",
+                    "DROP VIEW failed for {reference_name}: {e}"
+                );
+            }
+            self.working_set.remove(reference_name);
+            return;
+        }
         if let Err(e) = self
             .admin_engine
             .execute_batch(&format!("DETACH {};", quote_ident(reference_name)))
@@ -135,19 +274,15 @@ impl super::Session {
     }
 
     fn ingest_structured(&mut self, path: &Path, reader: &str) -> LoadOutcome {
-        let reference_name = match ingest::derive_reference_name(path) {
+        let reference_name = match reference_name_or_fail(path) {
             // ADR-0141 D6: the private face yields to the shared vocabulary.
-            Some(n) => super::shared_datasets::deconflict_with_shared(
+            Ok(n) => super::shared_datasets::deconflict_with_shared(
                 &n,
                 &self.working_set,
                 self.runtime_facts.workspace.as_deref(),
                 Some(&self.shared_attaches),
             ),
-            None => {
-                return LoadOutcome::Error(LoadError::Io {
-                    detail: "无法从路径推导数据集名".into(),
-                })
-            }
+            Err(e) => return LoadOutcome::Error(e),
         };
 
         // copy-in must succeed before the working set is touched.
@@ -205,6 +340,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         self.working_set.register(descriptor.clone());
         // ADR-0040: a successful add appends a source lifecycle event -- a
@@ -531,6 +667,7 @@ impl super::Session {
             rectify,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         })
     }
 
@@ -570,6 +707,189 @@ impl super::Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Write one parquet file into `dir` off an in-memory engine -- the
+    /// shared fixture for the reference-form face's session-level tests.
+    fn write_parquet(dir: &std::path::Path, name: &str, select: &str) {
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir.join(name).display().to_string().replace('\\', "/");
+        conn.execute_batch(&format!("COPY ({select}) TO '{file}' (FORMAT PARQUET);"))
+            .expect("write parquet");
+    }
+
+    /// ADR-0156 D1/D5: a directory with uniform parquet files ingests as a
+    /// reference-form dataset -- metadata computed at ingest (footer reads),
+    /// registered with the DirectoryView source kind, derived as its own
+    /// provenance arm, and NO snapshot file in the session tree.
+    #[test]
+    fn ingest_directory_registers_a_reference_form_dataset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a, 'x' AS b");
+        write_parquet(dir.path(), "b.parquet", "SELECT 2 AS a, 'y' AS b");
+        let mut session = crate::session::Session::new().expect("session");
+        let d = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(d.source_kind, SourceKind::DirectoryView);
+        // The reference name derives from the directory name (sanitized --
+        // a tempdir's leading dot is stripped; pinning the exact spelling
+        // would test sanitize_identifier, not this face).
+        assert!(!d.reference_name.is_empty());
+        assert_eq!(d.row_count, 2, "the footer-level count covers both files");
+        assert_eq!(d.columns.len(), 2);
+        assert_eq!(d.sample.len(), 2);
+        // No snapshot exists: no source-files entry, no store file.
+        assert!(!session.source_files.contains_key(&d.reference_name));
+        assert!(!session
+            .snapshot_dir()
+            .join(format!("{}.duckdb", d.reference_name))
+            .exists());
+        // The read face derives the reference-form arm.
+        let rows = session.list_rows();
+        assert_eq!(
+            rows[0].provenance,
+            crate::model::DatasetProvenance::DirectoryView
+        );
+    }
+
+    /// ADR-0156 D4 consumers: sql_from hands out the bare quoted name for a
+    /// directory dataset, and that form queries the bound view -- the
+    /// two-part file-source form would resolve its first part as a
+    /// catalog/schema and miss the view, breaking the detail preview, the
+    /// LLM sql_ref, and the sample tool.
+    #[test]
+    fn the_sql_from_form_queries_the_bound_directory_view() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a, 'x' AS b");
+        let mut session = crate::session::Session::new().expect("session");
+        let d = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        let from = session
+            .working_set
+            .sql_from(&d.reference_name)
+            .expect("registered");
+        assert_eq!(from, format!("\"{}\"", d.reference_name));
+        let admin = session.admin_engine.acquire().expect("engine");
+        let n: i64 = admin
+            .query_row(&format!("SELECT COUNT(*) FROM {from}"), [], |r| r.get(0))
+            .expect("the sql_from form resolves against the bound view");
+        assert_eq!(n, 1);
+    }
+
+    /// ADR-0156 D2: a schema mismatch fails ingest transactionally -- the
+    /// working set is unchanged and the error names the odd file.
+    #[test]
+    fn ingest_directory_fails_on_schema_mismatch_without_polluting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a, 'x' AS b");
+        write_parquet(dir.path(), "odd.parquet", "SELECT 1 AS a");
+        let mut session = crate::session::Session::new().expect("session");
+        match session.ingest_directory(dir.path()) {
+            LoadOutcome::Error(crate::model::LoadError::DirectorySchemaMismatch { detail }) => {
+                assert!(detail.contains("odd.parquet"), "detail: {detail}");
+            }
+            other => panic!("expected DirectorySchemaMismatch, got {other:?}"),
+        }
+        assert_eq!(
+            session.working_set.len(),
+            0,
+            "transactional: nothing registered"
+        );
+    }
+
+    /// ADR-0156 D2: zero parquet files fail ingest with the self-correcting
+    /// error (the UI names the parquet-only constraint).
+    #[test]
+    fn ingest_directory_fails_on_zero_match() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("notes.txt"), "not parquet").expect("txt");
+        let mut session = crate::session::Session::new().expect("session");
+        match session.ingest_directory(dir.path()) {
+            LoadOutcome::Error(crate::model::LoadError::DirectoryNoParquet) => {}
+            other => panic!("expected DirectoryNoParquet, got {other:?}"),
+        }
+        assert_eq!(session.working_set.len(), 0);
+    }
+
+    /// ADR-0156 D2: a root holding glob metacharacters fails ingest before
+    /// any engine read -- the recursive glob is spliced with the raw path,
+    /// so a bracketed name would read as a character class and a starred
+    /// name would sweep sibling directories past the picked root. The
+    /// working set is unchanged.
+    #[test]
+    fn ingest_directory_fails_on_glob_metacharacters_in_the_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bracketed = dir.path().join("Reports[old]");
+        std::fs::create_dir(&bracketed).expect("bracketed dir");
+        write_parquet(&bracketed, "a.parquet", "SELECT 1 AS a, 'x' AS b");
+        let mut session = crate::session::Session::new().expect("session");
+        match session.ingest_directory(&bracketed) {
+            LoadOutcome::Error(crate::model::LoadError::DirectoryGlobEscape) => {}
+            other => panic!("expected DirectoryGlobEscape, got {other:?}"),
+        }
+        assert_eq!(session.working_set.len(), 0);
+    }
+
+    /// The reference name de-conflicts like any source (ADR-0022 name_N):
+    /// re-ingesting the same directory root takes the suffixed name, never
+    /// a collision.
+    #[test]
+    fn ingest_directory_deconflicts_a_repeated_directory_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a");
+        let mut session = crate::session::Session::new().expect("session");
+        let first = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        let second = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_ne!(first.reference_name, second.reference_name);
+        assert!(second
+            .reference_name
+            .starts_with(&format!("{}_", first.reference_name)));
+        assert_eq!(session.working_set.len(), 2);
+    }
+
+    /// ADR-0156 D6: removal drops the session's view and leaves the
+    /// external directory untouched -- the files are still there and still
+    /// loadable afterwards.
+    #[test]
+    fn removing_a_directory_dataset_leaves_the_external_directory_intact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a");
+        let mut session = crate::session::Session::new().expect("session");
+        let d = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        // The sole source: the last-source exception lets the removal run
+        // without a continuation pick.
+        session.remove_source(&d.reference_name).expect("remove");
+        assert_eq!(session.working_set.len(), 0);
+        // The view is gone from the admin engine...
+        let conn = session.admin_engine.acquire().expect("engine");
+        assert!(
+            conn.execute_batch(&format!(
+                "SELECT * FROM {};",
+                quote_ident(&d.reference_name)
+            ))
+            .is_err(),
+            "the view is dropped with the dataset"
+        );
+        // ...and the external files survived.
+        assert!(dir.path().join("a.parquet").exists());
+        // Re-ingesting the same root works (the name is free again).
+        assert!(matches!(
+            session.ingest_directory(dir.path()),
+            LoadOutcome::Loaded(_)
+        ));
+    }
 
     /// The Loaded descriptor's size_bytes must equal the store file's final
     /// on-disk length (issue #1485): the stat runs after the writing

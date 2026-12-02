@@ -191,7 +191,7 @@ fn err_message(result_name: &str, e: ExecError) -> String {
 mod tests {
     use super::*;
     use crate::analysis_tools::test_support::{inert_deps, inert_deps_with_temp};
-    use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance, SourceKind};
     use crate::session::engine::AdminEngine;
 
     /// A descriptor factory for the payload-shape test.
@@ -211,6 +211,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1067,6 +1068,7 @@ mod tests {
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
             }),
+            source_kind: SourceKind::File,
         });
         let mut sources = std::collections::HashMap::new();
         let mut refs = std::collections::HashMap::new();

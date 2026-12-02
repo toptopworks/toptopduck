@@ -896,6 +896,19 @@ export default function App() {
     [activeSessionId, readFields],
   );
 
+  // ADR-0156: shell-level directory ingest. Session-only by design (v1 is
+  // the session-private face): the menu entry renders disabled on cold
+  // start, and the idle fallback is a no-op, so this branch only fires with
+  // an active session.
+  const handleShellIngestDirectory = useCallback(
+    (path: string) => {
+      if (activeSessionId === null) return;
+      const fields = readFields(activeSessionId);
+      if (fields) fields.handleIngestDirectory(path);
+    },
+    [activeSessionId, readFields],
+  );
+
   // --- In-app navigation history (issue #288) -----------------------------
   // The back/forward stack is driven by a derived `location` NavEntry (active
   // session + settings overlay state). NavigationHistoryProvider pushes on
@@ -1366,6 +1379,7 @@ export default function App() {
                       >
                         <ComposerContextPanel
                           onIngestFiles={handleShellIngestFiles}
+                          onIngestDirectory={handleShellIngestDirectory}
                           loading={composer.loading}
                           pendingFiles={isColdStart ? pendingFiles : undefined}
                           onClearPendingFiles={() => setPendingFiles([])}

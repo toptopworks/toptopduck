@@ -125,6 +125,34 @@ pub(crate) fn attach_sources(
         if working_set.is_result(&d.reference_name) {
             continue; // results are mirrored separately, not attached
         }
+        if d.source_kind == crate::model::SourceKind::DirectoryView {
+            // A resume-degraded directory (ADR-0156 D3) skips the bind: the
+            // view must not answer queries, and building it against a gone
+            // directory would fail the CREATE's read_parquet bind and take
+            // the whole sandbox open down with it -- every query, not just
+            // the ones naming this dataset. The gateway's stale refusal
+            // already covers referencing SQL; inside the sandbox the name
+            // simply resolves to "does not exist".
+            if d.stale.is_some() {
+                continue;
+            }
+            // Reference-form (ADR-0156 D4): no snapshot to attach -- the
+            // view IS the face, created here so the reference name resolves
+            // like any attached source. Every query reads the directory's
+            // current files (live-source semantics, D3); the CREATE's
+            // read_parquet bind re-checks existence per turn.
+            let sql = crate::ingest::directory::directory_view_sql(
+                &d.reference_name,
+                std::path::Path::new(&d.source_path),
+            );
+            sandbox.execute_batch(&sql).map_err(|e| {
+                ExecError::new(
+                    classify_duckdb_error(&e.to_string()),
+                    format!("沙箱建目录视图「{}」失败：{e}", d.reference_name),
+                )
+            })?;
+            continue;
+        }
         // Every registered source records its file at attach, so a miss is an
         // invariant break -- surface it honestly rather than silently skip.
         let file = source_files.get(&d.reference_name).ok_or_else(|| {
@@ -428,5 +456,87 @@ mod tests {
             .query_row("SELECT c FROM result_1 WHERE a = 2", [], |r| r.get(0))
             .unwrap();
         assert_eq!(c2, 2.5);
+    }
+
+    /// ADR-0156 D3/D6 on the sandbox face: a resume-degraded directory row
+    /// carries a stale anchor and must not reach the per-turn CREATE -- a
+    /// gone directory would fail the view bind and take every query of the
+    /// turn down with it, not just the ones naming the dataset. A live
+    /// directory still binds, so the degraded sibling costs nothing.
+    #[test]
+    fn attach_sources_skips_stale_directory_rows_and_binds_live_ones() {
+        use crate::model::{
+            ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind,
+            StaleAnchor, StaleReason,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let gone = tempfile::tempdir().expect("gone dir");
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+
+        let directory_row =
+            |reference_name: &str, path: String, stale: Option<StaleAnchor>| DatasetDescriptor {
+                reference_name: reference_name.to_string(),
+                display_name: reference_name.to_string(),
+                source_path: path,
+                columns: vec![ColumnSchema {
+                    name: "a".into(),
+                    canonical_type: "INTEGER".into(),
+                }],
+                row_count: 1,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale,
+                source_kind: SourceKind::DirectoryView,
+            };
+        let mut ws = WorkingSet::default();
+        ws.register(directory_row(
+            "logs",
+            dir.path().display().to_string(),
+            None,
+        ));
+        ws.register(directory_row(
+            "dead",
+            gone_path.display().to_string(),
+            Some(StaleAnchor {
+                reference_name: "dead".into(),
+                display_name: "dead".into(),
+                reason: StaleReason::Deleted,
+            }),
+        ));
+
+        let snapshot = EngineDefaults {
+            memory_limit: "256MB".to_string(),
+            threads: 2,
+            row_cap: 500,
+            extension_channel: crate::app_config::ExtensionChannel::default(),
+        };
+        let sbx = open(&snapshot).expect("sandbox opens");
+        let files = HashMap::new();
+        attach_sources(&sbx, &ws, &files).expect("the stale row skips, the live row binds");
+
+        let n: i64 = sbx
+            .query_row("SELECT COUNT(*) FROM \"logs\"", [], |r| r.get(0))
+            .expect("the live directory view answers");
+        assert_eq!(n, 1);
+        assert!(
+            sbx.execute_batch("SELECT * FROM \"dead\";").is_err(),
+            "the degraded row leaves no resolvable view"
+        );
     }
 }

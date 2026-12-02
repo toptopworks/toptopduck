@@ -23,3 +23,11 @@ export async function pickDataFiles(intl: IntlShape): Promise<string[]> {
   });
   return typeof selected === "string" ? [selected] : selected ?? [];
 }
+
+// The add-directory picker (ADR-0156): single directory-root semantics -- the
+// dataset's definition is exactly this root plus the fixed recursive parquet
+// glob. A cancelled picker resolves to null so the caller no-ops.
+export async function pickDataDirectory(): Promise<string | null> {
+  const selected = await open({ directory: true, multiple: false });
+  return typeof selected === "string" ? selected : null;
+}

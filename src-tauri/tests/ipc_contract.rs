@@ -12,7 +12,7 @@ use toptopduck_lib::commands::LiveSessionEntry;
 use toptopduck_lib::{
     DatasetDescriptor, DatasetPrivacy, GuidanceReason, GuidanceRequest, GuidanceSheet,
     GuidanceSheetState, LoadError, LoadOutcome, RectifyProvenance, SessionId, SheetRectify,
-    Tunables,
+    SourceKind, Tunables,
 };
 
 /// Serialize `value`, assert the JSON equals `expected` (the pinned wire
@@ -114,6 +114,7 @@ fn sample_descriptor() -> DatasetDescriptor {
         privacy: DatasetPrivacy::default(),
         size_bytes: 0,
         stale: None,
+        source_kind: SourceKind::File,
     }
 }
 
@@ -125,7 +126,33 @@ fn load_outcome_loaded_carries_descriptor_in_data() {
     // so the cross-PRD contract (issue #9) is pinned here for the frontend mirror.
     assert_wire(
         &LoadOutcome::Loaded(sample_descriptor()),
-        r#"{"kind":"Loaded","data":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]}}}"#,
+        r#"{"kind":"Loaded","data":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"file"}}"#,
+    );
+}
+
+#[test]
+fn directory_view_serializes_with_the_snake_case_source_kind() {
+    // ADR-0156 D1: the frontend mirrors SourceKind through hand-written
+    // string literals, and the two-word variant is exactly where a
+    // snake_case rename is easiest to mistype -- pin the "directory_view"
+    // wire value the four TS equality checks branch on, the same way the
+    // sibling rename_all enums carry their pins.
+    let mut directory = sample_descriptor();
+    directory.source_kind = SourceKind::DirectoryView;
+    assert_wire(
+        &LoadOutcome::Loaded(directory),
+        r#"{"kind":"Loaded","data":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"directory_view"}}"#,
+    );
+}
+
+#[test]
+fn directory_glob_escape_serializes_as_a_bare_kind() {
+    // The glob-metacharacter refusal (ADR-0156 D2) rides the same envelope
+    // as its sibling directory kinds -- a bare kind tag, no data payload,
+    // mirroring DirectoryNoParquet.
+    assert_wire(
+        &LoadError::DirectoryGlobEscape,
+        r#"{"kind":"DirectoryGlobEscape"}"#,
     );
 }
 
@@ -245,7 +272,7 @@ fn turn_outcome_materialized_carries_the_promotion_chain_and_assumption() {
             body: None,
             assumption: None,
         },
-        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]}},"sql":"SELECT 1"}],"viz":null,"body":null,"assumption":null}}"#,
+        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"file"},"sql":"SELECT 1"}],"viz":null,"body":null,"assumption":null}}"#,
     );
 }
 
@@ -272,7 +299,7 @@ fn turn_outcome_materialized_carries_a_viz_spec() {
             body: None,
             assumption: None,
         },
-        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]}},"sql":"SELECT 1"}],"viz":{"kind":"bar","spec":"{\"mark\":\"bar\"}"},"body":null,"assumption":null}}"#,
+        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"file"},"sql":"SELECT 1"}],"viz":{"kind":"bar","spec":"{\"mark\":\"bar\"}"},"body":null,"assumption":null}}"#,
     );
 }
 

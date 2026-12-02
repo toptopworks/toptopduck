@@ -30,7 +30,7 @@ use crate::analysis_tools::test_support::inert_deps_with_temp;
 use crate::approval::{ApprovalResponse, ApprovalSink, ApprovalState};
 use crate::cancel::CancelToken;
 use crate::mcp::aggregator::McpAggregator;
-use crate::model::TurnPhase;
+use crate::model::{SourceKind, TurnPhase};
 use crate::provider::tool_calling::{
     ToolDefinition, ToolTurnMessage, ToolTurnOutcome, ToolTurnReply, ToolTurnRequest,
 };
@@ -369,6 +369,7 @@ impl Harness {
             privacy: crate::model::DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
     }
 

@@ -251,7 +251,7 @@ mod tests {
     /// serialization).
     #[test]
     fn success_outcome_serializes_as_non_error_content() {
-        use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance};
+        use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance, SourceKind};
         let engine = AdminEngine::materialized();
         let mut ws = WorkingSet::default();
         ws.register(DatasetDescriptor {
@@ -269,6 +269,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let mut sources = HashMap::new();
         let mut refs = HashMap::new();
@@ -330,7 +331,7 @@ mod tests {
     #[test]
     fn dispatch_routes_explore_sample_and_materialize() {
         use crate::analysis_tools::test_support::inert_deps_with_temp;
-        use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance};
+        use crate::model::{ColumnSchema, DatasetPrivacy, RectifyProvenance, SourceKind};
         use crate::session::materializer::RealMaterializer;
         use tempfile::TempDir;
 
@@ -359,6 +360,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let mut sources = HashMap::new();
         let mut refs = HashMap::new();

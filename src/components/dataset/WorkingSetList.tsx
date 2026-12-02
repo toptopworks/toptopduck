@@ -613,10 +613,20 @@ function WorkingSetDeleteDialog({
             )}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            <FormattedMessage
-              id="workingSet.delete.description"
-              defaultMessage="The dataset is removed and its name is released — any SQL reading from it will fail. This cannot be undone; the file must be re-uploaded to restore it."
-            />
+            {/* ADR-0156 D6: removing a reference-form dataset drops only the
+                reference -- the external directory is untouched, so the
+                copy-in wording (re-upload the file) must not render. */}
+            {target.source_kind === "directory_view" ? (
+              <FormattedMessage
+                id="workingSet.delete.directoryDescription"
+                defaultMessage="Only the reference is removed — the external directory and its files are untouched. Any SQL reading from it will fail; re-adding the directory restores it."
+              />
+            ) : (
+              <FormattedMessage
+                id="workingSet.delete.description"
+                defaultMessage="The dataset is removed and its name is released — any SQL reading from it will fail. This cannot be undone; the file must be re-uploaded to restore it."
+              />
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {/* The pre-delete impact preview (issue #1063); DeleteImpactList

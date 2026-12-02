@@ -71,7 +71,19 @@ export interface DatasetDescriptor {
   // Rust `Option<StaleAnchor>` -- `skip_serializing_if` omits it on the wire
   // when active, so it is optional and never `null`.
   stale?: StaleAnchor;
+  // The static source-form axis (ADR-0156 D1, mirrors the Rust SourceKind):
+  // a copy-in file source vs a reference-form directory dataset. Known at
+  // ingest time and never drifts; the runtime provenance derivation carries
+  // its own reference-form arm off this axis. Required on the wire (the
+  // backend always serializes it; `#[serde(default)]` only heals older
+  // persisted recipes backend-side).
+  source_kind: SourceKind;
 }
+
+// The dataset's source form (ADR-0156 D1, mirrors the Rust SourceKind): how
+// the data body relates to its origin -- a frozen copy-in snapshot vs a live
+// reference to an external parquet directory.
+export type SourceKind = "file" | "directory_view";
 
 // Where a working-set entry came from (issue #1597, mirrors the Rust
 // DatasetProvenance): derived at the read face over the runtime truth (the
@@ -79,8 +91,10 @@ export interface DatasetDescriptor {
 // assignment faces keep the three apart (the attach resolver de-conflicts
 // against every held name and private registration yields to the shared
 // vocabulary); the one mint-side corner -- a manifest entry literally named
-// result_N -- derives as a materialized result.
-export type DatasetProvenance = "uploaded" | "shared" | "materialized";
+// result_N -- derives as a materialized result. The reference-form arm
+// (ADR-0156) derives off the descriptor's static source-kind axis, ahead of
+// the shared lookup.
+export type DatasetProvenance = "uploaded" | "shared" | "materialized" | "directory_view";
 
 // One row of the session working-set list face (issue #1597): the descriptor
 // plus the derived origin. The two extra fields are optional so a plain
@@ -130,6 +144,9 @@ export type LoadError =
   | { kind: "Parse"; data: { detail: string } }
   | { kind: "Io"; data: { detail: string } }
   | { kind: "UnknownDataset"; data: { reference_name: string } }
+  | { kind: "DirectoryGlobEscape" }
+  | { kind: "DirectoryNoParquet" }
+  | { kind: "DirectorySchemaMismatch"; data: { detail: string } }
   | { kind: "Other"; data: { detail: string } };
 
 // Why auto-tidy couldn't confidently rectify a sheet (issue #750): mirrors

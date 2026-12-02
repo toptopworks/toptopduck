@@ -171,6 +171,35 @@ pub struct DatasetDescriptor {
     /// byte-identical to pre-#40 (an active result never carried the field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<StaleAnchor>,
+    /// The static source-form axis (ADR-0156 D1): a copy-in file source (the
+    /// every-existing kind) vs a reference-form directory dataset (the
+    /// directory glob is the definition; no copy, no freeze). Known at
+    /// ingest time and never drifts -- the static twin of the runtime
+    /// provenance derivation, which carries its own reference-form arm.
+    /// `#[serde(default)]` keeps older manifests and recipes deserializing
+    /// to the copy-in form.
+    #[serde(default)]
+    pub source_kind: SourceKind,
+}
+
+/// The dataset's source form (ADR-0156 D1): how the data body relates to
+/// its origin. A copy-in source freezes content into a session-tree
+/// snapshot at ingest; a directory view references the directory's current
+/// parquet files by glob -- every query reads the directory as it stands
+/// now (live-source semantics, ADR-0156 D3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// A copy-in source: the data body is a frozen snapshot (uploaded,
+    /// derived, or shared-store attached).
+    #[default]
+    File,
+    /// A reference-form directory dataset: the definition is the directory
+    /// root plus the fixed recursive parquet glob; the view binds the glob.
+    /// Liveness is proactively gated at ingest and at the resume rebuild,
+    /// while the per-turn sandbox re-bind surfaces a directory vanishing
+    /// between those gates as an honest query-time IO error.
+    DirectoryView,
 }
 
 /// Why a result_N went stale and which kind of source event invalidated it
@@ -246,6 +275,10 @@ pub enum DatasetProvenance {
     Shared,
     /// A materialized turn result (`result_N`, main-DB physical table).
     Materialized,
+    /// A reference-form directory dataset (ADR-0156 D1): the descriptor's
+    /// static source-kind axis says the entry is a live view over an
+    /// external parquet directory, not a copy-in snapshot.
+    DirectoryView,
 }
 
 /// One row of the session working-set list face (issue #1597): the descriptor
@@ -381,6 +414,24 @@ pub enum LoadError {
     UnknownDataset {
         reference_name: String,
     },
+    /// The picked directory holds no parquet files (ADR-0156 D2:
+    /// parquet-only in v1). Surfaced distinctly so the UI can name the
+    /// format constraint and the user can self-correct by picking a
+    /// directory that has parquet files.
+    DirectoryNoParquet,
+    /// The directory's parquet files disagree on the column schema
+    /// (ADR-0156 D2: `union_by_name` is off, a mismatch fails ingest).
+    /// The detail names the odd file and its difference -- English
+    /// technical text for the frontend's folded details region.
+    DirectorySchemaMismatch {
+        detail: String,
+    },
+    /// The picked directory's path holds glob metacharacters (ADR-0156
+    /// D2): the recursive glob is spliced with the raw path, so a name
+    /// like `Reports[old]` reads as a character class and a starred name
+    /// silently sweeps sibling directories past the picked root. Refused
+    /// up front so the glob always means the directory the user picked.
+    DirectoryGlobEscape,
     Other {
         detail: String,
     },
@@ -400,6 +451,15 @@ impl std::fmt::Display for LoadError {
             Self::Io { detail } => write!(f, "read failed: {detail}"),
             Self::UnknownDataset { reference_name } => {
                 write!(f, "dataset not found: {reference_name}")
+            }
+            Self::DirectoryNoParquet => {
+                write!(f, "directory holds no parquet files (parquet-only in v1)")
+            }
+            Self::DirectorySchemaMismatch { detail } => {
+                write!(f, "directory schema mismatch: {detail}")
+            }
+            Self::DirectoryGlobEscape => {
+                write!(f, "directory path holds glob metacharacters")
             }
             Self::Other { detail } => write!(f, "load failed: {detail}"),
         }

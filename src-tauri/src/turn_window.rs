@@ -264,7 +264,16 @@ pub fn resolve_active(working_set: &WorkingSet, history: &[TurnRecord]) -> Optio
             Some(primary.dataset.reference_name.clone())
         }
     });
-    last_result.or_else(|| working_set.active().map(|d| d.reference_name.clone()))
+    // The source fallback applies the same liveness bar: a resume-degraded
+    // directory source (ADR-0156 D3) carries a stale anchor, and the active
+    // pointer must not aim the next question at a dataset the window filter
+    // below drops.
+    last_result.or_else(|| {
+        working_set
+            .active()
+            .filter(|d| d.stale.is_none())
+            .map(|d| d.reference_name.clone())
+    })
 }
 
 /// Build the windowed conversation payload (ADR-0023/0039). The last
@@ -326,9 +335,11 @@ fn assemble_datasets(
     working_set
         .list()
         .iter()
-        // Exclude stale results (issue #40, ADR-0013 invariant 3): a stale
-        // result_N must not enter the LLM-visible working set. Sources are
-        // never stale (removed outright, not soft-invalidated).
+        // Exclude stale rows (issue #40, ADR-0013 invariant 3): a stale
+        // result_N must not enter the LLM-visible working set, and a
+        // resume-degraded directory source (ADR-0156 D3) is excluded the
+        // same way; other sources are removed outright, never
+        // soft-invalidated.
         .filter(|d| d.stale.is_none())
         .map(|d| dataset_ref(d, working_set, &in_window_results))
         // ADR-0141 D3: the bound workspace's un-attached shared datasets
@@ -500,8 +511,8 @@ mod tests {
     use super::*;
     use crate::approval::OperationKind;
     use crate::model::{
-        DatasetPrivacy, Promotion, RectifyProvenance, TextKind, TraceEntryView, TraceRound,
-        TurnFailure, TurnOutcome, TurnProvenance,
+        DatasetPrivacy, Promotion, RectifyProvenance, SourceKind, StaleAnchor, StaleReason,
+        TextKind, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnProvenance,
     };
 
     /// Build column schemas from (name, type) pairs.
@@ -529,6 +540,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -546,6 +558,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1181,6 +1194,28 @@ mod tests {
         let (ws, _) = source_plus_turns(0);
         let history = vec![textual_turn("哪个名字")];
         assert_eq!(resolve_active(&ws, &history).as_deref(), Some("people"));
+    }
+
+    #[test]
+    fn resolve_active_skips_a_resume_degraded_directory_source() {
+        // ADR-0156 D3: a directory source degraded by the resume carries a
+        // stale anchor; the active fallback must not aim the next question
+        // at a row the window filter drops, so the degraded source resolves
+        // to no default target. A live directory source resolves normally.
+        let (mut ws, _) = source_plus_turns(0);
+        let mut degraded = source("logs", &[("a", "BIGINT")], vec![vec!["1".to_string()]]);
+        degraded.source_kind = SourceKind::DirectoryView;
+        degraded.stale = Some(StaleAnchor {
+            reference_name: "logs".into(),
+            display_name: "logs".into(),
+            reason: StaleReason::Deleted,
+        });
+        ws.register(degraded); // the degraded row is now the active source
+        assert_eq!(resolve_active(&ws, &[]).as_deref(), None);
+        let mut live = source("sales", &[("a", "BIGINT")], vec![vec!["1".to_string()]]);
+        live.source_kind = SourceKind::DirectoryView;
+        ws.register(live);
+        assert_eq!(resolve_active(&ws, &[]).as_deref(), Some("sales"));
     }
 
     #[test]

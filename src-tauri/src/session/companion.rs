@@ -25,7 +25,7 @@ use duckdb::{params, AccessMode, Config, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{DatasetDescriptor, RectifyProvenance, StaleAnchor};
+use crate::model::{DatasetDescriptor, RectifyProvenance, SourceKind, StaleAnchor};
 use crate::persistence::recipe::{
     Recipe, RecipeEntry, RecipeOutcome, RecipePromotion, RECIPE_FORMAT_VERSION,
 };
@@ -270,6 +270,12 @@ pub(super) fn probe(recipe_path: &Path, recipe: &Recipe) -> Option<WorkingSetMet
     // residual TOCTOU failure as an honest error rather than a fallback that
     // could not proceed either).
     for s in &recipe.sources {
+        // A reference-form source keeps no tree snapshot (ADR-0156): the
+        // restore-time view rebuild is its existence check, so there is no
+        // file to validate here -- skipping keeps the companion a hit.
+        if s.source_kind == SourceKind::DirectoryView {
+            continue;
+        }
         let file = snapshot_file(tree, &s.reference_name);
         if Connection::open_with_flags(&file, read_only_config()?).is_err() {
             return None;
@@ -324,7 +330,7 @@ pub(super) fn discard(recipe_path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::RectifyProvenance;
+    use crate::model::{RectifyProvenance, SourceKind};
     use crate::persistence::recipe::{Recipe, RecipePromotion, RecipeTurn, SourceRef};
 
     fn recipe_with(sql: &str) -> Recipe {
@@ -338,6 +344,7 @@ mod tests {
                 rectify: RectifyProvenance::NotApplicable,
                 fingerprint: "fp".into(),
                 reader: None,
+                source_kind: SourceKind::File,
             }],
             vec![RecipeEntry::Turn(RecipeTurn::without_audit(
                 "q",
@@ -383,6 +390,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         stamp(&conn, &recipe, &ws, HashMap::new()).expect("stamp");
         drop(conn);
@@ -414,6 +422,50 @@ mod tests {
             row.is_none(),
             "no _meta row was written for the degraded settle"
         );
+    }
+
+    /// ADR-0156: a reference-form source keeps no tree snapshot, so the
+    /// probe must not demand one -- skipping keeps the companion a hit
+    /// (demanding an absent file would force a needless full replay).
+    #[test]
+    fn probe_skips_directory_sources_with_no_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recipe = Recipe::build(
+            "s".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: "/data/logs".into(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+            Some("logs".into()),
+        )
+        .expect("recipe builds");
+        let conn = Connection::open(dir.path().join(COMPANION_FILE_NAME)).expect("companion");
+        let mut ws = WorkingSet::default();
+        ws.register(DatasetDescriptor {
+            reference_name: "logs".into(),
+            display_name: "logs".into(),
+            source_path: "/data/logs".into(),
+            columns: Vec::new(),
+            row_count: 0,
+            sample: Vec::new(),
+            fingerprint: String::new(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: Default::default(),
+            size_bytes: 0,
+            stale: None,
+            source_kind: SourceKind::DirectoryView,
+        });
+        stamp(&conn, &recipe, &ws, HashMap::new()).expect("stamp");
+        drop(conn);
+        // No snapshots dir, no snapshot file -- the probe still hits.
+        assert!(probe(&dir.path().join("recipe.json"), &recipe).is_some());
     }
 
     #[test]

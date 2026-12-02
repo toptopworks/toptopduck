@@ -54,7 +54,8 @@ const PANEL_CARD_BASE = "panel bg-card border rounded-lg shadow-sm p-4";
 // A manifest entry onto the detail renderer's descriptor: the label comes
 // from the manifest, the shared format has no rectify step, and a shared
 // attach is never stale (staleness is a session-side result concept). The
-// fingerprint is the store key (the source bytes' SHA256).
+// fingerprint is the store key (the source bytes' SHA256). A manifest entry
+// is always copy-in (ADR-0156: the manifest carries no external paths).
 function toDescriptor(d: ListedWorkspaceDataset): DatasetDescriptor {
   return {
     reference_name: d.reference_name,
@@ -67,6 +68,7 @@ function toDescriptor(d: ListedWorkspaceDataset): DatasetDescriptor {
     size_bytes: d.size_bytes,
     rectify: { kind: "NotApplicable" },
     privacy: d.privacy,
+    source_kind: "file",
   };
 }
 

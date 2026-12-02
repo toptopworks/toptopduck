@@ -651,8 +651,8 @@ fn lift_exec_error(e: ExecError) -> SandboxExecError {
 mod tests {
     use super::*;
     use crate::model::{
-        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, StaleAnchor,
-        StaleReason,
+        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind,
+        StaleAnchor, StaleReason,
     };
     use crate::workingset::WorkingSet;
     use std::fs;
@@ -712,6 +712,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         ws
     }
@@ -739,6 +740,7 @@ mod tests {
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
             }),
+            source_kind: SourceKind::File,
         });
         ws
     }

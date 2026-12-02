@@ -5,83 +5,114 @@ import { IntlProvider } from "react-intl";
 
 import { ComposerContextPanel } from "../ComposerContextPanel";
 
-// ComposerContextPanel is now the Files-only button (the Skills trigger chip
-// retired with the mount popover, #962; the MCP chip, ADR-0106). The button
-// opens the file dialog directly -- no popover shell. Mocked dialog plugin so the view never
-// hits Tauri (ADR-0029).
+// ComposerContextPanel is the "+" data menu (ADR-0156 adds the directory
+// entry beside the files entry; the Skills chip retired with #962, the MCP
+// chip with ADR-0106). The trigger opens a two-entry dropdown; each entry
+// opens its own dialog. Mocked dialog plugin so the view never hits Tauri
+// (ADR-0029).
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { open } from "@tauri-apps/plugin-dialog";
 
-function renderButton(
+function renderMenu(
   props: Partial<{
     onIngestFiles: (paths: string[]) => void;
+    onIngestDirectory: (path: string) => void;
     loading: boolean;
     pendingFiles: string[];
     onClearPendingFiles: () => void;
   }> = {},
 ) {
   const onIngestFiles = props.onIngestFiles ?? vi.fn();
+  const onIngestDirectory = props.onIngestDirectory ?? vi.fn();
   const view: ReactElement = (
     <IntlProvider locale="en" messages={{}} onError={() => {}}>
       <ComposerContextPanel
         onIngestFiles={onIngestFiles}
+        onIngestDirectory={onIngestDirectory}
         loading={props.loading ?? false}
         pendingFiles={props.pendingFiles}
         onClearPendingFiles={props.onClearPendingFiles}
       />
     </IntlProvider>
   );
-  return { ...render(view), onIngestFiles };
+  return { ...render(view), onIngestFiles, onIngestDirectory };
 }
 
-describe("ComposerContextPanel (Files button)", () => {
+// Radix dropdown opens on pointerdown (the #1595 posture), so the open
+// gesture is pointerDown + click on the trigger.
+function openMenu() {
+  const trigger = screen.getByRole("button", { name: "Add data" });
+  fireEvent.pointerDown(trigger);
+  fireEvent.click(trigger);
+}
+
+describe("ComposerContextPanel (+ data menu)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("opens the multi-select dialog on click", async () => {
+  it("offers both entries from the single + trigger", () => {
+    renderMenu();
+    openMenu();
+    expect(screen.getByRole("menuitem", { name: "Add files" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Add data directory" })).toBeInTheDocument();
+  });
+
+  it("routes a file pick through onIngestFiles (multi-select unchanged)", async () => {
     vi.mocked(open).mockResolvedValue(["/a.csv", "/b.csv"]);
-    const { onIngestFiles } = renderButton();
+    const { onIngestFiles } = renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add files" }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
+    await waitFor(() => expect(onIngestFiles).toHaveBeenCalledWith(["/a.csv", "/b.csv"]));
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Add files" }));
-
+  it("routes a directory pick through onIngestDirectory (single root)", async () => {
+    vi.mocked(open).mockResolvedValue("/data/logs");
+    const { onIngestDirectory } = renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add data directory" }));
     expect(open).toHaveBeenCalledWith(
-      expect.objectContaining({ multiple: true }),
+      expect.objectContaining({ directory: true, multiple: false }),
     );
-    await waitFor(() =>
-      expect(onIngestFiles).toHaveBeenCalledWith(["/a.csv", "/b.csv"]),
-    );
+    await waitFor(() => expect(onIngestDirectory).toHaveBeenCalledWith("/data/logs"));
   });
 
-  it("normalizes a single-string dialog result into a one-path batch", async () => {
-    vi.mocked(open).mockResolvedValue("/a.csv");
-    const { onIngestFiles } = renderButton();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add files" }));
-
-    await waitFor(() => expect(onIngestFiles).toHaveBeenCalledWith(["/a.csv"]));
-  });
-
-  it("does not ingest when the dialog is cancelled", async () => {
+  it("does not call back when the dialog is cancelled", async () => {
     vi.mocked(open).mockResolvedValue(null);
-    const { onIngestFiles } = renderButton();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add files" }));
-
+    const { onIngestFiles, onIngestDirectory } = renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add files" }));
     await waitFor(() => expect(open).toHaveBeenCalled());
     expect(onIngestFiles).not.toHaveBeenCalled();
+    expect(onIngestDirectory).not.toHaveBeenCalled();
   });
 
   it("is disabled while the session is loading", () => {
-    renderButton({ loading: true });
-    expect(screen.getByRole("button", { name: "Add files" })).toBeDisabled();
+    renderMenu({ loading: true });
+    expect(screen.getByRole("button", { name: "Add data" })).toBeDisabled();
   });
 
-  // --- Cold-start draft mode (#500): the pending file queue chip ------------
+  // --- Cold-start draft mode (#500 / ADR-0156 D2): the directory entry is
+  // session-only; the pending file queue chip --------------------------------
+
+  it("disables the directory entry on the cold-start bar with a visible reason", () => {
+    renderMenu({ pendingFiles: ["/x/a.csv"] });
+    openMenu();
+    const entry = screen.getByRole("menuitem", { name: /Add data directory/ });
+    expect(entry).toHaveAttribute("aria-disabled", "true");
+    // The reason is visible ON the entry (a title tooltip never fires on a
+    // disabled item -- it ignores pointer events).
+    expect(entry).toHaveTextContent("Available once a session has started");
+    expect(screen.getByRole("menuitem", { name: "Add files" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
 
   it("renders a queued-count chip with the file names in the tooltip when pendingFiles is non-empty", () => {
-    renderButton({ pendingFiles: ["/x/a.csv", "/deep/dir/b.parquet"] });
+    renderMenu({ pendingFiles: ["/x/a.csv", "/deep/dir/b.parquet"] });
     const chip = screen.getByRole("generic", {
       name: "2 files queued for the next session",
     });
@@ -93,7 +124,7 @@ describe("ComposerContextPanel (Files button)", () => {
 
   it("clears the whole queue via the chip's X button", () => {
     const onClearPendingFiles = vi.fn();
-    renderButton({
+    renderMenu({
       pendingFiles: ["/x/a.csv"],
       onClearPendingFiles,
     });
@@ -102,14 +133,14 @@ describe("ComposerContextPanel (Files button)", () => {
   });
 
   it("renders no chip when pendingFiles is absent (session-active bar)", () => {
-    renderButton({});
+    renderMenu({});
     expect(
       screen.queryByRole("generic", { name: /files queued/ }),
     ).not.toBeInTheDocument();
   });
 
   it("renders no chip for an empty pending list", () => {
-    renderButton({ pendingFiles: [] });
+    renderMenu({ pendingFiles: [] });
     expect(
       screen.queryByRole("generic", { name: /files queued/ }),
     ).not.toBeInTheDocument();

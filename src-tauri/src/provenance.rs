@@ -413,7 +413,7 @@ mod tests {
     /// A working set with two sources + a result, for intersection checks.
     /// Mirrors the member_names the analyzer intersects against.
     fn ws_with_members(names: &[&str]) -> WorkingSet {
-        use crate::model::{ColumnSchema, DatasetDescriptor};
+        use crate::model::{ColumnSchema, DatasetDescriptor, SourceKind};
         let mut ws = WorkingSet::default();
         for n in names {
             ws.register(DatasetDescriptor {
@@ -431,6 +431,7 @@ mod tests {
                 privacy: crate::model::DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             });
         }
         ws

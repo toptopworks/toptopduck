@@ -122,7 +122,7 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     // The unified container holds the trigger (+), auth-mode chip, and the
     // textarea -- all inside .question-bar (ADR-0083 composer row restructured
     // into a single container).
-    const trigger = screen.getByRole("button", { name: "添加文件" });
+    const trigger = screen.getByRole("button", { name: "添加数据" });
     const chip = await screen.findByRole("button", { name: "授权模式：请求批准" });
     expect(bar?.contains(trigger)).toBe(true);
     expect(bar?.contains(chip)).toBe(true);
@@ -143,7 +143,7 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     const bar = document.querySelector(".question-bar");
     // Issue #351: with app-config still pending (no configured MCP, no skill
     // system) the trigger is the degraded pure add-files button.
-    const trigger = screen.getByRole("button", { name: "添加文件" });
+    const trigger = screen.getByRole("button", { name: "添加数据" });
     expect(bar?.contains(trigger)).toBe(true);
     // Issue #352: the chip reads the session's posture (per_call default)
     // and renders INSIDE the question-bar, not as a loose sibling.
@@ -219,7 +219,13 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     render(<App />);
     await openSession();
 
-    fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+    // ADR-0156: the file entry sits behind the + data menu.
+    // ADR-0156: the file entry sits behind the + data menu. The trigger may
+    // still be mounting when openSession resolves, so the query waits.
+    const trigger = await screen.findByRole("button", { name: "添加数据" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "添加文件" }));
 
     // The batch rides the existing ingest pipeline, one call per file, in
     // pick order (handleIngestMany, issue #351).

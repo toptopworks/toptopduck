@@ -70,6 +70,19 @@ export function ActiveSourceDeleteDialog({
               id="activeSourceDelete.description"
               defaultMessage="This is the dataset your conversation is using. After removing it, pick one of the remaining datasets to continue (or cancel — the working set stays unchanged)."
             />
+            {/* ADR-0156 D6: the reference-form removal drops only the
+                reference -- one appended sentence keeps the continuation
+                pick flow while naming what removal means for the external
+                directory. */}
+            {target.source_kind === "directory_view" && (
+              <>
+                {" "}
+                <FormattedMessage
+                  id="activeSourceDelete.directoryNote"
+                  defaultMessage="Removing it only drops the reference — the external directory is untouched."
+                />
+              </>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {/* The pre-delete impact preview (issue #1063); DeleteImpactList

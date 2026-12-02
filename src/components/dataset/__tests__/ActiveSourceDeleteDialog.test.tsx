@@ -202,4 +202,21 @@ describe("ActiveSourceDeleteDialog (issue #39)", () => {
     expect(screen.getByText("销量汇总")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
   });
+
+  it("appends the reference-only note for a directory target (ADR-0156 D6)", () => {
+    // A directory target's removal drops only the reference: one appended
+    // sentence names what removal means for the external directory, and a
+    // flipped kind ternary would leave the copy-in wording standing alone.
+    renderDialog(
+      <ActiveSourceDeleteDialog
+        sessionId="s1"
+        target={{ ...target, source_kind: "directory_view" }}
+        candidates={candidates}
+        onConfirm={vi.fn()}
+        onCancel={() => {}}
+      />,
+    );
+    expect(screen.getByText(/移除的只是引用/)).toBeInTheDocument();
+    expect(screen.getByText(/外部目录不受影响/)).toBeInTheDocument();
+  });
 });

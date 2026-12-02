@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use rust_xlsxwriter::Workbook;
 use serde_json::json;
-use toptopduck_lib::model::SkillLifecycleActor;
+use toptopduck_lib::model::{SkillLifecycleActor, SourceKind};
 use toptopduck_lib::persistence::{LoadError, SaveError};
 use toptopduck_lib::provider::tool_calling::{
     ToolTurnOutcome, ToolTurnReply, ToolTurnRequest, ToolUse,
@@ -1139,6 +1139,7 @@ fn resume_refuses_a_relative_path_that_escapes_the_duck_dir() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: "any".into(),
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -2759,6 +2760,7 @@ fn resume_falls_back_to_absolute_when_relative_path_is_missing() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint,
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -2804,6 +2806,7 @@ fn resume_falls_back_to_extension_dispatch_for_an_unrecognized_reader() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint,
             reader: Some("read_evil".into()),
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -2864,6 +2867,7 @@ fn resume_allows_a_pre_v2_fingerprint_as_an_algorithm_upgrade() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: bare_fp.clone(),
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -2918,6 +2922,7 @@ fn resume_surfaces_drift_for_an_empty_fingerprint_recipe() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: String::new(),
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -3087,6 +3092,7 @@ fn resume_prefers_relative_when_both_paths_stored_and_match_fingerprint() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: fingerprint.clone(),
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -3617,6 +3623,7 @@ fn resume_rejects_a_recipe_whose_active_points_at_an_unregistered_source() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint,
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         Some("people".into()),
@@ -3670,6 +3677,7 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint,
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![
             RecipeEntry::Turn(RecipeTurn::without_audit(
@@ -3967,6 +3975,7 @@ fn save_atomic_returns_io_error_when_the_target_directory_does_not_exist() {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: "fp".into(),
             reader: None,
+            source_kind: SourceKind::File,
         }],
         vec![],
         None,
@@ -4008,6 +4017,7 @@ fn save_atomic_failure_leaves_existing_recipe_bytes_unchanged() {
                 rectify: RectifyProvenance::NotApplicable,
                 fingerprint: "fp".into(),
                 reader: None,
+                source_kind: SourceKind::File,
             }],
             vec![],
             None,

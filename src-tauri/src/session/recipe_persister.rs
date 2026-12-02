@@ -205,6 +205,9 @@ impl RecipePersister {
                     // The recorded fn-named reader (ADR-0137 D4): replay
                     // re-reads by it. Absent for manual-ingest sources.
                     reader: self.source_readers.get(&d.reference_name).cloned(),
+                    // The static form rides the descriptor verbatim
+                    // (ADR-0156): resume splits on it.
+                    source_kind: d.source_kind,
                 }
             })
             .collect();
@@ -625,8 +628,8 @@ impl Default for RecipePersister {
 mod tests {
     use super::*;
     use crate::model::{
-        CancelledReason, DatasetDescriptor, SourceLifecycleEvent, SourceLifecycleKind, TextKind,
-        TurnOutcome, TurnRecord,
+        CancelledReason, DatasetDescriptor, SourceKind, SourceLifecycleEvent, SourceLifecycleKind,
+        TextKind, TurnOutcome, TurnRecord,
     };
     use crate::persistence::recipe::{
         RecipeEntry, RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RuntimeKind,
@@ -651,6 +654,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 

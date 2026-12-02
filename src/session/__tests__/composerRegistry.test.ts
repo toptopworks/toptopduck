@@ -15,6 +15,7 @@ function makeFields(
     handleAsk: vi.fn(),
     handleCancel: vi.fn(),
     handleIngestFiles: vi.fn(),
+    handleIngestDirectory: vi.fn(),
     rightSidebarCollapsed: false,
     rightSidebarFullwidth: false,
     ...overrides,

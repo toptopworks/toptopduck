@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ingest::schema::attach_sql;
 use crate::model::{
-    DatasetDescriptor, RectifyProvenance, SharedAttachEvent, StaleAnchor, StaleReason,
+    DatasetDescriptor, RectifyProvenance, SharedAttachEvent, SourceKind, StaleAnchor, StaleReason,
 };
 use crate::session::engine::AdminEngine;
 use crate::workingset::WorkingSet;
@@ -227,6 +227,7 @@ fn attached_descriptor(
         rectify: RectifyProvenance::NotApplicable,
         privacy: entry.privacy.clone(),
         stale,
+        source_kind: SourceKind::File,
     }
 }
 
@@ -629,6 +630,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let prev_active = working_set.active_name().map(str::to_string);
 
@@ -1281,6 +1283,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let mut attaches = SharedAttaches::default();
         // Card time: the manifest's people reserves people_2 under the
@@ -1330,6 +1333,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         let mut attaches = SharedAttaches::default();
         let first = attaches.resolve_or_assign("people", &working_set);

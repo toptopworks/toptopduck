@@ -16,6 +16,7 @@ export function src(name: string): DatasetDescriptor {
     sample: [["1"]],
     fingerprint: "ff".repeat(32),
     size_bytes: 0,
+    source_kind: "file",
     rectify: { kind: "NotApplicable" },
     privacy: { send_samples: true, type_only_columns: [] },
   };

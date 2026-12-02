@@ -316,20 +316,30 @@ impl WorkingSet {
     }
 
     /// The verbatim SQL FROM fragment for a dataset, or `None` if it isn't
-    /// registered. A source is an attached read-only catalog, referenced as
-    /// `"<ref>".data` (ADR-0012); a derived result is a main-DB physical table,
-    /// referenced as `"<ref>"` (ADR-0024). The identifier is tool-generated
-    /// (sanitized reference name / `result_N`), so quoting it is safe.
+    /// registered. A copy-in source is an attached read-only catalog,
+    /// referenced as `"<ref>".data` (ADR-0012); a directory dataset is a
+    /// bare view in the main catalog (ADR-0156 D4), referenced by its
+    /// quoted name like a derived result (ADR-0024). The identifier is
+    /// tool-generated (sanitized reference name / `result_N`), so quoting
+    /// it is safe.
     pub fn sql_from(&self, reference_name: &str) -> Option<String> {
         if !self.taken(reference_name) {
             return None;
         }
         let quoted = quote_reference(reference_name);
         if self.is_result(reference_name) {
-            Some(quoted)
-        } else {
-            Some(format!("{quoted}.data"))
+            return Some(quoted);
         }
+        // A directory dataset binds as a bare view in main, not an attached
+        // catalog -- the two-part form would resolve its first part as a
+        // catalog/schema and miss the view.
+        if self
+            .get(reference_name)
+            .is_some_and(|d| d.source_kind == crate::model::SourceKind::DirectoryView)
+        {
+            return Some(quoted);
+        }
+        Some(format!("{quoted}.data"))
     }
 
     /// Remove a dataset from the working set by reference name, returning the
@@ -376,9 +386,11 @@ impl WorkingSet {
     // is excluded from the LLM working set and refused as a new SQL reference
     // (ADR-0013 three invariants).
 
-    /// Whether `reference_name` is a stale result (ADR-0013). A source is never
-    /// stale (sources are removed outright, not soft-invalidated); a result_N
-    /// is stale once the cascade marked its descriptor.
+    /// Whether `reference_name` carries a stale anchor (ADR-0013). A
+    /// result_N is stale once the cascade marked its descriptor; a
+    /// directory source goes stale through the resume degrade
+    /// (ADR-0156 D3) -- the only soft-invalidated source form; every
+    /// other source is removed outright.
     pub fn is_stale(&self, reference_name: &str) -> bool {
         self.get(reference_name)
             .map(|d| d.stale.is_some())
@@ -640,7 +652,7 @@ pub(crate) fn deconflict_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ColumnSchema, RectifyProvenance, StaleAnchor, StaleReason};
+    use crate::model::{ColumnSchema, RectifyProvenance, SourceKind, StaleAnchor, StaleReason};
 
     fn descriptor(name: &str) -> DatasetDescriptor {
         descriptor_with(name, name)
@@ -665,6 +677,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -953,6 +966,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1030,6 +1044,20 @@ mod tests {
         assert_eq!(ws.sql_from("people").as_deref(), Some(r#""people".data"#));
         ws.register_result(result_descriptor("result_1"));
         assert_eq!(ws.sql_from("result_1").as_deref(), Some(r#""result_1""#));
+    }
+
+    #[test]
+    fn sql_from_picks_the_bare_name_for_a_directory_view() {
+        // ADR-0156 D4: a directory dataset binds as a bare view in the main
+        // catalog, not an attached catalog -- the two-part form would resolve
+        // its first part as a catalog/schema and never find the view, breaking
+        // every consumer of the reference-name face (detail preview, the LLM
+        // sql_ref, the sample tool).
+        let mut ws = WorkingSet::default();
+        let mut logs = descriptor_with("logs", "Logs");
+        logs.source_kind = SourceKind::DirectoryView;
+        ws.register(logs);
+        assert_eq!(ws.sql_from("logs").as_deref(), Some(r#""logs""#));
     }
 
     #[test]

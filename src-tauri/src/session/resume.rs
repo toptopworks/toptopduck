@@ -39,8 +39,9 @@ use super::{
 use crate::cancel::CancelToken;
 use crate::ingest::schema::attach_sql;
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, LoadError, RectifyProvenance, TraceEntryView, TraceRound,
-    TurnFailure, TurnOutcome, TurnProvenance, TurnRecord, TurnRuntime,
+    DatasetDescriptor, DatasetPrivacy, LoadError, RectifyProvenance, SourceKind, StaleAnchor,
+    StaleReason, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnProvenance, TurnRecord,
+    TurnRuntime,
 };
 use crate::persistence::read_recipe;
 use crate::persistence::recipe::{
@@ -744,6 +745,7 @@ fn register_stale_placeholders(working_set: &mut WorkingSet, recipe: &Recipe, en
                 rectify: RectifyProvenance::NotApplicable,
                 privacy: DatasetPrivacy::default(),
                 stale: Some(anchor.clone()),
+                source_kind: SourceKind::File,
             };
             working_set.register_result(placeholder);
         }
@@ -1176,6 +1178,59 @@ impl super::Session {
             // Rebuild drops the source and breaks to the next one.
             loop {
                 let src = recipe.sources[i].clone();
+                // Reference-form split (ADR-0156 D3): a directory source
+                // rebuilds its view + metadata straight from the glob -- no
+                // fingerprint exists to drift (identity = the name), so no
+                // re-link / drift interaction applies. A rebuild failure
+                // (gone directory, emptied glob, schema mismatch) degrades
+                // to a stale-marked placeholder, exactly the hit path's
+                // posture: the rest of the resume proceeds.
+                if src.source_kind == SourceKind::DirectoryView {
+                    // Carry the failure cause into the log: gone, emptied,
+                    // schema drift, and engine refusals are different
+                    // operational realities a flat `.ok()` chain would
+                    // collapse into one indistinguishable degrade.
+                    let rebuilt: Result<DatasetDescriptor, String> =
+                        Self::resolve_source_path(recipe_path, &src)
+                            .map_err(|e| e.to_string())
+                            .and_then(|path| {
+                                self.ingest_directory_as(
+                                    &path,
+                                    &src.reference_name,
+                                    &src.display_name,
+                                )
+                                .map_err(|e| e.to_string())
+                            });
+                    if let Err(e) = &rebuilt {
+                        log::warn!(
+                            target: "toptopduck::session",
+                            "replay directory rebuild failed for {} (marked stale): {e}",
+                            src.reference_name
+                        );
+                    }
+                    if rebuilt.is_err() {
+                        let stale = DatasetDescriptor {
+                            reference_name: src.reference_name.clone(),
+                            display_name: src.display_name.clone(),
+                            source_path: src.source_path.clone(),
+                            columns: Vec::new(),
+                            row_count: 0,
+                            sample: Vec::new(),
+                            fingerprint: String::new(),
+                            size_bytes: 0,
+                            rectify: RectifyProvenance::NotApplicable,
+                            privacy: DatasetPrivacy::default(),
+                            stale: Some(StaleAnchor {
+                                reference_name: src.reference_name.clone(),
+                                display_name: src.display_name.clone(),
+                                reason: StaleReason::Deleted,
+                            }),
+                            source_kind: SourceKind::DirectoryView,
+                        };
+                        self.working_set.register(stale);
+                    }
+                    break; // next source -- no interaction on this face
+                }
                 let path = Self::resolve_source_path(recipe_path, &src)?;
                 match self.resume_ingest_at(
                     &src.reference_name,
@@ -1418,6 +1473,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         self.working_set.register(descriptor.clone());
         Ok(descriptor)
@@ -1450,8 +1506,59 @@ impl super::Session {
         })?;
         // Mount each tree snapshot read-only + record the file so the
         // per-turn sandboxes re-attach it (the same source_files contract
-        // resume_ingest_at maintains).
+        // resume_ingest_at maintains). A reference-form source (ADR-0156 D3)
+        // keeps no snapshot: its rebuild is one view re-bind, and the
+        // CREATE's read_parquet bind IS the existence check -- a gone
+        // directory or emptied glob degrades to a stale mark, never a
+        // resume failure.
+        let mut dir_stale: HashSet<String> = HashSet::new();
+        // The mirror set: names whose rebind succeeded on this pass. A
+        // settle-persisted stale anchor must not survive a successful
+        // rebind -- liveness is proven, and the stale mark would outlive
+        // the directory's return (the row would register dead-with-data).
+        let mut dir_live: HashSet<String> = HashSet::new();
         for src in &recipe.sources {
+            if src.source_kind == SourceKind::DirectoryView {
+                // Same cause-carrying posture as the replay leg: the
+                // degrade itself is ruled (ADR-0156 D3), an unreadable
+                // cause in the log is not.
+                let rebuilt: Result<(), String> = Self::resolve_source_path(recipe_path, src)
+                    .map_err(|e| e.to_string())
+                    .and_then(|path| {
+                        self.admin_engine
+                            .execute_batch(&crate::ingest::directory::directory_view_sql(
+                                &src.reference_name,
+                                &path,
+                            ))
+                            .map_err(|e| e.to_string())
+                    });
+                if let Err(e) = &rebuilt {
+                    log::warn!(
+                        target: "toptopduck::session",
+                        "resume directory view rebuild failed for {} (marked stale): {e}",
+                        src.reference_name
+                    );
+                }
+                if rebuilt.is_err() {
+                    // Ensure no stale view survives in the companion: the
+                    // dataset is stale precisely because the view must not
+                    // answer queries.
+                    if let Err(e) = self.admin_engine.execute_batch(&format!(
+                        "DROP VIEW IF EXISTS {};",
+                        crate::ingest::schema::quote_ident(&src.reference_name)
+                    )) {
+                        log::warn!(
+                            target: "toptopduck::session",
+                            "stale directory view drop failed for {}: {e}",
+                            src.reference_name
+                        );
+                    }
+                    dir_stale.insert(src.reference_name.clone());
+                } else {
+                    dir_live.insert(src.reference_name.clone());
+                }
+                continue;
+            }
             let file = companion::snapshot_file(tree, &src.reference_name);
             let attach_sql = attach_sql(&file.to_string_lossy(), &src.reference_name);
             if let Err(e) = self.admin_engine.execute_batch(&attach_sql) {
@@ -1473,13 +1580,28 @@ impl super::Session {
         // Restore the settled working-set shape verbatim: descriptors, result
         // membership, provenance edges, and the active source pointer. The
         // result_N tables themselves are already in the companion admin just
-        // opened.
+        // opened. A directory source whose rebuild failed above registers
+        // with the Deleted anchor (ADR-0156 D3) -- the descriptor's
+        // persisted metadata rides verbatim, only the liveness flips. One
+        // whose rebind succeeded drops any settle-persisted anchor instead:
+        // the directory's return is the proof of liveness.
         let results: HashSet<&str> = meta.results.iter().map(String::as_str).collect();
         for d in &meta.descriptors {
+            let mut d = d.clone();
+            if dir_live.contains(&d.reference_name) {
+                d.stale = None;
+            }
+            if dir_stale.contains(&d.reference_name) {
+                d.stale = Some(StaleAnchor {
+                    reference_name: d.reference_name.clone(),
+                    display_name: d.display_name.clone(),
+                    reason: StaleReason::Deleted,
+                });
+            }
             if results.contains(d.reference_name.as_str()) {
-                self.working_set.register_result(d.clone());
+                self.working_set.register_result(d);
             } else {
-                self.working_set.register(d.clone());
+                self.working_set.register(d);
             }
         }
         for (result, deps) in &meta.provenance {
@@ -1495,9 +1617,14 @@ impl super::Session {
         // Source status: stat-level only. A file that no longer resolves or
         // stats is Missing; a (mtime, size) difference from the settle-time
         // stamp is Changed. No content check -- reading the file is exactly
-        // what the hit path exists to avoid.
+        // what the hit path exists to avoid. Reference-form sources skip the
+        // stat entirely (ADR-0156 D3: a live source tracks no mtime/size;
+        // its degradation already landed as the stale mark above).
         let mut notices = Vec::new();
         for src in &recipe.sources {
+            if src.source_kind == SourceKind::DirectoryView {
+                continue;
+            }
             let notice = match Self::resolve_source_path(recipe_path, src)
                 .ok()
                 .and_then(|path| companion::source_stat(&path))
@@ -1568,6 +1695,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1585,6 +1713,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1597,6 +1726,7 @@ mod tests {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: format!("fp_{name}"),
             reader: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -2560,6 +2690,287 @@ mod tests {
             }
             other => panic!("expected ResumeError::Replay, got {other:?}"),
         }
+    }
+
+    /// ADR-0156 D3/D5 on the hit path: a directory source rebuilds its view
+    /// (the CREATE's read_parquet bind is the existence check), the
+    /// persisted descriptor rides VERBATIM -- metadata is not recomputed --
+    /// and no (mtime, size) notice is minted for the external directory.
+    #[test]
+    fn restore_hit_rebuilds_a_directory_view_without_recomputing_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let mut session = crate::Session::new().expect("session");
+        // The persisted metadata says 99 rows / 1 column: the hit path must
+        // NOT re-derive it from the (1-row) directory.
+        let meta = companion::WorkingSetMeta {
+            descriptors: vec![DatasetDescriptor {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: dir.path().to_string_lossy().to_string(),
+                columns: vec![],
+                row_count: 99,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            ..companion::WorkingSetMeta::default()
+        };
+        let recipe = Recipe::build(
+            "test".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: dir.path().to_string_lossy().to_string(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+            Some("logs".into()),
+        )
+        .expect("test recipe builds");
+        let notices = session
+            .restore_hit(&recipe, &dir.path().join("recipe.json"), &meta)
+            .expect("hit restore");
+        // No stat notice for a live source (D3: no mtime/size tracking).
+        assert!(notices.is_empty(), "got {notices:?}");
+        // The descriptor rides verbatim: the persisted 99 rows stand.
+        let d = session.working_set.get("logs").expect("registered");
+        assert_eq!(d.row_count, 99);
+        assert!(d.stale.is_none());
+        // No snapshot file was recorded; the view answers queries.
+        assert!(!session.source_files.contains_key("logs"));
+        let admin = session.admin_engine.acquire().expect("engine");
+        let n: i64 = admin
+            .query_row("SELECT COUNT(*) FROM \"logs\"", [], |r| r.get(0))
+            .expect("the rebuilt view reads the directory");
+        assert_eq!(n, 1);
+    }
+
+    /// ADR-0156 D3 on the hit path: a gone directory degrades to a stale
+    /// mark -- the view is dropped, the descriptor registers with the
+    /// Deleted anchor, and the resume itself never fails.
+    #[test]
+    fn restore_hit_marks_a_gone_directory_stale_without_failing() {
+        let mut session = crate::Session::new().expect("session");
+        let gone = tempfile::tempdir().expect("tempdir"); // dropped below: the path no longer resolves
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+        let meta = companion::WorkingSetMeta {
+            descriptors: vec![DatasetDescriptor {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: gone_path.to_string_lossy().to_string(),
+                columns: vec![],
+                row_count: 7,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            ..companion::WorkingSetMeta::default()
+        };
+        let recipe = Recipe::build(
+            "test".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: gone_path.to_string_lossy().to_string(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+            Some("logs".into()),
+        )
+        .expect("test recipe builds");
+        // The recipe lives in a tree that exists; only the DIRECTORY is gone.
+        let tree = tempfile::tempdir().expect("tree");
+        let notices = session
+            .restore_hit(&recipe, &tree.path().join("recipe.json"), &meta)
+            .expect("a gone directory degrades, never fails the resume");
+        assert!(notices.is_empty());
+        let d = session.working_set.get("logs").expect("still registered");
+        let stale = d.stale.as_ref().expect("marked stale");
+        assert_eq!(stale.reason, StaleReason::Deleted);
+        assert_eq!(stale.reference_name, "logs");
+        // The view must not answer.
+        let admin = session.admin_engine.acquire().expect("engine");
+        assert!(
+            admin.execute_batch("SELECT * FROM \"logs\";").is_err(),
+            "no view survives the degraded rebuild"
+        );
+    }
+
+    /// The mirror of the gone-directory test: a directory restored between
+    /// sessions rebinds on the hit path, and the stale anchor a prior
+    /// degrade persisted must not survive the successful rebind -- the
+    /// dataset comes back alive rather than registering dead-with-data
+    /// (gateway-refused, window-excluded, badge showing deleted).
+    #[test]
+    fn restore_hit_clears_a_persisted_stale_anchor_when_the_directory_returns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let live_path = dir.path().to_path_buf();
+        let meta = companion::WorkingSetMeta {
+            descriptors: vec![DatasetDescriptor {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: live_path.to_string_lossy().to_string(),
+                columns: vec![],
+                row_count: 7,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale: Some(StaleAnchor {
+                    reference_name: "logs".into(),
+                    display_name: "logs".into(),
+                    reason: StaleReason::Deleted,
+                }),
+                source_kind: SourceKind::DirectoryView,
+            }],
+            ..companion::WorkingSetMeta::default()
+        };
+        let recipe = Recipe::build(
+            "test".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: live_path.to_string_lossy().to_string(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+            Some("logs".into()),
+        )
+        .expect("test recipe builds");
+        let tree = tempfile::tempdir().expect("tree");
+        let mut session = crate::Session::new().expect("session");
+        session
+            .restore_hit(&recipe, &tree.path().join("recipe.json"), &meta)
+            .expect("the returned directory rebinds, never fails the resume");
+        let d = session.working_set.get("logs").expect("still registered");
+        assert!(
+            d.stale.is_none(),
+            "a successful rebind clears the persisted anchor"
+        );
+        // The view answers again.
+        let admin = session.admin_engine.acquire().expect("engine");
+        let n: i64 = admin
+            .query_row("SELECT COUNT(*) FROM \"logs\"", [], |r| r.get(0))
+            .expect("the rebound view reads the returned directory");
+        assert_eq!(n, 1);
+    }
+
+    /// ADR-0156 D3 on the replay path: a present directory rebuilds its view
+    /// and metadata under the recipe's explicit name (no interaction), and a
+    /// gone directory degrades to a stale placeholder -- never an issue
+    /// dialog (Abort would fail the test: this face holds no interaction).
+    #[test]
+    fn resume_sources_rebuilds_or_degrades_a_directory_without_interaction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a, 'x' AS b) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let gone = tempfile::tempdir().expect("gone dir");
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+
+        let mut session = crate::Session::new().expect("session");
+        let mut recipe = Recipe::build(
+            "s".into(),
+            vec![
+                SourceRef {
+                    reference_name: "logs".into(),
+                    display_name: "My logs".into(),
+                    source_path: dir.path().to_string_lossy().to_string(),
+                    relative_path: None,
+                    rectify: RectifyProvenance::NotApplicable,
+                    fingerprint: String::new(),
+                    reader: None,
+                    source_kind: SourceKind::DirectoryView,
+                },
+                SourceRef {
+                    reference_name: "gone".into(),
+                    display_name: "Gone".into(),
+                    source_path: gone_path.to_string_lossy().to_string(),
+                    relative_path: None,
+                    rectify: RectifyProvenance::NotApplicable,
+                    fingerprint: String::new(),
+                    reader: None,
+                    source_kind: SourceKind::DirectoryView,
+                },
+            ],
+            Vec::new(),
+            None,
+        )
+        .expect("recipe builds");
+        let rebuilt = session
+            .resume_sources(
+                &dir.path().join("recipe.json"),
+                &mut recipe,
+                &mut |_| {},
+                &mut |_| SourceResolution::Abort,
+            )
+            .expect("replay sources");
+        assert!(rebuilt.is_empty(), "no source was abandoned: {rebuilt:?}");
+        // The present directory rebuilt with recomputed metadata and the
+        // recipe's display label.
+        let d = session.working_set.get("logs").expect("registered");
+        assert_eq!(d.display_name, "My logs");
+        assert_eq!(d.row_count, 1);
+        assert!(d.stale.is_none());
+        // The gone directory degraded: registered stale, no rebuild.
+        let gone = session.working_set.get("gone").expect("registered");
+        assert_eq!(
+            gone.stale.as_ref().expect("stale").reason,
+            StaleReason::Deleted
+        );
     }
 
     #[test]
