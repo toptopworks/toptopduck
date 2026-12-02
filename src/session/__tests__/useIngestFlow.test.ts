@@ -244,44 +244,50 @@ describe("useIngestFlow", () => {
     // The directory entry mirrors the file face's three branches: Loaded
     // refreshes, Error rides the shared loadErrorDisplay banner, a reject
     // rides toAppError. No guidance branch exists on this face.
-    it("refreshes server state with 'load' on Loaded", async () => {
+    it("refreshes server state with 'load' on Loaded and resolves true", async () => {
       const { deps, refreshServerState } = setup();
       vi.mocked(ingestDirectory).mockResolvedValue(loaded("logs"));
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
+      let verdict: boolean | undefined;
       await act(async () => {
-        await result.current.handleIngestDirectory("/data");
+        verdict = await result.current.handleIngestDirectory("/data");
       });
 
+      expect(verdict).toBe(true);
       expect(ingestDirectory).toHaveBeenCalledWith(SID, "/data");
       expect(refreshServerState).toHaveBeenCalledWith("load");
       expect(result.current.guidance).toBeNull();
     });
 
-    it("surfaces a LoadError via loadErrorDisplay tagged 'load' (no refresh)", async () => {
+    it("surfaces a LoadError via loadErrorDisplay tagged 'load' (no refresh) and resolves false", async () => {
       const { deps, setError, refreshServerState } = setup();
       vi.mocked(ingestDirectory).mockResolvedValue(loadError);
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
+      let verdict: boolean | undefined;
       await act(async () => {
-        await result.current.handleIngestDirectory("/data");
+        verdict = await result.current.handleIngestDirectory("/data");
       });
 
+      expect(verdict).toBe(false);
       expect(setError).toHaveBeenLastCalledWith(
         expect.objectContaining({ kind: "load", detail: "bad" }),
       );
       expect(refreshServerState).not.toHaveBeenCalled();
     });
 
-    it("surfaces an IPC reject via toAppError tagged 'load' and clears loading", async () => {
+    it("surfaces an IPC reject via toAppError tagged 'load', clears loading, and resolves false", async () => {
       const { deps, setError, setMutationLoading } = setup();
       vi.mocked(ingestDirectory).mockRejectedValue(new Error("ipc down"));
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
+      let verdict: boolean | undefined;
       await act(async () => {
-        await result.current.handleIngestDirectory("/data");
+        verdict = await result.current.handleIngestDirectory("/data");
       });
 
+      expect(verdict).toBe(false);
       expect(setError).toHaveBeenLastCalledWith(
         expect.objectContaining({ kind: "load" }),
       );

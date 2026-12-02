@@ -24,7 +24,7 @@ import { pickDataDirectory, pickDataFiles } from "../../components/dataset/pickD
 import { embedOk } from "../../components/common/__tests__/helpers";
 import { open } from "@tauri-apps/plugin-dialog";
 import embed from "vega-embed";
-import { artifactTurn, failed, materialized, textual } from "./fixtures";
+import { artifactTurn, failed, materialized, src, textual } from "./fixtures";
 import { log } from "../../lib/log";
 import type { ComposerSessionFields } from "../useComposerState";
 import type { ApprovalEntry } from "../useApprovalEvents";
@@ -747,6 +747,64 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
     });
     await waitFor(() => expect(askQuestion).toHaveBeenCalledWith(SID, heldQuestion, []));
     expect(view.getComposerFields()!.queued).toBe(false);
+  });
+});
+
+// ADR-0157's in-session commit entry (#1707): the shell's submit hands a
+// non-empty data staging to the pane's reported handleDataCommit, which
+// assembles the commit chain. The wiring is asserted here -- severing it
+// (falling back to a bare ask) leaves the directories and files un-ingested
+// and turns this red.
+describe("SessionPane data commit chain (ADR-0157, #1707)", () => {
+  const loadedDataset = src("big");
+
+  beforeEach(() => {
+    stubSessionApis();
+    // The shared mocks keep call history and implementations across this
+    // file's describes; reset before the ordering and not-called assertions.
+    vi.mocked(askQuestion).mockClear();
+    vi.mocked(ingestDirectory).mockReset();
+    vi.mocked(ingestFile).mockReset();
+  });
+
+  it("runs the directory leg before the file batch, then asks the held question", async () => {
+    let resolveDirectory!: (outcome: LoadOutcome) => void;
+    vi.mocked(ingestDirectory).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDirectory = resolve;
+        }),
+    );
+    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: loadedDataset });
+    const view = renderPane();
+    await waitFor(() => expect(view.getComposerFields()).not.toBeNull());
+
+    act(() => {
+      view.getComposerFields()!.handleDataCommit(
+        ["/x/ds"],
+        ["/x/a.csv"],
+        "commit q",
+        [],
+      );
+    });
+
+    await waitFor(() => expect(ingestDirectory).toHaveBeenCalledWith(SID, "/x/ds"));
+    // Directories ingest FIRST (ADR-0157): the file batch waits on the
+    // directory verdict, and the question stays in the queue slot until the
+    // whole chain settles.
+    expect(ingestFile).not.toHaveBeenCalled();
+    expect(askQuestion).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDirectory({ kind: "Loaded", data: loadedDataset });
+    });
+    await waitFor(() => expect(ingestFile).toHaveBeenCalledWith(SID, "/x/a.csv"));
+    expect(vi.mocked(ingestDirectory).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(ingestFile).mock.invocationCallOrder[0],
+    );
+    await waitFor(() =>
+      expect(askQuestion).toHaveBeenCalledWith(SID, "commit q", []),
+    );
   });
 });
 

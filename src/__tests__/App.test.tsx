@@ -79,6 +79,7 @@ vi.mock("../api", async (importOriginal) => {
     closeSession: vi.fn(async () => false),
     createSession: vi.fn(async () => "sess-1"),
     ingestFile: vi.fn(),
+    ingestDirectory: vi.fn(),
     ingestFileGuided: vi.fn(),
     // The guided dialog cancel fires the retention discard + the pager fetches
     // windows (issue #750); no-op stubs keep jsdom off the real invoke.
@@ -139,6 +140,7 @@ import {
   activeDataset,
   askQuestion,
   conversation,
+  ingestDirectory,
   ingestFile,
   ingestFileGuided,
   listWorkingSet,
@@ -1662,6 +1664,26 @@ describe("SessionPane pending-payload consumption (#500)", () => {
     );
     expect(onIngestConsumed).toHaveBeenCalledTimes(1);
     expect(askQuestion).not.toHaveBeenCalled();
+  });
+
+  it("consumes a mint-carried directory through the commit chain (#1707)", async () => {
+    // ADR-0157: a minted session carries staged directories on
+    // pendingDirectories (the commit chain's leading leg). The mount
+    // consumption runs it; no file batch, no question in this payload.
+    vi.mocked(ingestDirectory).mockResolvedValue({
+      kind: "Loaded",
+      data: loadedDataset,
+    });
+    const { onIngestConsumed } = renderPaneWithPending({
+      pendingDirectories: ["/x/ds"],
+    });
+    await waitFor(() =>
+      expect(ingestDirectory).toHaveBeenCalledWith("sess-1", "/x/ds"),
+    );
+    expect(onIngestConsumed).toHaveBeenCalledTimes(1);
+    // The chain consumes the directory exactly once (the dedup key guards a
+    // remount re-fire); this payload has no file leg to call.
+    expect(vi.mocked(ingestDirectory)).toHaveBeenCalledTimes(1);
   });
 
   it("holds the question fully pending while the batch parks on guidance, seeding the draft on cancel-halt (#500, #748)", async () => {

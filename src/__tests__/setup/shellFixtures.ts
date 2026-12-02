@@ -108,6 +108,9 @@ export function buildShellApiMocks({ state, turnProgressCb, resumeProgressCb }: 
     listSessions: vi.fn(async () => []),
     renameSession: vi.fn(async () => ""),
     ingestFile: vi.fn(),
+    // ADR-0157's directory leg: the shell suites drive it through the drop
+    // staging and the mint/chip flows; each test installs its own outcome.
+    ingestDirectory: vi.fn(),
     listWorkingSet: vi.fn(async () => state.workingSet),
     activeDataset: vi.fn(async () => null),
     // Default: never resolves — the pendingQuestion from openSession() fires
