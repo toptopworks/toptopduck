@@ -577,11 +577,12 @@ export default function App() {
         clearQuotes(activeSessionId);
         // ADR-0157: a non-empty data staging routes the submit through the
         // pane's commit chain -- directories ingest first (failure stops the
-        // chain, the staging seeds back through onSeedData), then the
-        // tracked file batch, the question holding in the queue slot either
-        // way. The staging snapshots leave the composer HERE (the submit
-        // boundary): clearStagedData after capturing them, same atomic shape
-        // as the quotes above. Empty staging keeps the direct ask.
+        // chain, the failed and un-attempted directories seed back through
+        // onSeedData; succeeded ones stay consumed), then the raw file
+        // batch, the question holding in the queue slot either way. The
+        // staging snapshots leave the composer HERE (the submit boundary):
+        // clearStagedData after capturing them, same atomic shape as the
+        // quotes above. Empty staging keeps the direct ask.
         if (
           composerStagedFiles.length > 0 ||
           composerStagedDirectories.length > 0
@@ -998,9 +999,11 @@ export default function App() {
   }, [handleShellDropPathsImpl]);
 
   // The directory-leg failure's data seed-back (ADR-0157): the commit
-  // chain's failed leg returns the whole staging to the session's composer
-  // staging (merge-unique), so a resubmit after fixing the directory
-  // carries the full intent. The seed-prop precedent -- identity-stable,
+  // chain's failed leg returns the un-consumed staging -- the failed
+  // directory, the un-attempted ones, and the un-started files (succeeded
+  // directories stay consumed) -- to the session's composer staging
+  // (merge-unique), so a resubmit after fixing the directory carries the
+  // remaining intent. The seed-prop precedent -- identity-stable,
   // sid-addressed.
   const handleSeedData = useCallback(
     (sid: string, directories: readonly string[], files: readonly string[]) => {

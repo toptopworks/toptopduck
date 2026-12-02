@@ -37,10 +37,11 @@ export interface ComposerSessionFields {
   /** The commit chain's staging entry (ADR-0157): the shell's submit hands a
    *  non-empty data staging (directories ingest FIRST -- the reference-form
    *  face has no guidance branch and its failure stops the chain before the
-   *  file batch; then the tracked file batch; the question holds in the
+   *  file batch; then the raw file batch; the question holds in the
    *  queue slot either way) to the active pane. The staging snapshots are
    *  cleared shell-side at the submit boundary; a directory-leg failure
-   *  seeds them back through onSeedData. */
+   *  seeds the un-consumed staging back through onSeedData (succeeded
+   *  directories stay consumed). */
   handleDataCommit: (
     directories: readonly string[],
     files: readonly string[],

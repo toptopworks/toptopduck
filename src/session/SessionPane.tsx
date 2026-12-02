@@ -123,10 +123,11 @@ interface SessionPaneProps {
    *  re-seed -- the staged names go back into the session's composer
    *  staging, so a resubmit carries the pick + question pair whole. */
   onSeedInvocations: (sessionId: string, names: string[]) => void;
-  /** The directory-leg failure's data seed-back (ADR-0157): the staged
-   *  directories AND the un-started files return to the session's composer
-   *  staging (merge-unique), so a resubmit carries the whole intent. The
-   *  seed-prop precedent -- identity-stable, sid-addressed. */
+  /** The directory-leg failure's data seed-back (ADR-0157): the failed and
+   *  un-attempted directories AND the un-started files return to the
+   *  session's composer staging (merge-unique; succeeded directories stay
+   *  consumed), so a resubmit carries the remaining intent. The seed-prop
+   *  precedent -- identity-stable, sid-addressed. */
   onSeedData: (
     sessionId: string,
     directories: readonly string[],

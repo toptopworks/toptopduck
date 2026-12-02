@@ -11,18 +11,20 @@ import { log } from "../lib/log";
 // flips the props and kill the in-flight consumption). Ordering is the
 // contract: DIRECTORIES ingest FIRST (the reference-form face has no
 // guidance branch; a directory failure stops the chain before the file
-// batch and seeds everything back), then the file batch -- so the first
-// turn sees the loaded sources; the question fires only when the whole
-// chain loaded. A NeedsGuidance PARKS the batch on the guidance dialog
-// (#748): the window verdict stays pending until the queue drains or halts
+// batch and seeds the un-consumed staging back), then the file batch --
+// so the first turn sees the loaded sources; the question fires only
+// when the whole chain loaded. A NeedsGuidance PARKS the batch on the
+// guidance dialog (#748): the window verdict stays pending until the queue
+// drains or halts
 // terminally, so the auto-ask cannot fire underneath the dialog. A terminal
 // halt settles the verdict false and hands the question back to the bar
 // draft via onSeedDraft so it is never silently lost. The #991 atomic
 // rollback rides the same halt: the staged invocations seed back into the
 // staging too, so a resubmit carries both (the question to the draft, the
 // names to the staging), never the question alone. A directory-leg failure
-// additionally seeds the directories AND the un-started files back into the
-// composer staging through onSeedData -- nothing of the submit is lost.
+// additionally seeds the failed and un-attempted directories AND the
+// un-started files back into the composer staging through onSeedData --
+// nothing of the submit is lost.
 //
 // Since #1500 the held question's EXIT is owned by the composer queue slot
 // (useComposerQueue): the whole chain (directories + files) arms ONE queue

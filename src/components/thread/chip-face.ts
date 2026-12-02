@@ -13,5 +13,5 @@ export const CHIP_FACE =
 // The per-chip withdrawal button's one class string: bare-reset, the transit
 // hover, and the page-ground focus ring (the chip sits on page grounds
 // everywhere it mounts); the muted glyph keeps the button quiet until hover.
-// Extracted at the fifth copy (the chip-face precedent).
+// Extracted at the third copy (the chip-face precedent).
 export const CHIP_REMOVE_BUTTON = `${bareButtonReset} hover:bg-transit -m-0.5 shrink-0 rounded-sm p-0.5 text-muted-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`;
