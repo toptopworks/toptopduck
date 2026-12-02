@@ -75,4 +75,35 @@ describe("loadErrorDisplay", () => {
       detail: "boom",
     });
   });
+
+  // The ADR-0156 directory kinds: the catalog ids are compile-checked
+  // literals against the real en-US catalog, and the mismatch's odd-file
+  // detail must reach the folded details region (the D2 self-correcting
+  // wording's frontend half).
+  it("names the format constraint with no detail for DirectoryNoParquet", () => {
+    const err: LoadError = { kind: "DirectoryNoParquet" };
+    expect(loadErrorDisplay(err, intl)).toEqual({
+      message: en["error.load.directoryNoParquet"],
+      detail: null,
+    });
+  });
+
+  it("names the odd file in the detail for DirectorySchemaMismatch", () => {
+    const err: LoadError = {
+      kind: "DirectorySchemaMismatch",
+      data: { detail: "b.parquet: column set differs" },
+    };
+    expect(loadErrorDisplay(err, intl)).toEqual({
+      message: en["error.load.directorySchemaMismatch"],
+      detail: "b.parquet: column set differs",
+    });
+  });
+
+  it("tells the user to rename or repick for DirectoryGlobEscape", () => {
+    const err: LoadError = { kind: "DirectoryGlobEscape" };
+    expect(loadErrorDisplay(err, intl)).toEqual({
+      message: en["error.load.directoryGlobEscape"],
+      detail: null,
+    });
+  });
 });

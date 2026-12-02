@@ -179,7 +179,8 @@ export function DatasetDetail({
           values={{ rows: dataset.row_count }}
         />
         {dataset.size_bytes > 0 && (
-          // 0 = unknown (an old manifest row / a stat failure): render no
+          // 0 = unknown (an old manifest row / a stat failure / a
+          // reference-form dataset with no snapshot to size): render no
           // size line at all rather than a fake figure (issue #1485).
           <>
             {" · "}

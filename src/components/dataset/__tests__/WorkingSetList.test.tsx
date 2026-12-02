@@ -540,6 +540,30 @@ describe("WorkingSetList", () => {
     expect(dialog).not.toHaveTextContent(/不可撤销/);
   });
 
+  it("shows the external-directory origin badge for a directory row (ADR-0156 D1)", () => {
+    // The badge face rides the provenance axis (the #1062 pattern: the
+    // label lives in the row's sr-only carrier, the badge shows the D
+    // monogram); a flipped face mapping would leave the directory row
+    // unbadged with no red.
+    const directoryDataset: WorkingSetRow = {
+      ...mockDataset,
+      source_kind: "directory_view",
+      provenance: "directory_view",
+    };
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[directoryDataset]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(screen.getByText("外部目录")).toBeInTheDocument();
+  });
+
   it("confirms the delete and forwards the stable reference name (issue #38, #759)", () => {
     const onDelete = vi.fn();
     renderList(

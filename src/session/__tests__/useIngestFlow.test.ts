@@ -26,6 +26,7 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     ingestFile: vi.fn(),
     ingestFileGuided: vi.fn(),
+    ingestDirectory: vi.fn(),
     guidanceWindow: vi.fn().mockResolvedValue([["w1"], ["w2"]]),
     discardGuidedRetention: vi.fn().mockResolvedValue(undefined),
   };
@@ -44,7 +45,13 @@ vi.mock("../../lib/log", () => ({
   },
 }));
 
-import { discardGuidedRetention, guidanceWindow, ingestFile, ingestFileGuided } from "../../api";
+import {
+  discardGuidedRetention,
+  guidanceWindow,
+  ingestDirectory,
+  ingestFile,
+  ingestFileGuided,
+} from "../../api";
 import { log } from "../../lib/log";
 
 const SID = "sess-1";
@@ -229,6 +236,55 @@ describe("useIngestFlow", () => {
         await result.current.handleIngest("/x.csv");
       });
 
+      expect(setMutationLoading).toHaveBeenLastCalledWith(false);
+    });
+  });
+
+  describe("handleIngestDirectory - directory face (ADR-0156)", () => {
+    // The directory entry mirrors the file face's three branches: Loaded
+    // refreshes, Error rides the shared loadErrorDisplay banner, a reject
+    // rides toAppError. No guidance branch exists on this face.
+    it("refreshes server state with 'load' on Loaded", async () => {
+      const { deps, refreshServerState } = setup();
+      vi.mocked(ingestDirectory).mockResolvedValue(loaded("logs"));
+      const { result } = renderHook(() => useIngestFlow(SID, deps));
+
+      await act(async () => {
+        await result.current.handleIngestDirectory("/data");
+      });
+
+      expect(ingestDirectory).toHaveBeenCalledWith(SID, "/data");
+      expect(refreshServerState).toHaveBeenCalledWith("load");
+      expect(result.current.guidance).toBeNull();
+    });
+
+    it("surfaces a LoadError via loadErrorDisplay tagged 'load' (no refresh)", async () => {
+      const { deps, setError, refreshServerState } = setup();
+      vi.mocked(ingestDirectory).mockResolvedValue(loadError);
+      const { result } = renderHook(() => useIngestFlow(SID, deps));
+
+      await act(async () => {
+        await result.current.handleIngestDirectory("/data");
+      });
+
+      expect(setError).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "load", detail: "bad" }),
+      );
+      expect(refreshServerState).not.toHaveBeenCalled();
+    });
+
+    it("surfaces an IPC reject via toAppError tagged 'load' and clears loading", async () => {
+      const { deps, setError, setMutationLoading } = setup();
+      vi.mocked(ingestDirectory).mockRejectedValue(new Error("ipc down"));
+      const { result } = renderHook(() => useIngestFlow(SID, deps));
+
+      await act(async () => {
+        await result.current.handleIngestDirectory("/data");
+      });
+
+      expect(setError).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "load" }),
+      );
       expect(setMutationLoading).toHaveBeenLastCalledWith(false);
     });
   });
