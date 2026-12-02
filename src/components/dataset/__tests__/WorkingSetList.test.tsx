@@ -535,7 +535,7 @@ describe("WorkingSetList", () => {
     // The directory description (workingSet.delete.directoryDescription):
     // the external directory is untouched, and the copy-in re-upload wording
     // must NOT render.
-    expect(dialog).toHaveTextContent(/仅移除引用/);
+    expect(dialog).toHaveTextContent(/移除的只是引用/);
     expect(dialog).toHaveTextContent(/外部目录/);
     expect(dialog).not.toHaveTextContent(/不可撤销/);
   });

@@ -216,7 +216,7 @@ describe("ActiveSourceDeleteDialog (issue #39)", () => {
         onCancel={() => {}}
       />,
     );
-    expect(screen.getByText(/移除仅去掉引用/)).toBeInTheDocument();
+    expect(screen.getByText(/移除的只是引用/)).toBeInTheDocument();
     expect(screen.getByText(/外部目录不受影响/)).toBeInTheDocument();
   });
 });

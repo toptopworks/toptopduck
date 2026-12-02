@@ -56,12 +56,13 @@ export function loadErrorDisplay(
       // Self-correcting (ADR-0156 D2): the recursive glob is spliced with
       // the raw path, so metacharacters in the picked root would misread
       // the directory (a bracketed name stops matching, a starred name
-      // sweeps siblings) -- the wording tells the user to rename or repick.
+      // sweeps siblings) -- the wording stays plain-language ("wildcards",
+      // not "glob") while telling the user to rename or repick.
       return {
         message: intl.formatMessage({
           id: "error.load.directoryGlobEscape",
           defaultMessage:
-            "The directory name contains glob special characters (such as \"[\"); rename the directory or pick a different one",
+            "The directory name contains characters treated as wildcards (such as \"[\"), so its files cannot be selected reliably; rename the directory or pick a different one",
         }),
         detail: null,
       };
