@@ -106,11 +106,14 @@ export interface UseIngestFlow {
   // re-exports it.
   handleIngest: (path: string) => Promise<void>;
   /** Load ONE external directory as a reference-form dataset (ADR-0156):
-   *  the composer "+" menu's add-directory entry routes here. Synchronous
+   *  the composer commit chain's leading leg routes here (ADR-0157: the
+   *  menu stages; the ingest runs at the commit boundary). Synchronous
    *  LoadOutcome routing (Loaded refreshes, Error surfaces the banner) --
    *  the directory face has no NeedsGuidance branch, so no batch parking
-   *  and no guidance state exist on this path. */
-  handleIngestDirectory: (path: string) => Promise<void>;
+   *  and no guidance state exist on this path. Resolves true only on a
+   *  Loaded outcome: a false verdict stops the commit chain before the
+   *  file batch (the banner owns the failure face). */
+  handleIngestDirectory: (path: string) => Promise<boolean>;
   /** Multi-file ingest (ADR-0083, issue #351; #748 auto-resume): the composer
    *  "+" file section picks N files and hands them here. Files ingest
    *  SEQUENTIALLY through the same LoadOutcome routing as handleIngest; on a
@@ -393,9 +396,12 @@ export function useIngestFlow(
   // The single-item twin of handleIngest's non-guidance half: same progress
   // block shape (1 of 1, the directory path as the current path), same
   // Loaded refresh / Error banner routing. NeedsGuidance cannot occur on
-  // this face, so the outcome routing is a two-way split.
+  // this face, so the outcome routing is a two-way split. The boolean
+  // verdict (ADR-0157): true only on Loaded -- a false verdict (Error route
+  // or IPC reject) stops the commit chain before the file batch; the banner
+  // owns the failure face.
   const handleIngestDirectory = useCallback(
-    async (path: string) => {
+    async (path: string): Promise<boolean> => {
       setHaltedRemaining(null);
       setMutationLoading(true);
       setError(null);
@@ -405,9 +411,12 @@ export function useIngestFlow(
         const route = routeIngestOutcome(await ingestDirectory(sessionId, path), path);
         if (route === "Loaded") {
           await refreshServerState("load");
+          return true;
         }
+        return false;
       } catch (e) {
         setError(toAppError(e, intl, "load"));
+        return false;
       } finally {
         setMutationLoading(false);
         setIngestProgress(null);

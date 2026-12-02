@@ -159,7 +159,7 @@ describe("SessionSearchDialog (ADR-0072, issue #252)", () => {
     const onActivate = vi.fn();
     const onOpenPersisted = vi.fn();
     const openSessions: OpenSession[] = [
-      { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     renderDialog(
       <SessionSearchDialog
@@ -180,7 +180,7 @@ describe("SessionSearchDialog (ADR-0072, issue #252)", () => {
     const onActivate = vi.fn();
     const onOpenPersisted = vi.fn();
     const openSessions: OpenSession[] = [
-      { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     renderDialog(
       <SessionSearchDialog
