@@ -27,6 +27,17 @@ pub fn directory_glob(root: &Path) -> String {
     )
 }
 
+/// Whether the raw path holds characters the glob engine treats as
+/// metacharacters (ADR-0156 D2). The recursive glob is spliced with the
+/// path verbatim, so a name like `Reports[old]` reads as a character class
+/// (the literal directory stops matching) and a starred name silently
+/// sweeps sibling directories past the picked root. Ingest refuses such
+/// roots up front so the glob always means the directory the user picked.
+pub fn root_has_glob_metacharacters(root: &Path) -> bool {
+    let path = root.display().to_string();
+    path.contains('[') || path.contains('*') || path.contains('?')
+}
+
 /// The view statement binding the glob under the sanitized reference name
 /// (ADR-0156 D3/D4). `OR REPLACE` keeps every bind site idempotent --
 /// ingest, resume rebuild, and a same-name re-ingest all rebind rather
@@ -305,5 +316,21 @@ mod tests {
         let sample = read_glob_sample(conn, &columns, &glob).expect("sample");
         assert_eq!(sample.len(), 2);
         assert_eq!(sample[0].len(), 2);
+    }
+
+    /// ADR-0156 D2: the raw path is spliced into the recursive glob
+    /// verbatim, so glob metacharacters in the root must be detectable
+    /// before any engine read -- a bracketed name reads as a character
+    /// class (the literal directory stops matching) and a starred name
+    /// silently sweeps sibling directories past the picked root.
+    #[test]
+    fn glob_metacharacter_roots_are_detectable() {
+        assert!(root_has_glob_metacharacters(Path::new("/x/Reports[old]")));
+        assert!(root_has_glob_metacharacters(Path::new("/x/data*")));
+        assert!(root_has_glob_metacharacters(Path::new("/x/what?")));
+        assert!(!root_has_glob_metacharacters(Path::new("/x/plain")));
+        assert!(!root_has_glob_metacharacters(Path::new(
+            "C:\\Users\\someone\\plain data"
+        )));
     }
 }

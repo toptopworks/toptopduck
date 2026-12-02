@@ -141,6 +141,7 @@
   "error.flow.guidedStillNeedsGuidance": "The worksheet's header rows still can't be detected reliably; adjust the header selection and retry",
   "error.flow.replaceNeedsGuidanceUnsupported": "Replace source doesn't support files that need header guidance; use a regular spreadsheet file (e.g. .csv / .xlsx) instead",
   "error.flow.savedRefreshFailed": "{verb} saved, but refreshing the working set failed: {message}",
+  "error.load.directoryGlobEscape": "The directory name contains glob special characters (such as \"[\"); rename the directory or pick a different one",
   "error.load.directoryNoParquet": "No parquet files found in the directory; directory datasets support parquet files only",
   "error.load.directorySchemaMismatch": "The parquet files in this directory disagree on columns",
   "error.load.io": "Failed to read the file",

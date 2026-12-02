@@ -141,6 +141,7 @@
   "error.flow.guidedStillNeedsGuidance": "仍无法确定此工作表的表头位置，请调整表头选择后重试",
   "error.flow.replaceNeedsGuidanceUnsupported": "换源暂不支持需要手动指定表头的文件，请改用常见表格文件（如 .csv / .xlsx）",
   "error.flow.savedRefreshFailed": "{verb}已保存，但刷新工作集失败：{message}",
+  "error.load.directoryGlobEscape": "目录名包含 glob 特殊字符（如 \"[\"）；请重命名目录或另选一个",
   "error.load.directoryNoParquet": "目录中没有 parquet 文件；目录数据集目前仅支持 parquet 文件",
   "error.load.directorySchemaMismatch": "目录内 parquet 文件的列结构不一致",
   "error.load.io": "读取文件失败",

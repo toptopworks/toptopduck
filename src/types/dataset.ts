@@ -144,6 +144,7 @@ export type LoadError =
   | { kind: "Parse"; data: { detail: string } }
   | { kind: "Io"; data: { detail: string } }
   | { kind: "UnknownDataset"; data: { reference_name: string } }
+  | { kind: "DirectoryGlobEscape" }
   | { kind: "DirectoryNoParquet" }
   | { kind: "DirectorySchemaMismatch"; data: { detail: string } }
   | { kind: "Other"; data: { detail: string } };

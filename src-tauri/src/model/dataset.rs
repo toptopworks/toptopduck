@@ -195,8 +195,10 @@ pub enum SourceKind {
     #[default]
     File,
     /// A reference-form directory dataset: the definition is the directory
-    /// root plus the fixed recursive parquet glob; the view binds the glob
-    /// and existence is checked only at ingest and resume rebuild.
+    /// root plus the fixed recursive parquet glob; the view binds the glob.
+    /// Liveness is proactively gated at ingest and at the resume rebuild,
+    /// while the per-turn sandbox re-bind surfaces a directory vanishing
+    /// between those gates as an honest query-time IO error.
     DirectoryView,
 }
 
@@ -424,6 +426,12 @@ pub enum LoadError {
     DirectorySchemaMismatch {
         detail: String,
     },
+    /// The picked directory's path holds glob metacharacters (ADR-0156
+    /// D2): the recursive glob is spliced with the raw path, so a name
+    /// like `Reports[old]` reads as a character class and a starred name
+    /// silently sweeps sibling directories past the picked root. Refused
+    /// up front so the glob always means the directory the user picked.
+    DirectoryGlobEscape,
     Other {
         detail: String,
     },
@@ -449,6 +457,9 @@ impl std::fmt::Display for LoadError {
             }
             Self::DirectorySchemaMismatch { detail } => {
                 write!(f, "directory schema mismatch: {detail}")
+            }
+            Self::DirectoryGlobEscape => {
+                write!(f, "directory path holds glob metacharacters")
             }
             Self::Other { detail } => write!(f, "load failed: {detail}"),
         }

@@ -52,6 +52,19 @@ export function loadErrorDisplay(
         ),
         detail: null,
       };
+    case "DirectoryGlobEscape":
+      // Self-correcting (ADR-0156 D2): the recursive glob is spliced with
+      // the raw path, so metacharacters in the picked root would misread
+      // the directory (a bracketed name stops matching, a starred name
+      // sweeps siblings) -- the wording tells the user to rename or repick.
+      return {
+        message: intl.formatMessage({
+          id: "error.load.directoryGlobEscape",
+          defaultMessage:
+            "The directory name contains glob special characters (such as \"[\"); rename the directory or pick a different one",
+        }),
+        detail: null,
+      };
     case "DirectoryNoParquet":
       // Self-correcting (ADR-0156 D2): the wording names the format
       // constraint so the user can pick a directory that has parquet files.

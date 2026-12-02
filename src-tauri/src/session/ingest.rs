@@ -144,6 +144,12 @@ impl super::Session {
     ) -> Result<DatasetDescriptor, LoadError> {
         // All engine reads happen before any working-set mutation, in one
         // immutable borrow scope -- the register half below needs `&mut`.
+        // Glob metacharacters in the raw path (ADR-0156 D2) would make the
+        // recursive glob misread the picked root -- refuse before any
+        // engine read so the working set stays untouched either way.
+        if ingest::directory::root_has_glob_metacharacters(path) {
+            return Err(LoadError::DirectoryGlobEscape);
+        }
         let glob = ingest::directory::directory_glob(path);
         let (columns, row_count, sample) = (|| -> Result<_, LoadError> {
             let conn = self.admin_engine.acquire().map_err(|e| LoadError::Other {
@@ -804,6 +810,25 @@ mod tests {
         match session.ingest_directory(dir.path()) {
             LoadOutcome::Error(crate::model::LoadError::DirectoryNoParquet) => {}
             other => panic!("expected DirectoryNoParquet, got {other:?}"),
+        }
+        assert_eq!(session.working_set.len(), 0);
+    }
+
+    /// ADR-0156 D2: a root holding glob metacharacters fails ingest before
+    /// any engine read -- the recursive glob is spliced with the raw path,
+    /// so a bracketed name would read as a character class and a starred
+    /// name would sweep sibling directories past the picked root. The
+    /// working set is unchanged.
+    #[test]
+    fn ingest_directory_fails_on_glob_metacharacters_in_the_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bracketed = dir.path().join("Reports[old]");
+        std::fs::create_dir(&bracketed).expect("bracketed dir");
+        write_parquet(&bracketed, "a.parquet", "SELECT 1 AS a, 'x' AS b");
+        let mut session = crate::session::Session::new().expect("session");
+        match session.ingest_directory(&bracketed) {
+            LoadOutcome::Error(crate::model::LoadError::DirectoryGlobEscape) => {}
+            other => panic!("expected DirectoryGlobEscape, got {other:?}"),
         }
         assert_eq!(session.working_set.len(), 0);
     }
