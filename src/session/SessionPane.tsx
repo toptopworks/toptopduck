@@ -309,6 +309,20 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
     onSeedInvocations,
     hasLiveTurn: s.hasLiveTurn,
   });
+  // The start face's directory leg (#1708): the immediate face's twin of the
+  // tracked ingestMany above. The ingest runs NOW (no staging, no commit
+  // chain, no seed-back), but it arms the same queue window so a bar submit
+  // during the directory IPC waits in the slot instead of racing the ingest
+  // on the backend session lock. The boolean verdict is the commit chain's
+  // stop-chain currency -- not consumed on this face; the error banner owns
+  // the failure face (ADR-0156).
+  const handleIngestDirectory = s.handleIngestDirectory;
+  const ingestDirectoryTracked = useCallback(
+    (path: string) => {
+      armWindow(() => handleIngestDirectory(path));
+    },
+    [armWindow, handleIngestDirectory],
+  );
   // The commit chain's in-session entry (ADR-0157): the shell submit hands a
   // non-empty data staging + question here; runCommitChain arms ONE queue
   // window over directories-then-files and holds the question into the slot.
@@ -1645,6 +1659,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                 onReplace={ws.handleReplace}
                 onDelete={ws.handleDelete}
                 onAddFiles={ingestMany}
+                onAddDirectory={ingestDirectoryTracked}
               />
             </div>
             {(activeId.kind === "result" || activeId.kind === "file" || activeId.kind === "viz") &&

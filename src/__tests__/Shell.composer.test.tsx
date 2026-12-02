@@ -1,5 +1,5 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AppConfig } from "../types/app-config";
 import type { DatasetDescriptor } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
@@ -121,8 +121,9 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     expect(bar).toBeInTheDocument();
     // The unified container holds the trigger (+), auth-mode chip, and the
     // textarea -- all inside .question-bar (ADR-0083 composer row restructured
-    // into a single container).
-    const trigger = screen.getByRole("button", { name: "添加数据" });
+    // into a single container). The trigger query scopes to the bar: the
+    // start face's card trigger (#1708) carries the same accessible name.
+    const trigger = within(bar as HTMLElement).getByRole("button", { name: "添加数据" });
     const chip = await screen.findByRole("button", { name: "授权模式：请求批准" });
     expect(bar?.contains(trigger)).toBe(true);
     expect(bar?.contains(chip)).toBe(true);
@@ -142,8 +143,10 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     await openSession();
     const bar = document.querySelector(".question-bar");
     // Issue #351: with app-config still pending (no configured MCP, no skill
-    // system) the trigger is the degraded pure add-files button.
-    const trigger = screen.getByRole("button", { name: "添加数据" });
+    // system) the trigger is the degraded pure add-files button. The query
+    // scopes to the bar: the start face's card trigger (#1708) carries the
+    // same accessible name.
+    const trigger = within(bar as HTMLElement).getByRole("button", { name: "添加数据" });
     expect(bar?.contains(trigger)).toBe(true);
     // Issue #352: the chip reads the session's posture (per_call default)
     // and renders INSIDE the question-bar, not as a loose sibling.
@@ -220,11 +223,14 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     await openSession();
 
     // ADR-0156: the file entry sits behind the + data menu. The trigger may
-    // still be mounting when openSession resolves, so the query waits.
-    const trigger = await screen.findByRole("button", { name: "添加数据" });
+    // still be mounting when openSession resolves, so the query waits --
+    // scoped to the bar, since the start face's card trigger (#1708) carries
+    // the same accessible name.
+    const bar = document.querySelector(".question-bar")! as HTMLElement;
+    const trigger = await within(bar).findByRole("button", { name: "添加数据" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "添加文件" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "添加数据文件" }));
 
     // ADR-0157: the pick STAGES -- both files land as named chips on the
     // bar, ingest waits for the commit boundary (no immediate batch).

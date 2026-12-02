@@ -19,7 +19,7 @@ import { withIntl } from "../../components/common/__tests__/helpers";
 
 vi.mock("../../components/dataset/pickDataFiles", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../components/dataset/pickDataFiles")>();
-  return { ...actual, pickDataFiles: vi.fn() };
+  return { ...actual, pickDataFiles: vi.fn(), pickDataDirectory: vi.fn() };
 });
 
 const RESULTS: RecentResult[] = [
@@ -54,6 +54,7 @@ function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]>
   const onReplace = vi.fn();
   const onDelete = vi.fn();
   const onAddFiles = vi.fn();
+  const onAddDirectory = vi.fn();
   const view = render(
     withIntl(
       <RightSidebarStart
@@ -67,11 +68,21 @@ function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]>
         onReplace={onReplace}
         onDelete={onDelete}
         onAddFiles={onAddFiles}
+        onAddDirectory={onAddDirectory}
         {...overrides}
       />,
     ),
   );
-  return { openResultTab, openDatasetTab, onRename, onReplace, onDelete, onAddFiles, ...view };
+  return {
+    openResultTab,
+    openDatasetTab,
+    onRename,
+    onReplace,
+    onDelete,
+    onAddFiles,
+    onAddDirectory,
+    ...view,
+  };
 }
 
 beforeEach(() => {
@@ -182,27 +193,60 @@ describe("RightSidebarStart", () => {
     expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
   });
 
-  it("collapses the working-set section to the add-data entry on an empty set", async () => {
-    const { onAddFiles } = renderStart({ datasets: [] });
+  // Radix dropdown opens on pointerdown (the #1595 posture).
+  async function pickViaMenu(name: string): Promise<void> {
+    const trigger = screen.getByRole("button", { name: "添加数据" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+  }
+
+  it("collapses the working-set section to the unified add-data menu on an empty set (#1708)", async () => {
+    const { onAddFiles, onAddDirectory } = renderStart({ datasets: [] });
     expect(screen.queryByText("orders")).not.toBeInTheDocument();
-    const { pickDataFiles } = await import("../../components/dataset/pickDataFiles");
+    const { pickDataFiles, pickDataDirectory } = await import(
+      "../../components/dataset/pickDataFiles"
+    );
+    // The file leg rides the tracked ingestMany pipeline, unchanged.
     vi.mocked(pickDataFiles).mockResolvedValue(["/x/a.csv"]);
-    fireEvent.click(screen.getByRole("button", { name: "添加数据" }));
+    await pickViaMenu("添加数据文件");
     await waitFor(() => expect(onAddFiles).toHaveBeenCalledWith(["/x/a.csv"]));
+    // The directory leg forwards the picked root to the pane's verdict.
+    vi.mocked(pickDataDirectory).mockResolvedValue("/x/sets");
+    await pickViaMenu("添加数据目录");
+    await waitFor(() => expect(onAddDirectory).toHaveBeenCalledWith("/x/sets"));
   });
 
   it("renders the all-empty face as the add-data card (issue #792 re-homed)", () => {
     renderStart({ recentResults: [], datasets: [] });
     expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "添加数据文件" })).toBeInTheDocument();
+    // One menu trigger; both legs live behind it (#1708).
+    expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "添加数据文件" })).not.toBeInTheDocument();
     // No index sections at all.
     expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
   });
 
-  it("disables the add-data entries while the execution window is busy", () => {
-    renderStart({ recentResults: [], datasets: [], busy: true });
-    expect(screen.getByRole("button", { name: "添加数据文件" })).toBeDisabled();
-    renderStart({ datasets: [], busy: true });
+  it("offers the unified add-data menu on the non-empty working set (#1708)", async () => {
+    const { onAddDirectory } = renderStart();
+    expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
+    const { pickDataDirectory } = await import("../../components/dataset/pickDataFiles");
+    vi.mocked(pickDataDirectory).mockResolvedValue("/x/sets");
+    await pickViaMenu("添加数据目录");
+    await waitFor(() => expect(onAddDirectory).toHaveBeenCalledWith("/x/sets"));
+  });
+
+  it("disables the add-data trigger in all three postures while busy (ADR-0040)", () => {
+    // All-empty face (the card).
+    const empty = renderStart({ recentResults: [], datasets: [], busy: true });
+    expect(screen.getByRole("button", { name: "添加数据" })).toBeDisabled();
+    empty.unmount();
+    // Partial-empty face (the title row).
+    const partial = renderStart({ datasets: [], busy: true });
+    expect(screen.getByRole("button", { name: "添加数据" })).toBeDisabled();
+    partial.unmount();
+    // Non-empty face (the working-set title row).
+    renderStart({ busy: true });
     expect(screen.getByRole("button", { name: "添加数据" })).toBeDisabled();
   });
 });

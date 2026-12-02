@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -679,9 +679,17 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
 
     // Arm through the real card path: the all-empty face lives on the
     // start face, and a fresh mount IS the empty strip (the "+" pin is its
-    // entry); pick through the card's button there.
+    // entry); pick through the card's menu there -- scoped to the sidebar
+    // body, since the composer's + trigger carries the same accessible
+    // name (#1708), opened with the #1595 pointerdown gesture.
+    const sidebar = document.querySelector(".right-sidebar-body")! as HTMLElement;
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add data file" }));
+      const trigger = within(sidebar).getByRole("button", { name: "Add data" });
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Add data file" }));
     });
 
     // The submit lands in the slot; the ask has not fired.

@@ -10,8 +10,8 @@ import {
 
 // The composer "+" data menu (ADR-0083, issue #351; ADR-0156 adds the
 // directory entry; ADR-0157 unifies both onto the staging). A single trigger
-// opening a two-entry menu: "Add files" keeps the direct multi-select file
-// dialog, "Add data directory" opens the directory picker. BOTH entries now
+// opening a two-entry menu: "Add data file" keeps the direct multi-select
+// file dialog, "Add data directory" opens the directory picker. BOTH entries now
 // STAGE -- the pick lands as chips on the composer's data staging (cold
 // start's shell-held lists or the active session's), ingested at the commit
 // boundary. The retired shapes: the session-only directory entry with its
@@ -66,12 +66,14 @@ export function ComposerContextPanel({
     id: "composer.contextPanel.menuTitle",
     defaultMessage: "Add data",
   });
+  // The item labels share the working-set domain's vocabulary (#1708): the
+  // start face's unified add-data entry formats the same ids.
   const filesLabel = intl.formatMessage({
-    id: "composer.contextPanel.filesTitle",
-    defaultMessage: "Add files",
+    id: "workingSet.addData.file",
+    defaultMessage: "Add data file",
   });
   const directoryLabel = intl.formatMessage({
-    id: "composer.contextPanel.addDirectory",
+    id: "workingSet.addData.directory",
     defaultMessage: "Add data directory",
   });
 
