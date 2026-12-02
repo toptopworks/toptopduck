@@ -652,6 +652,77 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     expect(createSession).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the release-to-add hint while a drag hovers and clears it on drop (#1707)", async () => {
+    render(<App />);
+    await waitFor(() => expect(dropEvent.handler).not.toBeNull());
+    const hint = () => screen.queryByText("松开即添加到输入框");
+    // No drag: no hint.
+    expect(hint()).toBeNull();
+
+    act(() => {
+      dropEvent.handler!({ payload: { type: "enter", paths: [] } });
+    });
+    // Anchored on the hint copy INSIDE the polite status region, so a
+    // dropped role/aria-live wrapper goes red too.
+    const shown = hint();
+    expect(shown).toBeInTheDocument();
+    expect(shown?.closest("[role='status']")).not.toBeNull();
+
+    // The drop retires the hint in the same tick it stages.
+    act(() => {
+      dropEvent.handler!({
+        payload: { type: "drop", paths: ["/x/new.csv"], position: { x: 5, y: 5 } },
+      });
+    });
+    expect(hint()).toBeNull();
+  });
+
+  it("commits staged data through the pane chain before asking and clears the staging (#1707)", async () => {
+    // ADR-0157's in-session submit: the shell snapshots the staging, clears
+    // it at the boundary, and routes through the pane's handleDataCommit. The
+    // question must wait for the ingest chain -- a bare ask here would strand
+    // the staged file.
+    vi.mocked(createSession).mockResolvedValueOnce({ session_id: "sess-1", recipe_path: "/sessions/sess-1/recipe.json" });
+    render(<App />);
+    await openSession();
+    await waitFor(() => expect(dropEvent.handler).not.toBeNull());
+
+    let resolveIngest!: (outcome: { kind: "Loaded"; data: DatasetDescriptor }) => void;
+    vi.mocked(ingestFile).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveIngest = resolve;
+        }),
+    );
+    act(() => {
+      dropEvent.handler!({
+        payload: { type: "drop", paths: ["/x/new.csv"], position: { x: 5, y: 5 } },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "移除文件：new.csv" })).toBeInTheDocument(),
+    );
+
+    const asksBefore = vi.mocked(askQuestion).mock.calls.length;
+    fireEvent.change(screen.getByLabelText("提问"), { target: { value: "commit q" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+
+    await waitFor(() =>
+      expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/new.csv"),
+    );
+    // The staging left the composer at the submit boundary.
+    expect(screen.queryByRole("button", { name: "移除文件：new.csv" })).toBeNull();
+    // Not a bare ask: the question is held until the chain settles.
+    expect(vi.mocked(askQuestion).mock.calls.length).toBe(asksBefore);
+
+    await act(async () => {
+      resolveIngest({ kind: "Loaded", data: src("dropped") });
+    });
+    await waitFor(() =>
+      expect(askQuestion).toHaveBeenCalledWith("sess-1", "commit q", []),
+    );
+  });
+
   it("renders the verbatim question in full inside the user bubble (ADR-0103, #609)", async () => {
     // ADR-0103 retires the ADR-0054 truncation posture: the chat projection
     // wraps the question in full (pre-wrap) inside the right-aligned bubble --
