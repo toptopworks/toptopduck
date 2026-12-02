@@ -47,7 +47,7 @@ describe("partitionDroppedPaths - window drop classifier (ADR-0157)", () => {
     });
   });
 
-  it("treats Windows backslash paths like POSIX paths", () => {
+  it("classifies by the final dot on Windows-style paths", () => {
     expect(
       partitionDroppedPaths([
         "C:\\data\\a.csv",
@@ -60,8 +60,11 @@ describe("partitionDroppedPaths - window drop classifier (ADR-0157)", () => {
     });
   });
 
-  it("ignores dots that belong to a directory component", () => {
-    // The leaf has no extension even though an ancestor segment does.
+  it("falls through to the directory slot when the leaf has no extension", () => {
+    // The leaf has no extension even though an ancestor segment does. The
+    // separator comparison is defensive: a suffix that crosses a separator
+    // can never match the extension set, so this pins the outcome, not the
+    // branch.
     expect(partitionDroppedPaths(["/x/sets.v1/child"])).toEqual({
       files: [],
       directories: ["/x/sets.v1/child"],

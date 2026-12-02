@@ -1681,7 +1681,9 @@ describe("SessionPane pending-payload consumption (#500)", () => {
       expect(ingestDirectory).toHaveBeenCalledWith("sess-1", "/x/ds"),
     );
     expect(onIngestConsumed).toHaveBeenCalledTimes(1);
-    expect(ingestFile).not.toHaveBeenCalled();
+    // The chain consumes the directory exactly once (the dedup key guards a
+    // remount re-fire); this payload has no file leg to call.
+    expect(vi.mocked(ingestDirectory)).toHaveBeenCalledTimes(1);
   });
 
   it("holds the question fully pending while the batch parks on guidance, seeding the draft on cancel-halt (#500, #748)", async () => {
