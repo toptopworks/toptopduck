@@ -1,5 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import type { IntlShape } from "react-intl";
+import { log } from "../../lib/log";
 
 // Every extension the ingest pipeline accepts: xlsx rides along because
 // multi-sheet workbooks park on the guided-load dock inside handleIngestMany.
@@ -12,15 +13,25 @@ export const DATA_FILE_EXTENSIONS = ["csv", "parquet", "json", "jsonl", "ndjson"
 // "Data files" filter, a cancelled picker resolves to an empty array so the
 // caller no-ops.
 export async function pickDataFiles(intl: IntlShape): Promise<string[]> {
-  const selected = await open({
-    multiple: true,
-    filters: [
-      {
-        name: intl.formatMessage({ id: "workingSet.fileFilter", defaultMessage: "Data files" }),
-        extensions: DATA_FILE_EXTENSIONS,
-      },
-    ],
-  });
+  let selected;
+  try {
+    selected = await open({
+      multiple: true,
+      filters: [
+        {
+          name: intl.formatMessage({ id: "workingSet.fileFilter", defaultMessage: "Data files" }),
+          extensions: DATA_FILE_EXTENSIONS,
+        },
+      ],
+    });
+  } catch (e) {
+    // A bridge failure has no panel channel at pick time -- the picker runs
+    // before any ingest, so the pane's banner cannot see it. Log it and
+    // resolve as a cancel; this keeps the rejection from surfacing as an
+    // unhandled one in every caller.
+    log.error("pickDataFiles", "data-file dialog failed", e);
+    return [];
+  }
   return typeof selected === "string" ? [selected] : selected ?? [];
 }
 
@@ -28,7 +39,14 @@ export async function pickDataFiles(intl: IntlShape): Promise<string[]> {
 // dataset's definition is exactly this root plus the fixed recursive parquet
 // glob. A cancelled picker resolves to null so the caller no-ops.
 export async function pickDataDirectory(): Promise<string | null> {
-  const selected = await open({ directory: true, multiple: false });
+  let selected;
+  try {
+    selected = await open({ directory: true, multiple: false });
+  } catch (e) {
+    // Same pick-time ceiling as pickDataFiles: log and resolve as a cancel.
+    log.error("pickDataDirectory", "directory dialog failed", e);
+    return null;
+  }
   return typeof selected === "string" ? selected : null;
 }
 

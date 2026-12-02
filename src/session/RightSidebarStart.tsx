@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { useIntl, FormattedMessage } from "react-intl";
 import { ChartColumn, ChevronDown, ChevronUp } from "lucide-react";
-import { Button } from "../components/ui/button";
 import { WorkingSetEmptyState } from "../components/dataset/WorkingSetEmptyState";
 import { WorkingSetList } from "../components/dataset/WorkingSetList";
-import { pickDataFiles } from "../components/dataset/pickDataFiles";
+import { StartAddDataEntry } from "../components/dataset/StartAddDataEntry";
 import { cn } from "../lib/utils";
 import type { RecentResult } from "./workspace";
 import type { WorkingSetRow } from "../types/dataset";
@@ -54,6 +53,7 @@ export function RightSidebarStart({
   onReplace,
   onDelete,
   onAddFiles,
+  onAddDirectory,
 }: {
   /** Session addressing for the delete dialog's impact preview (the
    *  pane-hosted seam's session; WorkingSetList renders the confirm). */
@@ -78,27 +78,30 @@ export function RightSidebarStart({
   onRename: (referenceName: string, newDisplay: string) => void;
   onReplace: (referenceName: string, path: string) => void;
   onDelete: (referenceName: string) => void;
-  /** The add-data entry: the pane's tracked ingestMany (the composer +
-   *  pipeline -- guided load, error banner, batch queue all apply). */
+  /** The add-data entry: the pane's tracked ingestMany (the immediate face
+   *  beside the composer's staging -- guided load, error banner, batch queue
+   *  all apply). */
   onAddFiles: (paths: string[]) => void;
+  /** The directory leg of the add-data entry (#1708): the pane's tracked
+   *  directory verdict (ADR-0156 LoadOutcome routing) -- the immediate
+   *  face, so no staging and no seed-back ride this callback. */
+  onAddDirectory: (path: string) => void;
 }) {
   const intl = useIntl();
   const [resultsExpanded, setResultsExpanded] = useState(false);
   const [datasetsExpanded, setDatasetsExpanded] = useState(false);
   const isEmpty = recentResults.length === 0 && datasets.length === 0;
 
-  const pick = async () => {
-    const paths = await pickDataFiles(intl);
-    if (paths.length === 0) return;
-    onAddFiles(paths);
-  };
-
   if (isEmpty) {
     // The all-empty face (issue #792's card, re-homed under the start
     // tab's namespace keys): the whole tab IS the add-data card.
     return (
       <section className={PANEL_CARD_BASE}>
-        <WorkingSetEmptyState onAddFiles={onAddFiles} loading={busy} />
+        <WorkingSetEmptyState
+          onAddFiles={onAddFiles}
+          onAddDirectory={onAddDirectory}
+          loading={busy}
+        />
       </section>
     );
   }
@@ -164,13 +167,24 @@ export function RightSidebarStart({
         <section
           aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: datasets.length })}
         >
-          <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
-            <FormattedMessage
-              id="session.start.workingSet"
-              defaultMessage="Working set ({count})"
-              values={{ count: datasets.length }}
+          {/* The add-data trigger rides the title row (#1708), the left
+              sidebar's section-head posture: the row is the hover/focus
+              group that reveals the plus trigger. */}
+          <div className="group mb-1 flex items-center gap-0.5">
+            <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>
+              <FormattedMessage
+                id="session.start.workingSet"
+                defaultMessage="Working set ({count})"
+                values={{ count: datasets.length }}
+              />
+            </h3>
+            <StartAddDataEntry
+              icon
+              onAddFiles={onAddFiles}
+              onAddDirectory={onAddDirectory}
+              disabled={busy}
             />
-          </h3>
+          </div>
           {/* The WorkingSetList rows verbatim (#1689): row click opens the
               dataset's tab, the pill carries the management actions, and the
               dialogs (rename / delete + impact preview) mount with the
@@ -197,11 +211,23 @@ export function RightSidebarStart({
       ) : (
         <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: 0 })}>
           {/* The working set is empty while the session already has results:
-              the section shrinks to its entry point -- the same pipeline the
-              card above rides. */}
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void pick()}>
-            <FormattedMessage id="session.start.addData" defaultMessage="Add data" />
-          </Button>
+              the title row + plus trigger is the whole section -- the same
+              head-action posture as the populated face (#1708). */}
+          <div className="group flex items-center gap-0.5">
+            <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>
+              <FormattedMessage
+                id="session.start.workingSet"
+                defaultMessage="Working set ({count})"
+                values={{ count: 0 }}
+              />
+            </h3>
+            <StartAddDataEntry
+              icon
+              onAddFiles={onAddFiles}
+              onAddDirectory={onAddDirectory}
+              disabled={busy}
+            />
+          </div>
         </section>
       )}
     </div>

@@ -1359,8 +1359,8 @@ describe("App working-set empty state (issue #792)", () => {
   });
 
   it("routes the start tab's add-data entry through the ingest pipeline", async () => {
-    // AC2 (ADR-0155 re-homed): the all-empty library face's inline button
-    // opens the file picker and the picked path enters the SAME
+    // AC2 (ADR-0155 re-homed): the all-empty library face's add-data menu
+    // opens the file picker, and the picked path enters the SAME
     // handleIngestMany pipeline as the composer's + entry -- session identity
     // + path are the contract. The empty face lives on the start tab.
     vi.mocked(open).mockResolvedValue("/x/a.csv");
@@ -1370,8 +1370,15 @@ describe("App working-set empty state (issue #792)", () => {
     });
     renderPane();
     // The empty face sits in the folded start panel (jsdom clicks through
-    // the inert tree); no tab exists to click -- the strip is empty.
-    fireEvent.click(await screen.findByRole("button", { name: "添加数据文件" }));
+    // the inert tree); no tab exists to click -- the strip is empty. The
+    // card's entry is one menu trigger (#1708): scoped to the sidebar body
+    // (the composer's + trigger carries the same accessible name), opened
+    // with the #1595 pointerdown gesture.
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    const trigger = within(sidebar).getByRole("button", { name: "添加数据" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "添加数据文件" }));
     await waitFor(() => expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/a.csv"));
     // The load settles: the start face stops being the all-empty card and
     // becomes a real index (the dataset row + its section count surface).
@@ -1396,10 +1403,15 @@ describe("App working-set empty state (issue #792)", () => {
     renderPane();
     const pane = document.querySelector(".session-pane")!;
     expect(pane.classList.contains("right-sidebar-collapsed")).toBe(true);
-    // The all-empty face's button sits in the folded panel (mounted, inert
-    // in production; jsdom clicks through) -- the landing posture is what
-    // this pin owns, not the reach path.
-    fireEvent.click(screen.getByRole("button", { name: "添加数据文件" }));
+    // The all-empty face's menu trigger sits in the folded panel (mounted,
+    // inert in production; jsdom clicks through) -- the landing posture is
+    // what this pin owns, not the reach path. Scoped to the sidebar body
+    // (the composer's + trigger carries the same accessible name, #1708).
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    const trigger = within(sidebar).getByRole("button", { name: "添加数据" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加数据文件" }));
     await waitFor(() =>
       expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false),
     );

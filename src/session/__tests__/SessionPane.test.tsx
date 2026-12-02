@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -11,6 +11,7 @@ import {
   activeDataset,
   conversation,
   getApprovalParamValues,
+  ingestDirectory,
   ingestFile,
   listSkills,
   listWorkingSet,
@@ -19,7 +20,7 @@ import {
   takeSourceNotices,
 } from "../../api";
 import { TooltipProvider } from "../../components/ui/tooltip";
-import { pickDataFiles } from "../../components/dataset/pickDataFiles";
+import { pickDataDirectory, pickDataFiles } from "../../components/dataset/pickDataFiles";
 import { embedOk } from "../../components/common/__tests__/helpers";
 import { open } from "@tauri-apps/plugin-dialog";
 import embed from "vega-embed";
@@ -61,6 +62,7 @@ vi.mock("../../api", async (importOriginal) => {
     getSessionRuntime: vi.fn(async () => undefined),
     cancelQuery: vi.fn(async () => {}),
     ingestFile: vi.fn(),
+    ingestDirectory: vi.fn(),
     conversation: vi.fn(),
     listWorkingSet: vi.fn(),
     activeDataset: vi.fn(),
@@ -77,6 +79,7 @@ vi.mock("../../api", async (importOriginal) => {
 // the working-set card's add path can arm a batch with chosen paths.
 vi.mock("../../components/dataset/pickDataFiles", () => ({
   pickDataFiles: vi.fn(),
+  pickDataDirectory: vi.fn(),
 }));
 
 // The row's replace path opens the plugin dialog directly (it never rides
@@ -679,9 +682,17 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
 
     // Arm through the real card path: the all-empty face lives on the
     // start face, and a fresh mount IS the empty strip (the "+" pin is its
-    // entry); pick through the card's button there.
+    // entry); pick through the card's menu there -- scoped to the sidebar
+    // body, since the composer's + trigger carries the same accessible
+    // name (#1708), opened with the #1595 pointerdown gesture.
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add data file" }));
+      const trigger = within(sidebar).getByRole("button", { name: "Add data" });
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Add data file" }));
     });
 
     // The submit lands in the slot; the ask has not fired.
@@ -694,6 +705,45 @@ describe("SessionPane composer queue behind an in-flight ingest (#1500)", () => 
     // The batch fully loads -> the held question auto-sends as a turn.
     await act(async () => {
       resolveIngest({ kind: "Loaded", data: loadedDataset });
+    });
+    await waitFor(() => expect(askQuestion).toHaveBeenCalledWith(SID, heldQuestion, []));
+    expect(view.getComposerFields()!.queued).toBe(false);
+  });
+
+  it("queues a submit behind a directory ingest armed from the working-set add entry (#1708)", async () => {
+    // The directory leg's twin of the file-leg pin above: both legs must arm
+    // the SAME queue window, or a submit during the (longer) directory IPC
+    // races the backend session lock.
+    let resolveDirectory!: (outcome: LoadOutcome) => void;
+    vi.mocked(ingestDirectory).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDirectory = resolve;
+        }),
+    );
+    vi.mocked(pickDataDirectory).mockResolvedValue("/x/sets");
+    const view = renderPane();
+
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    await act(async () => {
+      const trigger = within(sidebar).getByRole("button", { name: "Add data" });
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Add data directory" }));
+    });
+
+    // The submit lands in the slot; the ask has not fired.
+    await act(async () => {
+      void view.getComposerFields()!.handleAsk(heldQuestion);
+    });
+    expect(view.getComposerFields()!.queued).toBe(true);
+    expect(askQuestion).not.toHaveBeenCalled();
+
+    // The directory fully loads -> the held question auto-sends as a turn.
+    await act(async () => {
+      resolveDirectory({ kind: "Loaded", data: loadedDataset });
     });
     await waitFor(() => expect(askQuestion).toHaveBeenCalledWith(SID, heldQuestion, []));
     expect(view.getComposerFields()!.queued).toBe(false);

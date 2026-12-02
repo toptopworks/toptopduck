@@ -50,7 +50,7 @@ describe("ComposerContextPanel (+ data menu)", () => {
   it("offers both entries from the single + trigger", () => {
     renderMenu();
     openMenu();
-    expect(screen.getByRole("menuitem", { name: "Add files" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Add data file" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Add data directory" })).toBeInTheDocument();
   });
 
@@ -58,7 +58,7 @@ describe("ComposerContextPanel (+ data menu)", () => {
     vi.mocked(open).mockResolvedValue(["/a.csv", "/b.csv"]);
     const { onStageFiles } = renderMenu();
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add files" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add data file" }));
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
     await waitFor(() => expect(onStageFiles).toHaveBeenCalledWith(["/a.csv", "/b.csv"]));
   });
@@ -78,7 +78,7 @@ describe("ComposerContextPanel (+ data menu)", () => {
     vi.mocked(open).mockResolvedValue(null);
     const { onStageFiles, onStageDirectory } = renderMenu();
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add files" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add data file" }));
     await waitFor(() => expect(open).toHaveBeenCalled());
     expect(onStageFiles).not.toHaveBeenCalled();
     expect(onStageDirectory).not.toHaveBeenCalled();
