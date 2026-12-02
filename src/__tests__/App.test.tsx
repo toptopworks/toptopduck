@@ -1359,8 +1359,8 @@ describe("App working-set empty state (issue #792)", () => {
   });
 
   it("routes the start tab's add-data entry through the ingest pipeline", async () => {
-    // AC2 (ADR-0155 re-homed): the all-empty library face's inline button
-    // opens the file picker and the picked path enters the SAME
+    // AC2 (ADR-0155 re-homed): the all-empty library face's add-data menu
+    // opens the file picker, and the picked path enters the SAME
     // handleIngestMany pipeline as the composer's + entry -- session identity
     // + path are the contract. The empty face lives on the start tab.
     vi.mocked(open).mockResolvedValue("/x/a.csv");
@@ -1374,7 +1374,7 @@ describe("App working-set empty state (issue #792)", () => {
     // card's entry is one menu trigger (#1708): scoped to the sidebar body
     // (the composer's + trigger carries the same accessible name), opened
     // with the #1595 pointerdown gesture.
-    const sidebar = document.querySelector(".right-sidebar-body")! as HTMLElement;
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
     const trigger = within(sidebar).getByRole("button", { name: "添加数据" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
@@ -1407,7 +1407,7 @@ describe("App working-set empty state (issue #792)", () => {
     // inert in production; jsdom clicks through) -- the landing posture is
     // what this pin owns, not the reach path. Scoped to the sidebar body
     // (the composer's + trigger carries the same accessible name, #1708).
-    const sidebar = document.querySelector(".right-sidebar-body")! as HTMLElement;
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
     const trigger = within(sidebar).getByRole("button", { name: "添加数据" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);

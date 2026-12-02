@@ -16,9 +16,9 @@ import { pickDataDirectory, pickDataFiles } from "./pickDataFiles";
 // strokeWidth 2.5) in the pill-trigger chrome -- size-7 hit area, muted
 // foreground, plain text hover. The reveal keys on the row hover, focus,
 // AND the menu being open (data-[state=open]): the trigger stays visible
-// while its menu is up, exactly the sidebar row-pill effect. The sidebar's
-// selector hook (.session-row-action) stays behind -- it anchors that
-// face's styles, not this one.
+// while its menu is up, exactly the sidebar row-pill effect. REQUIRES an
+// ancestor carrying the group class -- without it the trigger is
+// permanently invisible to pointer users (keyboard focus still reveals it).
 const ICON_ACTION_CLASS = `${bareButtonReset} flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 hover:text-foreground focus-visible:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-progress disabled:opacity-50`;
 
 // The start face's unified add-data entry (#1708): one file leg + one
@@ -48,7 +48,9 @@ export function StartAddDataEntry({
   // trigger -- a closed door locks the whole menu.
   disabled?: boolean;
   /** The section-title-row slot: the hover-revealed plus trigger instead of
-   *  the labeled button. */
+   *  the labeled button. Requires a `.group` ancestor for the hover reveal;
+   *  outside one the trigger stays pointer-invisible (focus-visible still
+   *  shows it). */
   icon?: boolean;
 }) {
   const intl = useIntl();

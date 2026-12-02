@@ -313,9 +313,11 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   // tracked ingestMany above. The ingest runs NOW (no staging, no commit
   // chain, no seed-back), but it arms the same queue window so a bar submit
   // during the directory IPC waits in the slot instead of racing the ingest
-  // on the backend session lock. The boolean verdict is the commit chain's
-  // stop-chain currency -- not consumed on this face; the error banner owns
-  // the failure face (ADR-0156).
+  // on the backend session lock. This face ignores the handler's return
+  // value, but armWindow still consumes the verdict to settle the window: a
+  // false verdict (Error route or IPC reject) seeds the held question back
+  // instead of auto-sending it. The error banner owns the failure face
+  // (ADR-0156).
   const handleIngestDirectory = s.handleIngestDirectory;
   const ingestDirectoryTracked = useCallback(
     (path: string) => {

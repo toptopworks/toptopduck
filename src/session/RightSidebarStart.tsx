@@ -78,8 +78,9 @@ export function RightSidebarStart({
   onRename: (referenceName: string, newDisplay: string) => void;
   onReplace: (referenceName: string, path: string) => void;
   onDelete: (referenceName: string) => void;
-  /** The add-data entry: the pane's tracked ingestMany (the composer +
-   *  pipeline -- guided load, error banner, batch queue all apply). */
+  /** The add-data entry: the pane's tracked ingestMany (the immediate face
+   *  beside the composer's staging -- guided load, error banner, batch queue
+   *  all apply). */
   onAddFiles: (paths: string[]) => void;
   /** The directory leg of the add-data entry (#1708): the pane's tracked
    *  directory verdict (ADR-0156 LoadOutcome routing) -- the immediate
@@ -166,9 +167,9 @@ export function RightSidebarStart({
         <section
           aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: datasets.length })}
         >
-          {/* The add-data triggers ride the title row (#1708), the left
+          {/* The add-data trigger rides the title row (#1708), the left
               sidebar's section-head posture: the row is the hover/focus
-              group that reveals the icon pair. */}
+              group that reveals the plus trigger. */}
           <div className="group mb-1 flex items-center gap-0.5">
             <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>
               <FormattedMessage
@@ -210,7 +211,7 @@ export function RightSidebarStart({
       ) : (
         <section aria-label={intl.formatMessage({ id: "session.start.workingSet", defaultMessage: "Working set ({count})" }, { count: 0 })}>
           {/* The working set is empty while the session already has results:
-              the title row + icon pair is the whole section -- the same
+              the title row + plus trigger is the whole section -- the same
               head-action posture as the populated face (#1708). */}
           <div className="group flex items-center gap-0.5">
             <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>

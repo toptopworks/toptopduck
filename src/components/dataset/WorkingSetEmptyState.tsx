@@ -4,13 +4,14 @@ import { StartAddDataEntry } from "./StartAddDataEntry";
 // The start tab's all-empty face (issue #792's card, re-homed by ADR-0155):
 // an empty session's start tab IS this card. The card carries the unified
 // add entry (#1708 -- the StartAddDataEntry's one trigger over the file +
-// directory menu), which routes through the same pipelines as the composer's
-// + entry (the pane's tracked ingestMany / directory verdict), so the
-// guided-load dock, error banner, batch queue, and the queued posture all
-// apply unchanged. The copy lives under the start tab's namespace keys --
-// the working-set tab's own empty face retired with the content-driven tab
-// strip. (The drop hint retired with #1705's staging router: a webview drop
-// stages onto the composer now, it does not ingest from here.)
+// directory menu): the file leg rides the pane's tracked ingestMany and the
+// directory leg its tracked directory verdict -- the immediate face ADR-0157
+// keeps beside the composer's staging -- so the guided-load dock, error
+// banner, batch queue, and the queued posture all apply unchanged. The copy
+// lives under the start tab's namespace keys -- the working-set tab's own
+// empty face retired with the content-driven tab strip. (The hint's premise
+// retired with #1705's staging router -- a webview drop stages onto the
+// composer now -- and its wording retired with #1708's unified entry.)
 export function WorkingSetEmptyState({
   onAddFiles,
   onAddDirectory,

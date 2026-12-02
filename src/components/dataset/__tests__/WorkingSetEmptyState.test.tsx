@@ -23,13 +23,22 @@ describe("WorkingSetEmptyState", () => {
   // Spies must not leak between tests.
   afterEach(() => vi.restoreAllMocks());
 
-  it("renders the drop-or-pick hint with the add-data menu trigger (issue #792, #1708)", () => {
+  it("renders the empty-card hint with the add-data menu trigger (issue #792, #1708)", () => {
     renderI18n(<WorkingSetEmptyState onAddFiles={() => {}} onAddDirectory={() => {}} />);
     // The hint copy leads the card; the entry is one trigger, and both
     // legs live in the menu (#1708).
     expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "添加数据文件" })).not.toBeInTheDocument();
+  });
+
+  it("renders the labeled trigger on the card, not the hover-revealed icon (#1708)", () => {
+    renderI18n(<WorkingSetEmptyState onAddFiles={() => {}} onAddDirectory={() => {}} />);
+    // The card is a first-run user's only visible affordance, so it must
+    // take the labeled branch -- the icon branch stays pointer-invisible
+    // until its row is hovered, and its trigger carries no text content.
+    const trigger = screen.getByRole("button", { name: "添加数据" });
+    expect(trigger.textContent).toBe("添加数据");
   });
 
   it("opens the multi-select data-file picker from the menu's file leg (issue #792)", async () => {

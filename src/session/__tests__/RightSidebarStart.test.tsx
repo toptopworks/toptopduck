@@ -227,6 +227,17 @@ describe("RightSidebarStart", () => {
     expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
   });
 
+  it("renders the hover-revealed icon trigger on both title-row postures (#1708)", () => {
+    // The populated and the partial-empty faces both take the icon branch:
+    // the trigger carries no text content (only the plus glyph), unlike the
+    // card's labeled button.
+    const populated = renderStart();
+    expect(screen.getByRole("button", { name: "添加数据" }).textContent).toBe("");
+    populated.unmount();
+    renderStart({ datasets: [] });
+    expect(screen.getByRole("button", { name: "添加数据" }).textContent).toBe("");
+  });
+
   it("offers the unified add-data menu on the non-empty working set (#1708)", async () => {
     const { onAddDirectory } = renderStart();
     expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
