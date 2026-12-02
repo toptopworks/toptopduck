@@ -747,6 +747,32 @@ mod tests {
         );
     }
 
+    /// ADR-0156 D4 consumers: sql_from hands out the bare quoted name for a
+    /// directory dataset, and that form queries the bound view -- the
+    /// two-part file-source form would resolve its first part as a
+    /// catalog/schema and miss the view, breaking the detail preview, the
+    /// LLM sql_ref, and the sample tool.
+    #[test]
+    fn the_sql_from_form_queries_the_bound_directory_view() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a, 'x' AS b");
+        let mut session = crate::session::Session::new().expect("session");
+        let d = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        let from = session
+            .working_set
+            .sql_from(&d.reference_name)
+            .expect("registered");
+        assert_eq!(from, format!("\"{}\"", d.reference_name));
+        let admin = session.admin_engine.acquire().expect("engine");
+        let n: i64 = admin
+            .query_row(&format!("SELECT COUNT(*) FROM {from}"), [], |r| r.get(0))
+            .expect("the sql_from form resolves against the bound view");
+        assert_eq!(n, 1);
+    }
+
     /// ADR-0156 D2: a schema mismatch fails ingest transactionally -- the
     /// working set is unchanged and the error names the odd file.
     #[test]
