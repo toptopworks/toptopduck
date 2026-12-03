@@ -1,5 +1,7 @@
 # 右栏语义：用户打开驱动的实例 chip 条 + 开始面
 
+> 被 [ADR-0158](./0158-source-selection-ownership.md) 校准：当前态 teal 只标最新存活结果行，无存活结果时无锚点；标签页与工作集面的其余语义保留。
+
 > 被 [#1698](https://github.com/toptopworks/toptopduck/issues/1698) 校准：chip 条顺序从开序开放为用户拖拽重排（拖拽中 chips 不动、drop caret 预览落位间隙，松手一次提交，活动指针不随重排移动），chips 右键菜单提供关闭 / 关闭其他标签页 / 关闭右侧标签页三条批关闭，菜单兼作键盘的关闭入口（行内 `×` 为指针专属）。实例身份、自动行为三条、keep-alive 与键盘契约的域扩展保留。
 
 > 被 [#1693](https://github.com/toptopworks/toptopduck/issues/1693) 的 guide model 校准：开始 tab 从恒驻第一格降为可开、可关的 chip（唯一 chip 时不给行内 ×），`+` pin 在 chips 之后作其入口（仅开始未开时在场）；手动展开仅向空条播种开始 chip，持 chip 的条原样展开；溢出的 chevron 翻动退役为隐藏侧渐隐 + 活动 chip 揭示；关掉最后内容 chip 折叠面板，空条（开始面 + pin）成为合法形态；邻位链的地板从「开始」改为空条的开始面。实例身份、自动行为三条、keep-alive 与键盘契约的域扩展保留。

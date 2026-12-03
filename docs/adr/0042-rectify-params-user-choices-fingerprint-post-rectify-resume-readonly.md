@@ -1,5 +1,7 @@
 # Rectify params in recipe: user choices only (not result snapshot); content fingerprint = v2 source-hash equivalence; resume read-only, fix via re-upload
 
+> 被 [ADR-0158](./0158-source-selection-ownership.md) 校准：换源仍替换源引用并级联失效派生，但不再移动任何「当前」标识；其余换源 / 指纹语义保留。
+
 ## Decision
 
 1. **规整参数 = 用户的显式规整决策**（表头行号、跳过行范围、sheet 选择、列类型覆盖——ADR-0015 引导加载 / ADR-0020 类型暴露时用户拍板者）。**自动规整算法**（表头探测、解合并单元格、公式取缓存值）**不进参数**——它是代码，resume 重跑当前版本。

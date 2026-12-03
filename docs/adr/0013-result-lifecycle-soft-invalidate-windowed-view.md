@@ -1,5 +1,7 @@
 # result_N lifecycle: soft-invalidate, windowed LLM view, GC cap
 
+> 被 [ADR-0158](./0158-source-selection-ownership.md) 校准：当前表只取最近一个存活结果，源回退臂退役；stale 结果永不成为焦点的条款保留。
+
 ## Decision
 
 `result_N` 生命周期三档：
