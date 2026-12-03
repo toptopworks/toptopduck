@@ -857,9 +857,11 @@ export async function takePersistError(sessionId: string): Promise<SaveError | n
 
 // NON-consuming snapshot of the named session's pending external-change
 // conflict (issue #1715): the poll channel for the conflict decision face.
-// Unlike `takePersistError` this never drops the signal -- a suspended
-// auto-write does not re-record the conflict, so a consuming read here would
-// leave the UI blind while the next write clobbers the external edit.
+// Consuming here would drop the signal between polls: while the conflict is
+// pending the suspended write never re-runs the external-change check, so a
+// taken-and-lost value leaves the UI reading auto-saved until the NEXT
+// settle's auto-write re-arms the conflict -- the poll loses its idempotency
+// (the clobber itself stays unreachable; the re-armed write withholds).
 export async function peekPendingConflict(
   sessionId: string,
 ): Promise<PendingConflict | null> {

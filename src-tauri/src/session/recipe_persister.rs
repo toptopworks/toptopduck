@@ -21,8 +21,9 @@ use crate::workingset::WorkingSet;
 use super::TimelineEntry;
 
 /// Why a `recipe.json` auto-write was suspended (ADR-0035 Decision 3, issue #50).
-/// Surfaced by [`RecipePersister::take_pending_conflict`] so the caller can
-/// render the three-option conflict UI (reload / keep mine / save as new).
+/// Surfaced to the decision face by the NON-consuming
+/// [`RecipePersister::peek_pending_conflict`] (issue #1715);
+/// [`RecipePersister::take_pending_conflict`] is the decision-action consume.
 /// The engine NEVER silently clobbers the externally-edited file; the caller
 /// resolves the conflict via [`RecipePersister::conflict_keep_mine`] /
 /// [`RecipePersister::conflict_save_as_new`] (and drop + reopen for reload).
@@ -538,6 +539,12 @@ impl RecipePersister {
         timeline: &[TimelineEntry],
         config: &super::SessionRuntimeFacts,
     ) -> Result<(), SaveError> {
+        // Ungated by design: the ADR-0035 bypass hazard (a stale second
+        // decision force-writing past the hash gate) lives at the IPC
+        // boundary, so the `conflict_keep_mine` COMMAND gates on the pending
+        // slot instead (issue #1715 review). Internal orchestration (the
+        // take-then-decide decision flow) legitimately reaches this primitive
+        // with the slot already cleared.
         let path = self.recipe_path.clone().ok_or_else(|| {
             SaveError::Io("no recipe.json path bound; cannot resolve conflict".into())
         })?;
@@ -552,7 +559,12 @@ impl RecipePersister {
 
     /// Resolve a pending conflict with "Save As New" (ADR-0035 Decision 3):
     /// write to a NEW path, re-bind, release the old key. The new path must
-    /// not be held by another session.
+    /// not be held by another session. Needs no pending-slot gate even at the
+    /// command layer: the write targets only the user-picked new path, never
+    /// the externally-edited file, so a late-landing call after another
+    /// resolution simply executes the user's latest confirmed choice; two
+    /// such calls converge because the rebind order matches the backend's
+    /// landing order.
     pub(super) fn conflict_save_as_new(
         &mut self,
         new_path: PathBuf,
@@ -598,10 +610,12 @@ impl RecipePersister {
 
     /// NON-consuming snapshot of the pending external-change conflict
     /// (issue #1715): the frontend's poll channel. Unlike
-    /// [`Self::take_pending_conflict`] this never drops the signal -- a
-    /// suspended auto-write does not re-record the conflict, so a
-    /// taken-and-lost value would leave the UI blind while the next write
-    /// clobbers the external edit. The consuming `take` stays reserved for
+    /// [`Self::take_pending_conflict`] this keeps the poll idempotent: while
+    /// the slot is occupied the suspended write never even runs the
+    /// external-change check, so a taken-and-lost value leaves the UI
+    /// reading auto-saved until the NEXT settle's auto-write re-arms the
+    /// conflict (the clobber itself stays unreachable -- the re-armed write
+    /// withholds again). The consuming `take` stays reserved for
     /// decision actions (ADR-0035 Decision 3).
     pub(super) fn peek_pending_conflict(&self) -> Option<PendingConflict> {
         self.pending_conflict.clone()
@@ -1312,6 +1326,35 @@ mod tests {
             persister.take_pending_conflict().is_none(),
             "conflict cleared"
         );
+        let recipe = crate::persistence::read_recipe(&path).expect("read back");
+        assert_eq!(recipe.session_name, "mine");
+    }
+
+    #[test]
+    fn conflict_keep_mine_without_pending_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.json");
+
+        let mut persister = RecipePersister::new();
+        let ws = WorkingSet::default();
+        persister
+            .bind(
+                path.clone(),
+                "mine".into(),
+                &ws,
+                &[],
+                &crate::session::SessionRuntimeFacts::default(),
+            )
+            .expect("bind");
+
+        // External edit with NO conflict armed (save_if_bound has not run
+        // since) -- the ungated primitive force-writes by design; the
+        // no-pending guard lives one layer up, on the IPC command
+        // (conflict_keep_mine_if_pending, pinned in persistence_blackbox).
+        std::fs::write(&path, r#"{"externally":"edited"}"#).expect("external write");
+        persister
+            .conflict_keep_mine(&ws, &[], &crate::session::SessionRuntimeFacts::default())
+            .expect("the primitive resolves unconditionally");
         let recipe = crate::persistence::read_recipe(&path).expect("read back");
         assert_eq!(recipe.session_name, "mine");
     }

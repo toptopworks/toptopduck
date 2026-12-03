@@ -410,7 +410,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   const queryClient = useQueryClient();
 
   // Issue #1715 (ADR-0035 D3 "Save As New"): the native save dialog picks
-  // the new path (seeded beside the conflicted file); a cancel is a plain
+  // the new path (seeded at the conflicted file's own path); a cancel is a plain
   // no-op, the conflict stays pending. Only a landed re-bind re-points the
   // shell's open-set entry -- a failed write keeps the old path addressing.
   const handleConflictSaveAsNew = useCallback(async (): Promise<void> => {

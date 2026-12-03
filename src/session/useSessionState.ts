@@ -340,9 +340,10 @@ export function useSessionState(
 
   // --- Helpers -------------------------------------------------------------
   // Issue #1715 (ADR-0035 D3): the non-consuming conflict snapshot. NEVER a
-  // consuming take here -- a suspended auto-write does not re-record the
-  // conflict, so a poll that consumed the signal would leave the UI blind
-  // while the next write clobbers the external edit.
+  // consuming take here -- while the conflict is pending the suspended write
+  // never re-runs the external-change check, so a consumed signal leaves the
+  // UI reading auto-saved until the NEXT settle's auto-write re-arms the
+  // conflict (the clobber stays unreachable; the poll's idempotency does not).
   // The epoch quashes the decision/poll race: a peek dispatched BEFORE a
   // decision can resolve AFTER the decision cleared the face, and its
   // pre-decision Some would resurrect a face the backend already cleared.
@@ -401,8 +402,8 @@ export function useSessionState(
   /** Issue #1715 (ADR-0035 D3 "Keep Mine"): force-write the in-memory recipe
    *  over the externally-edited file and resume auto-writes. A failed
    *  resolution write lands on the persist-error banner (the same
-   *  honest-signal posture); the backend conflict stays pending either way,
-   *  so the decision face stays up until a resolution actually lands. */
+   *  honest-signal posture) and the backend conflict stays pending, so the
+   *  decision face stays up until a resolution actually lands. */
   const handleConflictKeepMine = useCallback(async () => {
     conflictEpochRef.current += 1;
     try {

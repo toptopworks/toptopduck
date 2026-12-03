@@ -305,6 +305,7 @@ export default function App() {
     resumeStatus,
     createSessionWithQuestion,
     openPersisted,
+    reopenPersisted,
     dragOver,
     clearPendingIngest,
     clearPendingQuestion,
@@ -1409,9 +1410,13 @@ export default function App() {
                               // unwritten in-memory changes. A failed close
                               // already surfaced on the shell error bar and
                               // must not fall through to a doomed reopen.
+                              // reopenPersisted (not openPersisted): this
+                              // IIFE's captured open-set still lists the
+                              // just-closed session, so openPersisted's
+                              // already-open shortcut would eat the reopen.
                               void (async () => {
                                 if (await closeOpenAndWait(s.sid)) {
-                                  await openPersisted(path, s.name);
+                                  await reopenPersisted(path, s.name);
                                 }
                               })();
                             }}

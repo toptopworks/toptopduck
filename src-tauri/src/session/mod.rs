@@ -1748,6 +1748,19 @@ impl Session {
             .conflict_keep_mine(&self.working_set, &self.timeline, &self.runtime_facts)
     }
 
+    /// The command-facing "Keep Mine" resolve (issue #1715 review): runs
+    /// [`Self::conflict_keep_mine`] ONLY while a conflict is actually
+    /// pending. The ungated force-write bypasses the ADR-0035 hash gate, so
+    /// a stale second IPC decision (the decision face's buttons carry no
+    /// in-flight disable) must not reach it -- an external edit that landed
+    /// after the first resolution would be silently clobbered. `None` =
+    /// nothing pending (idempotent no-op); `Some` mirrors the primitive's
+    /// outcome.
+    pub fn conflict_keep_mine_if_pending(&mut self) -> Option<Result<(), SaveError>> {
+        self.persister.peek_pending_conflict()?;
+        Some(self.conflict_keep_mine())
+    }
+
     /// Resolve a pending conflict with "Save As New" (ADR-0035 Decision 3).
     pub fn conflict_save_as_new(&mut self, new_path: PathBuf) -> Result<(), SaveError> {
         self.persister.conflict_save_as_new(

@@ -150,9 +150,8 @@ export type SaveError =
 // session's post-write baseline, so every further auto-write is withheld
 // until the user decides (reload / keep mine / save as new). Mirrors the
 // Rust `PendingConflict`. Polled via the NON-consuming `peek` channel -- a
-// suspended write never re-records the conflict, so a consuming read that
-// outlives its decision action would drop the signal and re-arm the silent
-// clobber the ADR exists to prevent.
+// consuming read would leave the UI blind between the take and the next
+// settle's re-arm, so the poll stays idempotent instead.
 export interface PendingConflict {
   /** The bound recipe.json path whose on-disk content diverged. */
   path: string;

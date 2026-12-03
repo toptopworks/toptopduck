@@ -192,6 +192,10 @@ export function useShellSessions({
     workspace?: string | null,
   ) => Promise<boolean>;
   openPersisted: (path: string, name: string) => Promise<void>;
+  /** Issue #1715 review: reopen a path the caller JUST closed (the conflict
+   *  Reload leg) -- skips openPersisted's already-open shortcut, whose
+   *  closure state is stale by construction across an awaited close. */
+  reopenPersisted: (path: string, name: string) => Promise<void>;
   /** True while a file drag hovers the window (the Tauri enter/leave pair):
    *  the shell renders the one-line "release to add" hint. Cleared on drop
    *  and on leave; torn down with the listener while `busy` (a drop during a
@@ -666,13 +670,17 @@ export function useShellSessions({
   // the mintingRef pattern above; this is what the "Resume blocks the
   // open action" note at the resumeStatus declaration means.
   const resumingRef = useRef(false);
-  const openPersisted = useCallback(
+  // Issue #1715 review (reload-leg fix): the post-close reopen channel --
+  // openPersisted's resume body WITHOUT the already-open shortcut. That
+  // shortcut reads `openSessions` from the CLOSURE, and the conflict Reload
+  // leg calls this right after `closeOpenAndWait` resolves, from inside an
+  // async IIFE whose captured open-set still lists the just-closed session:
+  // the stale check would eat the reopen as an already-open no-op (the pane
+  // just closes, nothing reopens). The resume body below is closure-safe to
+  // call stale -- every open-set write rides apply/registerOpen functional
+  // updates -- so this variant never observes a stale open-set at all.
+  const reopenPersisted = useCallback(
     async (path: string, name: string) => {
-      const existing = openSessions.find((s) => s.path === path);
-      if (existing) {
-        apply((prev) => ({ sessions: prev.sessions, activeId: existing.sid }));
-        return;
-      }
       if (resumingRef.current) return;
       resumingRef.current = true;
       try {
@@ -760,15 +768,23 @@ export function useShellSessions({
         resumingRef.current = false;
       }
     },
-    [
-      openSessions,
-      apply,
-      intl,
-      queryClient,
-      registerOpen,
-      setShellError,
-      refreshSessions,
-    ],
+    [intl, queryClient, registerOpen, setShellError, refreshSessions],
+  );
+
+  // The sidebar-facing open: idempotent -- an already-open path just
+  // activates. Callers that JUST closed the path (the conflict Reload leg)
+  // must use `reopenPersisted` instead: this shortcut's closure state is
+  // stale by construction across an awaited close.
+  const openPersisted = useCallback(
+    async (path: string, name: string) => {
+      const existing = openSessions.find((s) => s.path === path);
+      if (existing) {
+        apply((prev) => ({ sessions: prev.sessions, activeId: existing.sid }));
+        return;
+      }
+      return reopenPersisted(path, name);
+    },
+    [openSessions, apply, reopenPersisted],
   );
 
   // Synchronous UI teardown for an open session: drop the cache + open-set
@@ -989,6 +1005,7 @@ export function useShellSessions({
     resumeStatus,
     createSessionWithQuestion,
     openPersisted,
+    reopenPersisted,
     dragOver,
     clearPendingIngest,
     clearPendingQuestion,
