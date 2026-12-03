@@ -51,9 +51,9 @@ export function RightSidebarStart({
    *  splits it on provenance (#1717): materialized rows are the results
    *  section, every other row is the sources section. */
   datasets: WorkingSetRow[];
-  /** The ACTIVE dataset (server truth): bolds its row's label and exempts it
-   *  from the results-section cap (#1696). The sources section never carries
-   *  the active state. */
+  /** The ACTIVE dataset (server truth): tints its row's leading icon and
+   *  exempts it from the results-section cap (#1696). The sources section
+   *  never carries the active state. */
   activeName: string | null;
   /** The pane's execution-window gate (ADR-0040): a turn or mutation in
    *  flight locks source additions and management actions, same as the
@@ -118,20 +118,22 @@ export function RightSidebarStart({
   const shownSources = sourcesExpanded ? sources : sources.slice(0, START_SECTION_LIMIT);
   const hiddenResults = results.length - shownResults.length;
   const hiddenSources = sources.length - shownSources.length;
+  // One resolution per section title feeds both the a11y name and the
+  // heading, so the two cannot drift apart on a typo'd id.
+  const resultsLabel = intl.formatMessage(
+    { id: "session.start.results", defaultMessage: "Results ({count})" },
+    { count: results.length },
+  );
+  const sourcesLabel = intl.formatMessage(
+    { id: "session.start.sources", defaultMessage: "Sources ({count})" },
+    { count: sources.length },
+  );
 
   return (
     <div className="flex flex-col gap-4">
       {results.length > 0 && (
-        <section
-          aria-label={intl.formatMessage({ id: "session.start.results", defaultMessage: "Results ({count})" }, { count: results.length })}
-        >
-          <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>
-            <FormattedMessage
-              id="session.start.results"
-              defaultMessage="Results ({count})"
-              values={{ count: results.length }}
-            />
-          </h3>
+        <section aria-label={resultsLabel}>
+          <h3 className={cn(SECTION_TITLE_CLASS, "mb-1")}>{resultsLabel}</h3>
           {/* The result rows reuse the working-set row verbatim: the select
               button opens the result tab, the details action opens the
               dataset tab (schema / privacy), and the pill / context menu
@@ -160,72 +162,49 @@ export function RightSidebarStart({
           )}
         </section>
       )}
-      {sources.length > 0 ? (
-        <section
-          aria-label={intl.formatMessage({ id: "session.start.sources", defaultMessage: "Sources ({count})" }, { count: sources.length })}
-        >
-          {/* The add-data trigger rides the title row (#1708), the left
-              sidebar's section-head posture: the row is the hover/focus
-              group that reveals the plus trigger. */}
-          <div className="group mb-1 flex items-center gap-0.5">
-            <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>
-              <FormattedMessage
-                id="session.start.sources"
-                defaultMessage="Sources ({count})"
-                values={{ count: sources.length }}
-              />
-            </h3>
-            <StartAddDataEntry
-              icon
-              onAddFiles={onAddFiles}
-              onAddDirectory={onAddDirectory}
-              disabled={busy}
-            />
-          </div>
-          {/* Source rows: the select button opens the dataset tab, the pill /
-              context menu carry rename + replace + delete (rowActions' source
-              arms). The active state stays off -- it belongs to the results
-              section (#1696). */}
-          <WorkingSetList
-            sessionId={sessionId}
-            datasets={shownSources}
-            activeName={null}
-            onSelect={openDatasetTab}
-            onRename={onRename}
-            onReplace={onReplace}
-            onDelete={onDelete}
-            loading={busy}
+      {/* The section always carries its head; the rows and toggle ride only
+          the populated face -- the empty face keeps the title row + plus
+          trigger as the whole section (#1708's head-action posture). */}
+      <section aria-label={sourcesLabel}>
+        {/* The add-data trigger rides the title row (#1708), the left
+            sidebar's section-head posture: the row is the hover/focus
+            group that reveals the plus trigger. */}
+        <div className={cn("group flex items-center gap-0.5", sources.length > 0 && "mb-1")}>
+          <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>{sourcesLabel}</h3>
+          <StartAddDataEntry
+            icon
+            onAddFiles={onAddFiles}
+            onAddDirectory={onAddDirectory}
+            disabled={busy}
           />
-          {sources.length > START_SECTION_LIMIT && (
-            <ViewMoreToggle
-              expanded={sourcesExpanded}
-              hiddenCount={hiddenSources}
-              onToggle={() => setSourcesExpanded((e) => !e)}
+        </div>
+        {sources.length > 0 && (
+          <>
+            {/* Source rows: the select button opens the dataset tab, the
+                pill / context menu carry rename + delete, with replace
+                joining only on a live uploaded row (rowActions' source
+                arms). The active state stays off -- it belongs to the
+                results section (#1696). */}
+            <WorkingSetList
+              sessionId={sessionId}
+              datasets={shownSources}
+              activeName={null}
+              onSelect={openDatasetTab}
+              onRename={onRename}
+              onReplace={onReplace}
+              onDelete={onDelete}
+              loading={busy}
             />
-          )}
-        </section>
-      ) : (
-        <section aria-label={intl.formatMessage({ id: "session.start.sources", defaultMessage: "Sources ({count})" }, { count: 0 })}>
-          {/* The sources index is empty while the session already has
-              results: the title row + plus trigger is the whole section --
-              the same head-action posture as the populated face (#1708). */}
-          <div className="group flex items-center gap-0.5">
-            <h3 className={cn(SECTION_TITLE_CLASS, "min-w-0 flex-1")}>
-              <FormattedMessage
-                id="session.start.sources"
-                defaultMessage="Sources ({count})"
-                values={{ count: 0 }}
+            {sources.length > START_SECTION_LIMIT && (
+              <ViewMoreToggle
+                expanded={sourcesExpanded}
+                hiddenCount={hiddenSources}
+                onToggle={() => setSourcesExpanded((e) => !e)}
               />
-            </h3>
-            <StartAddDataEntry
-              icon
-              onAddFiles={onAddFiles}
-              onAddDirectory={onAddDirectory}
-              disabled={busy}
-            />
-          </div>
-        </section>
-      )}
+            )}
+          </>
+        )}
+      </section>
     </div>
   );
 }

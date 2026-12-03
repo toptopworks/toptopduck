@@ -1739,10 +1739,11 @@ describe("WorkingSetList context menu", () => {
         onRename={() => {}}
         onReplace={() => {}}
         onDelete={() => {}}
+        onOpenDetails={() => {}}
       />,
     );
     rightClickRow(/^people/);
-    for (const name of ["重命名", "换源", "删除"]) {
+    for (const name of ["详情", "重命名", "换源", "删除"]) {
       expect(screen.getByRole("menuitem", { name })).toHaveAttribute("data-disabled");
     }
   });
@@ -1828,8 +1829,10 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "打开 result_1 的详情" }));
     expect(onOpenDetails).toHaveBeenCalledWith("result_1");
+    // The menu leg wires the same callback: pill + menu = two activations.
     fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
-    expect(screen.getByRole("menuitem", { name: "详情" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "详情" }));
+    expect(onOpenDetails).toHaveBeenCalledTimes(2);
   });
 
   it("omits the details action when onOpenDetails is absent", () => {

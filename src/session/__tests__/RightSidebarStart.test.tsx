@@ -204,6 +204,16 @@ describe("RightSidebarStart", () => {
     expect(screen.getByRole("button", { name: "查看更多（1）" })).toBeInTheDocument();
     first.unmount();
 
+    // Within the window the slice stays the plain head: the guard must NOT
+    // rebuild it. A regression here duplicates the active row into the
+    // window's last slot and displaces the folded-count row -- the #1712
+    // discard handover makes a mid-window active a real state.
+    const second = renderStart({ datasets: results, activeName: "result_4" });
+    expect(screen.getAllByRole("button", { name: /^result_4/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /^result_2/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^result_1/ })).not.toBeInTheDocument();
+    second.unmount();
+
     // Expanded, the exemption stands down and the full list serves.
     renderStart({ datasets: results, activeName: "result_1" });
     fireEvent.click(screen.getByRole("button", { name: "查看更多（1）" }));
