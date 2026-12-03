@@ -83,7 +83,14 @@ import { useRef, useState, type RefObject } from "react";
 
 // The row-tooltip slot identity: which tooltip (kind) on which row owns the
 // mutex.
-export type RowTipKind = "rename" | "replace" | "delete" | "discard" | "stale" | "provenance";
+export type RowTipKind =
+  | "details"
+  | "rename"
+  | "replace"
+  | "delete"
+  | "discard"
+  | "stale"
+  | "provenance";
 export interface TipKey {
   row: string;
   kind: RowTipKind;

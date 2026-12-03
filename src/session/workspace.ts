@@ -538,35 +538,6 @@ export type RightSidebarContent =
     spec: string;
   };
 
-/** The session's Materialized-result index (ADR-0155's start tab): one entry
- * per Materialized turn, newest first, carrying the turn's primary (the
- * promotion chain's tail, ADR-0084) and the producing question -- the
- * human-readable label the rail showed for the same turn. Promotion-less
- * Materialized turns are skipped (nothing to open); the row count is the
- * start tab's recent-results section's whole input, derived so it can never
- * drift from the thread. */
-export interface RecentResult {
-  referenceName: string;
-  question: string;
-}
-
-export function listRecentResults(thread: ThreadEntry[]): RecentResult[] {
-  const results: RecentResult[] = [];
-  for (let i = thread.length - 1; i >= 0; i--) {
-    const entry = thread[i];
-    if (entry.entry !== "Turn") continue;
-    const { outcome } = entry.data;
-    if (outcome.kind !== "Materialized") continue;
-    const primary = outcome.data.promotions[outcome.data.promotions.length - 1];
-    if (!primary) continue;
-    results.push({
-      referenceName: primary.dataset.reference_name,
-      question: entry.data.question,
-    });
-  }
-  return results;
-}
-
 /** Derive what one result-shaped active tab shows (ADR-0062 R2, ADR-0114;
  * hero retired by ADR-0155; calibrated by #1689 -- the single viewed slot
  * became per-tab identity, so this derives ONE tab's stage content and the

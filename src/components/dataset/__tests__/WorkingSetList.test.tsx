@@ -1739,10 +1739,11 @@ describe("WorkingSetList context menu", () => {
         onRename={() => {}}
         onReplace={() => {}}
         onDelete={() => {}}
+        onOpenDetails={() => {}}
       />,
     );
     rightClickRow(/^people/);
-    for (const name of ["重命名", "换源", "删除"]) {
+    for (const name of ["详情", "重命名", "换源", "删除"]) {
       expect(screen.getByRole("menuitem", { name })).toHaveAttribute("data-disabled");
     }
   });
@@ -1811,6 +1812,43 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
     expect(screen.queryByRole("button", { name: "弃用 result_1" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "换源 result_1" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "删除 result_1" })).not.toBeInTheDocument();
+  });
+
+  it("offers the details action on the pill and the context menu when onOpenDetails is passed", () => {
+    const onOpenDetails = vi.fn();
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onOpenDetails={onOpenDetails}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "打开 result_1 的详情" }));
+    expect(onOpenDetails).toHaveBeenCalledWith("result_1");
+    // The menu leg wires the same callback: pill + menu = two activations.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "详情" }));
+    expect(onOpenDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it("omits the details action when onOpenDetails is absent", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /的详情/ })).not.toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    expect(screen.queryByRole("menuitem", { name: "详情" })).not.toBeInTheDocument();
   });
 
   it.each(["directory_view", "shared"] as const)(

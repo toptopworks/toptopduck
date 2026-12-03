@@ -1,6 +1,6 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry, TurnOutcome } from "../types/thread";
@@ -165,8 +165,8 @@ describe("App three-column shell (issue #79 ACs)", () => {
     // Two results in the thread; R5 init views the last (result_2). Clicking
     // result_1 in the rail moves viewedResult to result_1 with no backend
     // mutation -- active is server truth, untouched by the click.
-    const r1 = src("result_1");
-    const r2 = src("result_2");
+    const r1: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    const r2: WorkingSetRow = { ...src("result_2"), provenance: "materialized" };
     state.workingSet = [r1, r2];
     state.thread = [materializedTurn("result_1"), materializedTurn("result_2")];
     render(<App />);
@@ -174,7 +174,10 @@ describe("App three-column shell (issue #79 ACs)", () => {
     // The resume lands no view (#1689: the strip starts at start-only), so
     // the user opens the last Materialized from the start index first.
     fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_2/ }));
+    {
+      const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+      fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
+    }
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
     );
@@ -243,8 +246,8 @@ describe("App three-column shell (issue #79 ACs)", () => {
     // -> the right sidebar shows result_1's table. This is the full
     // handleSelectResult -> deriveRightSidebarContent path the pure-function
     // unit test alone cannot cover.
-    const r1 = src("result_1");
-    const r2 = src("result_2");
+    const r1: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    const r2: WorkingSetRow = { ...src("result_2"), provenance: "materialized" };
     state.workingSet = [r1, r2];
     state.thread = [
       materializedTurn("result_1"),
@@ -267,7 +270,10 @@ describe("App three-column shell (issue #79 ACs)", () => {
     // (opened from the start index) -- the textual last turn changed nothing.
     await waitFor(() => expect(document.querySelector(".turn-outcome.textual")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_2/ }));
+    {
+      const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+      fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
+    }
     expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument();
     // Click result_1 in the rail -> only viewedResult moves -> right sidebar shows result_1's table.
     fireEvent.click(screen.getByRole("button", { name: /结果：result_1/ }));

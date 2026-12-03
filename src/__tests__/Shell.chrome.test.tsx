@@ -1,7 +1,7 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { AppConfig } from "../types/app-config";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry } from "../types/thread";
@@ -476,7 +476,10 @@ describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
   it("mirrors the fullwidth class on the pane, main area, and bar slot, and resets it on fold", async () => {
     // Content-driven tabs (ADR-0155): seed a result + a dataset so BOTH
     // content tabs render -- the AC exercises the content tabs' reachability.
-    state.workingSet = [src("people")];
+    // #1717: the result row rides the working set with its provenance, so
+    // the start index files it under the results section.
+    const resultRow: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    state.workingSet = [src("people"), resultRow];
     state.thread = [materializedTurn("result_1")];
     render(<App />);
     await openSession();
@@ -517,7 +520,8 @@ describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
     // click the panel goes hidden, so the dataset row is queried with
     // hidden:true. The row's select button is the FIRST /people/ match in
     // DOM order (the pill's aria-labels also carry the name).
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_1/ }));
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_1/ }));
     fireEvent.click(
       screen.getAllByRole("button", { name: /people/, hidden: true })[0],
     );

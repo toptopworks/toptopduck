@@ -1,6 +1,6 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry, TurnOutcome } from "../types/thread";
@@ -111,9 +111,10 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
         workspace: null,
       },
     ]);
-    const r1 = src("result_1");
-    const r2: DatasetDescriptor = {
+    const r1: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    const r2: WorkingSetRow = {
       ...src("result_2"),
+      provenance: "materialized",
       stale: { reference_name: "result_2", display_name: "result_2", reason: "Replaced" },
     };
     vi.mocked(createSession).mockResolvedValue({ session_id: "sess-resume", recipe_path: "/sessions/sess-resume/recipe.json" });
@@ -131,7 +132,8 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     // Open the last Materialized's tab from the start index (expanding the
     // folded panel first, ADR-0083).
     fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_2/ }));
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
     );

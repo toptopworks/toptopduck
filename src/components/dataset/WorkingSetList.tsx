@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useIntl, FormattedMessage } from "react-intl";
-import { Archive, Pencil, RefreshCw, Table2, Trash2, X } from "lucide-react";
+import { Archive, Info, Pencil, RefreshCw, Table2, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
 import { provenanceFace } from "./provenanceFace";
@@ -172,6 +172,7 @@ function DatasetRow({
   tip,
   extraBadge,
   onSelect,
+  onOpenDetails,
   onOpenRename,
   onOpenDelete,
   onOpenDiscard,
@@ -193,6 +194,12 @@ function DatasetRow({
   // private face passes none.
   extraBadge?: ReactNode;
   onSelect: (referenceName: string) => void;
+  // The dataset-details entry (#1717): the start page's results section
+  // points it at the dataset tab, since that section's select button opens
+  // the result tab instead. Optional -- hosts whose select button already
+  // opens the dataset tab (the sources section, the workspace dialog) pass
+  // nothing and render no extra action.
+  onOpenDetails?: (referenceName: string) => void;
   // The trigger argument is the focus-restorable opener element: the pill
   // button on the pointer path, the row <li> on the context-menu path.
   onOpenRename: (d: DatasetDescriptor, trigger: HTMLElement) => void;
@@ -388,6 +395,25 @@ function DatasetRow({
             its own, so the pill div is the buttons' direct flex parent and
             the has-focus-visible hook sees each tabbed-into action. */}
             <div className={ROW_ACTIONS_OVERLAY}>
+              {onOpenDetails && (
+                <RowActionButton
+                  hintKey={key("details")}
+                  open={isTipOpen("details")}
+                  tip={tip}
+                  title={intl.formatMessage({
+                    id: "workingSet.openDetails.hint",
+                    defaultMessage: "Details",
+                  })}
+                  ariaLabel={intl.formatMessage(
+                    { id: "workingSet.openDetails.ariaLabel", defaultMessage: "Open details for {name}" },
+                    { name: d.display_name },
+                  )}
+                  actionClass="details"
+                  icon={<Info className="h-3.5 w-3.5" aria-hidden="true" />}
+                  disabled={loading}
+                  onActivate={() => onOpenDetails(d.reference_name)}
+                />
+              )}
               <RowActionButton
                 hintKey={key("rename")}
                 open={isTipOpen("rename")}
@@ -482,6 +508,12 @@ function DatasetRow({
         {/* Icon + text rows mirror the session-header menu's item shape
             (ADR-0093), and the labels reuse its catalog keys instead of a
             menu-specific namespace (delete rides Trash2 there, not X). */}
+        {onOpenDetails && (
+          <ContextMenuItem disabled={loading} onSelect={() => onOpenDetails(d.reference_name)}>
+            <Info aria-hidden />
+            <FormattedMessage id="workingSet.openDetails.hint" defaultMessage="Details" />
+          </ContextMenuItem>
+        )}
         <ContextMenuItem
           disabled={loading}
           onSelect={() => {
@@ -531,6 +563,7 @@ export function WorkingSetList({
   activeName,
   selectedName,
   onSelect,
+  onOpenDetails,
   onRename,
   onReplace,
   onDelete,
@@ -560,6 +593,11 @@ export function WorkingSetList({
   // the seam's single pick-then-active-then-first chain.
   selectedName?: string | null;
   onSelect: (referenceName: string) => void;
+  // The dataset-details entry (#1717): renders the pill / menu action only
+  // when supplied. The start page's results section points it at the dataset
+  // tab (its select button opens the result tab); the sources section and
+  // the workspace dialog leave it out.
+  onOpenDetails?: (referenceName: string) => void;
   // Display-only rename (ADR-0037, issue #8): the reference name is never
   // touched, so selection / SQL / active references all stay valid.
   onRename: (referenceName: string, newDisplay: string) => void;
@@ -666,9 +704,9 @@ export function WorkingSetList({
     // row's leading icon (the button's aria-current carries the
     // assistive-tech half).
     // The class hooks (.working-set
-    // / .rename / .replace / .delete / .active / .selected / .stale) stay on
-    // the elements as anchor points for selector queries and future
-    // migration slices.
+    // / .details / .rename / .replace / .delete / .discard / .active /
+    // .selected / .stale) stay on the elements as anchor points for selector
+    // queries and future migration slices.
     <>
       <ul ref={listRef} tabIndex={-1} className="working-set flex list-none flex-col gap-0.5 m-0 p-0 outline-none">
         {datasets.map((d) => (
@@ -681,6 +719,7 @@ export function WorkingSetList({
             tip={tip}
             extraBadge={badgeFor?.(d)}
             onSelect={onSelect}
+            onOpenDetails={onOpenDetails}
             onOpenRename={openRename}
             onPickReplace={onReplace ? pickReplace : undefined}
             onOpenDelete={onDelete ? openDelete : undefined}
