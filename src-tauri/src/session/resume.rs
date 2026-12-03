@@ -1036,7 +1036,7 @@ impl super::Session {
     /// Abort (stop resume, on-disk recipe untouched), or Rebuild (drop this one
     /// source, continue with the rest -- AC4 per-source independence).
     ///
-    /// Returns the set of rebuilt source reference names. Mutates
+    /// Mutates
     /// `recipe.sources[i]` in place for any relinked path (source_path updated,
     /// relative_path cleared) so phase 5's persist writes the new path. Fires
     /// one `Source` progress event per source (ADR-0034 visible progress).
@@ -1046,9 +1046,8 @@ impl super::Session {
         recipe: &mut Recipe,
         on_progress: &mut impl FnMut(ResumeEvent),
         on_source_issue: &mut impl FnMut(SourceIssue) -> SourceResolution,
-    ) -> Result<HashSet<String>, ResumeError> {
+    ) -> Result<(), ResumeError> {
         let total = recipe.sources.len();
-        let mut rebuilt: HashSet<String> = HashSet::new();
         for i in 0..recipe.sources.len() {
             if self.cancel.is_requested() {
                 return Err(ResumeError::Cancelled);
@@ -1206,7 +1205,6 @@ impl super::Session {
                             SourceResolution::Abort => return Err(ResumeError::Aborted),
                             SourceResolution::Rebuild => {
                                 self.detach_snapshot(&src.reference_name);
-                                rebuilt.insert(src.reference_name.clone());
                                 break; // next source (this one abandoned)
                             }
                         }
@@ -1243,7 +1241,6 @@ impl super::Session {
                             }
                             SourceResolution::Abort => return Err(ResumeError::Aborted),
                             SourceResolution::Rebuild => {
-                                rebuilt.insert(src.reference_name.clone());
                                 break; // next source (never ingested)
                             }
                         }
@@ -1251,7 +1248,7 @@ impl super::Session {
                 }
             }
         }
-        Ok(rebuilt)
+        Ok(())
     }
 
     /// Whether a fingerprint mismatch is the v2 algorithm upgrade (issue
@@ -2658,7 +2655,7 @@ mod tests {
             Vec::new(),
         )
         .expect("recipe builds");
-        let rebuilt = session
+        session
             .resume_sources(
                 &dir.path().join("recipe.json"),
                 &mut recipe,
@@ -2666,7 +2663,6 @@ mod tests {
                 &mut |_| SourceResolution::Abort,
             )
             .expect("replay sources");
-        assert!(rebuilt.is_empty(), "no source was abandoned: {rebuilt:?}");
         // The present directory rebuilt with recomputed metadata and the
         // recipe's display label.
         let d = session.working_set.get("logs").expect("registered");
