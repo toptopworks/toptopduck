@@ -19,7 +19,6 @@ import type { ApprovalEntry, UseApprovalEvents } from "./useApprovalEvents";
 import type { ApprovalResponse } from "../types/approval";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { ErrorBoundary } from "../components/common/ErrorBoundary";
-import { ActiveSourceDeleteDialog } from "../components/dataset/ActiveSourceDeleteDialog";
 import { DatasetDetail } from "../components/dataset/DatasetDetail";
 import { GuidedLoadDialog } from "../components/dataset/GuidedLoadDialog";
 import { ArtifactView } from "../components/thread/ArtifactView";
@@ -383,9 +382,6 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   const activeDatasetRef =
     tabGroup.active?.kind === "dataset" ? tabGroup.active.referenceName : null;
   const ws = useWorkingSet(sessionId, activeDatasetRef, workingSetSurfaces);
-  // Destructured for narrowing through the JSX guard at the dialog mount
-  // below: TS narrows a const across the guard, not a member access.
-  const { pendingActiveDelete } = ws;
   // Issue #829: the rail's stick-to-bottom posture. Signals only -- the
   // settled count grows on appends, liveTurn's identity changes per streaming
   // event and per approval-channel update (and its null -> live transition
@@ -1744,23 +1740,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
         )}
       </div>
 
-      {/* --- Dialogs (guidance + active-source delete) ---------------------- */}
-      {pendingActiveDelete && (
-        // ADR-0123 Decision 4 (#1689 re-host): the confirm dialog mounts with
-        // the seam's machine at the pane -- the Radix portal escapes the
-        // panels, so the modal renders above everything whichever tab is
-        // visible. The machine itself is untouched (the start section's
-        // delete entry arms it).
-        <ActiveSourceDeleteDialog
-          sessionId={sessionId}
-          target={pendingActiveDelete}
-          candidates={ws.datasets.filter(
-            (d) => d.reference_name !== pendingActiveDelete.reference_name,
-          )}
-          onConfirm={ws.handleConfirmActiveDelete}
-          onCancel={ws.handleCancelActiveDelete}
-        />
-      )}
+      {/* --- Dialogs (guidance) ------------------------------------------- */}
       {s.guidance && (
         // key={path} (#748): the batch auto-resume replaces the guidance with
         // the NEXT parked file; the dialog's `choices` init runs at mount

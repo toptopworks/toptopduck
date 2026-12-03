@@ -1,6 +1,7 @@
-//! Working set registry (ADR-0022 / ADR-0037). Tracks loaded source Datasets,
-//! de-conflicts reference names, and holds the active-dataset pointer (= the
-//! most recently uploaded source).
+//! Working set registry (ADR-0022 / ADR-0037). Tracks loaded source Datasets
+//! and de-conflicts reference names. It holds no "current" pointer: the
+//! resolved current table is derived from the turn history by
+//! [`crate::turn_window::resolve_active`] (ADR-0158).
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +22,6 @@ pub const DEFAULT_RESULT_COUNT_CAP: usize = 100;
 #[derive(Debug, Default)]
 pub struct WorkingSet {
     datasets: Vec<DatasetDescriptor>,
-    active: Option<String>, // reference name (stable)
     /// Reference names that are materialized turn results (main-DB physical
     /// tables, ADR-0024) vs uploaded sources (attached read-only catalogs,
     /// ADR-0012). Drives the FROM form in SQL and row reads, and lets
@@ -63,15 +63,6 @@ impl WorkingSet {
         self.datasets.iter().any(|d| d.reference_name == name)
     }
 
-    /// Point the active-SOURCE pointer at an existing source (or clear it).
-    /// Used by the shared-dataset attach to preserve the user's default target
-    /// -- a lazy attach is agent-triggered, not a user upload, and must not
-    /// hijack `active` (the private ingest faces -- upload and replace --
-    /// are the active-movers; attach restores, never moves).
-    pub fn set_active_source(&mut self, name: Option<&str>) {
-        self.active = name.map(str::to_string);
-    }
-
     /// De-conflict a candidate display label at the display layer (ADR-0037):
     /// returns the first label not already shown by another dataset. Format:
     /// `label`, `label (2)`, `label (3)`, ... -- human-readable, distinct from
@@ -95,24 +86,19 @@ impl WorkingSet {
         self.datasets.iter().any(|d| d.display_name == display)
     }
 
-    /// Register a dataset and point active at it (ADR-0022: active = most recent).
+    /// Register a dataset under its reference name.
     pub fn register(&mut self, dataset: DatasetDescriptor) {
-        let reference_name = dataset.reference_name.clone();
         self.datasets.push(dataset);
-        self.active = Some(reference_name);
     }
 
     /// Replace a dataset's snapshot in place under the same reference name
     /// (ADR-0042, issue #11 slice 4b). The reference name is stable, so every
-    /// existing reference (SQL FROM, the recipe chain, the active pointer) now
-    /// resolves to the new snapshot's data -- only the dataset body changes
-    /// (columns / row count / sample / fingerprint / source path / rectify); the
-    /// display label comes from the incoming descriptor (a user rename is meant
-    /// to survive a replace). A replace is a fresh upload onto this name, so it
-    /// also becomes the active dataset ("most recent upload = active",
-    /// ADR-0022) -- the active pointer is keyed by reference name, so it still
-    /// resolves correctly. Returns `false` (a logic bug, not a user error) when
-    /// the name isn't registered; callers check first.
+    /// existing reference (SQL FROM, the recipe chain) now resolves to the new
+    /// snapshot's data -- only the dataset body changes (columns / row count /
+    /// sample / fingerprint / source path / rectify); the display label comes
+    /// from the incoming descriptor (a user rename is meant to survive a
+    /// replace). Returns `false` (a logic bug, not a user error) when the name
+    /// isn't registered; callers check first.
     pub fn replace(&mut self, descriptor: DatasetDescriptor) -> bool {
         let reference_name = descriptor.reference_name.clone();
         let Some(slot) = self
@@ -123,41 +109,11 @@ impl WorkingSet {
             return false;
         };
         *slot = descriptor;
-        self.active = Some(reference_name);
         true
     }
 
     pub fn list(&self) -> &[DatasetDescriptor] {
         &self.datasets
-    }
-
-    pub fn active(&self) -> Option<&DatasetDescriptor> {
-        self.active.as_ref().and_then(|r| self.get(r))
-    }
-
-    /// Repoint the active source pointer at an existing source (ADR-0035,
-    /// issue #39): used only by `remove_active_source` to honor a user's
-    /// explicit continuation choice after deleting the current focus. Unlike
-    /// `register`/`replace` (which set active as a side of adding data), this
-    /// is a pure pointer move -- no dataset is added or swapped.
-    ///
-    /// Returns `false` (a logic bug, not a user error) when `reference_name` is
-    /// not a registered non-result source, leaving `active` unchanged. The
-    /// session's `remove_active_source` gates this call on those conditions, so
-    /// a `false` here signals a stale view raced a concurrent mutation; the
-    /// caller refuses honestly rather than silently writing a dangling pointer.
-    /// `result_N` names are rejected so the active pointer never aliases a
-    /// materialized result (resolve_active handles results separately, ADR-0022).
-    pub fn set_active(&mut self, reference_name: &str) -> bool {
-        let is_source = self
-            .get(reference_name)
-            .map(|d| !self.results.contains(&d.reference_name))
-            .unwrap_or(false);
-        if !is_source {
-            return false;
-        }
-        self.active = Some(reference_name.to_string());
-        true
     }
 
     pub fn get(&self, reference_name: &str) -> Option<&DatasetDescriptor> {
@@ -191,7 +147,7 @@ impl WorkingSet {
 
     /// Rename a dataset's display label (ADR-0037): changes **only** the display
     /// name, never the reference name -- so every existing reference (SQL FROM,
-    /// the recipe chain, the active pointer) stays valid, and no dependency is
+    /// the recipe chain) stays valid, and no dependency is
     /// rewritten or propagated. The new label must be unique at the display
     /// layer; a collision with *another* dataset's label is rejected (a rename is
     /// an explicit user action, so silent de-conflict would surprise). Renaming
@@ -254,12 +210,10 @@ impl WorkingSet {
     }
 
     /// Register a materialized turn result (ADR-0003/0024): a Dataset that
-    /// lives as a main-DB physical table (not an attached snapshot). Unlike
-    /// [`Self::register`] (a source upload), registering a result does NOT move
-    /// the active pointer -- active tracks the most-recently-uploaded *source*
-    /// (ADR-0022). The resolved "current table" (most recent result, else the
-    /// source) is computed from the thread by [`crate::turn_window::resolve_active`]
-    /// (issue #27), not stored here. The result is referenceable like any source
+    /// lives as a main-DB physical table (not an attached snapshot). The
+    /// resolved "current table" (the most recent live result) is computed from
+    /// the thread by [`crate::turn_window::resolve_active`] (issue #27), not
+    /// stored here. The result is referenceable like any source
     /// (shared FROM namespace), and its name is recorded in `results` so
     /// [`Self::sql_from`] picks the main-table form (`"<ref>"`) over the
     /// source-attached form (`"<ref>".data`).
@@ -298,13 +252,6 @@ impl WorkingSet {
     /// vs an uploaded source (attached read-only catalog).
     pub fn is_result(&self, reference_name: &str) -> bool {
         self.results.contains(reference_name)
-    }
-
-    /// The active pointer's reference NAME (`None` when unset) -- the settle
-    /// capture face for the companion meta (ADR-0136): the persisted
-    /// active-SOURCE pointer must ride the settled working-set shape verbatim.
-    pub fn active_name(&self) -> Option<&str> {
-        self.active.as_deref()
     }
 
     /// A clone of the provenance graph (result name -> dependency names) --
@@ -346,15 +293,11 @@ impl WorkingSet {
     /// removed descriptor (or `None` when the name isn't registered). Used by the
     /// delete-source path (issues #38/#40): the descriptor's display label rides
     /// the `Deleted` source lifecycle event so the thread can still name what was
-    /// removed after the dataset is gone. Clears the active pointer when it
-    /// pointed at the removed name, drops any `result_N` membership entry, and
-    /// drops the provenance graph edge -- all defensive bookkeeping: the
-    /// session's `commit_removal` runs the stale-cascade first, so a delete may
-    /// well leave dependent (now-stale) results registered, but the removed
-    /// name's own entries are cleared here so nothing dangles. The active-clear
-    /// branch does not fire on the live path (`remove_source` refuses the active
-    /// source; `remove_active_source` repoints active first), but the working
-    /// set stays correct if that ever changes.
+    /// removed after the dataset is gone. Drops any `result_N` membership entry
+    /// and the provenance graph edge -- all bookkeeping: the session's
+    /// `commit_removal` runs the stale-cascade first, so a delete may well leave
+    /// dependent (now-stale) results registered, but the removed name's own
+    /// entries are cleared here so nothing dangles.
     pub fn remove(&mut self, reference_name: &str) -> Option<DatasetDescriptor> {
         let idx = self
             .datasets
@@ -363,9 +306,6 @@ impl WorkingSet {
         let removed = self.datasets.remove(idx);
         self.results.remove(reference_name);
         self.provenance.remove(reference_name);
-        if self.active.as_deref() == Some(reference_name) {
-            self.active = None;
-        }
         Some(removed)
     }
 
@@ -712,58 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn register_points_active_at_most_recent() {
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("a"));
-        assert_eq!(ws.active().unwrap().reference_name, "a");
-        ws.register(descriptor("b"));
-        assert_eq!(ws.active().unwrap().reference_name, "b");
-        // older source remains in the shared namespace
-        assert!(ws.get("a").is_some());
-    }
-
-    #[test]
-    fn set_active_repoints_to_a_registered_source() {
-        // ADR-0035 / issue #39: remove_active_source switches the focus pointer
-        // to the user's explicit choice. The pointer actually moves (the prior
-        // active is no longer reported as active), and the previous focus stays
-        // registered -- only the pointer moved, no dataset was dropped here.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        ws.register(descriptor("people")); // active = people (most recent)
-        assert!(ws.set_active("orders"));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
-        assert!(ws.get("people").is_some(), "prior focus still registered");
-    }
-
-    #[test]
-    fn set_active_rejects_unknown_name_leaving_pointer_unchanged() {
-        // A stale view racing a concurrent mutation names a source that no
-        // longer exists -- refuse rather than write a dangling pointer.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        assert!(!ws.set_active("ghost"));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
-    }
-
-    #[test]
-    fn set_active_rejects_a_materialized_result_name() {
-        // The active pointer must alias a source, never a result_N (resolve_active
-        // handles results separately, ADR-0022). A result name is registered, so
-        // a plain membership check would wrongly accept it -- the result-set
-        // guard is what keeps the pointer in the source domain.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        ws.register_result(descriptor("result_1"));
-        assert!(!ws.set_active("result_1"));
-        assert_eq!(
-            ws.active().unwrap().reference_name,
-            "orders",
-            "pointer stayed on a source"
-        );
-    }
-
-    #[test]
     fn deconflict_display_keeps_first_unused_label() {
         let ws = WorkingSet::default();
         assert_eq!(ws.deconflict_display("Orders"), "Orders");
@@ -869,10 +757,10 @@ mod tests {
     }
 
     #[test]
-    fn replace_takes_over_reference_name_and_becomes_active() {
+    fn replace_takes_over_reference_name() {
         // AC1 (issue #11): a replace swaps the dataset body under the same
-        // reference name -- columns/sample/fingerprint change, the name doesn't,
-        // and no second entry appears. It also becomes the active dataset.
+        // reference name -- columns/sample/fingerprint change, the name
+        // doesn't, and no second entry appears (ADR-0158: no pointer moves).
         let mut ws = WorkingSet::default();
         ws.register(descriptor_with("orders", "Orders"));
         let original = ws.get("orders").unwrap().clone();
@@ -888,21 +776,6 @@ mod tests {
         assert_eq!(d.row_count, 99); // body replaced
         assert_eq!(d.fingerprint, "newfp");
         assert_ne!(d.fingerprint, original.fingerprint);
-        assert_eq!(ws.active().unwrap().reference_name, "orders"); // now active
-    }
-
-    #[test]
-    fn replace_makes_replaced_dataset_active_over_others() {
-        // ADR-0022: a replace is a fresh upload -> active moves to it even when
-        // another source was active before.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        ws.register(descriptor("people"));
-        assert_eq!(ws.active().unwrap().reference_name, "people");
-        let mut replacement = descriptor("orders");
-        replacement.row_count = 7;
-        assert!(ws.replace(replacement));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
     }
 
     #[test]
@@ -1024,17 +897,6 @@ mod tests {
     }
 
     #[test]
-    fn register_result_does_not_steal_active_from_source() {
-        // Active tracks the most-recently-uploaded source (ADR-0022); a derived
-        // result must not move active (resolution across results is #27).
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("people"));
-        assert_eq!(ws.active().unwrap().reference_name, "people");
-        ws.register_result(result_descriptor("result_1"));
-        assert_eq!(ws.active().unwrap().reference_name, "people");
-    }
-
-    #[test]
     fn sql_from_picks_catalog_form_for_source_and_table_form_for_result() {
         // A source FROM is "<ref>".data (attached read-only catalog); a result
         // FROM is "<ref>" (main-DB physical table). Same namespace, distinct
@@ -1083,14 +945,13 @@ mod tests {
     // --- Source removal (issue #38) -------------------------------------------
 
     #[test]
-    fn remove_drops_a_non_active_source_and_keeps_the_rest() {
-        // The delete-source happy path: a non-active source is removed, the
-        // others stay, and the removed descriptor comes back so the caller can
-        // stamp a Deleted event with its display label.
+    fn remove_drops_a_source_and_keeps_the_rest() {
+        // The delete-source happy path: one source is removed, the others stay,
+        // and the removed descriptor comes back so the caller can stamp a
+        // Deleted event with its display label.
         let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders")); // active after this
-        ws.register(descriptor("people")); // active = people now
-        assert_eq!(ws.active().unwrap().reference_name, "people");
+        ws.register(descriptor("orders"));
+        ws.register(descriptor("people"));
 
         let removed = ws.remove("orders").expect("orders registered");
         assert_eq!(removed.reference_name, "orders");
@@ -1098,20 +959,6 @@ mod tests {
         assert_eq!(ws.len(), 1);
         assert!(ws.get("orders").is_none()); // gone from the namespace
         assert!(ws.get("people").is_some()); // untouched
-        assert_eq!(ws.active().unwrap().reference_name, "people"); // active unchanged
-    }
-
-    #[test]
-    fn remove_clears_active_when_it_pointed_at_the_removed_name() {
-        // Defensive: the session guard never removes the active source, but the
-        // working set stays correct if that ever changes -- active must not
-        // dangle at a name that's no longer registered.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
-        ws.remove("orders");
-        assert!(ws.active().is_none());
-        assert!(ws.is_empty());
     }
 
     #[test]

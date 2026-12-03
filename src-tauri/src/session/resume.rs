@@ -1,15 +1,15 @@
 //! The resume module -- all session-restart logic in one place (ADR-0053
 //! Decision 3).
 //!
-//! [`Resumer`] owns phase 2/3/4: active-pointer resolution (pure logic over
-//! the working set + recipe), productive-SQL-chain replay (driving the shared
-//! [`Materializer`] trait), and conversation timeline rebuild (pure logic).
+//! [`Resumer`] owns phases 3/4: productive-SQL-chain replay (driving the
+//! shared [`Materializer`] trait) and conversation timeline rebuild (pure
+//! logic).
 //! It does NOT hold the [`super::Session`] -- phase methods borrow `working_set` /
 //! [`DispatchDeps`] and return structured results.
 //!
-//! [`super::Session::open_recipe`] is the entry point that owns the full 5-phase
+//! [`super::Session::open_recipe`] is the entry point that owns the full 4-phase
 //! orchestration: phase 1 (source re-ingest via [`super::Session::resume_sources`] +
-//! [`super::Session::resume_ingest_at`] + [`super::Session::resolve_source_path`]), phases 2-4
+//! [`super::Session::resume_ingest_at`] + [`super::Session::resolve_source_path`]), phases 3-4
 //! (delegated to [`Resumer`]), and phase 5 (persist). It lives here alongside
 //! the [`Resumer`] so a reader of resume holds one file, not two.
 //!
@@ -33,8 +33,7 @@ use std::sync::Arc;
 use super::companion;
 use super::materializer::{DispatchDeps, Materializer};
 use super::{
-    ActiveAbandoned, ActiveResolution, ResumeError, ResumeEvent, SourceIssue, SourceNotice,
-    SourceResolution, TimelineEntry, TurnAudit,
+    ResumeError, ResumeEvent, SourceIssue, SourceNotice, SourceResolution, TimelineEntry, TurnAudit,
 };
 use crate::cancel::CancelToken;
 use crate::ingest::schema::attach_sql;
@@ -59,8 +58,8 @@ use crate::workingset::WorkingSet;
 ///
 /// Historical role (pre-ADR-0056): this was the Rust-side backstop that
 /// `commands::reject_if_resuming` read to refuse a concurrent mutating IPC
-/// command (`ask` / `ingest_file` / `replace_source` / `remove_source` /
-/// `remove_active_source`) during resume -- without it, such a command would
+/// command (`ask` / `ingest_file` / `replace_source` / `remove_source`) during
+/// resume -- without it, such a command would
 /// silently operate on the stale pre-resume session and have its work
 /// overwritten when the resumed session lands (`*s = new_session`). The
 /// frontend's shared `loading` flag was the primary defense; this counter was
@@ -153,27 +152,6 @@ impl Drop for OpenRecipeGuard {
 
 // --- Resumer (ADR-0053 Decision 3) ------------------------------------------
 
-/// Phase 2 decision summary returned by [`Resumer::resolve_active`]. The
-/// method has ALREADY written the resolution into the working set (the pointer
-/// restore / continuation is part of phase 2's contract); this enum is the
-/// observable outcome so a unit test can assert which branch fired without
-/// poking at `WorkingSet` internals, and `open_recipe` can log it.
-#[derive(Debug, PartialEq)]
-pub(crate) enum ResolvedActive {
-    /// `recipe.active` was `None`, or the last source was rebuilt so the
-    /// working set is empty and the active pointer stays `None` (ADR-0035: the
-    /// empty state IS the honest end -- nothing left to silently fall back to).
-    None,
-    /// `recipe.active` was still registered after phase 1 -- the pointer was
-    /// restored to this source (re-applies an explicit prior user continuation
-    /// choice, ADR-0035/0037).
-    Restored(String),
-    /// The active source was rebuilt (dropped) and the caller picked an
-    /// explicit continuation from the `remaining` menu (ADR-0035 no-silent-
-    /// fallback). The pointer was set to this source.
-    Continued(String),
-}
-
 /// Where the replay chain broke (ADR-0035 honest partial state, issue #49 AC6).
 /// Round K's SQL failed; the working set holds K-1 materialized results, and
 /// the timeline ends at turn K rendered as `Failed` (ADR-0028 outcome C).
@@ -186,7 +164,7 @@ pub(crate) struct ReplayBreak {
     failure: TurnFailure,
 }
 
-/// Resume phase 2/3/4 orchestrator (ADR-0053 Decision 3, issue #66). Borrows
+/// Resume phase 3/4 orchestrator (ADR-0053 Decision 3, issue #66). Borrows
 /// the shared cancel token, the [`Materializer`] (the same trait object the
 /// live-turn agent loop drives through the `materialize` tool), and the
 /// recipe -- never the `Session`. Each phase method borrows `working_set` /
@@ -194,7 +172,7 @@ pub(crate) struct ReplayBreak {
 /// it.
 ///
 /// Why a deep module (ADR-0053 Why 1/3): reading resume means reading this file
-/// only, not skipping around a 3500-line god module. Phase 2/4 are pure logic
+/// only, not skipping around a 3500-line god module. Phase 4 is pure logic
 /// over the working set + recipe; phase 3 drives the materializer (reused from
 /// the live-turn path, so a [`FakeMaterializer`] injected in a unit test
 /// exercises the replay truncation without DuckDB / a filesystem).
@@ -216,79 +194,6 @@ impl<'a> Resumer<'a> {
             cancel,
             materializer,
             recipe,
-        }
-    }
-
-    /// Resume phase 2 (ADR-0035, issue #49 AC5): resolve the active-SOURCE
-    /// pointer after the per-source integrity pass. The happy path restores
-    /// `recipe.active` (still registered). If the active source was rebuilt
-    /// (dropped) and other sources remain, ADR-0035 forbids auto-fallback --
-    /// the caller must name an explicit continuation. When the last source was
-    /// rebuilt (no sources remain), the working set stays empty + `active` is
-    /// `None` without a callback (the empty state IS the honest end). A corrupt
-    /// recipe whose `active` was never a registered source surfaces as
-    /// [`ResumeError::ActiveMissing`] (never the interactive path).
-    ///
-    /// Writes the resolved pointer into `working_set` and returns the decision
-    /// summary ([`ResolvedActive`]). Pure logic -- no DuckDB, no filesystem,
-    /// no materializer; a unit test drives every branch with a hand-built
-    /// working set + recipe.
-    pub(crate) fn resolve_active(
-        &self,
-        working_set: &mut WorkingSet,
-        rebuilt: &HashSet<String>,
-        on_active_abandoned: &mut impl FnMut(ActiveAbandoned) -> ActiveResolution,
-    ) -> Result<ResolvedActive, ResumeError> {
-        let Some(active_name) = self.recipe.active.clone() else {
-            return Ok(ResolvedActive::None); // no active pointer (empty working set recipe)
-        };
-        // Happy path: active still registered. Restore the pointer (ingest
-        // left it on the last-registered source; an explicit prior user
-        // continuation choice must be re-applied here, ADR-0035/0037).
-        if working_set.get(&active_name).is_some() {
-            return if working_set.set_active(&active_name) {
-                Ok(ResolvedActive::Restored(active_name))
-            } else {
-                // set_active rejects a result_N name; the recipe invariant says
-                // active is always a source, so a failure here is corruption.
-                Err(ResumeError::ActiveMissing(active_name))
-            };
-        }
-        // Active not in the working set. If it was NOT rebuilt, it names a
-        // source that was never in recipe.sources -> corrupt recipe.
-        if !rebuilt.contains(&active_name) {
-            return Err(ResumeError::ActiveMissing(active_name));
-        }
-        // Active was rebuilt. ADR-0035: no silent fallback. The remaining
-        // registered sources (excluding result_N) are the continuation menu.
-        let remaining: Vec<String> = working_set
-            .list()
-            .iter()
-            .filter(|d| !working_set.is_result(&d.reference_name))
-            .map(|d| d.reference_name.clone())
-            .collect();
-        if remaining.is_empty() {
-            // The last source was rebuilt -> empty working set, active None.
-            // (working_set.remove already cleared active when the rebuilt
-            // active source was detached.) No callback -- nothing to choose
-            // from, and the empty state is the user's honest end (upload new).
-            return Ok(ResolvedActive::None);
-        }
-        match on_active_abandoned(ActiveAbandoned {
-            abandoned: active_name,
-            remaining: remaining.clone(),
-        }) {
-            ActiveResolution::ContinueWith(name) => {
-                if remaining.contains(&name) && working_set.set_active(&name) {
-                    Ok(ResolvedActive::Continued(name))
-                } else {
-                    // Caller named a source not in `remaining` -- a stale view
-                    // or a direct IPC race. Surface as ActiveMissing rather
-                    // than silently writing a dangling pointer.
-                    Err(ResumeError::ActiveMissing(name))
-                }
-            }
-            ActiveResolution::Abort => Err(ResumeError::Aborted),
         }
     }
 
@@ -785,20 +690,17 @@ impl super::Session {
     /// Open a `recipe.json` and resume the session across the restart boundary
     /// (ADR-0034/0035, issue #49). Reads the recipe, re-reads + fingerprint-
     /// verifies each source (interactive re-link / rebuild on Missing / Drift),
-    /// resolves the active-SOURCE pointer (interactive continuation if the
-    /// active was abandoned + others remain), eagerly re-executes the
-    /// productive SQL chain LLM-free (partial on a round-K failure: K-1
-    /// results preserved, K rendered as Failed, post-K turns dropped), and
-    /// rebuilds the conversation timeline truncated at any replay breakpoint.
+    /// eagerly re-executes the productive SQL chain LLM-free (partial on a
+    /// round-K failure: K-1 results preserved, K rendered as Failed, post-K
+    /// turns dropped), and rebuilds the conversation timeline truncated at any
+    /// replay breakpoint.
     ///
-    /// The three callbacks are the honest-degrade decision points
-    /// (ADR-0035 -- the engine NEVER silently picks):
+    /// The two callbacks are the honest-degrade decision points (ADR-0035 --
+    /// the engine NEVER silently picks):
     /// - `on_progress`: per-source verification + per-replayed-turn progress
     ///   (ADR-0034 visible progress).
     /// - `on_source_issue`: per-source Missing / Drift resolution. Each source
     ///   is handled independently (AC4); a Rebuild drops just that source.
-    /// - `on_active_abandoned`: fired ONLY when the active source was rebuilt
-    ///   AND other sources remain (AC5 -- no silent fallback).
     ///
     /// Resume itself is LLM-free (AC7): it re-executes stored SQL and asks the
     /// caller (not a cloud model) for every integrity decision. The provider is
@@ -824,7 +726,6 @@ impl super::Session {
         engine_defaults: crate::app_config::model::EngineDefaults,
         mut on_progress: impl FnMut(ResumeEvent),
         mut on_source_issue: impl FnMut(SourceIssue) -> SourceResolution,
-        mut on_active_abandoned: impl FnMut(ActiveAbandoned) -> ActiveResolution,
     ) -> Result<Self, ResumeError> {
         // Mark resume in-flight for the WHOLE function so concurrent mutating
         // commands reject at the command layer instead of silently racing the
@@ -924,17 +825,15 @@ impl super::Session {
         session.restore_shared_attaches(&recipe.history);
 
         // Phase 1 (replay path only): re-read + verify each source
-        // (interactive re-link / rebuild). Returns the set of rebuilt
-        // (dropped) sources; recipe.sources[i] is updated in place for any
-        // relinked path. The hit path skips it -- the tree snapshots ARE the
-        // ingest-time data; source status degraded to notices above.
-        let rebuilt = if restored {
-            HashSet::new()
-        } else {
-            session.resume_sources(path, &mut recipe, &mut on_progress, &mut on_source_issue)?
-        };
+        // (interactive re-link / rebuild). recipe.sources[i] is updated in
+        // place for any relinked path. The hit path skips it -- the tree
+        // snapshots ARE the ingest-time data; source status degraded to
+        // notices above.
+        if !restored {
+            session.resume_sources(path, &mut recipe, &mut on_progress, &mut on_source_issue)?;
+        }
 
-        // Phase 2/3/4 via the Resumer deep module (ADR-0053 Decision 3): the
+        // Phase 3/4 via the Resumer deep module (ADR-0053 Decision 3): the
         // Resumer borrows the shared cancel + the SAME Materializer trait
         // object the live-turn agent loop drives + the recipe. It does NOT
         // hold the Session -- each phase method borrows working_set / DispatchDeps
@@ -950,15 +849,6 @@ impl super::Session {
             let replay_break = if restored {
                 None // ADR-0136 D3: the hit path IS phases 2-3, already done.
             } else {
-                // Phase 2: resolve the active-SOURCE pointer. The happy path
-                // restores recipe.active; if the active was rebuilt + others
-                // remain, the caller picks an explicit continuation
-                // (ADR-0035 no-silent-fallback, AC5).
-                resumer.resolve_active(
-                    &mut session.working_set,
-                    &rebuilt,
-                    &mut on_active_abandoned,
-                )?;
                 // Phase 3: replay the productive SQL chain (partial on
                 // failure -- K-1 results preserved, K rendered as Failed,
                 // AC6).
@@ -1146,8 +1036,7 @@ impl super::Session {
     /// Abort (stop resume, on-disk recipe untouched), or Rebuild (drop this one
     /// source, continue with the rest -- AC4 per-source independence).
     ///
-    /// Returns the set of rebuilt source reference names so phase 2 can decide
-    /// whether the active pointer needs an interactive continuation. Mutates
+    /// Returns the set of rebuilt source reference names. Mutates
     /// `recipe.sources[i]` in place for any relinked path (source_path updated,
     /// relative_path cleared) so phase 5's persist writes the new path. Fires
     /// one `Source` progress event per source (ADR-0034 visible progress).
@@ -1578,7 +1467,7 @@ impl super::Session {
             }
         }
         // Restore the settled working-set shape verbatim: descriptors, result
-        // membership, provenance edges, and the active source pointer. The
+        // membership, and provenance edges. The
         // result_N tables themselves are already in the companion admin just
         // opened. A directory source whose rebuild failed above registers
         // with the Deleted anchor (ADR-0156 D3) -- the descriptor's
@@ -1608,12 +1497,6 @@ impl super::Session {
             self.working_set
                 .record_provenance(result, deps.iter().cloned().collect());
         }
-        // Restore the settled active pointer verbatim, None included: the
-        // register loop above leaves `active` on the LAST descriptor's name
-        // (register is an active-mover), and a settle-time None must clear
-        // that residue -- otherwise a shared-attach name ordered last would
-        // resurrect as active and violate the persister's sources invariant.
-        self.working_set.set_active_source(meta.active.as_deref());
         // Source status: stat-level only. A file that no longer resolves or
         // stats is Missing; a (mtime, size) difference from the settle-time
         // stamp is Changed. No content check -- reading the file is exactly
@@ -1654,14 +1537,13 @@ impl super::Session {
 }
 #[cfg(test)]
 mod tests {
-    //! Resumer phase 2/3/4 branch coverage (ADR-0053 / issue #66). Each test
+    //! Resumer phase 3/4 branch coverage (ADR-0053 / issue #66). Each test
     //! injects a precise fake materializer or a hand-built working set + recipe
     //! and asserts the structured phase result -- no DuckDB query runs (the
     //! fake materializer is query-free), no filesystem, no Session. The
     //! branches that previously needed a real SQL engine to reach (replay
-    //! truncation on a specific ExecErrorKind, active-abandoned continuation,
-    //! timeline truncation at the breakpoint, stale-placeholder pre-pass) are
-    //! now one-line injections.
+    //! truncation on a specific ExecErrorKind, timeline truncation at the
+    //! breakpoint, stale-placeholder pre-pass) are now one-line injections.
 
     use super::*;
     use crate::cancel::CancelToken;
@@ -1672,32 +1554,12 @@ mod tests {
     };
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::{FakeMaterializer, RealMaterializer};
-    use crate::session::{ActiveAbandoned, ActiveResolution};
 
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Arc;
 
     // --- helpers -------------------------------------------------------------
-
-    /// A source descriptor with a distinct fingerprint, so a working set built
-    /// from these reads like a real post-ingest set in phase 2 assertions.
-    fn source_descriptor(name: &str) -> DatasetDescriptor {
-        DatasetDescriptor {
-            reference_name: name.into(),
-            display_name: name.into(),
-            source_path: format!("/{name}.csv"),
-            columns: Vec::new(),
-            row_count: 1,
-            sample: Vec::new(),
-            fingerprint: format!("fp_{name}"),
-            rectify: RectifyProvenance::NotApplicable,
-            privacy: DatasetPrivacy::default(),
-            size_bytes: 0,
-            stale: None,
-            source_kind: SourceKind::File,
-        }
-    }
 
     /// A result_N descriptor -- the shape `FakeMaterializer` hands back on Ok.
     fn result_descriptor(name: &str) -> DatasetDescriptor {
@@ -1812,13 +1674,11 @@ mod tests {
         ))
     }
 
-    /// Build a recipe with one source (`active`, if `Some`) + the given
-    /// history. `Recipe::build` validates `active` is in `sources`, so the
-    /// source is added iff `active` is `Some`.
-    fn recipe_with(history: Vec<RecipeEntry>, active: Option<&str>) -> Recipe {
-        let sources = active.map(source_ref).into_iter().collect();
-        Recipe::build("test".into(), sources, history, active.map(|s| s.into()))
-            .expect("test recipe builds")
+    /// Build a recipe with at most one source (`with_source`, if `Some`) + the
+    /// given history.
+    fn recipe_with(history: Vec<RecipeEntry>, with_source: Option<&str>) -> Recipe {
+        let sources = with_source.map(source_ref).into_iter().collect();
+        Recipe::build("test".into(), sources, history).expect("test recipe builds")
     }
 
     /// A throwaway `DispatchDeps` for phase 3. `FakeMaterializer` never touches
@@ -1833,8 +1693,6 @@ mod tests {
     ) -> DispatchDeps<'a> {
         DispatchDeps::test_deps(engine, ws, sources, Path::new("."), tool_output_refs)
     }
-
-    // --- phase 2: resolve_active --------------------------------------------
 
     /// The nested sub-trace round-trips from the recipe (ADR-0117 Decision 6,
     /// issue #934): a persisted delegation entry's sub-rounds survive the
@@ -1969,152 +1827,6 @@ mod tests {
         };
         let view = TraceEntryView::from(&persisted);
         assert_eq!(view.summary_detail.as_deref(), Some(full_text));
-    }
-
-    #[test]
-    fn resolve_active_restores_when_recipe_active_still_registered() {
-        // Happy path (ADR-0035/0037): recipe.active names a source still in the
-        // working set after phase 1 -> pointer restored, no callback fires.
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        ws.register(source_descriptor("people"));
-        let rebuilt = HashSet::new();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap();
-        assert_eq!(resolved, ResolvedActive::Restored("people".into()));
-        assert_eq!(
-            ws.active().map(|d| d.reference_name.clone()),
-            Some("people".into()),
-        );
-    }
-
-    #[test]
-    fn resolve_active_none_when_recipe_active_is_none() {
-        // recipe.active = None -> empty working set recipe; no callback.
-        let recipe = recipe_with(Vec::new(), None);
-        let mut ws = WorkingSet::default();
-        let rebuilt = HashSet::new();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap();
-        assert_eq!(resolved, ResolvedActive::None);
-    }
-
-    #[test]
-    fn resolve_active_continued_when_user_picks_from_remaining() {
-        // ADR-0035 no-silent-fallback: the active source was rebuilt (detached
-        // from the working set), other sources remain, and the caller picks an
-        // explicit continuation from the `remaining` menu.
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        // "people" is NOT in ws (rebuilt -> detached); "orders" remains.
-        ws.register(source_descriptor("orders"));
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let mut calls = 0;
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |abandoned: ActiveAbandoned| {
-                calls += 1;
-                assert_eq!(abandoned.abandoned, "people");
-                assert_eq!(abandoned.remaining, vec!["orders".to_string()]);
-                ActiveResolution::ContinueWith("orders".into())
-            })
-            .unwrap();
-        assert_eq!(calls, 1, "on_active_abandoned must fire exactly once");
-        assert_eq!(resolved, ResolvedActive::Continued("orders".into()));
-        assert_eq!(
-            ws.active().map(|d| d.reference_name.clone()),
-            Some("orders".into()),
-        );
-    }
-
-    #[test]
-    fn resolve_active_none_when_last_source_rebuilt_no_remaining() {
-        // The last source was rebuilt -> empty working set, active None, no
-        // callback (the empty state IS the honest end -- nothing to pick).
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default(); // empty -- "people" detached
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap();
-        assert_eq!(resolved, ResolvedActive::None);
-    }
-
-    #[test]
-    fn resolve_active_abort_surfaces_as_aborted_error() {
-        // User chose Abort in the active-abandoned dialog -> Err(Aborted).
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        ws.register(source_descriptor("orders")); // "people" rebuilt + detached
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let err = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| ActiveResolution::Abort)
-            .unwrap_err();
-        assert!(matches!(err, ResumeError::Aborted), "got {err:?}");
-    }
-
-    #[test]
-    fn resolve_active_missing_when_active_never_registered() {
-        // Corrupt recipe: active names a source never in recipe.sources and not
-        // rebuilt -> ActiveMissing (never the interactive path).
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        ws.register(source_descriptor("orders")); // active "people" not in ws
-        let rebuilt = HashSet::new();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let err = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap_err();
-        match err {
-            ResumeError::ActiveMissing(name) => assert_eq!(name, "people"),
-            other => panic!("expected ActiveMissing, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn resolve_active_missing_when_callback_picks_source_not_in_remaining() {
-        // Contract: the active-abandoned callback returns a name NOT in the
-        // `remaining` menu (a stale view, or an IPC race). Phase 2 must refuse
-        // to write a dangling active pointer -- ActiveMissing surfaces rather
-        // than a silent guess. Unreachable from production today (commands.rs
-        // returns Abort until the active-abandoned dialog lands); this test
-        // fixes the contract the dialog will rely on.
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        // "people" was rebuilt + detached; "orders" is the only valid pick.
-        ws.register(source_descriptor("orders"));
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let err = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |abandoned: ActiveAbandoned| {
-                assert_eq!(abandoned.remaining, vec!["orders".to_string()]);
-                ActiveResolution::ContinueWith("ghost".into()) // not in remaining
-            })
-            .unwrap_err();
-        match err {
-            ResumeError::ActiveMissing(name) => assert_eq!(name, "ghost"),
-            other => panic!("expected ActiveMissing, got {other:?}"),
-        }
     }
 
     // --- phase 3: replay -----------------------------------------------------
@@ -2743,7 +2455,6 @@ mod tests {
                 source_kind: SourceKind::DirectoryView,
             }],
             Vec::new(),
-            Some("logs".into()),
         )
         .expect("test recipe builds");
         let notices = session
@@ -2803,7 +2514,6 @@ mod tests {
                 source_kind: SourceKind::DirectoryView,
             }],
             Vec::new(),
-            Some("logs".into()),
         )
         .expect("test recipe builds");
         // The recipe lives in a tree that exists; only the DIRECTORY is gone.
@@ -2878,7 +2588,6 @@ mod tests {
                 source_kind: SourceKind::DirectoryView,
             }],
             Vec::new(),
-            Some("logs".into()),
         )
         .expect("test recipe builds");
         let tree = tempfile::tempdir().expect("tree");
@@ -2947,7 +2656,6 @@ mod tests {
                 },
             ],
             Vec::new(),
-            None,
         )
         .expect("recipe builds");
         let rebuilt = session

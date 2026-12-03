@@ -119,9 +119,8 @@ pub use session::store::{
     UNKNOWN_SESSION,
 };
 pub use session::{
-    is_resuming, ActiveAbandoned, ActiveResolution, PendingConflict, RenameSessionError,
-    ResumeError, ResumeEvent, ResumeProgress, Session, SourceIssue, SourceNotice, SourceResolution,
-    TurnDeps, TurnInputs, TurnPorts,
+    is_resuming, PendingConflict, RenameSessionError, ResumeError, ResumeEvent, ResumeProgress,
+    Session, SourceIssue, SourceNotice, SourceResolution, TurnDeps, TurnInputs, TurnPorts,
 };
 pub use skills::{
     Acquired, DiscoveredSkill, DiscoveredSkillStatus, ImportItem, ImportMode, ImportOutcome,
@@ -676,7 +675,6 @@ pub fn run() {
             commands::rename_dataset,
             commands::replace_source,
             commands::remove_source,
-            commands::remove_active_source,
             commands::preview_delete_impact,
             commands::set_dataset_privacy,
             commands::ask,

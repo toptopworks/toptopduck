@@ -535,16 +535,6 @@ export async function removeSource(sessionId: string, referenceName: string): Pr
   await invoke<void>("remove_source", { sessionId, referenceName });
 }
 
-// Delete the ACTIVE source and repoint focus at an explicit continuation
-// source (issue #39, ADR-0035 -- no silent focus jump).
-export async function removeActiveSource(
-  sessionId: string,
-  referenceName: string,
-  continueWith: string,
-): Promise<void> {
-  await invoke<void>("remove_active_source", { sessionId, referenceName, continueWith });
-}
-
 // Preview the delete impact of one source (issue #1063): the live results a
 // removal would mark stale, resolved to display labels in ascending result
 // order. Read-only and lenient (an unknown reference yields an empty list),

@@ -961,7 +961,6 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
         Default::default(),
         |_| {},
         |_| toptopduck_lib::SourceResolution::Abort,
-        |_| toptopduck_lib::ActiveResolution::Abort,
     )
     .expect("resume");
     resumed.set_discovery_snapshot(vec!["sql-coach".to_string(), "pdf-tools".to_string()]);

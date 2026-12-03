@@ -4,7 +4,7 @@
 //! dropped (simulating app close), then `Session::open_recipe` resumes it: every
 //! source is re-read + fingerprint-verified, the productive SQL chain is
 //! eagerly re-executed LLM-free, the no-result turns are statically rendered,
-//! and the active pointer + working set + history are restored. The main seam
+//! and the working set + history are restored. The main seam
 //! is the application as a black box across the restart -- the recipe.json internal
 //! text layout is asserted only at the contents-boundary level (secrets never,
 //! no materialized data), never as a pinned byte layout.
@@ -24,15 +24,15 @@ use toptopduck_lib::provider::tool_calling::{
     ToolTurnOutcome, ToolTurnReply, ToolTurnRequest, ToolUse,
 };
 use toptopduck_lib::{
-    is_resuming, ActiveAbandoned, ActiveResolution, CancelToken, FakeProvider, LoadOutcome,
-    PendingConflict, Provider, ProviderError, ResumeError, ResumeEvent, Session, SheetGuidance,
-    SheetRectify, SourceIssue, SourceResolution, ThreadEntry, TurnOutcome, UnwiredProvider,
+    is_resuming, CancelToken, FakeProvider, LoadOutcome, PendingConflict, Provider, ProviderError,
+    ResumeError, ResumeEvent, Session, SheetGuidance, SheetRectify, SourceIssue, SourceResolution,
+    ThreadEntry, TurnOutcome, UnwiredProvider,
 };
 
 /// Resume with default Abort callbacks for the issue #49 interactive decision
 /// points. For happy-path tests that never perturb sources -- equivalent to the
-/// pre-#49 `open_recipe` seam (any Missing/Drift/ActiveAbandoned aborts, which
-/// never fires when sources + active are intact).
+/// pre-#49 `open_recipe` seam (any Missing/Drift/Abort aborts, which
+/// never fires when sources are intact).
 fn resume_defaults(
     duck: &Path,
     cancel: Arc<CancelToken>,
@@ -45,7 +45,6 @@ fn resume_defaults(
         Default::default(),
         on_progress,
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
 }
 
@@ -193,7 +192,7 @@ fn collect_events() -> (Rc<RefCell<Vec<ResumeEvent>>>, impl FnMut(ResumeEvent)) 
 #[test]
 fn resume_restores_working_set_history_and_active() {
     // AC: the working set (sources + result reference names + display names),
-    // the full history, and the active pointer are equal before close and
+    // the full history are equal before close and
     // after resume. This is the tracer bullet's central end-to-end seam.
     let dir = tempfile::tempdir().expect("tempdir");
     let duck = dir.path().join("s.json");
@@ -916,7 +915,6 @@ fn v6_recipe_without_body_key_reads_back_with_assumption_intact() {
                 assumption: Some("旧的终止文本存放在旁注槽".into()),
             },
         ))],
-        None,
     )
     .expect("build");
 
@@ -1049,7 +1047,7 @@ fn session_rename_persists_and_survives_resume() {
 #[test]
 fn rename_survives_resume_and_references_still_resolve() {
     // AC: renaming a dataset before close -> save -> resume -> all references
-    // (SQL FROM / active pointer / recipe chain) still resolve to the same
+    // (SQL FROM / recipe chain) still resolve to the same
     // dataset (ADR-0037: reference name is stable, display name is renamable).
     let dir = tempfile::tempdir().expect("tempdir");
     let duck = dir.path().join("s.json");
@@ -1128,7 +1126,7 @@ fn resume_refuses_a_relative_path_that_escapes_the_duck_dir() {
 
     // Review H7 (issue #55): construct via Recipe::build -- format_version is
     // private, so struct-literal construction is impossible outside the recipe
-    // module. active = None keeps it structurally valid for build().
+    // module. no current-source field keeps it structurally valid for build().
     let malicious = Recipe::build(
         "evil".into(),
         vec![SourceRef {
@@ -1142,7 +1140,6 @@ fn resume_refuses_a_relative_path_that_escapes_the_duck_dir() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build malicious recipe");
     save_atomic(&duck, &malicious).expect("save");
@@ -1193,7 +1190,6 @@ fn resume_is_cancellable_mid_replay() {
             }
         },
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     );
     match outcome {
         Err(ResumeError::Cancelled) => {}
@@ -1204,7 +1200,7 @@ fn resume_is_cancellable_mid_replay() {
 
 // --- Issue #49: honest degrade (ADR-0035) -------------------------------------
 //
-// Re-link / drift / active-abandoned / replay-break. Each test injects a
+// Re-link / drift / replay-break. Each test injects a
 // source perturbation between close and resume, then asserts the engine's
 // honest behavior through the interactive callbacks. All use UnwiredProvider
 // (AC7: the degradation path never calls a cloud LLM -- resume re-executes
@@ -1273,7 +1269,6 @@ fn resume_relinks_a_missing_source_and_updates_recipe_path() {
                 SourceIssue::Unreadable { .. } => panic!("expected Missing, got Unreadable"),
             }
         },
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -1327,7 +1322,6 @@ fn resume_abort_in_relink_dialog_stops_resume_and_leaves_recipe_untouched() {
         Default::default(),
         |_| {},
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     );
     match outcome {
         Err(ResumeError::Aborted) => {}
@@ -1374,9 +1368,8 @@ fn resume_reports_drift_without_silently_replaying() {
             SourceIssue::Missing { .. } => panic!("expected Drift, got Missing"),
             SourceIssue::Unreadable { .. } => panic!("expected Drift, got Unreadable"),
         },
-        // active = people was rebuilt, but no other sources remain -> empty
+        // people was rebuilt, but no other sources remain -> empty
         // working set, no callback (AC5 supplement).
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -1442,7 +1435,6 @@ fn resume_aborts_on_drift_without_replaying() {
             SourceIssue::Missing { .. } => panic!("expected Drift, got Missing"),
             SourceIssue::Unreadable { .. } => panic!("expected Drift, got Unreadable"),
         },
-        |_| ActiveResolution::Abort,
     );
     match outcome {
         Err(ResumeError::Aborted) => {}
@@ -1513,8 +1505,7 @@ fn resume_handles_each_source_independently_multi_source() {
             }
             other => panic!("expected Missing for people only, got {other:?}"),
         },
-        // active = orders (last registered) is intact, so this never fires.
-        |_| ActiveResolution::Abort,
+        // orders is intact, so this never fires.
     )
     .expect("resume");
 
@@ -1530,130 +1521,6 @@ fn resume_handles_each_source_independently_multi_source() {
     // Both productive turns replayed.
     assert!(resumed.get("result_1").is_some());
     assert!(resumed.get("result_2").is_some());
-}
-
-#[test]
-fn resume_blocks_when_active_source_abandoned_until_user_picks() {
-    // AC5: the active source is rebuilt AND other sources remain -> the engine
-    // does NOT auto-fallback. on_active_abandoned fires with the remaining
-    // menu; the user must name an explicit continuation source.
-    use toptopduck_lib::persistence::read_recipe;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let people_p = plant_people(dir.path());
-    let orders_p = dir.path().join("orders.csv");
-    fs::copy(fixture("orders.csv"), &orders_p).expect("copy orders.csv");
-
-    let provider = FakeProvider::new().scripted_tool_turn_seq(
-        "多少人",
-        productive("SELECT COUNT(*) AS n FROM \"people\".data"),
-    );
-    let mut session = Session::with_provider(Box::new(provider)).expect("session");
-    load_source(&mut session, &orders_p); // orders first
-    load_source(&mut session, &people_p); // people second -> active = people
-    let _ = session.ask("多少人");
-    session
-        .bind_recipe(duck.clone(), "active-abandon".into())
-        .expect("bind");
-    drop(session);
-
-    // Sanity: the recipe persisted active = people (the last-registered source).
-    let recipe_before = read_recipe(&duck).expect("read before");
-    assert_eq!(recipe_before.active.as_deref(), Some("people"));
-
-    // Move people (the active source) away + Rebuild it on resume.
-    let moved_people = dir.path().join("moved.csv");
-    fs::rename(&people_p, &moved_people).expect("move people");
-
-    let active_calls = Rc::new(RefCell::new(0usize));
-    let calls_for_cb = Rc::clone(&active_calls);
-    let resumed = Session::open_recipe(
-        &duck,
-        Arc::new(CancelToken::new()),
-        Box::new(UnwiredProvider),
-        Default::default(),
-        |_| {},
-        // Rebuild the missing active source.
-        |issue| match issue {
-            SourceIssue::Missing { reference_name, .. } if reference_name == "people" => {
-                SourceResolution::Rebuild
-            }
-            other => panic!("unexpected issue: {other:?}"),
-        },
-        move |abandoned: ActiveAbandoned| {
-            *calls_for_cb.borrow_mut() += 1;
-            assert_eq!(abandoned.abandoned, "people");
-            assert!(
-                abandoned.remaining.contains(&"orders".to_string()),
-                "remaining menu includes orders: {:?}",
-                abandoned.remaining
-            );
-            ActiveResolution::ContinueWith("orders".into())
-        },
-    )
-    .expect("resume");
-
-    assert_eq!(
-        *active_calls.borrow(),
-        1,
-        "on_active_abandoned fired exactly once"
-    );
-    // orders survived; the active pointer moved to the user's explicit choice.
-    assert!(resumed.get("orders").is_some(), "orders still registered");
-    assert!(resumed.get("people").is_none(), "people rebuilt (dropped)");
-    // The persisted recipe now records active = orders.
-    let recipe_after = read_recipe(&duck).expect("read after");
-    assert_eq!(
-        recipe_after.active.as_deref(),
-        Some("orders"),
-        "active pointer moved to the user's explicit continuation"
-    );
-}
-
-#[test]
-fn resume_active_abandoned_no_sources_left_resumes_empty_without_callback() {
-    // AC5 supplement: the ONLY source (which is active) is rebuilt -> the
-    // working set goes empty + active becomes None. on_active_abandoned does
-    // NOT fire (nothing to choose from -- the empty state IS the honest end).
-    use toptopduck_lib::persistence::read_recipe;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let people_p = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &people_p);
-    drop(session);
-
-    // Drift the only source -> Rebuild -> empty working set.
-    fs::write(&people_p, "id,name,score\n9,Zoe,1.1\n").expect("write drifted");
-
-    let active_called = Rc::new(RefCell::new(false));
-    let called_for_cb = Rc::clone(&active_called);
-    let resumed = Session::open_recipe(
-        &duck,
-        Arc::new(CancelToken::new()),
-        Box::new(UnwiredProvider),
-        Default::default(),
-        |_| {},
-        |_| SourceResolution::Rebuild,
-        move |_| {
-            *called_for_cb.borrow_mut() = true;
-            ActiveResolution::Abort
-        },
-    )
-    .expect("resume");
-
-    assert!(
-        !*active_called.borrow(),
-        "no on_active_abandoned callback when no sources remain"
-    );
-    assert!(resumed.list().is_empty(), "empty working set");
-    let recipe = read_recipe(&duck).expect("read");
-    assert_eq!(recipe.active, None, "active None after empty resume");
-    assert!(
-        recipe.sources.is_empty(),
-        "rebuilt source dropped from recipe"
-    );
 }
 
 #[test]
@@ -1678,7 +1545,7 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
         );
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &orders_p); // orders first
-    load_source(&mut session, &people_p); // people second -> active = people
+    load_source(&mut session, &people_p); // people second
     let _ = session.ask("多少人"); // result_1 from people
     let _ = session.ask("多少单"); // result_2 from orders
     session
@@ -1686,8 +1553,8 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
         .expect("bind");
     drop(session);
 
-    // Move orders away + Rebuild it on resume. active = people stays valid, so
-    // no active-abandoned callback. result_1 (people) replays fine; result_2
+    // Move orders away + Rebuild it on resume. people stays valid, so
+    // no continuation callback. result_1 (people) replays fine; result_2
     // (orders) fails because orders is gone -> break at result_2.
     let moved_orders = dir.path().join("moved-orders.csv");
     fs::rename(&orders_p, &moved_orders).expect("move orders");
@@ -1704,8 +1571,6 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
             }
             other => panic!("unexpected issue: {other:?}"),
         },
-        // active = people is intact -> never fires.
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -2170,7 +2035,6 @@ fn external_edit_during_resume_surfaces_conflict_at_post_resume_persist() {
             }
         },
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
     .expect("resume completes; the edit surfaces at persist, not as a resume error");
 
@@ -2744,7 +2608,7 @@ fn resume_falls_back_to_absolute_when_relative_path_is_missing() {
     // Ingest once to capture the fingerprint, then drop and hand-write a
     // recipe with a STALE relative path (inner/missing.csv) alongside the
     // real absolute path. Review H7: Recipe::build is the only constructor
-    // (format_version is private); active = None keeps it valid.
+    // (format_version is private); no current-source field is needed.
     let mut probe = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
     load_source(&mut probe, &outside);
     let fingerprint = probe.get("data").expect("data").fingerprint.clone();
@@ -2763,7 +2627,6 @@ fn resume_falls_back_to_absolute_when_relative_path_is_missing() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build boundary recipe");
     save_atomic(&duck, &recipe).expect("save");
@@ -2809,7 +2672,6 @@ fn resume_falls_back_to_extension_dispatch_for_an_unrecognized_reader() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build recipe");
     save_atomic(&duck, &recipe).expect("save");
@@ -2870,7 +2732,6 @@ fn resume_allows_a_pre_v2_fingerprint_as_an_algorithm_upgrade() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build recipe");
     save_atomic(&duck, &recipe).expect("save");
@@ -2925,7 +2786,6 @@ fn resume_surfaces_drift_for_an_empty_fingerprint_recipe() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build recipe");
     save_atomic(&duck, &recipe).expect("save");
@@ -2946,7 +2806,6 @@ fn resume_surfaces_drift_for_an_empty_fingerprint_recipe() {
             }
             other => panic!("expected Drift for an empty fingerprint, got {other:?}"),
         },
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -3032,7 +2891,6 @@ fn resume_relinks_when_both_relative_and_absolute_paths_fail() {
             }
             other => panic!("expected Missing, got {other:?}"),
         },
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -3095,7 +2953,6 @@ fn resume_prefers_relative_when_both_paths_stored_and_match_fingerprint() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build boundary recipe");
     save_atomic(&duck, &recipe).expect("save");
@@ -3317,13 +3174,13 @@ fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
     );
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &people);
-    load_source(&mut session, &orders); // active = orders (most recent source)
+    load_source(&mut session, &orders);
     let _ = session.ask("多少人"); // result_1 from people
     session
         .bind_recipe(duck.clone(), "remove-test".into())
         .expect("bind");
 
-    // Remove people (non-active) -- cascade result_1 stale, triggers rewrite.
+    // Remove people -- cascade result_1 stale, triggers rewrite.
     session.remove_source("people").expect("remove people");
 
     let recipe = read_recipe(&duck).expect("read after remove");
@@ -3420,7 +3277,7 @@ fn resume_after_replace_excludes_stale_from_replay_but_keeps_marked_stale() {
     let result_2 = resumed.get("result_2").expect("result_2 present");
     assert!(result_2.stale.is_none(), "result_2 is live after replay");
     // resolve_active never lands on the stale placeholder (ADR-0013 +
-    // register_stale_placeholders): the active pointer tracks a live dataset,
+    // register_stale_placeholders): the resolved current table tracks a live result,
     // never a dead turn.
     assert_ne!(
         resumed.active().map(|d| d.reference_name),
@@ -3475,7 +3332,7 @@ fn resume_after_remove_excludes_stale_from_replay_but_keeps_marked_stale() {
         );
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &people);
-    load_source(&mut session, &orders); // active = orders
+    load_source(&mut session, &orders);
     let _ = session.ask("多少人"); // result_1 from people
     let _ = session.ask("多少单"); // result_2 from orders
     session.remove_source("people").expect("remove people"); // result_1 stale (Deleted)
@@ -3514,7 +3371,7 @@ fn resume_after_remove_excludes_stale_from_replay_but_keeps_marked_stale() {
         "result_2 replayed and live"
     );
     // resolve_active never lands on the stale placeholder (ADR-0013 +
-    // register_stale_placeholders): the active pointer tracks a live dataset.
+    // register_stale_placeholders): the resolved current table tracks a live result.
     assert_ne!(
         resumed.active().map(|d| d.reference_name),
         Some("result_1".into()),
@@ -3527,7 +3384,7 @@ fn resume_after_remove_excludes_stale_from_replay_but_keeps_marked_stale() {
 // The original tracer-bullet suite covered only the happy path; these tests
 // pin the negative branches that were typed but never executed. Each maps to
 // a review item: SourceMissing (T2), FingerprintMismatch (T3), Replay-break
-// (T4), ActiveMissing (T5), SaveError (T6), in-flight-no-write (AC2), resume-
+// (T4), SaveError (T6), in-flight-no-write (AC2), resume-
 // no-LLM (T8), and the is_resuming backend guard (H8).
 
 /// A provider that counts tool-turn round-trips (review T8, issue #55). Wraps
@@ -3573,7 +3430,6 @@ fn resume_does_not_call_the_cloud_llm() {
         Default::default(),
         cb,
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -3585,62 +3441,6 @@ fn resume_does_not_call_the_cloud_llm() {
     // The chain replayed without any provider call.
     assert!(resumed.get("result_1").is_some());
     assert!(resumed.get("result_2").is_some());
-}
-
-/// T5 (issue #55): a hand-edited `recipe.json` whose `active` names a source never
-/// in `sources` surfaces as `ResumeError::ActiveMissing` -- the engine never
-/// silently picks a different active source. `Recipe::build` rejects this
-/// shape, so the corruption must arrive through the serde path (a hand edit or
-/// external tool); `read_recipe` accepts it (it does not re-validate `active`),
-/// and `resolve_active_pointer` catches it at resume.
-#[test]
-fn resume_rejects_a_recipe_whose_active_points_at_an_unregistered_source() {
-    use toptopduck_lib::persistence::{Recipe, SourceRef};
-    use toptopduck_lib::RectifyProvenance;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let csv = fixture("people.csv");
-
-    // Capture a valid fingerprint so the source verifies and resume reaches
-    // the active-pointer check.
-    let mut probe = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
-    load_source(&mut probe, &csv);
-    let fingerprint = probe.get("people").expect("people").fingerprint.clone();
-    drop(probe);
-
-    // Build a VALID recipe (active = "people", a real source), serialize it,
-    // then corrupt the JSON's `active` to name a source that was never
-    // registered. This bypasses Recipe::build's validation -- the corruption
-    // is post-serialization, the way a hand edit would arrive.
-    let valid = Recipe::build(
-        "active-ghost".into(),
-        vec![SourceRef {
-            reference_name: "people".into(),
-            display_name: "people".into(),
-            source_path: csv.to_string_lossy().to_string(),
-            relative_path: None,
-            rectify: RectifyProvenance::NotApplicable,
-            fingerprint,
-            reader: None,
-            source_kind: SourceKind::File,
-        }],
-        vec![],
-        Some("people".into()),
-    )
-    .expect("build valid base");
-    let mut json = serde_json::to_value(&valid).expect("serialize");
-    json["active"] = serde_json::Value::String("ghost".into());
-    fs::write(&duck, serde_json::to_string(&json).expect("reserialize")).expect("write corrupt");
-
-    let err = match resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}) {
-        Err(e) => e,
-        Ok(_) => panic!("expected ActiveMissing, but resume succeeded"),
-    };
-    match err {
-        ResumeError::ActiveMissing(name) => assert_eq!(name, "ghost"),
-        other => panic!("expected ActiveMissing, got {other}"),
-    }
 }
 
 /// T4 (issue #55): a `recipe.json` whose productive SQL references a nonexistent
@@ -3724,7 +3524,6 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
                 },
             )),
         ],
-        Some("people".into()),
     )
     .expect("build");
     save_atomic(&duck, &recipe).expect("save");
@@ -3792,7 +3591,6 @@ fn resume_drift_issue_reports_expected_and_found_in_correct_order() {
             *captured_for_cb.borrow_mut() = Some(issue.clone());
             SourceResolution::Abort
         },
-        |_| ActiveResolution::Abort,
     );
 
     let issue = captured
@@ -3842,7 +3640,6 @@ fn resume_missing_issue_carries_the_recorded_absolute_path() {
             *captured_for_cb.borrow_mut() = Some(issue.clone());
             SourceResolution::Abort
         },
-        |_| ActiveResolution::Abort,
     );
 
     let issue = captured
@@ -3891,7 +3688,6 @@ fn is_resuming_flag_is_true_during_open_recipe_and_cleared_after() {
             }
         },
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 
@@ -3978,7 +3774,6 @@ fn save_atomic_returns_io_error_when_the_target_directory_does_not_exist() {
             source_kind: SourceKind::File,
         }],
         vec![],
-        None,
     )
     .expect("build");
 
@@ -4020,7 +3815,6 @@ fn save_atomic_failure_leaves_existing_recipe_bytes_unchanged() {
                 source_kind: SourceKind::File,
             }],
             vec![],
-            None,
         )
         .expect("build")
     };

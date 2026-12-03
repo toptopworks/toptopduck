@@ -151,9 +151,8 @@ pub enum SessionError {
     /// variant.
     #[error("{0}")]
     Resume(crate::session::ResumeError),
-    /// A source removal was refused (issue #121): `remove_source` /
-    /// `remove_active_source` wrap the typed
-    /// [`RemoveSourceError`](crate::model::RemoveSourceError) here instead of
+    /// A source removal was refused (issue #121): `remove_source` wraps the
+    /// typed [`RemoveSourceError`](crate::model::RemoveSourceError) here instead of
     /// flattening it to [`Self::Engine`] (string), so the frontend recurses
     /// `RemoveSource.data.kind` and renders the source-domain locale message.
     #[error("{0}")]

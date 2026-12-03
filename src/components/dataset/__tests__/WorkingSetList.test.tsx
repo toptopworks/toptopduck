@@ -703,7 +703,7 @@ describe("WorkingSetList", () => {
   });
 
   it("Escape does not close the delete dialog (AlertDialog semantics, issue #759)", () => {
-    // Mirrors the ActiveSourceDeleteDialog ESC pin: the destructive confirm
+    // Mirrors the dataset delete confirm ESC pin: the destructive confirm
     // intentionally blocks ESC dismiss -- ESC on the content is inert, so
     // onDelete never fires (no accidental dismiss of an irreversible removal).
     const onDelete = vi.fn();

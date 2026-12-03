@@ -17,8 +17,8 @@ use std::sync::Arc;
 use serde_json::json;
 use toptopduck_lib::provider::tool_calling::{ToolTurnReply, ToolUse};
 use toptopduck_lib::{
-    ActiveResolution, CancelToken, FakeProvider, LoadOutcome, ResumeError, ResumeEvent, Session,
-    SourceNotice, SourceResolution,
+    CancelToken, FakeProvider, LoadOutcome, ResumeError, ResumeEvent, Session, SourceNotice,
+    SourceResolution,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -43,7 +43,6 @@ fn resume_defaults(
         Default::default(),
         on_progress,
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
 }
 
@@ -575,9 +574,8 @@ fn a_removal_lets_a_same_name_manual_ingest_start_reader_clean() {
         "the programmatic source registered"
     );
 
-    // A second source takes over the active-source pointer, so the plain
-    // removal path (not remove_active_source's explicit continuation)
-    // carries the delete (ADR-0035).
+    // A second source keeps the removal on a multi-source working set
+    // (ADR-0158: any source can be deleted directly).
     let other = dir.path().join("orders.csv");
     fs::write(&other, "id,qty\n1,2\n").expect("write other");
     load_source(&mut session, &other);

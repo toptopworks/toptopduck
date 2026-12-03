@@ -248,7 +248,7 @@ export function ResultActions({
       {pendingLargePull !== null && (
         // The confirm gate's prompt (issue #779): mounted only while a
         // TooLarge refusal is parked, defaultOpen-uncontrolled (the
-        // ActiveSourceDeleteDialog precedent). ESC is guarded (issue #766):
+        // the dataset delete confirm precedent). ESC is guarded (issue #766):
         // abandoning a pull this large must be an explicit Cancel, not a
         // stray keypress -- though Cancel is safe either way (nothing ran).
         <AlertDialog defaultOpen>

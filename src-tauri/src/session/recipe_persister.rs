@@ -328,13 +328,10 @@ impl RecipePersister {
             })
             .collect();
 
-        let active = working_set.active().map(|d| d.reference_name.clone());
-
         Recipe::build(
             self.session_name.clone().unwrap_or_default(),
             sources,
             history,
-            active,
         )
         .expect(
             "RecipePersister::build_recipe produces a recipe satisfying Recipe::build invariants",
@@ -707,7 +704,6 @@ mod tests {
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
         assert!(recipe.sources.is_empty());
         assert!(recipe.history.is_empty());
-        assert!(recipe.active.is_none());
         assert!(recipe.session_name.is_empty());
     }
 

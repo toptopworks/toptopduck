@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useIntl } from "react-intl";
 import {
   useQuery,
@@ -11,7 +11,6 @@ import {
   listWorkingSet,
   previewDeleteImpact,
   readRows,
-  removeActiveSource,
   removeSource,
   renameDataset,
   replaceSource,
@@ -25,7 +24,6 @@ import type { BatchProgress } from "./useWorkspaceDatasets";
 import type { VerdictThunk } from "./useComposerQueue";
 import type { AppError, SessionFlowKind } from "../types/error";
 import type {
-  DatasetDescriptor,
   DatasetPrivacy,
   DeleteImpactEntry,
   RowPage,
@@ -228,15 +226,10 @@ export interface UseWorkingSet {
   sample: RowPage | null;
   sampleLoading: boolean;
   sampleError: Error | null;
-  // The active-source delete state machine (issue #39 / ADR-0035): non-null
-  // mounts the confirm dialog; the renderer lives with this seam.
-  pendingActiveDelete: DatasetDescriptor | null;
   // Mutations.
   handleRename: (referenceName: string, newDisplay: string) => void;
   handleReplace: (referenceName: string, path: string) => void;
   handleDelete: (referenceName: string) => void;
-  handleConfirmActiveDelete: (continueWith: string) => void;
-  handleCancelActiveDelete: () => void;
   handlePrivacyChange: (
     referenceName: string,
     privacy: DatasetPrivacy,
@@ -276,13 +269,6 @@ export function useWorkingSet(
     queryFn: () => readRows(sessionId, referenceName ?? "", 0, SAMPLE_ROW_LIMIT),
     enabled: referenceName !== null,
   });
-
-  // --- Mutation domain state ------------------------------------------------
-  // The active-source delete machine is seam-owned (its dialog renders with
-  // the working-set surface, ADR-0123 Decision 4); every cross-domain
-  // surface -- error, busy, persist -- reports through the injected sinks.
-  const [pendingActiveDelete, setPendingActiveDelete] =
-    useState<DatasetDescriptor | null>(null);
 
   /** Run the cascade and surface a refresh failure as a distinct
    *  "saved but refresh failed" error tagged with the operation kind --
@@ -387,46 +373,15 @@ export function useWorkingSet(
     ],
   );
 
-  const handleRemoveSource = useCallback(
+  // Source deletion is a plain management action (ADR-0158): every source --
+  // including the most recently uploaded one -- goes straight through
+  // removeSource, no continuation dialog.
+  const handleDelete = useCallback(
     (referenceName: string) => {
       void runSimpleMutation("delete", () => removeSource(sessionId, referenceName));
     },
     [runSimpleMutation, sessionId],
   );
-
-  // Deleting the ACTIVE source while others remain routes through the confirm
-  // dialog (issue #39 / ADR-0035 -- no silent focus jump). Any non-active
-  // source, or the last active source, goes straight through removeSource.
-  const handleDelete = useCallback(
-    (referenceName: string) => {
-      if (referenceName === activeName && datasets.length > 1) {
-        const target = datasets.find((d) => d.reference_name === referenceName);
-        if (target) {
-          setPendingActiveDelete(target);
-          return;
-        }
-      }
-      handleRemoveSource(referenceName);
-    },
-    [activeName, datasets, handleRemoveSource],
-  );
-
-  const handleConfirmActiveDelete = useCallback(
-    (continueWith: string) => {
-      const target = pendingActiveDelete;
-      if (!target) return;
-      // Reuses runSimpleMutation (setMutationLoading/setError/refresh/poll).
-      // The dialog is closed inside fn so a removal failure leaves it open
-      // for retry.
-      void runSimpleMutation("delete", async () => {
-        await removeActiveSource(sessionId, target.reference_name, continueWith);
-        setPendingActiveDelete(null);
-      });
-    },
-    [pendingActiveDelete, sessionId, runSimpleMutation],
-  );
-
-  const handleCancelActiveDelete = useCallback(() => setPendingActiveDelete(null), []);
 
   return {
     datasets,
@@ -435,12 +390,9 @@ export function useWorkingSet(
     sample: preview.data ?? null,
     sampleLoading: preview.isLoading,
     sampleError: preview.error,
-    pendingActiveDelete,
     handleRename,
     handleReplace,
     handleDelete,
-    handleConfirmActiveDelete,
-    handleCancelActiveDelete,
     handlePrivacyChange,
   };
 }

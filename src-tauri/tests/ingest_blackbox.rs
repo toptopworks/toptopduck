@@ -63,14 +63,18 @@ fn confirm_all(session: &mut Session, path: &Path) -> DatasetDescriptor {
 }
 
 #[test]
-fn loads_csv_into_working_set_as_active() {
-    // AC1: pick a CSV -> one Dataset, named after the file stem, becomes active.
+fn loads_csv_into_working_set() {
+    // AC1: pick a CSV -> one Dataset, named after the file stem. ADR-0158:
+    // loading a source sets no default target.
     let mut session = Session::new().expect("session");
     let d = load_ok(&mut session, &fixture("people.csv"));
     assert_eq!(d.reference_name, "people");
     assert_eq!(d.display_name, "people"); // AC1: named after the filename stem (readable label, ADR-0037)
     assert_eq!(session.list().len(), 1);
-    assert_eq!(session.active().expect("active").reference_name, "people");
+    assert!(
+        session.active().is_none(),
+        "no default target before a result"
+    );
 }
 
 #[test]
@@ -282,14 +286,17 @@ fn column_types(d: &DatasetDescriptor) -> Vec<(&str, &str)> {
 }
 
 #[test]
-fn loads_parquet_into_working_set_as_active() {
-    // AC1 (parquet): pick a Parquet -> one Dataset, becomes active, with the same
+fn loads_parquet_into_working_set() {
+    // AC1 (parquet): pick a Parquet -> one Dataset, with the same
     // type/row-count/sample contract as CSV.
     let (parquet, _dir) = parquet_from_people();
     let mut session = Session::new().expect("session");
     let d = load_ok(&mut session, &parquet);
     assert_eq!(d.reference_name, "people");
-    assert_eq!(session.active().unwrap().reference_name, "people");
+    assert!(
+        session.active().is_none(),
+        "no default target before a result"
+    );
     assert_eq!(
         column_types(&d),
         vec![
@@ -433,14 +440,17 @@ fn people_xlsx() -> (PathBuf, tempfile::TempDir) {
 
 #[test]
 fn loads_single_sheet_xlsx_named_after_sheet() {
-    // AC2: pick a single-sheet .xlsx -> one Dataset named after the sheet, active.
+    // AC2: pick a single-sheet .xlsx -> one Dataset named after the sheet.
     let (xlsx, _dir) = people_xlsx();
     let mut session = Session::new().expect("session");
     let d = confirm_all(&mut session, &xlsx);
     assert_eq!(d.reference_name, "people"); // named after the sheet, not the file
     assert_eq!(d.display_name, "people");
     assert_eq!(session.list().len(), 1);
-    assert_eq!(session.active().unwrap().reference_name, "people");
+    assert!(
+        session.active().is_none(),
+        "no default target before a result"
+    );
 }
 
 #[test]
@@ -1180,10 +1190,10 @@ fn renaming_display_label_leaves_reference_name_stable() {
     assert_eq!(fetched.reference_name, "people");
     assert_eq!(fetched.display_name, "员工表");
 
-    // a later source becomes the new active; the renamed one is still reachable
-    // by its stable reference name (active pointer is by reference name).
+    // a later source is added; the renamed one is still reachable by its
+    // stable reference name. ADR-0158: no source becomes a default target.
     let _d2 = load_ok(&mut session, &fixture("flat.json"));
-    assert_eq!(session.active().unwrap().reference_name, "flat");
+    assert!(session.get("flat").is_some());
     assert!(session.get("people").is_some());
 }
 
@@ -1336,15 +1346,15 @@ fn replace_carries_display_label_over() {
 }
 
 #[test]
-fn replace_makes_dataset_active() {
-    // ADR-0022: a replace is a fresh upload -> active moves to it even when
-    // another source was active before.
+fn replace_does_not_move_a_current_marker() {
+    // ADR-0158: a replace swaps the source snapshot in place; it does not
+    // move any "current" marker because none is stored.
     let mut session = Session::new().expect("session");
     load_ok(&mut session, &fixture("people.csv"));
     load_ok(&mut session, &fixture("flat.json"));
-    assert_eq!(session.active().unwrap().reference_name, "flat");
+    assert!(session.active().is_none());
     replace_ok(&mut session, "people", &fixture("flat.json"));
-    assert_eq!(session.active().unwrap().reference_name, "people");
+    assert!(session.active().is_none());
 }
 
 #[test]

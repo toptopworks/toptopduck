@@ -163,16 +163,13 @@ fn link_into_tree(store: &Path, dest: &Path) -> Result<(), String> {
 
 /// Seat a descriptor under its reference name: an already-held name swaps in
 /// place (a second registration would shadow the fresh entry in
-/// get()/list()), a fresh name registers; the active pointer is preserved
-/// either way (an attach or a restore landing is not a user upload).
+/// get()/list()), a fresh name registers.
 fn land_descriptor(working_set: &mut WorkingSet, descriptor: DatasetDescriptor) {
-    let prev_active = working_set.active_name().map(str::to_string);
     if working_set.taken(&descriptor.reference_name) {
         working_set.replace(descriptor);
     } else {
         working_set.register(descriptor);
     }
-    working_set.set_active_source(prev_active.as_deref());
 }
 
 /// Attach one shared dataset into the session: link + ATTACH READ_ONLY +
@@ -400,9 +397,7 @@ fn unmark(working_set: &mut WorkingSet, name: &str) {
     if let Some(d) = working_set.get(name).cloned() {
         let mut fresh = d;
         fresh.stale = None;
-        let prev_active = working_set.active_name().map(str::to_string);
         working_set.replace(fresh);
-        working_set.set_active_source(prev_active.as_deref());
     }
 }
 
@@ -611,8 +606,7 @@ mod tests {
     }
 
     /// A first reference lazily attaches: working-set member, source_files
-    /// entry, tree hard link, sticky record, and a pending event -- and the
-    /// active pointer does NOT move (a attach is not a user upload).
+    /// entry, tree hard link, sticky record, and a pending event.
     #[test]
     fn first_reference_lazily_attaches() {
         let (workspace, tree) = ws();
@@ -632,8 +626,6 @@ mod tests {
             stale: None,
             source_kind: SourceKind::File,
         });
-        let prev_active = working_set.active_name().map(str::to_string);
-
         let engine = crate::session::engine::AdminEngine::materialized();
         let mut source_files = HashMap::new();
         let mut attaches = SharedAttaches::default();
@@ -653,7 +645,6 @@ mod tests {
         assert!(working_set.taken("people"), "attached into the working set");
         assert!(source_files.contains_key("people"));
         assert!(snapshots.join("people.duckdb").exists(), "tree link landed");
-        assert_eq!(working_set.active_name(), prev_active.as_deref());
         assert_eq!(
             attaches.take_pending_events(),
             vec![SharedAttachEvent {
@@ -1024,9 +1015,6 @@ mod tests {
         // attached (a bare descriptor registration, metadata only).
         let held = attached_descriptor("people", &entry, None);
         session.working_set.register(held);
-        // A differently-named member owns the active pointer: every landing
-        // below must preserve it (an attach or a stale anchor is not a user
-        // upload).
         session
             .working_set
             .register(attached_descriptor("base", &entry, None));
@@ -1049,12 +1037,6 @@ mod tests {
             session.source_files.contains_key("people"),
             "the matched arm executed the attach, not a skip"
         );
-        assert_eq!(
-            session.working_set.active_name(),
-            Some("base"),
-            "the attach landing preserved the active pointer"
-        );
-
         // A mismatch over the (now attached) name: the stale anchor lands in
         // place, still exactly one row.
         session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
@@ -1076,12 +1058,6 @@ mod tests {
             Some(StaleReason::Replaced),
             "the mismatch staled the held name in place"
         );
-        assert_eq!(
-            session.working_set.active_name(),
-            Some("base"),
-            "the mismatch landing preserved the active pointer"
-        );
-
         // The attach-failure arm over a held name: the manifest entry intact
         // with its fingerprint matching, but the store file gone -- the
         // stale anchor replaces in place, still exactly one row.
@@ -1106,12 +1082,6 @@ mod tests {
             Some(StaleReason::Replaced),
             "the failed attach staled the held name in place"
         );
-        assert_eq!(
-            session.working_set.active_name(),
-            Some("base"),
-            "the attach-failure landing preserved the active pointer"
-        );
-
         // The gone-entry arm over a held name: the manifest entry deleted --
         // the Deleted anchor replaces in place, still exactly one row.
         datasets::remove(workspace.path(), "people").expect("remove the entry");
@@ -1133,11 +1103,6 @@ mod tests {
             descriptor.stale.as_ref().map(|a| a.reason),
             Some(StaleReason::Deleted),
             "the gone entry staled the held name as Deleted"
-        );
-        assert_eq!(
-            session.working_set.active_name(),
-            Some("base"),
-            "the gone-entry landing preserved the active pointer"
         );
     }
 
