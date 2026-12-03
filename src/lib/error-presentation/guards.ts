@@ -7,6 +7,7 @@
 
 import type {
   RecipeLoadError,
+  DiscardResultError,
   ExportRowsError,
   MigrationError,
   RemoveSourceError,
@@ -40,6 +41,8 @@ export function isSessionError(e: unknown): e is SessionError {
       return isResumeError((e as { data?: unknown }).data);
     case "RemoveSource":
       return isRemoveSourceError((e as { data?: unknown }).data);
+    case "DiscardResult":
+      return isDiscardResultError((e as { data?: unknown }).data);
     case "RenameDataset":
       return isRenameError((e as { data?: unknown }).data);
     case "RenameSession": {
@@ -211,6 +214,22 @@ export function isRemoveSourceError(e: unknown): e is RemoveSourceError {
   const kind = (e as { kind?: unknown }).kind;
   switch (kind) {
     case "NotFound":
+    case "Materialized":
+      return typeof (e as { data?: unknown }).data === "string";
+    default:
+      return false;
+  }
+}
+
+// Narrow an unknown value to a DiscardResultError (issue #1712). Reached via
+// isSessionError's DiscardResult branch (a discard_result reject).
+// NotFound / NotMaterialized carry a string.
+export function isDiscardResultError(e: unknown): e is DiscardResultError {
+  if (typeof e !== "object" || e === null) return false;
+  const kind = (e as { kind?: unknown }).kind;
+  switch (kind) {
+    case "NotFound":
+    case "NotMaterialized":
       return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;

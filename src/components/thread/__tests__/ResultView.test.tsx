@@ -671,6 +671,70 @@ describe("ResultView", () => {
     expect(alert).not.toHaveTextContent(/已更新/);
   });
 
+  it("renders a discarded result as discarded, never as a deleted source (issue #1712)", async () => {
+    // A discard is not a source event: the banner must not claim the source
+    // was deleted or advise recomputing against a "new dataset". The self arm
+    // fires when the anchor names THIS result.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "id", canonical_type: "BIGINT" }],
+      rows: [["1"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        staleAnchor={{
+          reference_name: "result_1",
+          display_name: "result_1",
+          reason: "Discarded" as const,
+        }}
+      />,
+    );
+    await waitFor(() => expect(readRows).toHaveBeenCalled());
+    const alert = screen.getByRole("status");
+    expect(alert).toHaveTextContent(
+      catalogFor("zh-CN")["disclosure.result.discardedSelf"],
+    );
+    expect(alert).not.toHaveTextContent(/已删除/);
+    expect(alert).not.toHaveTextContent(/新数据集/);
+  });
+
+  it("renders a downstream discarded result as an upstream discard (issue #1712)", async () => {
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "id", canonical_type: "BIGINT" }],
+      rows: [["1"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_2"
+        question="q:result_2"
+        assumption={null}
+        viz={null}
+        staleAnchor={{
+          reference_name: "result_1",
+          display_name: "result_1",
+          reason: "Discarded" as const,
+        }}
+      />,
+    );
+    await waitFor(() => expect(readRows).toHaveBeenCalled());
+    const alert = screen.getByRole("status");
+    // The downstream sentence names the discarded upstream result.
+    expect(alert).toHaveTextContent("result_1");
+    expect(alert).toHaveTextContent(/已被弃用/);
+    expect(alert).not.toHaveTextContent(/已删除/);
+  });
+
   describe("stale banner rerun (issue #758)", () => {
     // The zh-CN accessible name of the rerun button, resolved from the catalog
     // so the assertion tracks the wording instead of duplicating a literal

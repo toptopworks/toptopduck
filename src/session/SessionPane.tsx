@@ -1655,6 +1655,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                 onRename={ws.handleRename}
                 onReplace={ws.handleReplace}
                 onDelete={ws.handleDelete}
+                onDiscard={ws.handleDiscard}
                 onAddFiles={ingestMany}
                 onAddDirectory={ingestDirectoryTracked}
               />

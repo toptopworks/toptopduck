@@ -13,15 +13,16 @@ import { withIntl } from "../../common/__tests__/helpers";
 // tests can drive the picker without the native bridge.
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
-// Runs offline: the delete dialog's impact list (issue #1063) is the only api
-// consumer in this component tree (partial mock, useWorkingSet.test pattern).
+// Runs offline: the delete and discard impact previews (issues #1063/#1712)
+// are the only api consumers in this component tree (partial mock,
+// useWorkingSet.test pattern).
 vi.mock("../../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../api")>();
-  return { ...actual, previewDeleteImpact: vi.fn() };
+  return { ...actual, previewDeleteImpact: vi.fn(), previewDiscardImpact: vi.fn() };
 });
 
 import { open } from "@tauri-apps/plugin-dialog";
-import { previewDeleteImpact } from "../../../api";
+import { previewDeleteImpact, previewDiscardImpact } from "../../../api";
 
 // The delete dialog mounts DeleteImpactList (issue #1063), a useQuery
 // consumer -- every render gets a QueryClient ancestor (retry:false keeps a
@@ -51,6 +52,10 @@ describe("WorkingSetList", () => {
   // error branch (owned by DeleteImpactList.test).
   beforeEach(() => {
     vi.mocked(previewDeleteImpact).mockResolvedValue([]);
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [],
+      next_active: null,
+    });
   });
 
   it("lists the datasets as selectable rows", () => {
@@ -1186,8 +1191,9 @@ describe("WorkingSetList", () => {
     const arms: Record<StaleReason, true> = {
       Deleted: true,
       Replaced: true,
+      Discarded: true,
     };
-    expect(Object.keys(arms).sort()).toEqual(["Deleted", "Replaced"]);
+    expect(Object.keys(arms).sort()).toEqual(["Deleted", "Discarded", "Replaced"]);
   });
 
   // --- Row layout (issue #790): each dataset renders as ONE horizontal row --
@@ -1492,7 +1498,7 @@ describe("WorkingSetList", () => {
     );
     // jsdom has no layout engine, so the guard pins the DOM order and the
     // class contract the single-line layout depends on: the label-tail
-    // wrapper (select button + the overlay pill with the three icon actions
+    // wrapper (select button + the overlay pill with the icon actions
     // anchored inside it) is the row's only flow child, and the row's info
     // group (origin badge / stale chip / row count) rides INSIDE the select
     // button after the label -- the count is the group's last member and the
@@ -1520,6 +1526,8 @@ describe("WorkingSetList", () => {
     expect(pill.tagName).toBe("DIV");
     // The pill's hook class is what the count's has() hide leg scopes to.
     expect(pill.className.split(/\s+/)).toContain("working-set-row-actions");
+    // This fixture carries no provenance (the manifest-face shape), so the
+    // action matrix keeps its pre-#1712 set: rename + replace + delete.
     expect(pill.querySelectorAll("button")).toHaveLength(3);
     const badge = button.querySelector(".stale-badge")!;
     const badgeClasses = badge.className.split(/\s+/);
@@ -1609,6 +1617,10 @@ describe("WorkingSetList context menu", () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.mocked(previewDeleteImpact).mockResolvedValue([]);
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [],
+      next_active: null,
+    });
   });
 
   const ordersDataset = { ...mockDataset, reference_name: "orders", display_name: "orders" };
@@ -1733,5 +1745,145 @@ describe("WorkingSetList context menu", () => {
     for (const name of ["重命名", "换源", "删除"]) {
       expect(screen.getByRole("menuitem", { name })).toHaveAttribute("data-disabled");
     }
+  });
+});
+
+describe("WorkingSetList action matrix (issue #1712)", () => {
+  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.mocked(previewDeleteImpact).mockResolvedValue([]);
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [],
+      next_active: null,
+    });
+  });
+
+  const materialized: WorkingSetRow = {
+    ...mockDataset,
+    reference_name: "result_1",
+    display_name: "result_1",
+    provenance: "materialized",
+  };
+
+  it("offers discard instead of replace/delete on a live materialized row", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "弃用 result_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除 result_1" })).not.toBeInTheDocument();
+  });
+
+  it("leaves only rename on a stale materialized row", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[
+          {
+            ...materialized,
+            stale: {
+              reference_name: "result_1",
+              display_name: "result_1",
+              reason: "Deleted",
+            },
+          },
+        ]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "重命名 result_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "弃用 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除 result_1" })).not.toBeInTheDocument();
+  });
+
+  it.each(["directory_view", "shared"] as const)(
+    "keeps delete but drops replace/discard on a live %s row",
+    (provenance) => {
+      renderList(
+        <WorkingSetList
+          sessionId="s1"
+          datasets={[{ ...mockDataset, provenance }]}
+          activeName={null}
+          selectedName={null}
+          onSelect={() => {}}
+          onRename={() => {}}
+          onReplace={() => {}}
+          onDelete={() => {}}
+          onDiscard={() => {}}
+        />,
+      );
+      expect(screen.getByRole("button", { name: "删除 people" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "换源 people" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "弃用 people" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("opening discard shows the handoff target and confirms via onDiscard", async () => {
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [{ reference_name: "result_2", display_name: "销量汇总" }],
+      next_active: { reference_name: "result_0", display_name: "上一个结果" },
+    });
+    const onDiscard = vi.fn();
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={onDiscard}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "弃用 result_1" }));
+
+    expect(screen.getByText("弃用「result_1」？")).toBeInTheDocument();
+    expect(
+      await screen.findByText("下一个问题将默认使用「上一个结果」。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("销量汇总")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "弃用" }));
+    expect(onDiscard).toHaveBeenCalledWith("result_1");
+  });
+
+  it("the materialized context menu offers discard, never replace or delete", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    expect(screen.getByRole("menuitem", { name: "弃用" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
   });
 });

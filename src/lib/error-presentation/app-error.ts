@@ -51,6 +51,11 @@ function errorVerb(intl: IntlShape, kind: SessionFlowKind | "shell"): string {
         id: "error.verb.delete",
         defaultMessage: "Delete source",
       });
+    case "discard":
+      return intl.formatMessage({
+        id: "error.verb.discard",
+        defaultMessage: "Discard result",
+      });
     case "privacy":
       return intl.formatMessage({
         id: "error.verb.privacy",
@@ -152,6 +157,7 @@ export function toAppError(
     case "rename":
     case "replace":
     case "delete":
+    case "discard":
     case "privacy":
     case "ask": {
       const bare = fmtError(e, intl);

@@ -51,6 +51,7 @@ export function RightSidebarStart({
   onRename,
   onReplace,
   onDelete,
+  onDiscard,
   onAddFiles,
   onAddDirectory,
 }: {
@@ -77,6 +78,8 @@ export function RightSidebarStart({
   onRename: (referenceName: string, newDisplay: string) => void;
   onReplace: (referenceName: string, path: string) => void;
   onDelete: (referenceName: string) => void;
+  /** Soft-invalidate a materialized result (issue #1712, ADR-0158). */
+  onDiscard: (referenceName: string) => void;
   /** The add-data entry: the pane's tracked ingestMany (the immediate face
    *  beside the composer's staging -- guided load, error banner, batch queue
    *  all apply). */
@@ -197,6 +200,7 @@ export function RightSidebarStart({
             onRename={onRename}
             onReplace={onReplace}
             onDelete={onDelete}
+            onDiscard={onDiscard}
             loading={busy}
           />
           {datasets.length > START_SECTION_LIMIT && (

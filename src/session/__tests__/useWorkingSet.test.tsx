@@ -22,13 +22,16 @@ vi.mock("../../api", async (importOriginal) => {
     renameDataset: vi.fn(),
     replaceSource: vi.fn(),
     removeSource: vi.fn(),
+    discardResult: vi.fn(),
     setDatasetPrivacy: vi.fn(),
     previewDeleteImpact: vi.fn(),
+    previewDiscardImpact: vi.fn(),
   };
 });
 
 import {
   activeDataset,
+  discardResult,
   listWorkingSet,
   previewDeleteImpact,
   readRows,
@@ -285,6 +288,41 @@ describe("useWorkingSet", () => {
       // The delete label is a bare literal at the call site: this pins that
       // removal failures land under their own banner kind.
       expect(vi.mocked(surfaces.setError).mock.calls.at(-1)?.[0]?.kind).toBe("delete");
+    });
+  });
+
+  describe("result discard routing", () => {
+    it("routes handleDiscard through discardResult and refreshes the cascade", async () => {
+      vi.mocked(discardResult).mockResolvedValue(undefined);
+      const { result, invalidateSpy } = setup();
+      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
+
+      await act(async () => {
+        result.current.handleDiscard("result_1");
+      });
+      expect(discardResult).toHaveBeenCalledWith(SID, "result_1");
+      expect(
+        invalidateSpy.mock.calls.some(
+          ([filters]) =>
+            JSON.stringify(filters?.queryKey) ===
+            JSON.stringify(sessionKeys.workingSet(SID)),
+        ),
+      ).toBe(true);
+    });
+
+    it("tags a failed discard with the discard kind", async () => {
+      vi.mocked(discardResult).mockRejectedValue(new Error("boom"));
+      const { result, surfaces } = setup();
+      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
+
+      await act(async () => {
+        result.current.handleDiscard("result_1");
+      });
+
+      await waitFor(() => expect(surfaces.setError).toHaveBeenCalled());
+      expect(vi.mocked(surfaces.setError).mock.calls.at(-1)?.[0]?.kind).toBe(
+        "discard",
+      );
     });
   });
 

@@ -53,6 +53,7 @@ function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]>
   const onRename = vi.fn();
   const onReplace = vi.fn();
   const onDelete = vi.fn();
+  const onDiscard = vi.fn();
   const onAddFiles = vi.fn();
   const onAddDirectory = vi.fn();
   const view = render(
@@ -67,6 +68,7 @@ function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]>
         onRename={onRename}
         onReplace={onReplace}
         onDelete={onDelete}
+        onDiscard={onDiscard}
         onAddFiles={onAddFiles}
         onAddDirectory={onAddDirectory}
         {...overrides}
@@ -114,10 +116,12 @@ describe("RightSidebarStart", () => {
     // The shared one-mapping's letter badge, with its sr-only label carrier.
     expect(screen.getByText("M", { selector: ".provenance-badge" })).toBeInTheDocument();
     expect(screen.getByText("物化结果", { selector: ".sr-only" })).toBeInTheDocument();
-    // The management pill rides the row (rename / replace / delete).
+    // The management pill rides the row. A materialized result offers rename +
+    // discard, never replace or delete (issue #1712).
     expect(screen.getByRole("button", { name: "重命名 orders" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "换源 orders" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "删除 orders" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "弃用 orders" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源 orders" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除 orders" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^orders/ }));
     expect(openDatasetTab).toHaveBeenCalledWith("orders");
   });

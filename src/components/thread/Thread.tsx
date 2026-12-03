@@ -235,6 +235,9 @@ export function Thread({
   const staleCountsByKey = useMemo(() => {
     const m = new Map<string, number>();
     for (const anchor of staleByReference.values()) {
+      // A discard is not a source event (issue #1712): it has no source marker
+      // to attribute a "invalidated N" count to, so it contributes no key.
+      if (anchor.reason === "Discarded") continue;
       // The key rides staleKey so the producer shares the one template every
       // consumer reads through -- a format change stays coherent end to end.
       const key = staleKey(anchor.reference_name, anchor.reason);

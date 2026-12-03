@@ -159,11 +159,13 @@ pub struct SharedAttachEvent {
     pub fingerprint: String,
 }
 
-/// Why a source removal was rejected (issue #38). The single honest refusal is
-/// `NotFound` (no such reference name): removal is a plain management action
-/// (ADR-0158), dependent results no longer block it (the stale cascade marks
-/// them stale, ADR-0013/0040), and no stored current-source pointer exists to
-/// protect.
+/// Why a source removal was rejected (issue #38/#1712). `NotFound` is the
+/// unknown-name refusal; `Materialized` refuses the source-removal path for a
+/// result (issue #1712): a result is discarded, not removed, and removing its
+/// descriptor would orphan the physical table beyond GC's reach. Removal is
+/// otherwise a plain management action (ADR-0158) -- dependent results never
+/// block it (the stale cascade marks them stale, ADR-0013/0040), and no stored
+/// current-source pointer exists to protect.
 /// Crosses IPC as this serde struct, wrapped in
 /// [`SessionError::RemoveSource`](crate::session::store::SessionError) (issue
 /// #121); the frontend narrows on `kind` and renders a locale message, so the
@@ -173,6 +175,9 @@ pub struct SharedAttachEvent {
 pub enum RemoveSourceError {
     /// No dataset carries the given reference name.
     NotFound(String),
+    /// The name is a materialized result; results are discarded, not removed
+    /// (issue #1712).
+    Materialized(String),
 }
 
 impl std::fmt::Display for RemoveSourceError {
@@ -182,7 +187,39 @@ impl std::fmt::Display for RemoveSourceError {
         // English identifiers never reach the UI.
         match self {
             Self::NotFound(name) => write!(f, "dataset not found: {name}"),
+            Self::Materialized(name) => {
+                write!(
+                    f,
+                    "dataset is a materialized result, discard it instead: {name}"
+                )
+            }
         }
     }
 }
 impl std::error::Error for RemoveSourceError {}
+
+/// Why a result discard was rejected (issue #1712). Mirrors the IPC shape of
+/// [`RemoveSourceError`]: `NotFound` for an unknown name, `NotMaterialized`
+/// for a source name (sources are removed, not discarded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum DiscardResultError {
+    /// No dataset carries the given reference name.
+    NotFound(String),
+    /// The name is a source, not a materialized result; sources are removed.
+    NotMaterialized(String),
+}
+
+impl std::fmt::Display for DiscardResultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Rust-log-only, like RemoveSourceError: the serde shape above is the
+        // IPC contract; user wording lives in the frontend locale catalog.
+        match self {
+            Self::NotFound(name) => write!(f, "dataset not found: {name}"),
+            Self::NotMaterialized(name) => {
+                write!(f, "dataset is not a materialized result: {name}")
+            }
+        }
+    }
+}
+impl std::error::Error for DiscardResultError {}

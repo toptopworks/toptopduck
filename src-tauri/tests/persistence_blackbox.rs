@@ -26,7 +26,7 @@ use toptopduck_lib::provider::tool_calling::{
 use toptopduck_lib::{
     is_resuming, CancelToken, FakeProvider, LoadOutcome, PendingConflict, Provider, ProviderError,
     ResumeError, ResumeEvent, Session, SheetGuidance, SheetRectify, SourceIssue, SourceResolution,
-    ThreadEntry, TurnOutcome, UnwiredProvider,
+    StaleReason, ThreadEntry, TurnOutcome, UnwiredProvider,
 };
 
 /// Resume with default Abort callbacks for the issue #49 interactive decision
@@ -3951,5 +3951,47 @@ fn cancelled_in_flight_turn_writes_recipe_once_at_terminal_not_mid_flight() {
     assert_ne!(
         bytes_after, bytes_before,
         "terminal Cancelled outcome wrote the recipe exactly once"
+    );
+}
+
+#[test]
+fn discard_survives_the_restart_boundary() {
+    // Issue #1712: a discard is a working-set mutation even though it is not a
+    // source event. The recipe promotion reads `stale` from the live
+    // descriptor, so without the discard's `persist_if_bound` write the result
+    // would come back live on resume. This drives the real save/reopen
+    // boundary: bind, discard, drop, reopen.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("discard.json");
+    let csv = fixture("people.csv");
+    let provider = FakeProvider::new().scripted_tool_turn_seq(
+        "count",
+        productive(r#"SELECT COUNT(*) AS n FROM "people".data"#),
+    );
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    load_source(&mut session, &csv);
+    assert!(matches!(
+        session.ask("count"),
+        TurnOutcome::Materialized { .. }
+    ));
+    session
+        .bind_recipe(duck.to_path_buf(), "弃用".into())
+        .expect("bind");
+    session.discard_result("result_1").expect("discard");
+    drop(session);
+
+    let (_events, cb) = collect_events();
+    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let result_1 = resumed
+        .get("result_1")
+        .expect("the discarded result stays registered as a stale placeholder");
+    assert_eq!(
+        result_1.stale.as_ref().map(|a| a.reason),
+        Some(StaleReason::Discarded),
+        "the discard reason survived the restart"
+    );
+    assert!(
+        resumed.active().is_none(),
+        "a discarded result is never the default target"
     );
 }

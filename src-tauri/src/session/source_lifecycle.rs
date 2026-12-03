@@ -21,15 +21,18 @@
 //! `pub(super)` so the add-path helpers (`ingest_structured`, `commit_excel`)
 //! now in `session::ingest` can record `Added` events.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ingest;
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::model::{
-    DatasetDescriptor, LoadError, LoadOutcome, RectifyProvenance, RemoveSourceError, SourceKind,
-    SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason,
+    DatasetDescriptor, DeleteImpactEntry, DiscardImpactPreview, DiscardResultError, LoadError,
+    LoadOutcome, RectifyProvenance, RemoveSourceError, SourceKind, SourceLifecycleEvent,
+    SourceLifecycleKind, StaleAnchor, StaleReason,
 };
+use crate::turn_window;
 
 impl super::Session {
     /// Remove a source Dataset from the working set (issue #38, ADR-0040). The
@@ -62,8 +65,88 @@ impl super::Session {
             .ok_or_else(|| RemoveSourceError::NotFound(reference_name.to_string()))?
             .clone();
 
+        // Class guard (issue #1712): a materialized result is discarded, never
+        // removed. Removing its descriptor would drop the `results` membership
+        // (so GC could no longer see the physical table) while leaving the
+        // table behind -- an orphan beyond ADR-0013's reclaim path.
+        if self.working_set.is_result(reference_name) {
+            return Err(RemoveSourceError::Materialized(reference_name.to_string()));
+        }
+
         self.commit_removal(reference_name, &descriptor.display_name);
         Ok(())
+    }
+
+    /// Discard a materialized result (issue #1712, ADR-0158): soft-invalidate
+    /// the result and its transitive downstream results. The descriptor stays
+    /// registered (the history row and the detail face remain), the physical
+    /// table is not dropped, and no source lifecycle event is appended --
+    /// discard is not a source event. Because the result is still in the
+    /// `results` set and now stale, ADR-0013's GC may reclaim it later;
+    /// meanwhile `resolve_readable` refuses it as a tool target and
+    /// `stale_results` keeps it out of the LLM window.
+    pub fn discard_result(&mut self, reference_name: &str) -> Result<(), DiscardResultError> {
+        let Some(descriptor) = self.working_set.get(reference_name).cloned() else {
+            return Err(DiscardResultError::NotFound(reference_name.to_string()));
+        };
+        if !self.working_set.is_result(reference_name) {
+            return Err(DiscardResultError::NotMaterialized(
+                reference_name.to_string(),
+            ));
+        }
+
+        let newly_stale = self.working_set.discard_result(
+            reference_name,
+            StaleAnchor {
+                reference_name: reference_name.to_string(),
+                display_name: descriptor.display_name.clone(),
+                reason: StaleReason::Discarded,
+            },
+        );
+        if newly_stale.is_empty() {
+            return Ok(());
+        }
+        log::info!(
+            target: "toptopduck::session",
+            "弃用结果「{reference_name}」级联失效：{}",
+            newly_stale.join(", ")
+        );
+        // Persist the stale anchors now (ADR-0034 atomic recipe write): a
+        // discard is a working-set mutation even though it is not a source
+        // event, and the recipe's promotion records read `stale` from the live
+        // descriptor. Without this write, a discard followed by a close would
+        // come back live on resume.
+        self.persist_if_bound();
+        Ok(())
+    }
+
+    /// The discard-confirm dialog's preview (issue #1712): the live downstream
+    /// results a discard would invalidate, plus the result that would become
+    /// the next question's default. Read-only and lenient -- an unknown name
+    /// yields an empty downstream list and the current default -- because the
+    /// commit path reports the typed refusal itself (`NotFound` /
+    /// `NotMaterialized`). The next-active exclusion is exactly the set the
+    /// discard would mark stale (self + live downstream), so the preview and
+    /// the committed `resolve_active` cannot disagree.
+    pub fn discard_impact_preview(&self, reference_name: &str) -> DiscardImpactPreview {
+        let downstream = self.working_set.stale_impact_preview(reference_name);
+        let mut excluded: HashSet<String> = downstream
+            .iter()
+            .map(|entry| entry.reference_name.clone())
+            .collect();
+        excluded.insert(reference_name.to_string());
+        let next_active =
+            turn_window::resolve_active_excluding(&self.working_set, &self.turns(), &excluded)
+                .and_then(|name| {
+                    self.working_set.get(&name).map(|d| DeleteImpactEntry {
+                        reference_name: name,
+                        display_name: d.display_name.clone(),
+                    })
+                });
+        DiscardImpactPreview {
+            downstream,
+            next_active,
+        }
     }
 
     /// Commit a source removal: DETACH the read-only snapshot catalog, delete
@@ -144,6 +227,17 @@ impl super::Session {
                 })
             }
         };
+
+        // Class guard (issue #1712): replace is a source-only action, and only
+        // for a session-private upload. A materialized result lives in the
+        // main database (DETACH would fail); a directory dataset is a VIEW
+        // (DETACH would fail); a shared alias is a read-only ATTACH owned by
+        // the workspace (DETACH would silently succeed, then copy-in would
+        // overwrite the alias with a private snapshot). Refuse all three
+        // before any copy-in, so the working set and the engine stay untouched.
+        if let Some(detail) = self.replace_class_refusal(reference_name) {
+            return LoadOutcome::Error(LoadError::Other { detail });
+        }
 
         // Dispatch the new file. Same front door as ingest: .xls rejected up
         // front; structured formats go to copy-in; .xlsx is refused here (its
@@ -369,6 +463,36 @@ impl super::Session {
         LoadOutcome::Loaded(updated)
     }
 
+    /// The replace class guard's refusal detail (issue #1712), or `None` when
+    /// the name is a session-private upload (the only replaceable class). Kept
+    /// as a small seam so the three refusals share one place and the reason is
+    /// spelled once.
+    fn replace_class_refusal(&self, reference_name: &str) -> Option<String> {
+        if self.working_set.is_result(reference_name) {
+            return Some(
+                "replace is not supported for materialized results; discard the result and re-ask instead"
+                    .into(),
+            );
+        }
+        if self
+            .working_set
+            .get(reference_name)
+            .is_some_and(|d| d.source_kind == SourceKind::DirectoryView)
+        {
+            return Some(
+                "replace is not supported for directory datasets; remove the reference and add the directory again"
+                    .into(),
+            );
+        }
+        if self.shared_attaches.record(reference_name).is_some() {
+            return Some(
+                "replace is not supported for shared datasets; the workspace owns their data"
+                    .into(),
+            );
+        }
+        None
+    }
+
     /// Append a source lifecycle event (Added / Deleted / Replaced / Renamed) to
     /// the conversation thread and atomically persist the recipe (ADR-0034 /
     /// ADR-0040).
@@ -394,5 +518,58 @@ impl super::Session {
         // terminal state to the recipe atomically (changing the current
         // source set is a recipe mutation, not just a thread entry).
         self.persist_if_bound();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ColumnSchema, DatasetPrivacy};
+
+    fn descriptor(reference_name: &str) -> DatasetDescriptor {
+        DatasetDescriptor {
+            reference_name: reference_name.to_string(),
+            display_name: reference_name.to_string(),
+            source_path: format!("/{reference_name}.csv"),
+            columns: vec![ColumnSchema {
+                name: "c".into(),
+                canonical_type: "INTEGER".into(),
+            }],
+            row_count: 1,
+            sample: vec![vec!["1".into()]],
+            fingerprint: reference_name.into(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: DatasetPrivacy::default(),
+            size_bytes: 0,
+            stale: None,
+            source_kind: SourceKind::File,
+        }
+    }
+
+    #[test]
+    fn replace_refuses_a_shared_alias_before_copy_in() {
+        // The shared branch of the class guard (issue #1712): a workspace
+        // alias is a read-only ATTACH owned by the workspace. Replacing it
+        // would DETACH the link and copy a private snapshot over the same
+        // name -- the guard must refuse before any copy-in.
+        let mut session = super::super::Session::new().expect("session");
+        let alias = session
+            .shared_attaches
+            .resolve_or_assign("shared_people", &session.working_set);
+        session.working_set.register(descriptor(&alias));
+
+        match session.replace_source(&alias, Path::new("/nonexistent.csv")) {
+            LoadOutcome::Error(LoadError::Other { detail }) => {
+                assert!(
+                    detail.contains("shared"),
+                    "the refusal names the class: {detail}"
+                );
+            }
+            other => panic!("expected a typed refusal, got {other:?}"),
+        }
+        assert!(
+            session.get(&alias).is_some(),
+            "the shared alias descriptor is untouched"
+        );
     }
 }

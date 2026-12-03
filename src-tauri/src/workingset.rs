@@ -538,9 +538,33 @@ impl WorkingSet {
         self.cascade_stale(reference_name, anchor)
     }
 
+    /// Discard a materialized result (issue #1712, ADR-0158): soft-invalidate
+    /// the result itself and its transitive downstream results, keeping every
+    /// descriptor and visible row. Mirrors [`Self::retire_shared_source`]'s
+    /// shape -- mark the node itself, then cascade -- because the discarded
+    /// node is itself a result (unlike a source removal, where the node leaves
+    /// the set). A result already stale keeps its first anchor (ADR-0041); the
+    /// downstream cascade still runs. Returns the newly-staled names (self
+    /// first) for logging.
+    pub fn discard_result(&mut self, reference_name: &str, anchor: StaleAnchor) -> Vec<String> {
+        let mut newly_stale = Vec::new();
+        if let Some(slot) = self
+            .datasets
+            .iter_mut()
+            .find(|d| d.reference_name == reference_name)
+        {
+            if slot.stale.is_none() {
+                slot.stale = Some(anchor.clone());
+                newly_stale.push(reference_name.to_string());
+            }
+        }
+        newly_stale.extend(self.cascade_stale(reference_name, anchor));
+        newly_stale
+    }
+
     /// Mark one result_N stale by setting its descriptor's anchor. Private --
-    /// the only caller is `cascade_stale` (stale is a consequence of a source
-    /// event, never a standalone mutation).
+    /// the only caller is `cascade_stale` (the invalidating event itself is
+    /// marked by `discard_result` / `retire_shared_source` before the walk).
     fn mark_stale(&mut self, reference_name: &str, anchor: StaleAnchor) {
         if let Some(slot) = self
             .datasets
@@ -1237,5 +1261,87 @@ mod tests {
         // reports NotFound itself.
         let ws = ws_with_chained_provenance();
         assert!(ws.stale_impact_preview("ghost").is_empty());
+    }
+
+    // --- Result discard (issue #1712, ADR-0158) -------------------------------
+    //
+    // Discard soft-invalidates the result itself and its downstream results:
+    // descriptors and rows stay, tool references and the LLM window drop it,
+    // and GC may reclaim it later. The self-mark is the one difference from a
+    // source delete, whose subject leaves the set.
+
+    fn discard_anchor(reference_name: &str) -> StaleAnchor {
+        StaleAnchor {
+            reference_name: reference_name.into(),
+            display_name: reference_name.into(),
+            reason: StaleReason::Discarded,
+        }
+    }
+
+    #[test]
+    fn discard_marks_self_and_downstream_stale_keeping_the_rows() {
+        // people <- result_1 <- result_2, independent result_3. Discarding
+        // result_1 stales result_1 AND result_2, never result_3, and every
+        // descriptor stays registered (the history row and detail face remain).
+        let mut ws = ws_with_chained_provenance();
+
+        let mut newly_stale = ws.discard_result("result_1", discard_anchor("result_1"));
+        newly_stale.sort();
+        assert_eq!(
+            newly_stale,
+            vec!["result_1".to_string(), "result_2".to_string()]
+        );
+
+        assert!(ws.get("result_1").is_some(), "the discarded row stays");
+        assert!(ws.get("result_2").is_some(), "a downstream row stays");
+        assert!(ws.get("result_3").is_some(), "an unrelated result stays");
+        assert_eq!(
+            ws.get("result_1").unwrap().stale.as_ref().unwrap().reason,
+            StaleReason::Discarded
+        );
+        assert_eq!(
+            ws.get("result_2").unwrap().stale.as_ref().unwrap().reason,
+            StaleReason::Discarded
+        );
+        assert!(
+            ws.get("result_3").unwrap().stale.is_none(),
+            "an unrelated result is untouched"
+        );
+
+        // Tool-reference face and LLM-window face both key off stale.
+        assert!(ws.resolve_readable("result_1", "read").is_err());
+        let mut stale = ws.stale_results();
+        stale.sort();
+        assert_eq!(stale, vec!["result_1".to_string(), "result_2".to_string()]);
+    }
+
+    #[test]
+    fn discard_keeps_an_already_stale_results_first_anchor() {
+        // ADR-0041: the first invalidating event is the truth. A result already
+        // staled by a source delete is not re-anchored by a later discard, and
+        // an already-stale downstream is not re-reported.
+        let mut ws = ws_with_chained_provenance();
+        ws.cascade_stale("people", anchor()); // Deleted: result_1 + result_2
+
+        let newly_stale = ws.discard_result("result_1", discard_anchor("result_1"));
+        assert!(newly_stale.is_empty(), "both were already stale");
+        let result_1 = ws.get("result_1").unwrap();
+        assert_eq!(
+            result_1.stale.as_ref().unwrap().reason,
+            StaleReason::Deleted,
+            "the first anchor wins"
+        );
+    }
+
+    #[test]
+    fn discard_makes_the_result_gc_eligible() {
+        // The descriptor stays in `results` (unlike remove), now stale -- so
+        // ADR-0013's stale-only GC sees it as a reclaim candidate.
+        let mut ws = ws_with_chained_provenance();
+        ws.discard_result("result_1", discard_anchor("result_1"));
+
+        // 3 results, cap 2 -> overshoot 1 -> reclaim the oldest stale
+        // (result_1).
+        assert_eq!(ws.gc_stale_candidates(2), vec!["result_1".to_string()]);
     }
 }

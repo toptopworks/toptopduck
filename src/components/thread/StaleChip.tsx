@@ -22,6 +22,36 @@ export function StaleChip({
 }) {
   const intl = useIntl();
   const verb = staleChipVerb(intl, reason);
+  // The discard reason is not a source event (issue #1712): it has no jump
+  // target, so both the aria label and the inert title must not promise one.
+  // Each arm keeps its literal id at the call site (the formatjs extractor
+  // only sees literal call-site ids).
+  const ariaLabel =
+    reason === "Discarded"
+      ? intl.formatMessage(
+          {
+            id: "thread.staleChip.discardAria",
+            defaultMessage: "Stale because {reason}",
+          },
+          { reason: verb },
+        )
+      : intl.formatMessage(
+          {
+            id: "thread.staleChip.aria",
+            defaultMessage: "Stale because {reason}, jump to the source event",
+          },
+          { reason: verb },
+        );
+  const inertTitle =
+    reason === "Discarded"
+      ? intl.formatMessage({
+          id: "thread.staleChip.discardNoTarget",
+          defaultMessage: "A discarded result has no source event to jump to",
+        })
+      : intl.formatMessage({
+          id: "thread.staleChip.noTarget",
+          defaultMessage: "Source event no longer in the timeline",
+        });
   // Badge secondary = muted-neutral (ADR-0050 stale semantic); asChild merges
   // the variant onto the <button> so the chip stays a real focusable / clickable
   // control with a disabled state. ADR-0067 (issue #169): the stale-chip class
@@ -44,21 +74,8 @@ export function StaleChip({
       <button
         type="button"
         disabled={!hasJumpTarget}
-        aria-label={intl.formatMessage(
-          {
-            id: "thread.staleChip.aria",
-            defaultMessage: "Stale because {reason}, jump to the source event",
-          },
-          { reason: verb },
-        )}
-        title={
-          hasJumpTarget
-            ? undefined
-            : intl.formatMessage({
-                id: "thread.staleChip.noTarget",
-                defaultMessage: "Source event no longer in the timeline",
-              })
-        }
+        aria-label={ariaLabel}
+        title={hasJumpTarget ? undefined : inertTitle}
         onClick={onJump}
       >
         {verb}

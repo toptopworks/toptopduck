@@ -8,8 +8,10 @@ import {
 } from "@tanstack/react-query";
 import {
   activeDataset,
+  discardResult,
   listWorkingSet,
   previewDeleteImpact,
+  previewDiscardImpact,
   readRows,
   removeSource,
   renameDataset,
@@ -26,6 +28,7 @@ import type { AppError, SessionFlowKind } from "../types/error";
 import type {
   DatasetPrivacy,
   DeleteImpactEntry,
+  DiscardImpactPreview,
   RowPage,
   StaleAnchor,
   WorkingSetRow,
@@ -229,6 +232,8 @@ export interface UseWorkingSet {
   handleRename: (referenceName: string, newDisplay: string) => void;
   handleReplace: (referenceName: string, path: string) => void;
   handleDelete: (referenceName: string) => void;
+  /** Soft-invalidate a materialized result (issue #1712, ADR-0158). */
+  handleDiscard: (referenceName: string) => void;
   handlePrivacyChange: (
     referenceName: string,
     privacy: DatasetPrivacy,
@@ -382,6 +387,17 @@ export function useWorkingSet(
     [runSimpleMutation, sessionId],
   );
 
+  // Result discard (issue #1712, ADR-0158): soft invalidation, not a source
+  // removal -- the row, its history, and the physical table stay.
+  const handleDiscard = useCallback(
+    (referenceName: string) => {
+      void runSimpleMutation("discard", () =>
+        discardResult(sessionId, referenceName),
+      );
+    },
+    [runSimpleMutation, sessionId],
+  );
+
   return {
     datasets,
     activeName,
@@ -392,6 +408,7 @@ export function useWorkingSet(
     handleRename,
     handleReplace,
     handleDelete,
+    handleDiscard,
     handlePrivacyChange,
   };
 }
@@ -431,6 +448,38 @@ export function useDeleteImpact(
   });
   return {
     entries: query.data ?? EMPTY_IMPACT,
+    isFetching: query.isFetching,
+    error: query.error,
+  };
+}
+
+// Same stable-reference rationale as EMPTY_IMPACT.
+const EMPTY_DISCARD_IMPACT: DiscardImpactPreview = {
+  downstream: [],
+  next_active: null,
+};
+
+/** The discard-confirm dialog's preview (issue #1712): the downstream results
+ *  a discard would invalidate plus the table that would become the next
+ *  question's default. Same mounting / invalidation / lenient-degrade
+ *  contract as `useDeleteImpact` -- the dialog's conditional mount gates the
+ *  query, a failure leaves the discard executable, and the next-active target
+ *  comes from the backend's single `resolve_active` rule so the preview and
+ *  the committed state cannot disagree. */
+export function useDiscardImpact(
+  sessionId: string,
+  referenceName: string,
+): {
+  preview: DiscardImpactPreview;
+  isFetching: boolean;
+  error: unknown;
+} {
+  const query = useQuery<DiscardImpactPreview, unknown>({
+    queryKey: sessionKeys.discardImpact(sessionId, referenceName),
+    queryFn: () => previewDiscardImpact(sessionId, referenceName),
+  });
+  return {
+    preview: query.data ?? EMPTY_DISCARD_IMPACT,
     isFetching: query.isFetching,
     error: query.error,
   };
