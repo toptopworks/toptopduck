@@ -271,6 +271,21 @@ describe("useWorkingSet", () => {
       });
       expect(removeSource).toHaveBeenCalledWith(SID, "people");
     });
+
+    it("tags a failed removal with the delete kind", async () => {
+      vi.mocked(removeSource).mockRejectedValue(new Error("boom"));
+      const { result, surfaces } = setup();
+      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
+
+      await act(async () => {
+        result.current.handleDelete("people");
+      });
+
+      await waitFor(() => expect(surfaces.setError).toHaveBeenCalled());
+      // The delete label is a bare literal at the call site: this pins that
+      // removal failures land under their own banner kind.
+      expect(vi.mocked(surfaces.setError).mock.calls.at(-1)?.[0]?.kind).toBe("delete");
+    });
   });
 
   describe("replace branches", () => {
