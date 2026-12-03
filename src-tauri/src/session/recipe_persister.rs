@@ -596,6 +596,17 @@ impl RecipePersister {
         self.pending_conflict.take()
     }
 
+    /// NON-consuming snapshot of the pending external-change conflict
+    /// (issue #1715): the frontend's poll channel. Unlike
+    /// [`Self::take_pending_conflict`] this never drops the signal -- a
+    /// suspended auto-write does not re-record the conflict, so a
+    /// taken-and-lost value would leave the UI blind while the next write
+    /// clobbers the external edit. The consuming `take` stays reserved for
+    /// decision actions (ADR-0035 Decision 3).
+    pub(super) fn peek_pending_conflict(&self) -> Option<PendingConflict> {
+        self.pending_conflict.clone()
+    }
+
     /// NON-consuming snapshot of the persist outcome, for callers that need
     /// an immediate verdict right after their own `save_if_bound` call (the
     /// ADR-0095 set command, issue #529): `Err` carries the typed write

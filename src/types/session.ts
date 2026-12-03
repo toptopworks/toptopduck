@@ -145,6 +145,25 @@ export type SaveError =
   | { kind: "Rename"; data: string }
   | { kind: "AlreadyOpen"; data: string };
 
+// An ADR-0035 external-change conflict that suspended the auto-write
+// (issue #1715): the bound recipe.json's on-disk hash diverged from the
+// session's post-write baseline, so every further auto-write is withheld
+// until the user decides (reload / keep mine / save as new). Mirrors the
+// Rust `PendingConflict`. Polled via the NON-consuming `peek` channel -- a
+// suspended write never re-records the conflict, so a consuming read that
+// outlives its decision action would drop the signal and re-arm the silent
+// clobber the ADR exists to prevent.
+export interface PendingConflict {
+  /** The bound recipe.json path whose on-disk content diverged. */
+  path: string;
+  /** What the session believes the disk file should look like (its last
+   *  successful write's hash). */
+  expected_hash: string;
+  /** What the session just computed from the file on disk -- the evidence
+   *  of the external edit. */
+  found_hash: string;
+}
+
 // Why a session-agnostic cold-store command failed (issue #130). Mirrors the
 // Rust `StoreCommandError` (serde adjacently-tagged). Rejects from
 // delete_session / rename_persisted_session (a cross-session recipe.json file),

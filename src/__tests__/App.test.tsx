@@ -167,6 +167,8 @@ const HEADER_MGMT_PROPS = {
   onClose: () => {},
   onDelete: () => {},
   onTurnRunningChange: () => {},
+  onReloadConflict: () => {},
+  onRecipeRebound: () => {},
 } as const;
 
 // Issue #81 cold start (ADR-0061): <App/> no longer auto-creates a session on

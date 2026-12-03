@@ -3269,6 +3269,58 @@ pub async fn take_pending_conflict(
     with_session_lock_off_thread(&handle, |s| Ok(s.take_pending_conflict())).await
 }
 
+/// NON-consuming snapshot of the named session's pending external-change
+/// conflict (issue #1715): the frontend's poll channel. Unlike
+/// [`take_pending_conflict`] (read + clear, reserved for decision actions)
+/// this never drops the signal -- a suspended auto-write does not re-record
+/// the conflict, so a taken-and-lost value would leave the UI blind while
+/// the next write clobbers the external edit (the exact clobber ADR-0035
+/// exists to prevent). Returns `None` while no conflict is pending.
+#[tauri::command]
+pub async fn peek_pending_conflict(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+) -> Result<Option<crate::PendingConflict>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, |s| Ok(s.peek_pending_conflict())).await
+}
+
+/// Resolve a pending external-change conflict with "Keep Mine"
+/// (ADR-0035 Decision 3 / issue #1715): force-write the in-memory recipe
+/// over the externally-edited file, refresh the baseline hash, and clear the
+/// conflict so auto-writes resume. The write outcome rides the payload, not
+/// a reject, mirroring [`take_persist_error`]: `None` = resolved,
+/// `Some(SaveError)` = the resolution write itself failed (the conflict
+/// stays pending).
+#[tauri::command]
+pub async fn conflict_keep_mine(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+) -> Result<Option<SaveError>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    with_session_lock_off_thread(&handle, |s| Ok(s.conflict_keep_mine().err())).await
+}
+
+/// Resolve a pending external-change conflict with "Save As New"
+/// (ADR-0035 Decision 3 / issue #1715): write the in-memory recipe to
+/// `new_path`, re-bind the session to it, and release the old single-writer
+/// key. The frontend runs the native save dialog first, so a cancel never
+/// reaches this call. Payload semantics mirror [`conflict_keep_mine`]:
+/// `None` = resolved (re-bound), `Some(SaveError)` = failed (the new-path
+/// key is released again, the conflict stays pending on the old binding).
+#[tauri::command]
+pub async fn conflict_save_as_new(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    new_path: String,
+) -> Result<Option<SaveError>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    let new_path = std::path::PathBuf::from(new_path);
+    with_session_lock_off_thread(&handle, move |s| Ok(s.conflict_save_as_new(new_path).err())).await
+}
+
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------
 //
 // The IPC contract for the in-flow approval card (ADR-0083): one command for

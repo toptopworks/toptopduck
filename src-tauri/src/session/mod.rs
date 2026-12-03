@@ -1734,6 +1734,14 @@ impl Session {
         self.persister.take_pending_conflict()
     }
 
+    /// Non-consuming snapshot of the pending external-change conflict
+    /// (issue #1715): the frontend's poll channel -- unlike the consuming
+    /// [`Self::take_pending_conflict`], repeated calls never drop the
+    /// signal.
+    pub fn peek_pending_conflict(&self) -> Option<PendingConflict> {
+        self.persister.peek_pending_conflict()
+    }
+
     /// Resolve a pending conflict with "Keep Mine" (ADR-0035 Decision 3).
     pub fn conflict_keep_mine(&mut self) -> Result<(), SaveError> {
         self.persister

@@ -1931,6 +1931,52 @@ fn conflict_reload_via_drop_and_reopen_adopts_disk_state() {
     );
 }
 
+/// Issue #1715: `peek_pending_conflict` is the non-consuming face of the
+/// pending-conflict signal -- the frontend's poll channel. Unlike
+/// `take_pending_conflict` (read + clear, for use inside a decision action),
+/// repeated peeks return the same value and never drop the signal: a
+/// suspended auto-write does NOT re-record the conflict, so a taken-and-lost
+/// signal would leave the UI blind while the next write clobbers the external
+/// edit -- exactly what ADR-0035 exists to prevent.
+#[test]
+fn peek_pending_conflict_is_non_consuming_and_survives_repeated_polls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("a.json");
+    let mut session = build_session(&duck);
+
+    // A peek before any conflict is None and must not interfere with the
+    // later detection.
+    assert!(session.peek_pending_conflict().is_none());
+
+    let original = fs::read_to_string(&duck).expect("read baseline");
+    let external = original.replace("\"分析 A\"", "\"外部编辑\"");
+    fs::write(&duck, &external).expect("external write");
+    load_source(&mut session, &fixture("orders.csv"));
+
+    // Repeated peeks: same value every time, the conflict stays armed.
+    for _ in 0..3 {
+        let conflict = session
+            .peek_pending_conflict()
+            .expect("peek sees the conflict");
+        assert_eq!(conflict.path, duck);
+        assert_ne!(
+            conflict.expected_hash, conflict.found_hash,
+            "the two hashes differ -- that IS the conflict"
+        );
+    }
+
+    // The signal survives the peeks: a take (the decision-action consume)
+    // still sees it, and keep-mine then resolves cleanly.
+    session
+        .take_pending_conflict()
+        .expect("take still sees the conflict after peeks");
+    session.conflict_keep_mine().expect("keep mine resolves");
+    assert!(
+        session.peek_pending_conflict().is_none(),
+        "peek clear after resolution"
+    );
+}
+
 /// Edge guard: a STABLE file across resume must NOT produce a false conflict.
 /// The resume baseline is seeded from the file as read; resume's own post-
 /// resume write refreshes the baseline in lockstep, so the next auto-write

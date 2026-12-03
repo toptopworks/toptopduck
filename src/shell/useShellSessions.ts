@@ -216,6 +216,11 @@ export function useShellSessions({
     path: string,
     newName: string,
   ) => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3): after a conflict "Save As New" resolution the
+   *  open session's backing file moved -- update the open-set entry's path
+   *  (the sidebar's already-open lookup keys on it) and refresh the
+   *  persisted list so the new recipe file appears. */
+  rebindEntryPath: (sid: string, newPath: string) => void;
   /** Sync an open session's display name after the backend auto-names it
    *  (ADR-0089 Decision 4: first terminal turn). Reads the live name from the
    *  backend, updates the in-memory open-session entry, and refreshes the
@@ -876,6 +881,20 @@ export function useShellSessions({
     [mapSessions],
   );
 
+  // Issue #1715: the conflict "Save As New" resolution moved the open
+  // session's backing file. In-memory the open-set row re-points at the new
+  // path (the already-open lookup + reload addressing key on it); on disk the
+  // persisted list re-scans so the new recipe.json shows up in the sidebar.
+  const rebindEntryPath = useCallback(
+    (sid: string, newPath: string) => {
+      mapSessions((sessions) =>
+        sessions.map((s) => (s.sid === sid ? { ...s, path: newPath } : s)),
+      );
+      refreshSessions();
+    },
+    [mapSessions, refreshSessions],
+  );
+
   // Issue #1353 (ADR-0089 Decision 4 calibrated): mount-once listener for
   // the backend's turn-start auto-name push (the same long-lived posture as
   // the pane's turn-progress listener, ADR-0059 C-4 -- mount listen once,
@@ -979,6 +998,7 @@ export function useShellSessions({
     setPinned,
     setArchived,
     renameEntry,
+    rebindEntryPath,
     syncSessionName,
   };
 }
