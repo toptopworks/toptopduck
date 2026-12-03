@@ -38,6 +38,7 @@ import type {
   MemoryType,
 } from "./types/workspace-memory";
 import type {
+  PendingConflict,
   ResumeProgress,
   SaveError,
   SessionMetadata,
@@ -852,6 +853,41 @@ export async function renamePersistedSession(
 // matching a backend Display string; null after a clean save.
 export async function takePersistError(sessionId: string): Promise<SaveError | null> {
   return invoke<SaveError | null>("take_persist_error", { sessionId });
+}
+
+// NON-consuming snapshot of the named session's pending external-change
+// conflict (issue #1715): the poll channel for the conflict decision face.
+// Consuming here would drop the signal between polls: while the conflict is
+// pending the suspended write never re-runs the external-change check, so a
+// taken-and-lost value leaves the UI reading auto-saved until the NEXT
+// settle's auto-write re-arms the conflict -- the poll loses its idempotency
+// (the clobber itself stays unreachable; the re-armed write withholds).
+export async function peekPendingConflict(
+  sessionId: string,
+): Promise<PendingConflict | null> {
+  return invoke<PendingConflict | null>("peek_pending_conflict", { sessionId });
+}
+
+// Resolve a pending conflict with "Keep Mine" (ADR-0035 D3 / issue #1715):
+// force-write the in-memory recipe over the externally-edited file and
+// resume auto-writes. The write outcome rides the payload like
+// `takePersistError`: null = resolved, a SaveError = the resolution write
+// itself failed (the conflict stays pending).
+export async function conflictKeepMine(
+  sessionId: string,
+): Promise<SaveError | null> {
+  return invoke<SaveError | null>("conflict_keep_mine", { sessionId });
+}
+
+// Resolve a pending conflict with "Save As New" (ADR-0035 D3 / issue #1715):
+// write the in-memory recipe to the user-picked `newPath`, re-bind, and
+// release the old single-writer key. Payload semantics mirror
+// `conflictKeepMine`.
+export async function conflictSaveAsNew(
+  sessionId: string,
+  newPath: string,
+): Promise<SaveError | null> {
+  return invoke<SaveError | null>("conflict_save_as_new", { sessionId, newPath });
 }
 
 // Read + clear the named session's resume-hit source status notices

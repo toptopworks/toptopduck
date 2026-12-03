@@ -1931,6 +1931,105 @@ fn conflict_reload_via_drop_and_reopen_adopts_disk_state() {
     );
 }
 
+/// Issue #1715: `peek_pending_conflict` is the non-consuming face of the
+/// pending-conflict signal -- the frontend's poll channel. Unlike
+/// `take_pending_conflict` (read + clear, for use inside a decision action),
+/// repeated peeks return the same value and never drop the signal: a
+/// taken-and-lost signal leaves the UI blind until the NEXT settle's
+/// auto-write re-arms the conflict (the clobber itself stays unreachable --
+/// the re-armed write withholds again), so the poll must stay idempotent.
+#[test]
+fn peek_pending_conflict_is_non_consuming_and_survives_repeated_polls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("a.json");
+    let mut session = build_session(&duck);
+
+    // A peek before any conflict is None and must not interfere with the
+    // later detection.
+    assert!(session.peek_pending_conflict().is_none());
+
+    let original = fs::read_to_string(&duck).expect("read baseline");
+    let external = original.replace("\"分析 A\"", "\"外部编辑\"");
+    fs::write(&duck, &external).expect("external write");
+    load_source(&mut session, &fixture("orders.csv"));
+
+    // Repeated peeks: same value every time, the conflict stays armed.
+    for _ in 0..3 {
+        let conflict = session
+            .peek_pending_conflict()
+            .expect("peek sees the conflict");
+        assert_eq!(conflict.path, duck);
+        assert_ne!(
+            conflict.expected_hash, conflict.found_hash,
+            "the two hashes differ -- that IS the conflict"
+        );
+    }
+
+    // The signal survives the peeks: a take (the decision-action consume)
+    // still sees it, and keep-mine then resolves cleanly.
+    session
+        .take_pending_conflict()
+        .expect("take still sees the conflict after peeks");
+    session.conflict_keep_mine().expect("keep mine resolves");
+    assert!(
+        session.peek_pending_conflict().is_none(),
+        "peek clear after resolution"
+    );
+}
+
+/// Issue #1715 review: the command-facing keep-mine resolve is gated on the
+/// pending slot -- with nothing pending it is an idempotent no-op that
+/// writes nothing, so a stale second decision cannot force-write past the
+/// ADR-0035 hash gate and clobber an external edit that landed after the
+/// first resolution.
+#[test]
+fn conflict_keep_mine_if_pending_is_a_noop_without_a_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("a.json");
+    let mut session = build_session(&duck);
+
+    // No conflict yet: the gated resolve is a None no-op (the disk keeps
+    // the baseline recipe).
+    let before = fs::read_to_string(&duck).expect("read baseline");
+    assert!(session.conflict_keep_mine_if_pending().is_none());
+    assert_eq!(fs::read_to_string(&duck).expect("read disk"), before);
+
+    // Arm the conflict: external edit + a settle (the auto-write detects the
+    // divergence and suspends).
+    let original = fs::read_to_string(&duck).expect("read baseline");
+    fs::write(&duck, original.replace("\"分析 A\"", "\"外部编辑\"")).expect("external write");
+    load_source(&mut session, &fixture("orders.csv"));
+    assert!(session.peek_pending_conflict().is_some());
+
+    // The stale-decision shape: the slot was consumed but the disk still
+    // diverges -- the gated resolve must STILL no-op, keeping the external
+    // edit on disk (the mutation core: an ungated resolve overwrites here).
+    assert!(session.take_pending_conflict().is_some());
+    let diverged = fs::read_to_string(&duck).expect("read diverged");
+    assert!(diverged.contains("外部编辑"));
+    assert!(session.conflict_keep_mine_if_pending().is_none());
+    assert_eq!(
+        fs::read_to_string(&duck).expect("read disk"),
+        diverged,
+        "a stale keep-mine must not clobber the external edit"
+    );
+
+    // Re-arm (the next auto-write re-detects) and resolve through the gate:
+    // the write lands and the conflict clears.
+    session.persist_if_bound();
+    assert!(session.peek_pending_conflict().is_some());
+    session
+        .conflict_keep_mine_if_pending()
+        .expect("gated resolve runs while a conflict is pending")
+        .expect("keep mine resolves");
+    let disk = fs::read_to_string(&duck).expect("read disk");
+    assert!(
+        disk.contains("\"分析 A\""),
+        "in-memory recipe on disk after the gated keep-mine"
+    );
+    assert!(session.peek_pending_conflict().is_none());
+}
+
 /// Edge guard: a STABLE file across resume must NOT produce a false conflict.
 /// The resume baseline is seeded from the file as read; resume's own post-
 /// resume write refreshes the baseline in lockstep, so the next auto-write

@@ -1734,10 +1734,31 @@ impl Session {
         self.persister.take_pending_conflict()
     }
 
+    /// Non-consuming snapshot of the pending external-change conflict
+    /// (issue #1715): the frontend's poll channel -- unlike the consuming
+    /// [`Self::take_pending_conflict`], repeated calls never drop the
+    /// signal.
+    pub fn peek_pending_conflict(&self) -> Option<PendingConflict> {
+        self.persister.peek_pending_conflict()
+    }
+
     /// Resolve a pending conflict with "Keep Mine" (ADR-0035 Decision 3).
     pub fn conflict_keep_mine(&mut self) -> Result<(), SaveError> {
         self.persister
             .conflict_keep_mine(&self.working_set, &self.timeline, &self.runtime_facts)
+    }
+
+    /// The command-facing "Keep Mine" resolve (issue #1715 review): runs
+    /// [`Self::conflict_keep_mine`] ONLY while a conflict is actually
+    /// pending. The ungated force-write bypasses the ADR-0035 hash gate, so
+    /// a stale second IPC decision (the decision face's buttons carry no
+    /// in-flight disable) must not reach it -- an external edit that landed
+    /// after the first resolution would be silently clobbered. `None` =
+    /// nothing pending (idempotent no-op); `Some` mirrors the primitive's
+    /// outcome.
+    pub fn conflict_keep_mine_if_pending(&mut self) -> Option<Result<(), SaveError>> {
+        self.persister.peek_pending_conflict()?;
+        Some(self.conflict_keep_mine())
     }
 
     /// Resolve a pending conflict with "Save As New" (ADR-0035 Decision 3).

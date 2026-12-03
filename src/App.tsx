@@ -305,6 +305,7 @@ export default function App() {
     resumeStatus,
     createSessionWithQuestion,
     openPersisted,
+    reopenPersisted,
     dragOver,
     clearPendingIngest,
     clearPendingQuestion,
@@ -312,6 +313,7 @@ export default function App() {
     deletePersisted,
     closeOpenAndWait,
     renameEntry,
+    rebindEntryPath,
     syncSessionName,
     setPinned,
     setArchived,
@@ -1400,6 +1402,26 @@ export default function App() {
                             onClose={requestCloseSession}
                             onDelete={deleteSessionWithCleanup}
                             onTurnRunningChange={handleTurnRunningChange}
+                            onReloadConflict={(path) => {
+                              // Issue #1715 (ADR-0035 D3 "Reload"): close
+                              // first so the single-writer key frees, then
+                              // reopen from disk -- the resumed session
+                              // carries the external edit, discarding the
+                              // unwritten in-memory changes. A failed close
+                              // already surfaced on the shell error bar and
+                              // must not fall through to a doomed reopen.
+                              // reopenPersisted (not openPersisted): this
+                              // IIFE's captured open-set still lists the
+                              // just-closed session, so openPersisted's
+                              // already-open shortcut would eat the reopen.
+                              void (async () => {
+                                if (await closeOpenAndWait(s.sid)) {
+                                  await reopenPersisted(path, s.name);
+                                }
+                              })();
+                            }}
+                            onRecipeRebound={(newPath) =>
+                              rebindEntryPath(s.sid, newPath)}
                           />
                         </ErrorBoundary>
                       </div>

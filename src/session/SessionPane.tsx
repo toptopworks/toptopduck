@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { ArrowDown, Plus, X } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../components/ui/context-menu";
 import { useIntl, FormattedMessage } from "react-intl";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { fmtError, errorDetail } from "../lib/error-presentation";
 import { log } from "../lib/log";
@@ -181,6 +182,15 @@ interface SessionPaneProps {
    *  cleanup reports false, so a close / unmount mid-turn cannot strand the
    *  row lit. */
   onTurnRunningChange: (sessionId: string, running: boolean) => void;
+  /** Issue #1715 (ADR-0035 D3): shell callback for the conflict decision's
+   *  "Reload" leg -- close this session (releasing the single-writer key)
+   *  and reopen the recipe.json at the conflict's path, adopting the
+   *  on-disk (externally edited) state. Receives the conflict's path. */
+  onReloadConflict: (recipePath: string) => void;
+  /** Issue #1715 (ADR-0035 D3): shell callback after a conflict "Save As
+   *  New" resolution landed -- the open-set entry re-points at the new
+   *  path. Receives the new recipe.json path. */
+  onRecipeRebound: (newRecipePath: string) => void;
   /** Shell-wide busy gate: disables the header menu trigger during
    *  persistence / resume operations (ADR-0093, matching the sidebar's
    *  disabled={busy} contract). */
@@ -223,7 +233,7 @@ const DRAG_THRESHOLD_PX = 4;
  * exactly at the viewport edge. */
 const CARET_INSET_PX = 2;
 
-export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDirectories, onIngestConsumed, pendingQuestion, pendingSkillInvocations, onQuestionConsumed, onSeedDraft, onSeedInvocations, onSeedData, onStageQuote, onComposerFields, onComposerFieldsUnmount, sessionName, onFirstTurnSettled, approvalEvents, recipePath, onRename, onClose, onDelete, onTurnRunningChange, disabled }: SessionPaneProps) {
+export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDirectories, onIngestConsumed, pendingQuestion, pendingSkillInvocations, onQuestionConsumed, onSeedDraft, onSeedInvocations, onSeedData, onStageQuote, onComposerFields, onComposerFieldsUnmount, sessionName, onFirstTurnSettled, approvalEvents, recipePath, onRename, onClose, onDelete, onTurnRunningChange, onReloadConflict, onRecipeRebound, disabled }: SessionPaneProps) {
   // This session's slice of the app-level approval map + the two stable
   // sessionId-bound callbacks (ADR-0056 addressing: the channel is global,
   // the pane acts on its own session only). The respond / clearSession
@@ -398,6 +408,21 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   const intl = useIntl();
   const persistDetail = s.persistError ? errorDetail(s.persistError) : null;
   const queryClient = useQueryClient();
+
+  // Issue #1715 (ADR-0035 D3 "Save As New"): the native save dialog picks
+  // the new path (seeded at the conflicted file's own path); a cancel is a plain
+  // no-op, the conflict stays pending. Only a landed re-bind re-points the
+  // shell's open-set entry -- a failed write keeps the old path addressing.
+  const handleConflictSaveAsNew = useCallback(async (): Promise<void> => {
+    const conflict = s.pendingConflict;
+    if (!conflict) return;
+    const target = await saveDialog({ defaultPath: conflict.path });
+    if (!target) return;
+    if (await s.handleConflictSaveAsNew(target)) {
+      onRecipeRebound(target);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- s.handleConflictSaveAsNew is useCallback-stable inside useSessionState; s.pendingConflict is the decision data this closure must read fresh, and the whole `s` bundle rebuilds per render (depending on it would defeat the memo).
+  }, [s.pendingConflict, s.handleConflictSaveAsNew, onRecipeRebound]);
 
   // ADR-0092: lift this session's bar-relevant fields to the shell-level bar
   // (the composer registry owns the registry and its identity contract --
@@ -1627,6 +1652,57 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                     />
                   </p>
                   <TechnicalDetailsFold detail={persistDetail} />
+                </AlertDescription>
+              </Alert>
+            )}
+            {s.pendingConflict && (
+              // Issue #1715 (ADR-0035 D3): the conflict decision face --
+              // same right-sidebar notice posture as the persist-error
+              // banner above. role="status" for the same reason: the disk
+              // diverged but the in-memory work is intact; the face asks
+              // for a decision rather than interrupting as an emergency.
+              // The banner text itself is the "not saved" honest signal:
+              // while it is up, the pane must never read as auto-saved.
+              <Alert variant="warning" role="status" className="mt-1.5">
+                <AlertDescription>
+                  <p className="m-0">
+                    <FormattedMessage
+                      id="error.conflict.banner"
+                      defaultMessage="This session's file was changed outside the app: auto-save is paused and your changes since then are not saved to the file. Choose how to continue."
+                    />
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onReloadConflict(s.pendingConflict!.path)}
+                    >
+                      <FormattedMessage
+                        id="error.conflict.reload"
+                        defaultMessage="Reload from file"
+                      />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void s.handleConflictKeepMine()}
+                    >
+                      <FormattedMessage
+                        id="error.conflict.keepMine"
+                        defaultMessage="Keep my changes"
+                      />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleConflictSaveAsNew()}
+                    >
+                      <FormattedMessage
+                        id="error.conflict.saveAsNew"
+                        defaultMessage="Save as new file"
+                      />
+                    </Button>
+                  </div>
                 </AlertDescription>
               </Alert>
             )}

@@ -9,12 +9,15 @@ import {
   artifactExists,
   askQuestion,
   activeDataset,
+  conflictKeepMine,
+  conflictSaveAsNew,
   conversation,
   getApprovalParamValues,
   ingestDirectory,
   ingestFile,
   listSkills,
   listWorkingSet,
+  peekPendingConflict,
   readRows,
   replaceSource,
   takeSourceNotices,
@@ -22,7 +25,7 @@ import {
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { pickDataDirectory, pickDataFiles } from "../../components/dataset/pickDataFiles";
 import { embedOk } from "../../components/common/__tests__/helpers";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import embed from "vega-embed";
 import { artifactTurn, failed, materialized, src, textual } from "./fixtures";
 import { log } from "../../lib/log";
@@ -30,6 +33,7 @@ import type { ComposerSessionFields } from "../useComposerState";
 import type { ApprovalEntry } from "../useApprovalEvents";
 import type { ThreadEntry, TurnRecord } from "../../types/thread";
 import type { DatasetDescriptor, LoadOutcome } from "../../types/dataset";
+import type { PendingConflict } from "../../types/session";
 
 // The pane-level approval wiring pins (issue #1009 review, PR #1010): both
 // approval callbacks live ONLY on the pane -- the respond callback binds the
@@ -68,6 +72,9 @@ vi.mock("../../api", async (importOriginal) => {
     activeDataset: vi.fn(),
     takeSourceNotices: vi.fn(),
     takePersistError: vi.fn(async () => null),
+    peekPendingConflict: vi.fn(async () => null),
+    conflictKeepMine: vi.fn(),
+    conflictSaveAsNew: vi.fn(),
     getApprovalParamValues: vi.fn(),
     listSkills: vi.fn(),
     artifactExists: vi.fn(),
@@ -84,7 +91,7 @@ vi.mock("../../components/dataset/pickDataFiles", () => ({
 
 // The row's replace path opens the plugin dialog directly (it never rides
 // pickDataFiles), so the same stubbing applies to it (#1512).
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 // A fence chart may ride a turn prose body; jsdom cannot run vega-embed --
 // stub it like the Thread suite so the fence's stage-link host stays
@@ -147,6 +154,7 @@ function stubSessionApis() {
   vi.mocked(listWorkingSet).mockResolvedValue([]);
   vi.mocked(activeDataset).mockResolvedValue(null);
   vi.mocked(takeSourceNotices).mockResolvedValue([]);
+  vi.mocked(peekPendingConflict).mockResolvedValue(null);
   vi.mocked(listSkills).mockResolvedValue({
     skills: [],
     ignored: [],
@@ -169,6 +177,8 @@ function renderPane(opts?: {
   onSeedInvocations?: (sid: string, names: string[]) => void;
   onStageQuote?: (sid: string, text: string) => void;
   onTurnRunningChange?: (sid: string, running: boolean) => void;
+  onReloadConflict?: (recipePath: string) => void;
+  onRecipeRebound?: (newRecipePath: string) => void;
 }) {
   if (opts?.thread) {
     vi.mocked(conversation).mockResolvedValue(opts.thread);
@@ -222,6 +232,8 @@ function renderPane(opts?: {
             onClose={noop}
             onDelete={noop}
             onTurnRunningChange={opts?.onTurnRunningChange ?? noop}
+            onReloadConflict={opts?.onReloadConflict ?? noop}
+            onRecipeRebound={opts?.onRecipeRebound ?? noop}
           />
         </IntlProvider>
       </TooltipProvider>
@@ -283,6 +295,230 @@ describe("SessionPane turn-running report (issue #1629)", () => {
     await waitFor(() =>
       expect(onTurnRunningChange).toHaveBeenLastCalledWith(SID, false),
     );
+  });
+});
+
+describe("SessionPane pending-conflict decision face (issue #1715)", () => {
+  const CONFLICT: PendingConflict = {
+    path: "C:/sessions/sid-1.json",
+    expected_hash: "hash-expected",
+    found_hash: "hash-found",
+  };
+
+  beforeEach(() => {
+    stubSessionApis();
+    // The decision mocks are not in stubSessionApis' reset set -- reset
+    // them here so a prior test's resolution outcome cannot leak in.
+    vi.mocked(conflictKeepMine).mockReset();
+    vi.mocked(conflictSaveAsNew).mockReset();
+    vi.mocked(saveDialog).mockReset();
+  });
+
+  it("renders the decision face with all three actions when a conflict is pending", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    renderPane({});
+    await waitFor(() =>
+      expect(screen.getByText(/changed outside the app/i)).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Reload from file" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Keep my changes" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save as new file" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders no decision face on the clean path", async () => {
+    const view = renderPane({});
+    await waitFor(() => expect(view.getComposerFields()).not.toBeNull());
+    expect(
+      screen.queryByRole("button", { name: "Keep my changes" }),
+    ).toBeNull();
+  });
+
+  it("fires onReloadConflict with the conflict path on Reload", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    const onReloadConflict = vi.fn();
+    renderPane({ onReloadConflict });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reload from file" }),
+    );
+    expect(onReloadConflict).toHaveBeenCalledWith(CONFLICT.path);
+  });
+
+  it("clears the face when Keep Mine resolves", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    vi.mocked(conflictKeepMine).mockResolvedValue(null);
+    renderPane({});
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep my changes" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Keep my changes" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("keeps the face up and lands a failed resolution on the persist-error banner", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    vi.mocked(conflictKeepMine).mockResolvedValue({
+      kind: "Io",
+      data: "disk full",
+    });
+    renderPane({});
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep my changes" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Auto-save failed/i)).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Keep my changes" }),
+    ).toBeInTheDocument();
+  });
+
+  it("runs the native save dialog for Save As New and rebinds on landing", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    vi.mocked(saveDialog).mockResolvedValue("C:/sessions/new.json");
+    vi.mocked(conflictSaveAsNew).mockResolvedValue(null);
+    const onRecipeRebound = vi.fn();
+    renderPane({ onRecipeRebound });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save as new file" }),
+    );
+    await waitFor(() =>
+      expect(vi.mocked(conflictSaveAsNew)).toHaveBeenCalledWith(
+        SID,
+        "C:/sessions/new.json",
+      ),
+    );
+    expect(onRecipeRebound).toHaveBeenCalledWith("C:/sessions/new.json");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Save as new file" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("keeps the conflict pending when the save dialog is cancelled", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    vi.mocked(saveDialog).mockResolvedValue(null);
+    renderPane({});
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save as new file" }),
+    );
+    expect(vi.mocked(conflictSaveAsNew)).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Save as new file" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the face up and skips the rebind when save-as-new fails", async () => {
+    vi.mocked(peekPendingConflict).mockResolvedValue(CONFLICT);
+    vi.mocked(saveDialog).mockResolvedValue("C:/sessions/new.json");
+    vi.mocked(conflictSaveAsNew).mockResolvedValue({
+      kind: "Io",
+      data: "disk full",
+    });
+    const onRecipeRebound = vi.fn();
+    renderPane({ onRecipeRebound });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save as new file" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Auto-save failed/i)).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Save as new file" }),
+    ).toBeInTheDocument();
+    expect(onRecipeRebound).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a mid-session conflict through the settle-point poll, not just the mount poll", async () => {
+    // The mount poll reads null; the face must arrive through the poll that
+    // rides the persist-error channel at the turn's settle. Deleting the
+    // ride-along leg in useSessionState leaves this test red.
+    let armed = false;
+    vi.mocked(peekPendingConflict).mockImplementation(async () =>
+      armed ? CONFLICT : null,
+    );
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () => resolve((textual("done").data as TurnRecord).outcome),
+            0,
+          ),
+        ),
+    );
+    const view = renderPane({});
+    await waitFor(() => expect(view.getComposerFields()).not.toBeNull());
+    // The mount poll has landed (null) -- the pane reads clean.
+    expect(
+      screen.queryByRole("button", { name: "Keep my changes" }),
+    ).toBeNull();
+    // Arm the backend conflict, then settle one turn: only the
+    // settle-point peek can surface it now.
+    armed = true;
+    view.ask();
+    expect(
+      await screen.findByText(/changed outside the app/i),
+    ).toBeInTheDocument();
+  });
+
+  it("drops a stale in-flight peek that resolves after a decision cleared the face", async () => {
+    // The epoch guard pin: a peek dispatched BEFORE the keep-mine click
+    // captures the pre-decision epoch; resolving it after the decision must
+    // not resurrect the cleared face. Removing the epoch equality check in
+    // useSessionState leaves this test red.
+    let releaseStalePeek: (value: PendingConflict | null) => void = () => {};
+    const stalePeek = new Promise<PendingConflict | null>((resolve) => {
+      releaseStalePeek = resolve;
+    });
+    let call = 0;
+    vi.mocked(peekPendingConflict).mockImplementation(() => {
+      call += 1;
+      // Call 1: the mount poll arms the face. Call 2: the settle-point poll
+      // hangs on the gate -- the in-flight peek the decision must outrun.
+      return call === 1 ? Promise.resolve(CONFLICT) : stalePeek;
+    });
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () => resolve((textual("done").data as TurnRecord).outcome),
+            0,
+          ),
+        ),
+    );
+    vi.mocked(conflictKeepMine).mockResolvedValue(null);
+    const view = renderPane({});
+    const keepMine = await screen.findByRole("button", {
+      name: "Keep my changes",
+    });
+    // Dispatch the settle-point peek and wait until it is in flight.
+    view.ask();
+    await waitFor(() =>
+      expect(vi.mocked(peekPendingConflict).mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
+    // The decision resolves first (the face clears); the stale peek then
+    // resolves after it, carrying the pre-decision snapshot.
+    fireEvent.click(keepMine);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Keep my changes" }),
+      ).toBeNull(),
+    );
+    await act(async () => {
+      releaseStalePeek(CONFLICT);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Keep my changes" }),
+    ).toBeNull();
   });
 });
 

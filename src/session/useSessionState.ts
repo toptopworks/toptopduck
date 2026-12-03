@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIntl } from "react-intl";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { conversation, takePersistError, takeSourceNotices } from "../api";
+import {
+  conflictKeepMine,
+  conflictSaveAsNew,
+  conversation,
+  peekPendingConflict,
+  takePersistError,
+  takeSourceNotices,
+} from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { sessionKeys } from "./queryKeys";
 import { useIngestFlow, type IngestProgress } from "./useIngestFlow";
@@ -16,7 +23,7 @@ import type { ApprovalEntry } from "./useApprovalEvents";
 import { findLatestMaterializedPrimary } from "./workspace";
 import type { AppError, SessionFlowKind } from "../types/error";
 import type { DatasetDescriptor, GuidanceRequest, SheetGuidance, StaleAnchor } from "../types/dataset";
-import type { SaveError, SourceNotice } from "../types/session";
+import type { PendingConflict, SaveError, SourceNotice } from "../types/session";
 import type { ThreadEntry } from "../types/thread";
 
 // Per-session state + actions (ADR-0051). The shell (<App>) creates the
@@ -100,6 +107,13 @@ export interface UseSessionState {
    *  rendered via the locale catalog in the session pane's persist-warning
    *  banner. null after a clean save or once read. */
   persistError: SaveError | null;
+  /** Issue #1715 (ADR-0035 D3): the pending external-change conflict that
+   *  suspended the auto-write, polled NON-consumingly after every settle
+   *  point that also polls `persistError`. Non-null renders the conflict
+   *  decision face (reload / keep mine / save as new); a resolution that
+   *  lands clears it here while the decision commands clear the backend
+   *  slot. While it is non-null the session's changes are NOT on disk. */
+  pendingConflict: PendingConflict | null;
   /** ADR-0136: source status notices from a watermark-hit resume -- the open
    *  succeeded but a source file is missing / changed since settle. Drained
    *  once per pane mount; rendered as a right-sidebar notice. */
@@ -123,6 +137,14 @@ export interface UseSessionState {
   // QuestionBar consumer accepts it via void-return covariance.
   handleAsk: (question: string, invocations?: string[]) => Promise<void>;
   handleCancel: () => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3 "Keep Mine"): resolve the pending conflict by
+   *  force-writing the in-memory recipe over the external edit; a failed
+   *  resolution write lands on the persist-error banner. */
+  handleConflictKeepMine: () => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3 "Save As New"): resolve by writing to a new
+   *  path and re-binding. Resolves true only when landed -- the caller then
+   *  re-points the shell's open-set entry at the new path. */
+  handleConflictSaveAsNew: (newPath: string) => Promise<boolean>;
   /** The synchronous live-turn probe (mirrors UseTurnFlow.hasLiveTurn,
    *  issue #1503). */
   hasLiveTurn: () => boolean;
@@ -279,6 +301,7 @@ export function useSessionState(
   const loading = turnLoading || mutationLoading;
   const [error, setError] = useState<AppError | null>(null);
   const [persistError, setPersistError] = useState<SaveError | null>(null);
+  const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
   const [sourceNoticesFor, setSourceNoticesFor] = useState<{
     sid: string;
     notices: SourceNotice[];
@@ -316,13 +339,108 @@ export function useSessionState(
   }, [sessionId]);
 
   // --- Helpers -------------------------------------------------------------
+  // Issue #1715 (ADR-0035 D3): the non-consuming conflict snapshot. NEVER a
+  // consuming take here -- while the conflict is pending the suspended write
+  // never re-runs the external-change check, so a consumed signal leaves the
+  // UI reading auto-saved until the NEXT settle's auto-write re-arms the
+  // conflict (the clobber stays unreachable; the poll's idempotency does not).
+  // The epoch quashes the decision/poll race: a peek dispatched BEFORE a
+  // decision can resolve AFTER the decision cleared the face, and its
+  // pre-decision Some would resurrect a face the backend already cleared.
+  // Every decision bumps the epoch; a poll applies its result only while
+  // its epoch is still current.
+  const conflictEpochRef = useRef(0);
+  const pollPendingConflict = useCallback(async () => {
+    const epoch = conflictEpochRef.current;
+    try {
+      const conflict = await peekPendingConflict(sessionId);
+      if (conflictEpochRef.current === epoch) {
+        setPendingConflict(conflict);
+      }
+    } catch {
+      // swallow -- conflict polling must not surface its own failure.
+    }
+  }, [sessionId]);
+
   const pollPersistError = useCallback(async () => {
     try {
       setPersistError(await takePersistError(sessionId));
     } catch {
       // swallow -- persist-status polling must not surface its own failure.
     }
+    // Issue #1715: the conflict poll rides the persist-error poll -- every
+    // settle point that could have recorded a write failure could equally
+    // have suspended the write on a conflict. The peek is non-consuming, so
+    // the extra leg is harmless on the clean path.
+    await pollPendingConflict();
+  }, [sessionId, pollPendingConflict]);
+
+  // Issue #1715: one poll on mount -- a conflict that armed before this
+  // mount (a pane remount after an error-boundary retry, the app window
+  // rehydrating) must surface without waiting for the next settle point.
+  // Peek is non-consuming, so the StrictMode double-invoke is harmless. The
+  // .then shape (not the shared async poll helper) keeps the setState in a
+  // subscription callback with a cancel flag -- the usePersistedSessions
+  // mount-scan convention.
+  useEffect(() => {
+    let cancelled = false;
+    const epoch = conflictEpochRef.current;
+    peekPendingConflict(sessionId)
+      .then((conflict) => {
+        if (!cancelled && conflictEpochRef.current === epoch) {
+          setPendingConflict(conflict);
+        }
+      })
+      .catch(() => {
+        // swallow -- mount polling must not surface its own failure.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [sessionId]);
+
+  /** Issue #1715 (ADR-0035 D3 "Keep Mine"): force-write the in-memory recipe
+   *  over the externally-edited file and resume auto-writes. A failed
+   *  resolution write lands on the persist-error banner (the same
+   *  honest-signal posture) and the backend conflict stays pending, so the
+   *  decision face stays up until a resolution actually lands. */
+  const handleConflictKeepMine = useCallback(async () => {
+    conflictEpochRef.current += 1;
+    try {
+      const failure = await conflictKeepMine(sessionId);
+      if (failure) {
+        setPersistError(failure);
+        return;
+      }
+      setPendingConflict(null);
+    } catch (e) {
+      setError(toAppError(e, intl, "shell"));
+    }
+  }, [sessionId, intl, setError]);
+
+  /** Issue #1715 (ADR-0035 D3 "Save As New"): write the in-memory recipe to
+   *  the user-picked path and re-bind the session to it. Resolves true only
+   *  when the re-bind landed -- the caller then re-points the shell's
+   *  open-set entry at the new path. A failed write lands on the
+   *  persist-error banner; the backend conflict stays pending. */
+  const handleConflictSaveAsNew = useCallback(
+    async (newPath: string): Promise<boolean> => {
+      conflictEpochRef.current += 1;
+      try {
+        const failure = await conflictSaveAsNew(sessionId, newPath);
+        if (failure) {
+          setPersistError(failure);
+          return false;
+        }
+        setPendingConflict(null);
+        return true;
+      } catch (e) {
+        setError(toAppError(e, intl, "shell"));
+        return false;
+      }
+    },
+    [sessionId, intl, setError],
+  );
 
   /** Invalidate the session descriptors through the working-set seam's
    *  cascade (ADR-0123: the fan-out's sole owner). A failure here surfaces
@@ -476,6 +594,7 @@ export function useSessionState(
     liveTurn,
     error,
     persistError,
+    pendingConflict,
     sourceNotices,
     guidance,
     guidanceError,
@@ -484,6 +603,8 @@ export function useSessionState(
     handleAsk: handleAskWithAutoName,
     handleCancel,
     hasLiveTurn,
+    handleConflictKeepMine,
+    handleConflictSaveAsNew,
     handleIngest,
     handleIngestDirectory,
     handleIngestMany,

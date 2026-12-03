@@ -192,6 +192,10 @@ export function useShellSessions({
     workspace?: string | null,
   ) => Promise<boolean>;
   openPersisted: (path: string, name: string) => Promise<void>;
+  /** Issue #1715 review: reopen a path the caller JUST closed (the conflict
+   *  Reload leg) -- skips openPersisted's already-open shortcut, whose
+   *  closure state is stale by construction across an awaited close. */
+  reopenPersisted: (path: string, name: string) => Promise<void>;
   /** True while a file drag hovers the window (the Tauri enter/leave pair):
    *  the shell renders the one-line "release to add" hint. Cleared on drop
    *  and on leave; torn down with the listener while `busy` (a drop during a
@@ -216,6 +220,11 @@ export function useShellSessions({
     path: string,
     newName: string,
   ) => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3): after a conflict "Save As New" resolution the
+   *  open session's backing file moved -- update the open-set entry's path
+   *  (the sidebar's already-open lookup keys on it) and refresh the
+   *  persisted list so the new recipe file appears. */
+  rebindEntryPath: (sid: string, newPath: string) => void;
   /** Sync an open session's display name after the backend auto-names it
    *  (ADR-0089 Decision 4: first terminal turn). Reads the live name from the
    *  backend, updates the in-memory open-session entry, and refreshes the
@@ -661,13 +670,17 @@ export function useShellSessions({
   // the mintingRef pattern above; this is what the "Resume blocks the
   // open action" note at the resumeStatus declaration means.
   const resumingRef = useRef(false);
-  const openPersisted = useCallback(
+  // Issue #1715 review (reload-leg fix): the post-close reopen channel --
+  // openPersisted's resume body WITHOUT the already-open shortcut. That
+  // shortcut reads `openSessions` from the CLOSURE, and the conflict Reload
+  // leg calls this right after `closeOpenAndWait` resolves, from inside an
+  // async IIFE whose captured open-set still lists the just-closed session:
+  // the stale check would eat the reopen as an already-open no-op (the pane
+  // just closes, nothing reopens). The resume body below is closure-safe to
+  // call stale -- every open-set write rides apply/registerOpen functional
+  // updates -- so this variant never observes a stale open-set at all.
+  const reopenPersisted = useCallback(
     async (path: string, name: string) => {
-      const existing = openSessions.find((s) => s.path === path);
-      if (existing) {
-        apply((prev) => ({ sessions: prev.sessions, activeId: existing.sid }));
-        return;
-      }
       if (resumingRef.current) return;
       resumingRef.current = true;
       try {
@@ -755,15 +768,23 @@ export function useShellSessions({
         resumingRef.current = false;
       }
     },
-    [
-      openSessions,
-      apply,
-      intl,
-      queryClient,
-      registerOpen,
-      setShellError,
-      refreshSessions,
-    ],
+    [intl, queryClient, registerOpen, setShellError, refreshSessions],
+  );
+
+  // The sidebar-facing open: idempotent -- an already-open path just
+  // activates. Callers that JUST closed the path (the conflict Reload leg)
+  // must use `reopenPersisted` instead: this shortcut's closure state is
+  // stale by construction across an awaited close.
+  const openPersisted = useCallback(
+    async (path: string, name: string) => {
+      const existing = openSessions.find((s) => s.path === path);
+      if (existing) {
+        apply((prev) => ({ sessions: prev.sessions, activeId: existing.sid }));
+        return;
+      }
+      return reopenPersisted(path, name);
+    },
+    [openSessions, apply, reopenPersisted],
   );
 
   // Synchronous UI teardown for an open session: drop the cache + open-set
@@ -876,6 +897,20 @@ export function useShellSessions({
     [mapSessions],
   );
 
+  // Issue #1715: the conflict "Save As New" resolution moved the open
+  // session's backing file. In-memory the open-set row re-points at the new
+  // path (the already-open lookup + reload addressing key on it); on disk the
+  // persisted list re-scans so the new recipe.json shows up in the sidebar.
+  const rebindEntryPath = useCallback(
+    (sid: string, newPath: string) => {
+      mapSessions((sessions) =>
+        sessions.map((s) => (s.sid === sid ? { ...s, path: newPath } : s)),
+      );
+      refreshSessions();
+    },
+    [mapSessions, refreshSessions],
+  );
+
   // Issue #1353 (ADR-0089 Decision 4 calibrated): mount-once listener for
   // the backend's turn-start auto-name push (the same long-lived posture as
   // the pane's turn-progress listener, ADR-0059 C-4 -- mount listen once,
@@ -970,6 +1005,7 @@ export function useShellSessions({
     resumeStatus,
     createSessionWithQuestion,
     openPersisted,
+    reopenPersisted,
     dragOver,
     clearPendingIngest,
     clearPendingQuestion,
@@ -979,6 +1015,7 @@ export function useShellSessions({
     setPinned,
     setArchived,
     renameEntry,
+    rebindEntryPath,
     syncSessionName,
   };
 }
