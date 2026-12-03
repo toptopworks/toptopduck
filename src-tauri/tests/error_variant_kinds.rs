@@ -90,15 +90,7 @@ fn session_error() -> Vec<SessionError> {
 }
 
 fn remove_source_error() -> Vec<RemoveSourceError> {
-    vec![
-        RemoveSourceError::NotFound(String::new()),
-        RemoveSourceError::IsActive {
-            reference_name: String::new(),
-            display_name: String::new(),
-        },
-        RemoveSourceError::NotActive(String::new()),
-        RemoveSourceError::InvalidContinueWith(String::new()),
-    ]
+    vec![RemoveSourceError::NotFound(String::new())]
 }
 
 fn rename_error() -> Vec<RenameError> {
@@ -137,7 +129,6 @@ fn resume_error() -> Vec<ResumeError> {
             reference_name: String::new(),
             detail: String::new(),
         },
-        ResumeError::ActiveMissing(String::new()),
         ResumeError::Cancelled,
         ResumeError::Aborted,
         ResumeError::AlreadyOpen(PathBuf::new()),

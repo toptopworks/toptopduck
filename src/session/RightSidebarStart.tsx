@@ -16,8 +16,7 @@ import type { WorkingSetRow } from "../types/dataset";
 // opens / focuses that result's instance tab) and the working set (the
 // WorkingSetList rows verbatim -- a row click opens / focuses that
 // dataset's instance tab, the row-end pill carries rename / replace /
-// delete, and the active-source confirm dialog arms through the pane-hosted
-// seam). Each section title carries its count; an item already open as a
+// delete). Each section title carries its count; an item already open as a
 // tab stays in the index (the index is the FULL inventory, never a "closed
 // tabs" list). When the working set is empty the section turns into the
 // add-data entry (the same ingest pipeline as the composer's + entry); when

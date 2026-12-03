@@ -17,8 +17,8 @@ use serde_json::json;
 use toptopduck_lib::persistence::{canonicalize_recipe, release, try_acquire};
 use toptopduck_lib::provider::tool_calling::{ToolTurnReply, ToolUse};
 use toptopduck_lib::{
-    ActiveResolution, CancelToken, FakeProvider, LoadOutcome, Session, SessionError, SessionId,
-    SessionStore, SourceResolution, TurnOutcome,
+    CancelToken, FakeProvider, LoadOutcome, Session, SessionError, SessionId, SessionStore,
+    SourceResolution, TurnOutcome,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -674,7 +674,6 @@ fn open_recipe_replaces_contents_in_place_other_sessions_unaffected() {
         Default::default(),
         |_| {},
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
     .expect("resume open");
     {
@@ -773,7 +772,6 @@ fn close_after_resume_discards_inflight_turn_via_shared_closing_flag() {
         Default::default(),
         |_| {},
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
     .expect("resume open");
     {

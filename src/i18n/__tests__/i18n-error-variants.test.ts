@@ -66,9 +66,6 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
   },
   RemoveSourceError: {
     NotFound: "error.dataset.notFound",
-    IsActive: "error.dataset.removeActive",
-    NotActive: "error.dataset.notActive",
-    InvalidContinueWith: "error.dataset.invalidContinueWith",
   },
   RenameError: {
     NotFound: "error.dataset.notFound",
@@ -86,7 +83,6 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     SourceMissing: "error.resume.sourceMissing",
     Replay: "error.resume.replay",
     Restore: "error.resume.restore",
-    ActiveMissing: "error.resume.activeMissing",
     Cancelled: "error.resume.cancelled",
     Aborted: "error.resume.aborted",
     AlreadyOpen: "error.recipe.alreadyOpen",

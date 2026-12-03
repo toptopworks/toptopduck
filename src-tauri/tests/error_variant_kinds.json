@@ -10,9 +10,6 @@
     "VersionMismatch"
   ],
   "RemoveSourceError": [
-    "InvalidContinueWith",
-    "IsActive",
-    "NotActive",
     "NotFound"
   ],
   "RenameError": [
@@ -25,7 +22,6 @@
   ],
   "ResumeError": [
     "Aborted",
-    "ActiveMissing",
     "AlreadyOpen",
     "Cancelled",
     "Load",

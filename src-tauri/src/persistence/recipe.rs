@@ -162,7 +162,7 @@ pub const LEGACY_RECIPE_FILE_NAME: &str = "session.duck";
 /// read-only, fixed by re-upload; a pre-v2 bare hash resumes through the
 /// algorithm-upgrade allow). The display label rides
 /// along so a user rename survives resume (ADR-0037 display-layer only -- the
-/// reference name is the stable identity SQL / the chain / the active pointer
+/// reference name is the stable identity SQL / the chain
 /// use).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRef {
@@ -789,20 +789,6 @@ pub struct Recipe {
     /// productive replay chain is derived from this at resume time
     /// ([`Self::productive_chain`]).
     pub history: Vec<RecipeEntry>,
-    /// The active-SOURCE pointer as a reference name (ADR-0035/0037): the
-    /// source the user last focused on at the source layer, stable across
-    /// renames. This is distinct from `Session::active()` -- the user's
-    /// current focus, derived by `turn_window::resolve_active` as the latest result
-    /// if any, else the active source. Resume rebuilds the working set + turn
-    /// timeline deterministically, so `resolve_active` reproduces the same
-    /// focus without persisting it. The source pointer is persisted because it
-    /// can diverge from "most-recently-registered source" once the user
-    /// explicitly picks a continuation source after deleting the active one
-    /// (issue #39, ADR-0035 no-silent-fallback); that choice must survive
-    /// resume. `None` when the working set is empty (the last source was
-    /// removed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active: Option<String>,
     /// The session-level external-runtime model choice (ADR-0095 Decision 6).
     /// NOT a replay input -- the model shapes HOW a turn is answered, not the
     /// deterministic data chain, so it lives in the header beside the other
@@ -873,11 +859,6 @@ pub struct Recipe {
 /// logic bug or a hand-edited recipe fed back through the constructor.
 #[derive(Debug)]
 pub enum RecipeError {
-    /// `active` names a reference that is not in `sources` (and is not
-    /// `None`). A live [`Session::build_recipe`] cannot produce this -- the
-    /// active pointer always tracks a registered source -- so it signals a
-    /// bug or external tampering.
-    ActiveNotInSources { active: String },
     /// Two `Materialized` turns in `history` share a `reference_name`.
     /// `result_N` numbering is never-reused (ADR-0022), so a duplicate is
     /// always corrupt and must not silently reach the replay chain (one turn
@@ -910,10 +891,6 @@ pub enum RecipeError {
 impl std::fmt::Display for RecipeError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Self::ActiveNotInSources { active } => write!(
-                f,
-                "活跃指针指向未注册的源「{active}」（active 必须为 None 或 sources 内的名字）"
-            ),
             Self::DuplicateResultReference { reference_name } => write!(
                 f,
                 "history 中存在重复的 Materialized 引用名「{reference_name}」（result_N 不可复用）"
@@ -947,7 +924,6 @@ impl Recipe {
     /// literal could otherwise mis-set.
     ///
     /// Validated:
-    /// - `active` is `None` or names an entry in `sources`.
     /// - Every `Materialized` turn's `reference_name` is unique in `history`
     ///   (ADR-0022 result_N never-reused).
     /// - Every source-lifecycle event in `history` carries a non-empty
@@ -959,15 +935,7 @@ impl Recipe {
         session_name: String,
         sources: Vec<SourceRef>,
         history: Vec<RecipeEntry>,
-        active: Option<String>,
     ) -> Result<Recipe, RecipeError> {
-        if let Some(name) = active.as_deref() {
-            if !sources.iter().any(|s| s.reference_name == name) {
-                return Err(RecipeError::ActiveNotInSources {
-                    active: name.to_string(),
-                });
-            }
-        }
         let mut seen_results: HashSet<String> = HashSet::new();
         for (index, entry) in history.iter().enumerate() {
             match entry {
@@ -1010,7 +978,6 @@ impl Recipe {
             session_name,
             sources,
             history,
-            active,
             // ADR-0095/0102 header facts: Recipe::build constructs the replay
             // projection; the caller (RecipePersister::build_recipe) layers
             // the session-level facts on top via
@@ -1193,8 +1160,6 @@ mod tests {
                     },
                 )),
             ],
-            // active points at a SOURCE name (ADR-0035), never a result_N.
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1382,7 +1347,6 @@ mod tests {
                     },
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1425,15 +1389,14 @@ mod tests {
     #[test]
     fn recipe_accepts_empty_working_set() {
         // ADR-0035: the last source can be removed to an empty working set,
-        // and that state must persist + resume. Empty sources + None active +
-        // empty history is a valid recipe.
+        // and that state must persist + resume. Empty sources + empty history
+        // is a valid recipe.
         let recipe = Recipe {
             format_version: RECIPE_FORMAT_VERSION,
             discovery_snapshot: Vec::new(),
             session_name: "空".into(),
             sources: Vec::new(),
             history: Vec::new(),
-            active: None,
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1504,7 +1467,6 @@ mod tests {
                     ),
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1651,7 +1613,6 @@ mod tests {
                     },
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1681,9 +1642,8 @@ mod tests {
 
     #[test]
     fn build_accepts_a_valid_recipe_and_pins_format_version() {
-        // The minimal valid shape: one source, the active pointer inside it,
-        // one productive turn. format_version comes from the constant -- the
-        // caller does not pass it.
+        // The minimal valid shape: one source + one productive turn.
+        // format_version comes from the constant -- the caller does not pass it.
         let recipe = Recipe::build(
             "valid".into(),
             vec![csv_source("people", "fp")],
@@ -1700,42 +1660,39 @@ mod tests {
                     assumption: None,
                 },
             ))],
-            Some("people".into()),
         )
         .expect("valid recipe builds");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
-        assert_eq!(recipe.active.as_deref(), Some("people"));
     }
 
     #[test]
-    fn build_accepts_none_active_for_an_empty_working_set() {
-        // ADR-0035: empty sources + None active is a valid recipe (the last
-        // source was removed). build must not reject it.
-        let recipe = Recipe::build("空".into(), Vec::new(), Vec::new(), None)
-            .expect("empty working set builds");
+    fn a_legacy_recipe_with_an_active_key_still_deserializes() {
+        // ADR-0158: the field is gone, but old files still carry it. The
+        // struct has no deny_unknown_fields, so serde ignores the key --
+        // old recipes open without a migration or format_version bump.
+        let json = serde_json::json!({
+            "format_version": RECIPE_FORMAT_VERSION,
+            "session_name": "legacy",
+            "sources": [],
+            "history": [],
+            "active": "people",
+        });
+        let recipe: Recipe = serde_json::from_value(json).expect("legacy recipe reads");
+        assert_eq!(recipe.session_name, "legacy");
         assert!(recipe.sources.is_empty());
-        assert!(recipe.active.is_none());
+        // New writes carry no `active` key.
+        let fresh = Recipe::build("new".into(), Vec::new(), Vec::new()).expect("build");
+        let wire = serde_json::to_value(&fresh).expect("serialize");
+        assert!(wire.get("active").is_none());
     }
 
     #[test]
-    fn build_rejects_active_pointing_at_an_unregistered_source() {
-        // active must be None or name a source in `sources`. A name that is
-        // neither -- here a result_N mistaken for a source -- is the exact
-        // corruption struct-literal construction used to allow (the in-module
-        // helpers above were corrected for it). build closes the hole.
-        let err = Recipe::build(
-            "bad-active".into(),
-            vec![csv_source("people", "fp")],
-            Vec::new(),
-            Some("result_1".into()),
-        )
-        .unwrap_err();
-        match err {
-            RecipeError::ActiveNotInSources { active } => {
-                assert_eq!(active, "result_1");
-            }
-            other => panic!("expected ActiveNotInSources, got {other:?}"),
-        }
+    fn build_accepts_an_empty_working_set() {
+        // Empty sources is a valid recipe (the last source was removed).
+        // build must not reject it.
+        let recipe =
+            Recipe::build("空".into(), Vec::new(), Vec::new()).expect("empty working set builds");
+        assert!(recipe.sources.is_empty());
     }
 
     #[test]
@@ -1762,7 +1719,6 @@ mod tests {
                 RecipeEntry::Turn(dup_turn.clone()),
                 RecipeEntry::Turn(dup_turn),
             ],
-            Some("people".into()),
         )
         .unwrap_err();
         match err {
@@ -1789,7 +1745,6 @@ mod tests {
                 reference_name: String::new(),
                 display_name: "people".into(),
             })],
-            Some("people".into()),
         )
         .unwrap_err();
         // The event is history[0]; its kind is the Added constructed above.
@@ -1811,7 +1766,7 @@ mod tests {
     /// that left format_version at its `u32::default()` would fail here.
     #[test]
     fn build_format_version_is_the_current_constant_not_default() {
-        let recipe = Recipe::build("v".into(), Vec::new(), Vec::new(), None).expect("build");
+        let recipe = Recipe::build("v".into(), Vec::new(), Vec::new()).expect("build");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
         assert_ne!(
             RECIPE_FORMAT_VERSION, 0,
@@ -2286,7 +2241,6 @@ mod tests {
                     actor: None,
                 }),
             ],
-            active: None,
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -2345,7 +2299,6 @@ mod tests {
                     actor: Some(SkillLifecycleActor::User),
                 }),
             ],
-            active: None,
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -2380,7 +2333,6 @@ mod tests {
                 name: String::new(),
                 actor: None,
             })],
-            None,
         )
         .unwrap_err();
         assert!(
@@ -2425,7 +2377,6 @@ mod tests {
                     },
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,

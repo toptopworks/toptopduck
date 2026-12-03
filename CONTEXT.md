@@ -30,7 +30,7 @@ _Avoid_: 成本(cost)——价格换算未决，token 数不是钱；估算值(e
 _Avoid_: 操作(operation)、动作(action)、事件(event)——太泛
 
 **中间结果 (Intermediate Result)**:
-由轮次执行轨迹内的**显式物化**工具调用产生、晋升进工作集的 Dataset（探索查询的 scratch 表不是中间结果，轮末即弃）。其**引用名**（`result_1`、`result_2`…按晋升顺序单调递增、永不复用，ADR-0022）是 SQL、recipe 链、active 指针引用它的**稳定身份**；用户可改的是**显示名**（纯展示别名，仅显示层查重），改名不波及任何已存 SQL、不断 resume 重放链（ADR-0037）。它本身也是一种 Dataset。
+由轮次执行轨迹内的**显式物化**工具调用产生、晋升进工作集的 Dataset（探索查询的 scratch 表不是中间结果，轮末即弃）。其**引用名**（`result_1`、`result_2`…按晋升顺序单调递增、永不复用，ADR-0022）是 SQL、recipe 链引用它的**稳定身份**；用户可改的是**显示名**（纯展示别名，仅显示层查重），改名不波及任何已存 SQL、不断 resume 重放链（ADR-0037）。它本身也是一种 Dataset。
 _Avoid_: 临时表(temp table)、缓存(cache)、视图(view)——实现概念
 
 **派生源 (Derived Source)**:
@@ -58,7 +58,7 @@ _Avoid_: 项目(project)、对话(conversation)
 _Avoid_: 项目(project)——被否决的目录轴命名；目录(directory)、文件夹(folder)——实现用语
 
 **配方 (Recipe)**:
-一个 Session **当前工作集**的持久化描述（非历史账本），分两部分——**可重建部分**：当前源集（路径 + 规整参数 + 内容指纹）+ 当前仍有效的**物化晋升链**（被换源级联失效的轮不在此列，ADR-0025）；**展示部分**：全量对话历史（轮次恒可见、轨迹可折叠，纯追加永不裁剪）。外加 `format_version`、session 名、active dataset 指针。resume 即载入当前源集 + 重放可重放链。本身不含物化数据（遵循 ADR-0004 derive-only）。
+一个 Session **当前工作集**的持久化描述（非历史账本），分两部分——**可重建部分**：当前源集（路径 + 规整参数 + 内容指纹）+ 当前仍有效的**物化晋升链**（被换源级联失效的轮不在此列，ADR-0025）；**展示部分**：全量对话历史（轮次恒可见、轨迹可折叠，纯追加永不裁剪）。外加 `format_version`、session 名。resume 即载入当前源集 + 重放可重放链。本身不含物化数据（遵循 ADR-0004 derive-only）。
 _Avoid_: 日志(log)、账本(ledger)、脚本(script)、快照(snapshot)
 
 **工作集 (Working Set)**:
@@ -66,7 +66,7 @@ _Avoid_: 日志(log)、账本(ledger)、脚本(script)、快照(snapshot)
 _Avoid_: 数据库(database)、状态(state)
 
 **当前表 (Active Dataset)**:
-一个提问在用户未显式指明时所作用的 Dataset——默认是上一步的中间结果，会话开始时即**最近上传的源 Dataset**；由 LLM 从对话上下文隐式解析，用户通常无需感知其存在。用户可显式点名覆盖（如"在原始数据上重新算"、"在订单表上"）。
+一个提问在用户未显式指明时所作用的 Dataset——上一个仍有效的中间结果；无结果时没有默认，由 agent 按提问与全部源 schema 选择或澄清。用户可显式点名覆盖（如"在原始数据上重新算"、"在订单表上"）。
 _Avoid_: 选中项(selection)、焦点(focus)、当前行(current row)
 
 ### LLM 接入

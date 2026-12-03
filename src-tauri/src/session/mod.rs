@@ -117,9 +117,9 @@ fn truncate_session_name(question: &str) -> String {
 }
 
 /// Why a resume failed (ADR-0035 honest degrade). The interactive re-link /
-/// drift / active-abandoned decisions land via [`SourceIssue`] /
-/// [`ActiveAbandoned`] callbacks; this enum covers the non-interactive
-/// failures (corrupt recipe, path-traversal refusal, user cancel / abort).
+/// drift decisions land via the [`SourceIssue`] callback; this enum covers the
+/// non-interactive failures (corrupt recipe, path-traversal refusal, user
+/// cancel / abort).
 ///
 /// Crosses IPC serde-structured (issue #120): `#[serde(tag = "kind", content =
 /// "data")]`, the adjacently-tagged shape the rest of the wire contract uses
@@ -170,26 +170,16 @@ pub enum ResumeError {
         reference_name: String,
         detail: String,
     },
-    /// The recipe's active pointer does not resolve to a usable registered
-    /// source. Two paths land here, both honest stops (the engine never
-    /// silently picks a different active source): (1) a corrupt recipe whose
-    /// `active` was never in `recipe.sources` -- the write path never
-    /// persists such a name, so this signals external editing; (2) the
-    /// caller's [`ActiveResolution::ContinueWith`] named a source not in the
-    /// `remaining` menu -- a stale view or a direct IPC race. Distinct from
-    /// an active source that WAS in the recipe but got rebuilt: that case is
-    /// resolvable via [`ActiveAbandoned`] and never reaches this variant.
-    ActiveMissing(String),
     /// The user cancelled resume (ADR-0021): the cancel token fired during
     /// source verification or replay. Distinct from [`Self::Aborted`] so the
     /// UI can show "已取消" instead of "已中止" -- a cancel is an engine
     /// interrupt, not a user dialog choice.
     Cancelled,
-    /// The user chose Abort in a re-link or active-abandoned dialog
-    /// (ADR-0035): resume stops at the decision point and the on-disk recipe
-    /// is left untouched (no partial state is persisted). Distinct from
-    /// [`Self::Cancelled`] (engine interrupt) and from Rebuild (which abandons
-    /// ONE source and continues -- Abort abandons the whole resume).
+    /// The user chose Abort in a re-link dialog (ADR-0035): resume stops at the
+    /// decision point and the on-disk recipe is left untouched (no partial
+    /// state is persisted). Distinct from [`Self::Cancelled`] (engine
+    /// interrupt) and from Rebuild (which abandons ONE source and continues --
+    /// Abort abandons the whole resume).
     Aborted,
     /// ADR-0035 Decision 3 / issue #50: the canonical `recipe.json` path is already held
     /// open by another Session in this process (single-writer). Resume is
@@ -217,7 +207,6 @@ impl std::fmt::Display for ResumeError {
                 reference_name,
                 detail,
             } => write!(f, "恢复树内快照「{reference_name}」失败：{detail}"),
-            Self::ActiveMissing(name) => write!(f, "会话焦点指向未注册的源「{name}」"),
             Self::Cancelled => write!(f, "已取消恢复"),
             Self::Aborted => write!(f, "已中止恢复"),
             Self::AlreadyOpen(p) => {
@@ -348,38 +337,9 @@ pub enum SourceResolution {
     /// Rebuild: abandon THIS source (it is dropped from the working set + the
     /// persisted recipe), and resume continues with the remaining sources
     /// (AC4 -- per-source independent handling). The user will re-upload the
-    /// data in a later turn. If the rebuilt source was the active source AND
-    /// at least one other source remains, [`ActiveAbandoned`] fires next
-    /// (AC5). When it was the last source, no callback fires -- the empty
-    /// working set IS the honest end (AC5 supplement: there is nothing left
-    /// to silently fall back to).
+    /// data in a later turn. When it was the last source the working set goes
+    /// empty, which is the honest end.
     Rebuild,
-}
-
-/// Notice that the active-SOURCE pointer was abandoned (AC5, ADR-0035
-/// no-silent-fallback). Passed to the `on_active_abandoned` callback ONLY when
-/// the active source was rebuilt (or otherwise unresolvable) AND at least one
-/// other source remains. When the last source is rebuilt the working set goes
-/// empty + `active` becomes `None` without a callback (the empty state IS the
-/// honest end -- there is nothing left to silently fall back to).
-#[derive(Debug, Clone)]
-pub struct ActiveAbandoned {
-    /// The reference name of the abandoned active source.
-    pub abandoned: String,
-    /// The remaining registered source reference names, in working-set order.
-    /// Always non-empty when this is fired (empty -> no callback).
-    pub remaining: Vec<String>,
-}
-
-/// The caller's resolution to an [`ActiveAbandoned`] notice (ADR-0035).
-#[derive(Debug, Clone)]
-pub enum ActiveResolution {
-    /// Continue with an explicit source from `remaining`. ADR-0035 forbids
-    /// auto-fallback, so the user must name the continuation source; the
-    /// engine never picks "the first remaining" on its own.
-    ContinueWith(String),
-    /// Abort resume entirely (the user declined to pick a continuation).
-    Abort,
 }
 
 /// Re-export from [`recipe_persister`] (issue #415): the type moved to the
@@ -1388,22 +1348,11 @@ impl Session {
     }
 
     pub fn active(&self) -> Option<DatasetDescriptor> {
-        // Resolved current table (ADR-0010/0022, issue #27): the most recent
-        // result if any, else the most-recently-uploaded source. Mirrors what the
-        // window assembler puts in the payload, so the UI's "当前表" indicator
-        // matches what the next question targets by default.
-        //
-        // INVARIANT: every name `resolve_active` yields is present in the working
-        // set today -- it derives from a registered result descriptor or the
-        // active source. The remove path (#38) refuses removal of the active
-        // source and of any source while results exist, so the active source
-        // and any materialized result stay registered while they're resolvable.
-        // When ADR-0013's result soft-invalidate/GC lands, a Materialized turn's
-        // name could outlive its descriptor; the right fix then is to filter
-        // stale names INSIDE `resolve_active` (it already holds the working
-        // set), NOT an `or_else` fallback here -- a fallback here would split
-        // the payload (`active` still names the stale result) from the UI label,
-        // papering over the divergence silently.
+        // Resolved current table (ADR-0158): the most recent live result, and
+        // nothing else. Mirrors what the window assembler puts in the payload,
+        // so the UI's "当前表" indicator matches what the next question targets.
+        // With no live result there is no default target -- a loaded source is
+        // never one.
         let turns = self.turns();
         turn_window::resolve_active(&self.working_set, &turns)
             .and_then(|name| self.working_set.get(&name).cloned())
@@ -1426,7 +1375,7 @@ impl Session {
 
     /// Rename a dataset's display label (ADR-0037): display-only -- the reference
     /// name is untouched, so every existing reference (SQL FROM, the recipe
-    /// chain, the active pointer) stays valid and nothing is rewritten or
+    /// chain) stays valid and nothing is rewritten or
     /// propagated. Delegates to the working set, returning the updated
     /// descriptor, or a [`RenameError`] when the reference is unknown or the new
     /// label collides with another dataset's display label (display-layer
@@ -2175,7 +2124,6 @@ mod tests {
         );
         assert!(recipe.sources.is_empty(), "no sources");
         assert!(recipe.history.is_empty(), "no turns/events");
-        assert!(recipe.active.is_none(), "no active dataset");
         assert!(recipe.session_name.is_empty(), "no name bound");
     }
 
@@ -2199,10 +2147,9 @@ mod tests {
             crate::persistence::RECIPE_FORMAT_VERSION
         );
         assert_eq!(recipe.session_name, "我的分析");
-        // Empty working set round-trips: no sources, no history, no active.
+        // Empty working set round-trips: no sources, no history.
         assert!(recipe.sources.is_empty());
         assert!(recipe.history.is_empty());
-        assert!(recipe.active.is_none());
     }
 
     #[test]
@@ -4068,7 +4015,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         assert!(
@@ -4158,7 +4104,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         let people = resumed.get("people").expect("the attach restored");
@@ -4223,7 +4168,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         assert!(
@@ -4295,7 +4239,6 @@ mod tests {
                 issues.borrow_mut().push(issue);
                 SourceResolution::Abort
             },
-            |_| panic!("no active-abandoned callback expected"),
         );
         assert!(outcome.is_err(), "the dead assets copy aborts the resume");
         assert_eq!(issues.borrow().len(), 1, "exactly one source issue");
@@ -4431,7 +4374,6 @@ mod tests {
                 issues.borrow_mut().push(issue);
                 SourceResolution::Abort
             },
-            |_| panic!("no active-abandoned callback expected"),
         );
         assert!(outcome.is_err(), "the wiped staging path aborts the resume");
         assert_eq!(issues.borrow().len(), 1, "exactly one source issue");
@@ -4533,7 +4475,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume 1");
         assert_eq!(s1.conversation().len(), 3, "no recorded turn dropped");
@@ -4564,7 +4505,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume 2");
         assert_eq!(
@@ -4589,7 +4529,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume 3");
         let any_failed = s3.conversation().iter().any(|e| {
@@ -4660,7 +4599,6 @@ mod tests {
             Default::default(),
             |_| panic!("the hit path fires no progress events"),
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("hit resume");
         assert!(
@@ -4931,7 +4869,6 @@ mod stamped_posture_tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         let facts = resumed.runtime_facts();

@@ -350,27 +350,11 @@ fn row_read_error_serializes_adjacently_tagged() {
 #[test]
 fn remove_source_error_serializes_adjacently_tagged() {
     // RemoveSourceError crosses IPC wrapped in SessionError::RemoveSource (issue
-    // #121). NotFound / NotActive / InvalidContinueWith are newtype variants
-    // (string under data); IsActive is a struct variant.
+    // #121). NotFound is the single refusal variant (newtype, string under data).
     use toptopduck_lib::RemoveSourceError;
     assert_wire(
         &RemoveSourceError::NotFound("people".into()),
         r#"{"kind":"NotFound","data":"people"}"#,
-    );
-    assert_wire(
-        &RemoveSourceError::IsActive {
-            reference_name: "people".into(),
-            display_name: "员工表".into(),
-        },
-        r#"{"kind":"IsActive","data":{"reference_name":"people","display_name":"员工表"}}"#,
-    );
-    assert_wire(
-        &RemoveSourceError::NotActive("people".into()),
-        r#"{"kind":"NotActive","data":"people"}"#,
-    );
-    assert_wire(
-        &RemoveSourceError::InvalidContinueWith("ghost".into()),
-        r#"{"kind":"InvalidContinueWith","data":"ghost"}"#,
     );
 }
 
@@ -1210,10 +1194,6 @@ fn resume_error_serializes_adjacently_tagged() {
             detail: "d".into(),
         },
         r#"{"kind":"Replay","data":{"reference_name":"result_1","detail":"d"}}"#,
-    );
-    assert_wire(
-        &ResumeError::ActiveMissing("ghost".into()),
-        r#"{"kind":"ActiveMissing","data":"ghost"}"#,
     );
     // Unit variants omit data.
     assert_wire(&ResumeError::Cancelled, r#"{"kind":"Cancelled"}"#);

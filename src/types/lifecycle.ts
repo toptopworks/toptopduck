@@ -17,7 +17,7 @@ export type SourceLifecycleKind = "Added" | "Deleted" | "Replaced";
 // result_N entries.
 export interface SourceLifecycleEvent {
   kind: SourceLifecycleKind;
-  // Stable reference name (the identity SQL / recipe / active pointer use).
+  // Stable reference name (the identity SQL / recipe use).
   reference_name: string;
   // Readable label captured at event time, so a dataset can still be named
   // after it's removed (a Deleted event shows what was deleted).

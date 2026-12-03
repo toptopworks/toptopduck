@@ -90,7 +90,6 @@ vi.mock("../api", async (importOriginal) => {
     renameDataset: vi.fn(),
     replaceSource: vi.fn(),
     removeSource: vi.fn(),
-    removeActiveSource: vi.fn(),
     setDatasetPrivacy: vi.fn(),
     askQuestion: vi.fn(),
     conversation: vi.fn(async () => state.thread),

@@ -1,9 +1,9 @@
 //! Source lifecycle I/O orchestration on [`Session`] (ADR-0053 Decision 5, issue #67).
 //!
 //! These are the methods that change the set of loaded sources:
-//! replace_source (re-upload onto an existing name), remove_source /
-//! remove_active_source (delete), and the two private commit/event helpers they
-//! share (commit_removal, append_source_event). They are a physical move out of
+//! replace_source (re-upload onto an existing name), remove_source (delete),
+//! and the private commit/event helpers (commit_removal, append_source_event).
+//! They are a physical move out of
 //! `session/mod.rs` for locality -- NOT a deep module: ADR-0053 Decision 5 evaluated
 //! extracting them as an independent object and found it moves complexity
 //! rather than concentrating it (the removal tests do not pass without the
@@ -33,20 +33,17 @@ use crate::model::{
 
 impl super::Session {
     /// Remove a source Dataset from the working set (issue #38, ADR-0040). The
-    /// first source-removal path: detaches the read-only snapshot, deletes its
-    /// file, drops the dataset from the shared namespace, and appends a
-    /// `Deleted` source lifecycle event to the thread. The event is first-class
-    /// (always visible, occupies a timeline slot) but NOT a turn -- it never
-    /// enters the LLM window or advances result_N.
+    /// source-removal path: detaches the read-only snapshot, deletes its file,
+    /// drops the dataset from the shared namespace, and appends a `Deleted`
+    /// source lifecycle event to the thread. The event is first-class (always
+    /// visible, occupies a timeline slot) but NOT a turn -- it never enters the
+    /// LLM window or advances result_N.
     ///
-    /// This slice handles only **non-active sources with no derived results**:
-    /// - Removing the active source would silently change the user's analysis
-    ///   focus; ADR-0035 forbids a silent jump, so explicit re-selection lands
-    ///   in #39 and removal of the active source is refused here.
-    /// - Removing a source while any `result_N` exists needs the stale-cascade
-    ///   engine (#40) to mark dependent derivations stale honestly; without it,
-    ///   removal is refused. The conservative "any result exists" guard is the
-    ///   only provenance-free way to guarantee "no derived dependency" today.
+    /// Removal is a plain management action (ADR-0158): there is no stored
+    /// "current source" to protect, so any source -- including the one just
+    /// uploaded -- can be removed. Dependent results no longer block removal
+    /// either: the stale-cascade engine (#40) transitively marks every
+    /// downstream `result_N` stale on commit.
     ///
     /// DETACH and snapshot-file removal are best-effort + logged (never silently
     /// swallowed): a failure leaves a ghost attachment or a stray temp file, but
@@ -58,124 +55,20 @@ impl super::Session {
     pub fn remove_source(&mut self, reference_name: &str) -> Result<(), RemoveSourceError> {
         // Snapshot the descriptor before any mutation: its display label rides
         // the Deleted event (the thread must still name what was removed after
-        // the dataset is gone), and the active/unknown checks need it up front.
+        // the dataset is gone).
         let descriptor = self
             .working_set
             .get(reference_name)
             .ok_or_else(|| RemoveSourceError::NotFound(reference_name.to_string()))?
             .clone();
 
-        // Dependent results no longer block removal (#40 stale-cascade engine):
-        // commit_removal transitively marks every downstream result_N stale
-        // (ADR-0013/0040), so a delete always cascades instead of refusing.
-
-        // Refuse the active source WHEN other sources remain: removing it would
-        // silently move the user's focus (ADR-0035) -- the caller must go
-        // through `remove_active_source` (issue #39) to name an explicit
-        // continuation. AC4 exception: when this is the LAST source, fall
-        // through to `commit_removal` -- the working set goes empty and the UI
-        // prompts upload, which IS the user's explicit end state (no silent
-        // jump happens because there is nothing left to jump to).
-        // NOTE: `working_set.active()` (the active-SOURCE pointer = most-recent
-        // source) is the right check here, not `Session::active`/resolve_active
-        // (user focus = latest result, else active source). Removing a source
-        // concerns only the source pointer: a result may exist and the cascade
-        // marks its downstream stale, but that does not move the source pointer
-        // -- the focus pointer is handled by remove_active_source's explicit
-        // continuation path.
-        let is_active = self
-            .working_set
-            .active()
-            .map(|a| a.reference_name == reference_name)
-            .unwrap_or(false);
-        if is_active && self.working_set.list().len() > 1 {
-            return Err(RemoveSourceError::IsActive {
-                reference_name: reference_name.to_string(),
-                display_name: descriptor.display_name,
-            });
-        }
-
-        self.commit_removal(reference_name, &descriptor.display_name);
-        Ok(())
-    }
-
-    /// Delete the current ACTIVE source and repoint the focus pointer at an
-    /// explicit continuation source the user chose from the remaining set
-    /// (issue #39, ADR-0035 -- no silent fallback). Atomic w.r.t. the working
-    /// set: the focus moves to `continue_with` AND the removed source is
-    /// dropped + a `Deleted` event appended in one call.
-    ///
-    /// Guards (each surfaces a distinct `RemoveSourceError` so a stale view /
-    /// direct IPC cannot smuggle an inconsistent state):
-    /// - `reference_name` must be the active source (else `NotActive`);
-    /// - `continue_with` must be a remaining source -- registered, not the
-    ///   removed name, not a `result_N` (else `InvalidContinueWith`).
-    ///
-    /// Dependent results no longer block removal (#40 cascade marks them stale
-    /// on commit), so there is no `HasDerivatives` refusal on this path.
-    ///
-    /// The frontend's confirm dialog already excludes every
-    /// `InvalidContinueWith` / `NotActive` case, so reaching those branches
-    /// means the view raced a concurrent mutation; the working set is left
-    /// untouched and the caller refreshes and retries.
-    pub fn remove_active_source(
-        &mut self,
-        reference_name: &str,
-        continue_with: &str,
-    ) -> Result<(), RemoveSourceError> {
-        // Snapshot the descriptor before any mutation: its display label rides
-        // the Deleted event once the source is gone.
-        let descriptor = self
-            .working_set
-            .get(reference_name)
-            .ok_or_else(|| RemoveSourceError::NotFound(reference_name.to_string()))?
-            .clone();
-
-        // The dialog only fires for the active source; a non-active `ref` here
-        // is a stale view or a direct IPC. Refuse before touching anything --
-        // the caller should refresh and pick the right path (`remove_source`).
-        let is_active = self
-            .working_set
-            .active()
-            .map(|a| a.reference_name == reference_name)
-            .unwrap_or(false);
-        if !is_active {
-            return Err(RemoveSourceError::NotActive(reference_name.to_string()));
-        }
-
-        // The continuation must differ from the removed name (the dialog lists
-        // only the OTHER sources; an equal name is a logic bug / stale view).
-        if continue_with == reference_name {
-            return Err(RemoveSourceError::InvalidContinueWith(
-                continue_with.to_string(),
-            ));
-        }
-
-        // No derived-dependency guard: #40's cascade marks downstream results
-        // stale on commit, so removal proceeds regardless of results.
-
-        // Repoint the focus at the chosen continuation BEFORE the removal.
-        // `set_active` gates on registered + non-result, so a `false` here =
-        // `continue_with` is not a remaining source (missing or a `result_N`);
-        // nothing was mutated yet (active stays on the original focus).
-        if !self.working_set.set_active(continue_with) {
-            return Err(RemoveSourceError::InvalidContinueWith(
-                continue_with.to_string(),
-            ));
-        }
-
-        // Active now names `continue_with`, so `commit_removal`'s
-        // `working_set.remove(reference_name)` will NOT clear active (the
-        // matched-name branch only fires when active == the removed name) --
-        // the focus stays on the user's explicit choice.
         self.commit_removal(reference_name, &descriptor.display_name);
         Ok(())
     }
 
     /// Commit a source removal: DETACH the read-only snapshot catalog, delete
     /// its snapshot file, drop the working-set entry, and append a `Deleted`
-    /// lifecycle event. Extracted from `remove_source` so `remove_active_source`
-    /// shares the exact same commit steps (KISS / DRY -- one place that owns
+    /// lifecycle event. One place that owns
     /// the best-effort I/O + event append). All I/O here is best-effort +
     /// logged: a failure leaves a ghost attachment or a stray temp file, but
     /// the working set (source of truth) still reflects the removal and the

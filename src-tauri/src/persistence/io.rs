@@ -354,7 +354,6 @@ mod tests {
                     assumption: None,
                 },
             ))],
-            Some("people".into()),
         )
         .expect("sample_recipe satisfies Recipe::build invariants")
     }

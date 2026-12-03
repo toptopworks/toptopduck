@@ -32,16 +32,11 @@ export type SessionError =
   | { kind: "Export"; data: ExportRowsError }
   | { kind: "Engine"; data: string };
 
-// Why a source removal was rejected (issues #38/#39/#40, ADR-0040). Mirrors the
-// Rust `RemoveSourceError` (serde adjacently-tagged, issue #121). Rides
-// SessionError::RemoveSource from `remove_source` / `remove_active_source`;
-// NotFound / NotActive / InvalidContinueWith carry the reference name under
-// data, IsActive carries both reference + display name.
-export type RemoveSourceError =
-  | { kind: "NotFound"; data: string }
-  | { kind: "IsActive"; data: { reference_name: string; display_name: string } }
-  | { kind: "NotActive"; data: string }
-  | { kind: "InvalidContinueWith"; data: string };
+// Why a source removal was rejected (issue #38, ADR-0040). Mirrors the Rust
+// `RemoveSourceError` (serde adjacently-tagged, issue #121). Rides
+// SessionError::RemoveSource from `remove_source`; NotFound is the single
+// refusal, carrying the reference name under data.
+export type RemoveSourceError = { kind: "NotFound"; data: string };
 
 // Why a dataset display-label rename was rejected (ADR-0037). Mirrors the Rust
 // `RenameError` (serde adjacently-tagged, issue #121). Rides
@@ -124,7 +119,6 @@ export type ResumeError =
   }
   | { kind: "Replay"; data: { reference_name: string; detail: string } }
   | { kind: "Restore"; data: { reference_name: string; detail: string } }
-  | { kind: "ActiveMissing"; data: string }
   | { kind: "Cancelled" }
   | { kind: "Aborted" }
   | { kind: "AlreadyOpen"; data: string };

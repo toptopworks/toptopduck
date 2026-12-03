@@ -52,7 +52,6 @@ fn write_recipe(dir: &std::path::Path, file: &str, session_name: &str, src: &str
                 assumption: None,
             },
         ))],
-        Some(src.into()),
     )
     .expect("build");
     let path = dir.join(file);

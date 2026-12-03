@@ -159,12 +159,11 @@ pub struct SharedAttachEvent {
     pub fingerprint: String,
 }
 
-/// Why a source removal was rejected (issues #38/#39/#40). Two honest refusals
-/// remain after #40 landed the stale-cascade engine: `NotFound` (no such
-/// reference name) and `IsActive` (silent-jump ban, ADR-0035; explicit re-
-/// selection lands in #39). Dependent results no longer block removal -- #40
-/// transitively marks them stale (ADR-0013/0040), so a delete always cascades
-/// instead of refusing.
+/// Why a source removal was rejected (issue #38). The single honest refusal is
+/// `NotFound` (no such reference name): removal is a plain management action
+/// (ADR-0158), dependent results no longer block it (the stale cascade marks
+/// them stale, ADR-0013/0040), and no stored current-source pointer exists to
+/// protect.
 /// Crosses IPC as this serde struct, wrapped in
 /// [`SessionError::RemoveSource`](crate::session::store::SessionError) (issue
 /// #121); the frontend narrows on `kind` and renders a locale message, so the
@@ -174,27 +173,6 @@ pub struct SharedAttachEvent {
 pub enum RemoveSourceError {
     /// No dataset carries the given reference name.
     NotFound(String),
-    /// The dataset is the current focus (active source) AND other sources
-    /// remain. Removing the active source would silently change the user's
-    /// analysis focus -- ADR-0035 forbids a silent jump, so the caller must go
-    /// through `remove_active_source` (issue #39) to name an explicit
-    /// continuation. When this is the LAST source the remove path falls through
-    /// to an empty working set instead (AC4, issue #39).
-    IsActive {
-        reference_name: String,
-        display_name: String,
-    },
-    /// `remove_active_source` only: the named reference is not the current
-    /// active source. The frontend's confirm-dialog path only fires for the
-    /// active source, so reaching this branch means a stale view raced a
-    /// concurrent mutation (or a direct IPC); the working set is untouched.
-    NotActive(String),
-    /// `remove_active_source` only: the chosen continuation reference is not a
-    /// remaining source -- it is missing, equals the source being removed, or
-    /// is a materialized result. The frontend's candidate list excludes all
-    /// three, so this signals a stale view / direct IPC; the working set is
-    /// untouched.
-    InvalidContinueWith(String),
 }
 
 impl std::fmt::Display for RemoveSourceError {
@@ -204,16 +182,6 @@ impl std::fmt::Display for RemoveSourceError {
         // English identifiers never reach the UI.
         match self {
             Self::NotFound(name) => write!(f, "dataset not found: {name}"),
-            Self::IsActive { display_name, .. } => {
-                write!(
-                    f,
-                    "source is the active focus: {display_name}; pick a continuation first"
-                )
-            }
-            Self::NotActive(name) => write!(f, "source not the active focus: {name}"),
-            Self::InvalidContinueWith(name) => {
-                write!(f, "invalid continuation: {name} is not a remaining source")
-            }
         }
     }
 }

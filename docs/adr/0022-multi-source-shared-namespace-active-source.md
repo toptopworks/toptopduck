@@ -1,5 +1,7 @@
 # Multi-source sessions: shared FROM namespace, monotonic result numbering, active-source = most-recently-uploaded
 
+> 部分被 [ADR-0158](./0158-source-selection-ownership.md) 取代：Decision 规则 1「起始当前表（Active Dataset）= 最近上传的源 Dataset」**退役**——工作集不再存当前源指针；多源共享 `FROM` 命名空间与 `result_N` 单调编号、永不复用保留。详见 ADR-0158。
+
 ## Decision
 
 v1 会话**允许多个源 Dataset 同时存在**。三条配套规则：

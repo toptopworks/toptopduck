@@ -707,7 +707,6 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
         Default::default(),
         |_| {},
         |_| toptopduck_lib::SourceResolution::Abort,
-        |_| toptopduck_lib::ActiveResolution::Abort,
     )
     .expect("resume");
     assert_eq!(

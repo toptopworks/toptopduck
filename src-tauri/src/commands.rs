@@ -1455,15 +1455,14 @@ pub async fn set_dataset_privacy(
     .await
 }
 
-/// Remove a source Dataset from the working set (issue #38/#39, ADR-0040).
+/// Remove a source Dataset from the working set (issue #38, ADR-0040).
 /// Detaches the snapshot, deletes its file, drops the reference name from the
 /// shared namespace, and appends a `Deleted` source lifecycle event to the
-/// thread. Refuses removal while materialized results exist (-> #40 cascade),
-/// and refuses the ACTIVE source when OTHER sources remain (ADR-0035 -> issue
-/// #39: no silent focus jump -- the caller must use `remove_active_source` to
-/// name an explicit continuation). The LAST active source is allowed through
-/// here to an empty working set (AC4, issue #39). The session Mutex still
-/// serializes this against an in-flight turn (correctness), but since issue
+/// thread. Removal is a plain management action (ADR-0158): any source can be
+/// removed, including the most recently uploaded one; dependent results are
+/// marked stale by the #40 cascade rather than blocking the delete. The session
+/// Mutex still serializes this against an in-flight turn (correctness), but
+/// since issue
 /// #1486 the gate wait runs off the IPC thread; the frontend additionally
 /// disables source management via its shared `loading` flag during the
 /// ADR-0040 execution window (UX) -- the two layers are independent. The
@@ -1478,32 +1477,6 @@ pub async fn remove_source(
     reject_if_resuming(&handle)?;
     with_session_lock_off_thread(&handle, move |s| {
         s.remove_source(&reference_name)
-            .map_err(SessionError::RemoveSource)
-    })
-    .await
-}
-
-/// Remove the ACTIVE source and repoint focus at an explicit continuation
-/// source (issue #39, ADR-0035): the user-facing answer to `remove_source`'s
-/// `IsActive` refusal. The frontend's confirm dialog picks `continue_with` from
-/// the remaining sources; this command atomically switches the active pointer
-/// to it, drops the removed source, and appends a `Deleted` event. Same
-/// `HasDerivatives` guard as `remove_source` (-> #40). Refuses with
-/// `NotActive`/`InvalidContinueWith` when the view raced a concurrent mutation
-/// (the working set is left untouched in those cases). Refusals cross IPC as the
-/// typed `SessionError::RemoveSource(RemoveSourceError)` (issue #121), so the
-/// frontend narrows on `kind` and renders a locale message.
-#[tauri::command]
-pub async fn remove_active_source(
-    store: State<'_, Arc<SessionStore>>,
-    session_id: String,
-    reference_name: String,
-    continue_with: String,
-) -> Result<(), SessionError> {
-    let handle = resolve_session(&store, &session_id)?;
-    reject_if_resuming(&handle)?;
-    with_session_lock_off_thread(&handle, move |s| {
-        s.remove_active_source(&reference_name, &continue_with)
             .map_err(SessionError::RemoveSource)
     })
     .await
@@ -2816,7 +2789,7 @@ pub async fn rename_persisted_session(
 // replaces the session's contents, it does NOT mint a new id -- that is
 // create_session's job): each source is re-read + fingerprint-verified, the
 // productive SQL chain is eagerly re-executed LLM-free, and the conversation
-// thread + active pointer are restored. Resume progress is emitted as a
+// thread is restored. Resume progress is emitted as a
 // `resume-progress` Tauri event the frontend renders.
 
 /// Set the managed sessions directory (issue #452, ADR-0089 Decision 2).
@@ -3092,16 +3065,15 @@ pub async fn open_recipe(
                     },
                 );
             },
-            // Issue #49 honest-degrade callbacks: the engine surfaces Missing
-            // / Unreadable / Drift / ActiveAbandoned decisions to the caller.
-            // The re-link / continuation UI is deferred to a follow-up of
-            // #49 (not yet scheduled -- the engine + test seam land in this
-            // slice, the frontend dialogs do not) -- until then any issue
-            // aborts resume (matching the prior all-or-nothing behavior). The
-            // engine never silently picks, so the typed ResumeError::Aborted
-            // surfaces to the user as "resume stopped" rather than a guess.
+            // Issue #49 honest-degrade callback: the engine surfaces Missing /
+            // Unreadable / Drift decisions to the caller. The re-link UI is
+            // deferred to a follow-up of #49 (not yet scheduled -- the engine +
+            // test seam land in this slice, the frontend dialogs do not) --
+            // until then any issue aborts resume (matching the prior
+            // all-or-nothing behavior). The engine never silently picks, so
+            // the typed ResumeError::Aborted surfaces to the user as "resume
+            // stopped" rather than a guess.
             |_| crate::SourceResolution::Abort,
-            |_| crate::ActiveResolution::Abort,
         )
         .map_err(SessionError::Resume)?;
         // Re-attach the handle's closing flag so a close_session after resume

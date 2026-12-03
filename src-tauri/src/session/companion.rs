@@ -8,8 +8,8 @@
 //!   recorded chain reproduces exactly the cached tables, so resume skips the
 //!   whole re-read + re-execute replay (ADR-0136 Decision 3).
 //! - the settled working-set shape (descriptors, result membership,
-//!   provenance edges, the active source pointer) so the hit path restores
-//!   without deriving any of it from the data files.
+//!   provenance edges) so the hit path restores without deriving any of it
+//!   from the data files.
 //! - per-source (mtime, size) stamps captured at settle, the cheap
 //!   existence/drift heuristic the hit path's non-blocking source notice reads.
 //!
@@ -72,8 +72,6 @@ pub(super) struct WorkingSetMeta {
     /// Provenance edges (result -> dependency reference names), the stale
     /// cascade's input.
     pub provenance: Vec<(String, Vec<String>)>,
-    /// The persisted active-SOURCE pointer name.
-    pub active: Option<String>,
     /// Per-source (mtime, size) captured at settle -- the hit path's
     /// existence/drift heuristic. Sources without a readable stat at settle
     /// are absent; the hit path then checks existence only.
@@ -124,7 +122,6 @@ impl WorkingSetMeta {
                 .into_iter()
                 .map(|(k, v)| (k, v.into_iter().collect()))
                 .collect(),
-            active: working_set.active_name().map(str::to_owned),
             source_stats,
         }
     }
@@ -359,7 +356,6 @@ mod tests {
                     assumption: None,
                 },
             ))],
-            Some("people".into()),
         )
         .expect("recipe builds")
     }
@@ -443,7 +439,6 @@ mod tests {
                 source_kind: SourceKind::DirectoryView,
             }],
             Vec::new(),
-            Some("logs".into()),
         )
         .expect("recipe builds");
         let conn = Connection::open(dir.path().join(COMPANION_FILE_NAME)).expect("companion");
@@ -552,15 +547,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_meta_with_an_active_key_still_deserializes() {
+        // ADR-0158: old companion files carry the retired `active` key. No
+        // deny_unknown_fields, so it is ignored and the hit path still reads.
+        let json = serde_json::json!({
+            "descriptors": [],
+            "results": [],
+            "provenance": [],
+            "active": "people",
+            "source_stats": {},
+        });
+        let meta: WorkingSetMeta = serde_json::from_value(json).expect("legacy meta reads");
+        assert!(meta.descriptors.is_empty());
+        // New writes carry no `active` key.
+        let wire = serde_json::to_value(&meta).expect("serialize");
+        assert!(wire.get("active").is_none());
+    }
+
+    #[test]
     fn meta_round_trips_the_settled_shape() {
         // The meta the hit path restores is the settled shape verbatim: the
-        // one registered result + its membership + the active pointer.
+        // one registered result + its membership.
         let (dir, recipe) = tree_with_companion();
         let duck = dir.path().join("recipe.json");
         let ws = probe(&duck, &recipe).expect("hit");
         assert_eq!(ws.descriptors.len(), 1);
         assert_eq!(ws.descriptors[0].reference_name, "result_1");
         assert_eq!(ws.results, vec!["result_1".to_string()]);
-        assert!(ws.active.is_none(), "register_result does not move active");
     }
 }
