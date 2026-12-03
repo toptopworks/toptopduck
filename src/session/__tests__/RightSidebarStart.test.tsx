@@ -1,20 +1,22 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RightSidebarStart } from "../RightSidebarStart";
-import type { RecentResult } from "../workspace";
 import type { WorkingSetRow } from "../../types/dataset";
 import { mockDataset } from "../../components/dataset/__tests__/helpers";
 import { withIntl } from "../../components/common/__tests__/helpers";
 
-// The start tab's index contract (ADR-0155, calibrated by #1689): the
-// recent-results rows open (or focus) the row's result instance tab via
-// openResultTab, the dataset rows are WorkingSetList rows verbatim --
-// openDatasetTab on the select button, the management pill / context menu
-// riding onRename / onReplace / onDelete -- each section caps at
-// START_SECTION_LIMIT rows behind a view-more toggle, the section titles
-// count the whole index, and a row already open as a tab stays indexed.
-// The composition (the pane-hosted seam, the active-delete dialog) is
-// pinned at the pane layer (SessionPane.test.tsx's instance-strip pins);
+// The start tab's index contract (ADR-0155, calibrated by #1689 and #1717):
+// the index splits on provenance -- the results section indexes the
+// materialized rows, the sources section indexes every other origin, so one
+// reference never appears twice. Both sections reuse the working-set row
+// component: a result row's click opens its result tab and the row's details
+// action opens the dataset tab; a source row's click opens its dataset tab.
+// Management actions ride the shared rowActions mapping (results: rename +
+// discard; sources: rename + the source-removal set). Each section caps at
+// START_SECTION_LIMIT rows behind a view-more toggle, the titles count the
+// whole index independently, and the active result row is exempt from the
+// results-section cap. The composition (the pane-hosted seam, the
+// active-delete dialog) is pinned at the pane layer (SessionPane.test.tsx);
 // this file pins the index's own face.
 
 vi.mock("../../components/dataset/pickDataFiles", async (importOriginal) => {
@@ -22,30 +24,14 @@ vi.mock("../../components/dataset/pickDataFiles", async (importOriginal) => {
   return { ...actual, pickDataFiles: vi.fn(), pickDataDirectory: vi.fn() };
 });
 
-const RESULTS: RecentResult[] = [
-  { referenceName: "result_2", question: "q:result_2" },
-  { referenceName: "result_1", question: "q:result_1" },
-];
-
-const ORDERS: WorkingSetRow = {
-  ...mockDataset,
-  reference_name: "orders",
-  display_name: "orders",
-  row_count: 9,
-  provenance: "materialized",
-};
-
-// An ascending working set with distinct display names (the row's
-// accessible name leads with the display name, so /^ds_N/ addresses one
-// row unambiguously).
-function rowSet(prefix: string, count: number): WorkingSetRow[] {
-  return Array.from({ length: count }, (_, i) => ({
-    ...mockDataset,
-    reference_name: `${prefix}_${i + 1}`,
-    display_name: `${prefix}_${i + 1}`,
-    provenance: "materialized",
-  }));
+function row(overrides: Partial<WorkingSetRow> & { reference_name: string }): WorkingSetRow {
+  return { ...mockDataset, display_name: overrides.reference_name, ...overrides };
 }
+
+const resultRow = (n: number): WorkingSetRow =>
+  row({ reference_name: `result_${n}`, provenance: "materialized" });
+const UPLOAD = row({ reference_name: "orders", provenance: "uploaded" });
+const SHARED = row({ reference_name: "shared_1", provenance: "shared" });
 
 function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]> = {}) {
   const openResultTab = vi.fn();
@@ -60,8 +46,7 @@ function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]>
     withIntl(
       <RightSidebarStart
         sessionId="sid-start"
-        recentResults={RESULTS}
-        datasets={[ORDERS]}
+        datasets={[resultRow(1), resultRow(2)]}
         activeName={null}
         openResultTab={openResultTab}
         openDatasetTab={openDatasetTab}
@@ -81,6 +66,7 @@ function renderStart(overrides: Partial<Parameters<typeof RightSidebarStart>[0]>
     onRename,
     onReplace,
     onDelete,
+    onDiscard,
     onAddFiles,
     onAddDirectory,
     ...view,
@@ -92,109 +78,158 @@ beforeEach(() => {
 });
 
 describe("RightSidebarStart", () => {
-  it("indexes recent results newest-first with question label + reference meta", () => {
-    renderStart();
-    const rows = screen.getAllByRole("button").filter((b) => b.textContent?.includes("q:result"));
-    expect(rows.map((r) => r.textContent)).toEqual([
-      expect.stringContaining("q:result_2"),
-      expect.stringContaining("q:result_1"),
-    ]);
-    expect(screen.getByText("result_2")).toBeInTheDocument();
-    expect(screen.getByText("result_1")).toBeInTheDocument();
+  it("splits the index by provenance: one reference appears in exactly one section", () => {
+    renderStart({
+      datasets: [resultRow(1), UPLOAD, resultRow(2), SHARED],
+    });
+    const results = screen.getByRole("region", { name: "结果（2）" });
+    const sources = screen.getByRole("region", { name: "数据源（2）" });
+
+    expect(within(results).getByRole("button", { name: /^result_1/ })).toBeInTheDocument();
+    expect(within(results).getByRole("button", { name: /^result_2/ })).toBeInTheDocument();
+    expect(within(results).queryByRole("button", { name: /^orders/ })).not.toBeInTheDocument();
+    expect(within(results).queryByRole("button", { name: /^shared_1/ })).not.toBeInTheDocument();
+
+    expect(within(sources).getByRole("button", { name: /^orders/ })).toBeInTheDocument();
+    expect(within(sources).getByRole("button", { name: /^shared_1/ })).toBeInTheDocument();
+    expect(within(sources).queryByRole("button", { name: /^result_/ })).not.toBeInTheDocument();
   });
 
-  it("walks openResultTab with the row's reference name", () => {
-    const { openResultTab } = renderStart();
-    fireEvent.click(screen.getByText("q:result_1").closest("button")!);
-    expect(openResultTab).toHaveBeenCalledWith("result_1");
+  it("orders both sections newest-first (registration order reversed)", () => {
+    renderStart({ datasets: [resultRow(1), resultRow(2), UPLOAD, SHARED] });
+    const results = screen.getByRole("region", { name: "结果（2）" });
+    const sources = screen.getByRole("region", { name: "数据源（2）" });
+
+    const resultNames = within(results)
+      .getAllByRole("button", { name: /^result_/ })
+      .map((b) => b.textContent?.match(/^result_\d/)?.[0]);
+    expect(resultNames).toEqual(["result_2", "result_1"]);
+
+    const sourceNames = within(sources)
+      .getAllByRole("button", { name: /^(orders|shared_1)/ })
+      .map((b) => b.textContent?.match(/^(orders|shared_1)/)?.[0]);
+    expect(sourceNames).toEqual(["shared_1", "orders"]);
   });
 
-  it("indexes dataset rows with name + row count + provenance, click opens the dataset's tab", () => {
-    const { openDatasetTab } = renderStart();
-    expect(screen.getByText("orders")).toBeInTheDocument();
-    expect(screen.getByText("9 行")).toBeInTheDocument();
-    // The shared one-mapping's letter badge, with its sr-only label carrier.
-    expect(screen.getByText("M", { selector: ".provenance-badge" })).toBeInTheDocument();
-    expect(screen.getByText("物化结果", { selector: ".sr-only" })).toBeInTheDocument();
-    // The management pill rides the row. A materialized result offers rename +
-    // discard, never replace or delete (issue #1712).
-    expect(screen.getByRole("button", { name: "重命名 orders" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "弃用 orders" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "换源 orders" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "删除 orders" })).not.toBeInTheDocument();
+  it("opens the result tab from a result row click and the dataset tab from its details action", () => {
+    const { openResultTab, openDatasetTab } = renderStart({ datasets: [resultRow(1), resultRow(2)] });
+    fireEvent.click(screen.getByRole("button", { name: /^result_2/ }));
+    expect(openResultTab).toHaveBeenCalledWith("result_2");
+    expect(openDatasetTab).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "打开 result_2 的详情" }));
+    expect(openDatasetTab).toHaveBeenCalledWith("result_2");
+  });
+
+  it("opens the dataset tab from a source row click and offers no details action there", () => {
+    const { openResultTab, openDatasetTab } = renderStart({ datasets: [UPLOAD] });
     fireEvent.click(screen.getByRole("button", { name: /^orders/ }));
     expect(openDatasetTab).toHaveBeenCalledWith("orders");
+    expect(openResultTab).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "打开 orders 的详情" })).not.toBeInTheDocument();
   });
 
-  it("renders the sr-only provenance carrier for a shared row too", () => {
+  it("keeps rename + discard on live results, rename on stale results", () => {
     renderStart({
-      datasets: [{ ...ORDERS, reference_name: "s1", display_name: "s1", provenance: "shared" }],
+      datasets: [
+        resultRow(1),
+        row({
+          reference_name: "result_2",
+          provenance: "materialized",
+          stale: {
+            reference_name: "orders",
+            display_name: "orders",
+            reason: "Deleted",
+          },
+        }),
+      ],
     });
-    expect(screen.getByText("S", { selector: ".provenance-badge" })).toBeInTheDocument();
-    expect(screen.getByText("共享数据集", { selector: ".sr-only" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重命名 result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "弃用 result_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除 result_1" })).not.toBeInTheDocument();
+
+    // The stale materialized row keeps the unconditional rename only.
+    expect(screen.getByRole("button", { name: "重命名 result_2" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "弃用 result_2" })).not.toBeInTheDocument();
   });
 
-  it("caps each section at START_SECTION_LIMIT rows behind a view-more toggle; titles count the whole index", () => {
-    renderStart({
-      recentResults: Array.from({ length: 10 }, (_, i) => ({
-        referenceName: `result_${i + 1}`,
-        question: `q:result_${i + 1}`,
-      })).reverse(),
-      datasets: rowSet("ds", 9),
-    });
-    // Section titles count the WHOLE index, not the shown slice.
-    expect(screen.getByRole("region", { name: "最近结果（10）" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "工作集（9）" })).toBeInTheDocument();
-    // START_SECTION_LIMIT rows per section; the tail rows stay folded
-    // (ten newest-first results: the 8th shown is q:result_3, q:result_2/1
-    // fold under the toggle).
-    expect(screen.getByText("q:result_3")).toBeInTheDocument();
-    expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^ds_8/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^ds_9/ })).not.toBeInTheDocument();
+  it("keeps rename + replace + delete on a source row", () => {
+    renderStart({ datasets: [UPLOAD] });
+    expect(screen.getByRole("button", { name: "重命名 orders" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "换源 orders" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "删除 orders" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "弃用 orders" })).not.toBeInTheDocument();
+  });
 
-    // Each toggle names its folded count and expands to the full index; the
-    // collapse leg (收起) stays reachable while expanded -- the toggle rides
-    // the section overflowing the cap, not the hidden count.
+  it("caps each section at START_SECTION_LIMIT behind its own view-more; titles count the whole index", () => {
+    const results = Array.from({ length: 10 }, (_, i) => resultRow(i + 1));
+    const sources = Array.from({ length: 9 }, (_, i) =>
+      row({ reference_name: `ds_${i + 1}`, provenance: "uploaded" }),
+    );
+    renderStart({ datasets: [...results, ...sources] });
+
+    expect(screen.getByRole("region", { name: "结果（10）" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "数据源（9）" })).toBeInTheDocument();
+    // Newest-first: the 8th shown is result_3; result_2 / result_1 fold.
+    // The sources section reverses too: ds_9 heads the window, ds_1 folds.
+    expect(screen.getByRole("button", { name: /^result_3/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^result_2/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^ds_1/ })).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "查看更多（2）" }));
     fireEvent.click(screen.getByRole("button", { name: "查看更多（1）" }));
-    expect(screen.getByText("q:result_2")).toBeInTheDocument();
-    expect(screen.getByText("q:result_1")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
+    // The row label span (the button's accessible name swallows the count
+    // annotation, so anchor on the label's own text node).
+    expect(screen.getByText("result_1", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText("ds_1", { selector: "span" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "收起" })).toHaveLength(2);
 
-    // Collapse returns the cap on the toggled section; the other section
-    // keeps its own expansion.
+    // The collapse leg returns the cap on the toggled section alone; the
+    // other section keeps its own expansion.
     fireEvent.click(screen.getAllByRole("button", { name: "收起" })[0]!);
-    expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
+    expect(screen.queryByText("result_1", { selector: "span" })).not.toBeInTheDocument();
+    expect(screen.getByText("ds_1", { selector: "span" })).toBeInTheDocument();
   });
 
-  it("exempts the active row from the cap: beyond the window it takes the tail slot (#1696)", () => {
-    // The active row is usually the newest result -- the deepest row in
-    // insertion order -- so the tail cap would fold exactly the row the
-    // teal icon marks. It takes the window's last slot instead; the
-    // displaced row folds and the view-more arithmetic stays untouched.
-    const first = renderStart({ datasets: rowSet("ds", 9), activeName: "ds_9" });
-    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^ds_8/ })).not.toBeInTheDocument();
+  it("exempts the active result row from the results-section cap (#1696)", () => {
+    // Nine results in registration order; the active row is the OLDEST
+    // (result_1), which newest-first lands beyond the window -- it takes the
+    // window's last slot, and the displaced row folds.
+    const results = Array.from({ length: 9 }, (_, i) => resultRow(i + 1));
+    const first = renderStart({ datasets: results, activeName: "result_1" });
+    expect(screen.getByRole("button", { name: /^result_1/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^result_2/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "查看更多（1）" })).toBeInTheDocument();
     first.unmount();
 
-    // Within the cap the slice is the plain head.
-    const second = renderStart({ datasets: rowSet("ds", 9), activeName: "ds_4" });
-    expect(screen.getByRole("button", { name: /^ds_4/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^ds_8/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^ds_9/ })).not.toBeInTheDocument();
-    second.unmount();
-
-    // Expanded, the exemption stands down and the full list serves:
-    // dropping the guard's collapsed-half would swap the expanded view
-    // back to the truncated window and lose the displaced row mid-browse.
-    renderStart({ datasets: rowSet("ds", 9), activeName: "ds_9" });
+    // Expanded, the exemption stands down and the full list serves.
+    renderStart({ datasets: results, activeName: "result_1" });
     fireEvent.click(screen.getByRole("button", { name: "查看更多（1）" }));
-    expect(screen.getByRole("button", { name: /^ds_8/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^ds_9/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^result_1/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^result_2/ })).toBeInTheDocument();
+  });
+
+  it("renders the all-empty face as the add-data card", () => {
+    renderStart({ datasets: [] });
+    expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /结果/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /数据源/ })).not.toBeInTheDocument();
+  });
+
+  it("renders a title + add trigger for an empty sources section beside results", () => {
+    renderStart({ datasets: [resultRow(1)] });
+    expect(screen.getByRole("region", { name: "结果（1）" })).toBeInTheDocument();
+    const sources = screen.getByRole("region", { name: "数据源（0）" });
+    expect(within(sources).getByRole("button", { name: "添加数据" })).toBeInTheDocument();
+  });
+
+  it("hides the results section when no result is materialized", () => {
+    renderStart({ datasets: [UPLOAD] });
+    expect(screen.queryByRole("region", { name: /结果/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "数据源（1）" })).toBeInTheDocument();
   });
 
   // Radix dropdown opens on pointerdown (the #1595 posture).
@@ -205,63 +240,43 @@ describe("RightSidebarStart", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name }));
   }
 
-  it("collapses the working-set section to the unified add-data menu on an empty set (#1708)", async () => {
+  it("collapses the sources section to the unified add-data menu on an empty set (#1708)", async () => {
     const { onAddFiles, onAddDirectory } = renderStart({ datasets: [] });
-    expect(screen.queryByText("orders")).not.toBeInTheDocument();
     const { pickDataFiles, pickDataDirectory } = await import(
       "../../components/dataset/pickDataFiles"
     );
-    // The file leg rides the tracked ingestMany pipeline, unchanged.
     vi.mocked(pickDataFiles).mockResolvedValue(["/x/a.csv"]);
     await pickViaMenu("添加数据文件");
     await waitFor(() => expect(onAddFiles).toHaveBeenCalledWith(["/x/a.csv"]));
-    // The directory leg forwards the picked root to the pane's verdict.
     vi.mocked(pickDataDirectory).mockResolvedValue("/x/sets");
     await pickViaMenu("添加数据目录");
     await waitFor(() => expect(onAddDirectory).toHaveBeenCalledWith("/x/sets"));
   });
 
-  it("renders the all-empty face as the add-data card (issue #792 re-homed)", () => {
-    renderStart({ recentResults: [], datasets: [] });
-    expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
-    // One menu trigger; both legs live behind it (#1708).
-    expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "添加数据文件" })).not.toBeInTheDocument();
-    // No index sections at all.
-    expect(screen.queryByText("q:result_2")).not.toBeInTheDocument();
-  });
-
-  it("renders the hover-revealed icon trigger on both title-row postures (#1708)", () => {
-    // The populated and the partial-empty faces both take the icon branch:
-    // the trigger carries no text content (only the plus glyph), unlike the
-    // card's labeled button.
-    const populated = renderStart();
-    expect(screen.getByRole("button", { name: "添加数据" }).textContent).toBe("");
-    populated.unmount();
-    renderStart({ datasets: [] });
-    expect(screen.getByRole("button", { name: "添加数据" }).textContent).toBe("");
-  });
-
-  it("offers the unified add-data menu on the non-empty working set (#1708)", async () => {
-    const { onAddDirectory } = renderStart();
-    expect(screen.getByRole("button", { name: "添加数据" })).toBeInTheDocument();
+  it("offers the unified add-data menu on the non-empty sources section (#1708)", async () => {
+    const { onAddDirectory } = renderStart({ datasets: [UPLOAD] });
     const { pickDataDirectory } = await import("../../components/dataset/pickDataFiles");
     vi.mocked(pickDataDirectory).mockResolvedValue("/x/sets");
     await pickViaMenu("添加数据目录");
     await waitFor(() => expect(onAddDirectory).toHaveBeenCalledWith("/x/sets"));
   });
 
-  it("disables the add-data trigger in all three postures while busy (ADR-0040)", () => {
-    // All-empty face (the card).
-    const empty = renderStart({ recentResults: [], datasets: [], busy: true });
+  it("renders the hover-revealed icon trigger on both sources-title postures (#1708)", () => {
+    const populated = renderStart({ datasets: [UPLOAD] });
+    expect(screen.getByRole("button", { name: "添加数据" }).textContent).toBe("");
+    populated.unmount();
+    renderStart({ datasets: [resultRow(1)] });
+    expect(screen.getByRole("button", { name: "添加数据" }).textContent).toBe("");
+  });
+
+  it("disables the add-data trigger while busy (ADR-0040)", () => {
+    const empty = renderStart({ datasets: [], busy: true });
     expect(screen.getByRole("button", { name: "添加数据" })).toBeDisabled();
     empty.unmount();
-    // Partial-empty face (the title row).
-    const partial = renderStart({ datasets: [], busy: true });
+    const partial = renderStart({ datasets: [resultRow(1)], busy: true });
     expect(screen.getByRole("button", { name: "添加数据" })).toBeDisabled();
     partial.unmount();
-    // Non-empty face (the working-set title row).
-    renderStart({ busy: true });
+    renderStart({ datasets: [UPLOAD], busy: true });
     expect(screen.getByRole("button", { name: "添加数据" })).toBeDisabled();
   });
 });

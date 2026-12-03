@@ -43,7 +43,6 @@ import {
   deriveRightSidebarContent,
   dragDropIndex,
   findLatestMaterializedPrimary,
-  listRecentResults,
   moveTab,
   openTab,
   pruneTabs,
@@ -522,7 +521,6 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   const hasStartTab = startTabIndex >= 0;
   const startPanelLabelledBy =
     hasStartTab ? `${tabBaseId}-tab-${startTabIndex + 1}` : `${tabBaseId}-tab-add`;
-  const recentResults = useMemo(() => listRecentResults(s.thread), [s.thread]);
 
   // The active tab's stage content (result / file / viz faces; the dataset
   // face renders from the seam, not this derivation).
@@ -1722,7 +1720,6 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
             >
               <RightSidebarStart
                 sessionId={sessionId}
-                recentResults={recentResults}
                 datasets={s.datasets}
                 activeName={s.activeName}
                 busy={s.loading}

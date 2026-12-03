@@ -10,7 +10,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import type { ReactElement, ReactNode } from "react";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ThreadEntry, TurnOutcome } from "../types/thread";
 import type { ComposerSessionFields } from "../session/useComposerState";
 
@@ -286,6 +286,17 @@ const guidedDataset: DatasetDescriptor = {
   rectify: { kind: "User", data: { header_row: 2, skip_rows: [] } },
   privacy: { send_samples: true, type_only_columns: [] },
 };
+
+// A materialized result row (issue #1717): the start index splits on
+// provenance, so a result carries it to land in the results section.
+function materializedRow(referenceName: string): WorkingSetRow {
+  return {
+    ...guidedDataset,
+    reference_name: referenceName,
+    display_name: referenceName,
+    provenance: "materialized",
+  };
+}
 
 // A single-promotion Materialized ask outcome derived from the guided source;
 // the ask-flow tests differ only in the result name.
@@ -825,12 +836,20 @@ describe("App right-sidebar history indicator (issue #757)", () => {
   });
 
   it("shows no indicator when the active result tab is the latest primary", async () => {
+    state.workingSet = [
+      guidedDataset,
+      materializedRow("result_1"),
+      materializedRow("result_2"),
+    ];
     renderPane();
     // Open the folded right sidebar (ADR-0083 cold-start posture). The resume
     // lands no view (#1689), so the user opens the latest result from the
     // start index -- its tab is the active result face.
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_2/ }));
+    // Scope to the start index: the rail's preview button also names the
+    // result in its aria-label.
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
     );
@@ -896,10 +915,12 @@ describe("App right-sidebar rerun/retry actions (issue #758)", () => {
   // A working-set result descriptor marked stale by a source deletion (the
   // stale cascade). The right sidebar's stale anchor derives from this runtime
   // truth (ADR-0051), never from the thread snapshot.
-  function staleResult(referenceName: string): DatasetDescriptor {
+  function staleResult(referenceName: string): WorkingSetRow {
     return {
       ...guidedDataset,
       reference_name: referenceName,
+      display_name: referenceName,
+      provenance: "materialized",
       stale: { reference_name: "people", display_name: "people", reason: "Deleted" },
     };
   }
@@ -944,7 +965,8 @@ describe("App right-sidebar rerun/retry actions (issue #758)", () => {
     fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
     // The stale banner rides the result tab's stage -- open the tab from the
     // start index (the resume opens nothing; #1689).
-    fireEvent.click(await screen.findByRole("button", { name: /q:result_1/ }));
+    const startSidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    fireEvent.click(await within(startSidebar).findByRole("button", { name: /^result_1/ }));
     const rerun = await screen.findByRole("button", { name: RERUN_LABEL });
     fireEvent.click(rerun);
     await waitFor(() => expect(askQuestion).toHaveBeenCalledWith("sess-1", "q:result_1", []));
@@ -1389,7 +1411,7 @@ describe("App working-set empty state (issue #792)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^people/ })).toBeInTheDocument(),
     );
-    expect(screen.getByRole("heading", { name: "工作集（1）" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "数据源（1）" })).toBeInTheDocument();
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(screen.queryByText(/这里还什么都没有/)).not.toBeInTheDocument();
   });
@@ -1437,10 +1459,11 @@ describe("App delete-source flow (issue #38)", () => {
   it("titles the start section with the dataset count (issue #790)", async () => {
     renderPane();
     // The list panel retired with #1689; the count now rides the start tab's
-    // working-set section title once the load settles.
+    // sources section title once the load settles (the guided source is an
+    // upload, so #1717 splits it into the sources section).
     await waitFor(() =>
       expect(
-        screen.getByRole("heading", { name: "工作集（1）" }),
+        screen.getByRole("heading", { name: "数据源（1）" }),
       ).toBeInTheDocument(),
     );
   });

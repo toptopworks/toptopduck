@@ -22,7 +22,7 @@ import { useRightSidebarCollapse } from "./useRightSidebarCollapse";
 import type { ApprovalEntry } from "./useApprovalEvents";
 import { findLatestMaterializedPrimary } from "./workspace";
 import type { AppError, SessionFlowKind } from "../types/error";
-import type { DatasetDescriptor, GuidanceRequest, SheetGuidance, StaleAnchor } from "../types/dataset";
+import type { GuidanceRequest, SheetGuidance, StaleAnchor, WorkingSetRow } from "../types/dataset";
 import type { PendingConflict, SaveError, SourceNotice } from "../types/session";
 import type { ThreadEntry } from "../types/thread";
 
@@ -59,7 +59,7 @@ const EMPTY_THREAD: ThreadEntry[] = [];
 
 export interface UseSessionState {
   // Server state (ADR-0051): backend is truth.
-  datasets: DatasetDescriptor[];
+  datasets: WorkingSetRow[];
   activeName: string | null;
   thread: ThreadEntry[];
   // Derived from the working set (runtime truth, ADR-0051). Shared with the

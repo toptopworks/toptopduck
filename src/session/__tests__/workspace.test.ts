@@ -11,7 +11,6 @@ import {
   findLatestMaterializedPrimary,
   findMaterializedPayload,
   latestArtifactCandidate,
-  listRecentResults,
   moveTab,
   openTab,
   pruneTabs,
@@ -109,24 +108,6 @@ describe("findLatestMaterializedPrimary (issue #757)", () => {
   it("returns null when the thread materialized no primary", () => {
     expect(findLatestMaterializedPrimary([])).toBeNull();
     expect(findLatestMaterializedPrimary([textual("which?")])).toBeNull();
-  });
-});
-
-describe("listRecentResults (ADR-0155 library index)", () => {
-  it("lists one newest-first entry per Materialized turn primary", () => {
-    const thread = [materialized("result_1"), textual("follow-up"), materialized("result_2")];
-    expect(listRecentResults(thread)).toEqual([
-      { referenceName: "result_2", question: "q:result_2" },
-      { referenceName: "result_1", question: "q:result_1" },
-    ]);
-  });
-
-  it("skips promotion-less Materialized turns and non-turn entries", () => {
-    const thread = [materialized("result_1"), noPrimaryTurn, textual("which?")];
-    expect(listRecentResults(thread)).toEqual([
-      { referenceName: "result_1", question: "q:result_1" },
-    ]);
-    expect(listRecentResults([])).toEqual([]);
   });
 });
 
