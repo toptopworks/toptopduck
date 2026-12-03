@@ -377,8 +377,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   // the visible detail; with no dataset tab active the pick idles null and
   // the resolution falls back to active ?? first -- the same fetch posture
   // the working-set tab always had. The start section's management actions
-  // (rename / replace / delete / the active-delete dialog) ride the same
-  // hook's handlers.
+  // (rename / replace / delete) ride the same hook's handlers.
   const activeDatasetRef =
     tabGroup.active?.kind === "dataset" ? tabGroup.active.referenceName : null;
   const ws = useWorkingSet(sessionId, activeDatasetRef, workingSetSurfaces);

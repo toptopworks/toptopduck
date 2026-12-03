@@ -1,5 +1,7 @@
 # 工作集存取收敛：useWorkingSet 单一接缝
 
+> 部分被 [ADR-0158](./0158-source-selection-ownership.md) 取代：Decision 1 的删源确认状态机（pendingActiveDelete）与 Decision 4 的 ActiveSourceDeleteDialog 落位**退役**——删源退化为普通管理动作，直通 removeSource；通用删除确认对话框留工作集侧，其余决策保留。详见 ADR-0158。
+
 ## Decision
 
 1. **工作集域收敛为单一 hook 接缝 `useWorkingSet(sessionId, selectedName, surfaces)`。** 查询（workingSet / active / previewRows）、四类变更（rename / replace / delete / privacy）、删源确认状态机（pendingActiveDelete）、详情选中解析（pick ?? active ?? 首项）与样本预览门控同属一个 module（`src/session/useWorkingSet.ts`）。级联语义的权威叙述（三键扇出、previewRows 嵌套前缀继承、staleTime Infinity 下替换源旧行不残留、门控键 = 解析后的 pick）随 module 头注释落位，不再散落在 query 键工厂注释与组件门控多处。

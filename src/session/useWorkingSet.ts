@@ -34,8 +34,7 @@ import type {
 // The working-set seam (ADR-0123): the single owner of the working-set
 // domain -- its descriptor queries (workingSet / active / previewRows /
 // deleteImpact), its four mutations (rename / replace / delete / privacy),
-// the active-source delete state machine, the detail-pick resolution, and
-// the post-mutation invalidation cascade. Consumers: the session pane renders this
+// the detail-pick resolution, and the post-mutation invalidation cascade. Consumers: the session pane renders this
 // hook directly (the active dataset tab's detail face -- the master-detail
 // tab retired, #1689; the pane passes it session addressing, the
 // cross-domain busy gate, the empty card's ingest entry, and the mutation

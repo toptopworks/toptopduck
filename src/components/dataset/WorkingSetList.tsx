@@ -565,15 +565,14 @@ function WorkingSetRenameDialog({
 // removes, cancel is a no-op -- and adds the irreversibility description
 // (deletion drops the reference name from the shared namespace; any SQL FROM
 // it will fail, and the file must be re-uploaded). Dismiss is explicit-only
-// (issue #105 destructive-confirm intent, same as the dataset delete confirm):
+// (issue #105 destructive-confirm intent):
 // the AlertDialog primitive blocks pointer-outside interactions itself, and
 // the onEscapeKeyDown guard below blocks ESC too (the primitive does NOT --
 // an unguarded AlertDialog still closes on ESC). An irreversible removal must
 // go through 取消 / 删除. The Action closes on click (Radix auto-close, NO
-// preventDefault -- the deferred-close retry pattern stays with
-// the dataset delete confirm's candidate flow): the parent's async remove runs
-// after the dialog is gone, and a backend refusal (unknown reference) surfaces
-// via the existing error channel. The destructive variant
+// preventDefault): the parent's async remove runs after the dialog is gone,
+// and a backend refusal (unknown reference) surfaces via the existing error
+// channel. The destructive variant
 // marks the irreversible action (DESIGN.md).
 function WorkingSetDeleteDialog({
   sessionId,

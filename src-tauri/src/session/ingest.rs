@@ -868,8 +868,7 @@ mod tests {
             LoadOutcome::Loaded(d) => d,
             other => panic!("expected Loaded, got {other:?}"),
         };
-        // The sole source: the last-source exception lets the removal run
-        // without a continuation pick.
+        // The sole source: removal is a plain management action (ADR-0158).
         session.remove_source(&d.reference_name).expect("remove");
         assert_eq!(session.working_set.len(), 0);
         // The view is gone from the admin engine...

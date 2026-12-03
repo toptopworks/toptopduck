@@ -2,8 +2,8 @@
 //!
 //! These are the methods that change the set of loaded sources:
 //! replace_source (re-upload onto an existing name), remove_source (delete),
-//! and the two private commit/event helpers they share (commit_removal,
-//! append_source_event). They are a physical move out of
+//! and the private commit/event helpers (commit_removal, append_source_event).
+//! They are a physical move out of
 //! `session/mod.rs` for locality -- NOT a deep module: ADR-0053 Decision 5 evaluated
 //! extracting them as an independent object and found it moves complexity
 //! rather than concentrating it (the removal tests do not pass without the

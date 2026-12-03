@@ -206,10 +206,9 @@ fn remove_source_drops_a_source_with_no_result() {
         .expect("people present before removal")
         .display_name;
 
-    // people is non-active (orders is); no results exist -> safe to remove.
-    session
-        .remove_source("people")
-        .expect("remove non-active source");
+    // No results exist, so there is no resolved active; removal is a plain
+    // management action (ADR-0158).
+    session.remove_source("people").expect("remove source");
 
     assert_eq!(
         session.list().len(),
@@ -247,7 +246,7 @@ fn remove_source_empties_when_last_source_removed() {
     load_source(&mut session, &fixture("people.csv"));
     session
         .remove_source("people")
-        .expect("last active source removal allowed");
+        .expect("remove the most recently uploaded source");
 
     assert!(session.list().is_empty(), "working set is empty");
     assert!(session.get("people").is_none());
@@ -775,9 +774,9 @@ fn already_stale_result_keeps_first_anchor_on_second_cascade() {
     // orders; a subsequent delete of people reaches it again (it also depends
     // on people), but must NOT overwrite the first anchor.
     //
-    // leading_zero is loaded last so it becomes the active source -- both
-    // orders and people are then non-active, so each delete goes through the
-    // plain `remove_source` path (no active-continuation dance needed).
+    // leading_zero is a bystander third source (loaded last); every delete
+    // goes through the plain `remove_source` path (ADR-0158 -- load order
+    // carries no deletion semantics).
     let mut session = session_with_scripts(&[(
         "both",
         r#"SELECT COUNT(*) AS n FROM "orders".data UNION ALL SELECT COUNT(*) AS n FROM "people".data"#,

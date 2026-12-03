@@ -228,12 +228,12 @@ fn tool_turn_messages(request: &ProviderRequest) -> Vec<ToolTurnMessage> {
 }
 
 /// Resolve the dataset a question targets by default when the user names none
-/// (ADR-0010/0022, issue #27): the most recent **prior** materialized result
-/// ("上一步的中间结果"), or -- when no result exists yet -- the most-recently-
-/// uploaded source ("会话开始 = 最近上传源"). `history` is the thread *before*
-/// the asking turn, so this is the previous step's result. Textual/failed turns
-/// produce no result, so a trailing clarify block does not move the default off
-/// the last result.
+/// (ADR-0010/0158, issue #27): the most recent **prior** materialized result
+/// ("上一步的中间结果"); with no live result there is no default target -- the
+/// agent resolves from the question and the full source schema. `history` is
+/// the thread *before* the asking turn, so this is the previous step's result.
+/// Textual/failed turns produce no result, so a trailing clarify block does
+/// not move the default off the last result.
 ///
 /// The resolved name rides the payload's `active` as a **default hint**, not a
 /// lock: the provider may still redirect by natural language ("在原始数据上").
@@ -244,9 +244,9 @@ fn tool_turn_messages(request: &ProviderRequest) -> Vec<ToolTurnMessage> {
 /// This reads the **full** thread, not the `window_turns`-windowed slice
 /// [`assemble_history`] ships: the default must track the truly most-recent
 /// result even after its producing turn has collapsed to a far-window summary
-/// (ADR-0023), so a long thread's default never silently drifts back to the
-/// source. `active` is a top-level payload pointer, independent of which turns
-/// the window happened to keep -- do not "fix" this to read the windowed slice.
+/// (ADR-0023), so a long thread's default never regresses to an older result.
+/// `active` is a top-level payload pointer, independent of which turns the
+/// window happened to keep -- do not "fix" this to read the windowed slice.
 pub fn resolve_active(working_set: &WorkingSet, history: &[TurnRecord]) -> Option<String> {
     history.iter().rev().find_map(|t| {
         // The active default is the turn's primary result (ADR-0084): the
@@ -1099,13 +1099,13 @@ mod tests {
         }
     }
 
-    // --- Active dataset resolution (issue #27) -- ADR-0010/0022 -------------
+    // --- Active dataset resolution (issue #27) -- ADR-0010/0158 -------------
     //
     // The resolved active is the dataset a question targets by default -- the
-    // most recent prior result ("上一步的中间结果"), falling back to the most-
-    // recently-uploaded source at session start. The real LLM may still redirect
-    // by natural language (ADR-0010); `active` is the default hint carried in the
-    // payload, not a lock.
+    // most recent prior result ("上一步的中间结果"); with no live result there
+    // is no default (ADR-0158). The real LLM may still redirect by natural
+    // language (ADR-0010); `active` is the default hint carried in the payload,
+    // not a lock.
 
     /// A textual turn that produces no result -- used to prove the resolved
     /// active skips non-materialized turns.
@@ -1241,7 +1241,7 @@ mod tests {
         // WINDOW_TURNS window `assemble_history` ships. When the most recent
         // result's producing turn has collapsed to a far-window summary (and
         // its sample is withheld), the resolved default is STILL that result --
-        // a long thread's default never silently drifts back to the source.
+        // a long thread's default never regresses to an older result.
         //
         // Layout: 1 materialized turn (result_1) + 20 textual turns = 21 turns.
         // The oldest (result_1's turn) falls out of the N=20 window: it becomes

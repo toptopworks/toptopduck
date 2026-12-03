@@ -820,8 +820,7 @@ mod tests {
     //
     // ADR-0022/0024: a turn result is a Dataset like any source, sharing the
     // FROM namespace, but stored as a main-DB physical table (not an attached
-    // snapshot). Its number is session-monotonic and never reused; the active
-    // pointer tracks the most-recent source, not results.
+    // snapshot). Its number is session-monotonic and never reused.
 
     fn result_descriptor(name: &str) -> DatasetDescriptor {
         DatasetDescriptor {
