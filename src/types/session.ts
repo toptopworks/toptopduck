@@ -26,17 +26,29 @@ export type SessionError =
   | { kind: "InFlight" }
   | { kind: "Resume"; data: ResumeError }
   | { kind: "RemoveSource"; data: RemoveSourceError }
+  | { kind: "DiscardResult"; data: DiscardResultError }
   | { kind: "RenameDataset"; data: RenameError }
   | { kind: "RenameSession"; data: RenameSessionError }
   | { kind: "Turn"; data: RowReadError }
   | { kind: "Export"; data: ExportRowsError }
   | { kind: "Engine"; data: string };
 
-// Why a source removal was rejected (issue #38, ADR-0040). Mirrors the Rust
-// `RemoveSourceError` (serde adjacently-tagged, issue #121). Rides
-// SessionError::RemoveSource from `remove_source`; NotFound is the single
-// refusal, carrying the reference name under data.
-export type RemoveSourceError = { kind: "NotFound"; data: string };
+// Why a source removal was rejected (issue #38/#1712, ADR-0040). Mirrors the
+// Rust `RemoveSourceError` (serde adjacently-tagged, issue #121). Rides
+// SessionError::RemoveSource from `remove_source`; NotFound carries the
+// unknown reference name, Materialized refuses the source-removal path for a
+// result (results are discarded, not removed -- issue #1712).
+export type RemoveSourceError =
+  | { kind: "NotFound"; data: string }
+  | { kind: "Materialized"; data: string };
+
+// Why a result discard was rejected (issue #1712). Mirrors the Rust
+// `DiscardResultError`. Rides SessionError::DiscardResult from
+// `discard_result`; NotFound carries the unknown reference name,
+// NotMaterialized refuses a source name (sources are removed, not discarded).
+export type DiscardResultError =
+  | { kind: "NotFound"; data: string }
+  | { kind: "NotMaterialized"; data: string };
 
 // Why a dataset display-label rename was rejected (ADR-0037). Mirrors the Rust
 // `RenameError` (serde adjacently-tagged, issue #121). Rides

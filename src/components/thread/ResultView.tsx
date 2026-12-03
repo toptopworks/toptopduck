@@ -324,11 +324,32 @@ export function ResultView({
             className={cn(onRerun && "flex items-center justify-between gap-3")}
           >
             <p className="m-0">
-              <FormattedMessage
-                id="disclosure.result.stale"
-                defaultMessage='This result is stale (the dataset "{name}" was {reason, select, Replaced {updated} other {deleted}}) — ask again to recompute against the new dataset.'
-                values={{ name: staleAnchor.display_name, reason: staleAnchor.reason }}
-              />
+              {/* A discard (issue #1712) is not a source event: the source-
+                  oriented "recompute against the new dataset" advice would be
+                  wrong, and the sentence splits on whether THIS result was
+                  discarded or an upstream result was. The discard arm uses
+                  separate literal-id FormattedMessages (a dynamic id would be
+                  invisible to the formatjs extractor). */}
+              {staleAnchor.reason === "Discarded" ? (
+                staleAnchor.reference_name === referenceName ? (
+                  <FormattedMessage
+                    id="disclosure.result.discardedSelf"
+                    defaultMessage="This result was discarded — ask again to recompute it."
+                  />
+                ) : (
+                  <FormattedMessage
+                    id="disclosure.result.discardedUpstream"
+                    defaultMessage='This result is stale (the result "{name}" it depends on was discarded) — ask again to recompute it.'
+                    values={{ name: staleAnchor.display_name }}
+                  />
+                )
+              ) : (
+                <FormattedMessage
+                  id="disclosure.result.stale"
+                  defaultMessage='This result is stale (the dataset "{name}" was {reason, select, Replaced {updated} other {deleted}}) — ask again to recompute against the new dataset.'
+                  values={{ name: staleAnchor.display_name, reason: staleAnchor.reason }}
+                />
+              )}
             </p>
             {onRerun && (
               // Issue #758: the disclosure's "ask again" advice, made an

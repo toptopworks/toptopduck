@@ -8,6 +8,7 @@ import type {
   DatasetDescriptor,
   DatasetPrivacy,
   DeleteImpactEntry,
+  DiscardImpactPreview,
   GuidanceRequest,
   LoadOutcome,
   RowPage,
@@ -533,6 +534,30 @@ export async function replaceSource(
 // Remove a source dataset from the working set (issue #38/#39, ADR-0040).
 export async function removeSource(sessionId: string, referenceName: string): Promise<void> {
   await invoke<void>("remove_source", { sessionId, referenceName });
+}
+
+// Discard a materialized result (issue #1712, ADR-0158): soft-invalidate the
+// result and its transitive downstream results. Rows and physical tables stay;
+// tool references and the LLM window drop it. Rejects with the typed
+// `SessionError::DiscardResult` (NotFound / NotMaterialized).
+export async function discardResult(
+  sessionId: string,
+  referenceName: string,
+): Promise<void> {
+  await invoke<void>("discard_result", { sessionId, referenceName });
+}
+
+// Preview the discard impact of one result (issue #1712): the downstream
+// results it would invalidate plus the table that would become the next
+// question's default. Read-only and lenient; the discard never depends on it.
+export async function previewDiscardImpact(
+  sessionId: string,
+  referenceName: string,
+): Promise<DiscardImpactPreview> {
+  return invoke<DiscardImpactPreview>("preview_discard_impact", {
+    sessionId,
+    referenceName,
+  });
 }
 
 // Preview the delete impact of one source (issue #1063): the live results a

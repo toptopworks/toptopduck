@@ -248,6 +248,20 @@ fn tool_turn_messages(request: &ProviderRequest) -> Vec<ToolTurnMessage> {
 /// `active` is a top-level payload pointer, independent of which turns the
 /// window happened to keep -- do not "fix" this to read the windowed slice.
 pub fn resolve_active(working_set: &WorkingSet, history: &[TurnRecord]) -> Option<String> {
+    resolve_active_excluding(working_set, history, &HashSet::new())
+}
+
+/// The same resolution as [`resolve_active`], additionally skipping every name
+/// in `excluded`. The discard-confirm preview (issue #1712) passes the result
+/// being discarded plus its live downstream results, so it can name the table
+/// that would become the default without mutating the working set. Callers
+/// must derive `excluded` by the same closure the discard will mark -- the
+/// preview and the committed discard cannot drift apart.
+pub fn resolve_active_excluding(
+    working_set: &WorkingSet,
+    history: &[TurnRecord],
+    excluded: &HashSet<String>,
+) -> Option<String> {
     history.iter().rev().find_map(|t| {
         // The active default is the turn's primary result (ADR-0084): the
         // chain tail of a multi-promotion turn -- the final answer the user's
@@ -263,10 +277,11 @@ pub fn resolve_active(working_set: &WorkingSet, history: &[TurnRecord]) -> Optio
         // never moves it, and with no live result there is no default target
         // (the agent resolves from the question and the full source schema).
         let primary = t.outcome.primary_promotion()?;
-        if working_set.is_stale(&primary.dataset.reference_name) {
+        let name = &primary.dataset.reference_name;
+        if working_set.is_stale(name) || excluded.contains(name) {
             None
         } else {
-            Some(primary.dataset.reference_name.clone())
+            Some(name.clone())
         }
     })
 }

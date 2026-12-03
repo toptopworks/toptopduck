@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::Workbook;
 use serde_json::json;
+use toptopduck_lib::persistence::recipe::{RecipeEntry, RecipeOutcome};
 use toptopduck_lib::provider::tool_calling::{
     ToolTurnMessage, ToolTurnReply, ToolTurnRequest, ToolUse,
 };
 use toptopduck_lib::{
-    FakeProvider, LoadOutcome, Session, SheetGuidance, SheetRectify, SourceLifecycleKind,
-    StaleReason, ThreadEntry, TurnFailure, TurnOutcome,
+    DiscardResultError, FakeProvider, LoadError, LoadOutcome, RemoveSourceError, Session,
+    SheetGuidance, SheetRectify, SourceLifecycleKind, StaleReason, ThreadEntry, TurnFailure,
+    TurnOutcome,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -1183,4 +1185,226 @@ fn gc_leaves_number_holes_never_reused() {
         }
         other => panic!("expected Materialized result_5, got {other:?}"),
     }
+}
+
+// --- Result discard and the two-class action gate (issue #1712) ---------------
+
+#[test]
+fn replace_source_refuses_a_materialized_result_before_copy_in() {
+    // The replace class guard (issue #1712): a materialized result is a main-DB
+    // table, not an attached snapshot -- DETACH would fail, so the refusal must
+    // land before any copy-in and leave the working set + result untouched.
+    let mut session =
+        session_with_scripts(&[("count people", r#"SELECT COUNT(*) AS n FROM "people".data"#)]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("count people"),
+        TurnOutcome::Materialized { .. }
+    ));
+
+    match session.replace_source("result_1", &fixture("flat.json")) {
+        LoadOutcome::Error(LoadError::Other { detail }) => {
+            assert!(
+                detail.contains("materialized"),
+                "the refusal names the result class: {detail}"
+            );
+        }
+        other => panic!("expected a typed refusal, got {other:?}"),
+    }
+
+    assert!(
+        session.get("result_1").is_some(),
+        "the result descriptor is untouched"
+    );
+    assert!(
+        session.read_rows("result_1", 0, 10).is_ok(),
+        "the physical table still reads"
+    );
+    assert!(session.get("people").is_some(), "the source is untouched");
+}
+
+#[test]
+fn remove_source_refuses_a_materialized_result() {
+    // Removing a result's descriptor would drop its `results` membership (so GC
+    // could no longer see the physical table) while leaving the table behind --
+    // an orphan. The guard routes results to discard instead (issue #1712).
+    let mut session =
+        session_with_scripts(&[("count people", r#"SELECT COUNT(*) AS n FROM "people".data"#)]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("count people"),
+        TurnOutcome::Materialized { .. }
+    ));
+    let events_before = session.conversation().len();
+
+    match session.remove_source("result_1") {
+        Err(RemoveSourceError::Materialized(name)) => assert_eq!(name, "result_1"),
+        other => panic!("expected Materialized refusal, got {other:?}"),
+    }
+
+    assert!(
+        session.get("result_1").is_some(),
+        "the result descriptor is untouched"
+    );
+    assert!(
+        session.read_rows("result_1", 0, 10).is_ok(),
+        "the physical table still reads"
+    );
+    assert_eq!(
+        session.conversation().len(),
+        events_before,
+        "a refused removal appends no lifecycle event"
+    );
+}
+
+#[test]
+fn discard_result_soft_invalidates_self_and_downstream() {
+    // ADR-0158 / issue #1712: discard = soft invalidation of the result and its
+    // transitive dependents. Rows and physical tables stay; tool references and
+    // the LLM window drop it; no source lifecycle event is appended.
+    let mut session = session_with_scripts(&[
+        ("q1", r#"SELECT COUNT(*) AS n FROM "people".data"#),
+        ("q2", r#"SELECT COUNT(*) AS n FROM "result_1""#),
+    ]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("q1"),
+        TurnOutcome::Materialized { .. }
+    ));
+    assert!(matches!(
+        session.ask("q2"),
+        TurnOutcome::Materialized { .. }
+    ));
+    assert_eq!(
+        session.active().map(|d| d.reference_name),
+        Some("result_2".to_string()),
+        "result_2 is the default before the discard"
+    );
+    let events_before = session.conversation().len();
+
+    session
+        .discard_result("result_1")
+        .expect("a materialized result discards");
+
+    let result_1 = session.get("result_1").expect("the discarded row stays");
+    let anchor = result_1
+        .stale
+        .as_ref()
+        .expect("the discarded result is stale");
+    assert_eq!(anchor.reason, StaleReason::Discarded);
+    assert_eq!(
+        anchor.reference_name, "result_1",
+        "the anchor points at the discarded result itself"
+    );
+    assert_eq!(
+        session
+            .get("result_2")
+            .and_then(|d| d.stale.as_ref().map(|a| a.reason)),
+        Some(StaleReason::Discarded),
+        "the downstream result is stale too"
+    );
+    assert_eq!(
+        session.conversation().len(),
+        events_before,
+        "discard appends no source lifecycle event"
+    );
+    assert!(
+        session.read_rows("result_1", 0, 10).is_ok(),
+        "the physical table is retained (GC owns the drop)"
+    );
+    assert!(
+        session.active().is_none(),
+        "no live result remains, so there is no default target"
+    );
+
+    // The recipe projection reads each promotion's `stale` from the live
+    // descriptor -- the shape the persisted file carries. The actual
+    // save/reopen round trip is pinned separately in persistence_blackbox
+    // (`discard_survives_the_restart_boundary`).
+    let recipe = session.build_recipe();
+    let promotion = recipe
+        .history
+        .iter()
+        .find_map(|entry| match entry {
+            RecipeEntry::Turn(turn) => match &turn.outcome {
+                RecipeOutcome::Materialized { promotions, .. } => {
+                    promotions.iter().find(|p| p.reference_name == "result_1")
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("result_1's promotion is in the recipe");
+    assert_eq!(
+        promotion.stale.as_ref().map(|a| a.reason),
+        Some(StaleReason::Discarded),
+        "the discard is persisted on the promotion"
+    );
+}
+
+#[test]
+fn discard_result_preview_names_the_handoff_target() {
+    // The confirm dialog names the next default (issue #1712). Discarding the
+    // current default falls back to the previous live primary; discarding an
+    // upstream result that also takes the default down leaves no default.
+    let mut session = session_with_scripts(&[
+        ("q1", r#"SELECT COUNT(*) AS n FROM "people".data"#),
+        ("q2", r#"SELECT COUNT(*) AS n FROM "result_1""#),
+    ]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("q1"),
+        TurnOutcome::Materialized { .. }
+    ));
+    assert!(matches!(
+        session.ask("q2"),
+        TurnOutcome::Materialized { .. }
+    ));
+
+    let discard_default = session.discard_impact_preview("result_2");
+    assert!(
+        discard_default.downstream.is_empty(),
+        "no downstream results"
+    );
+    assert_eq!(
+        discard_default
+            .next_active
+            .as_ref()
+            .map(|e| e.reference_name.as_str()),
+        Some("result_1"),
+        "the previous live primary takes over"
+    );
+
+    let discard_upstream = session.discard_impact_preview("result_1");
+    assert_eq!(
+        discard_upstream
+            .downstream
+            .iter()
+            .map(|e| e.reference_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["result_2"],
+        "result_2 is downstream of result_1"
+    );
+    assert!(
+        discard_upstream.next_active.is_none(),
+        "the only live chain is the discard closure, so no default remains"
+    );
+}
+
+#[test]
+fn discard_result_refuses_a_source_and_an_unknown_name() {
+    // The discard class guard: only materialized results discard; a source is
+    // removed, and an unknown name is NotFound (issue #1712).
+    let mut session = session_with_scripts(&[]);
+    load_source(&mut session, &fixture("people.csv"));
+
+    match session.discard_result("people") {
+        Err(DiscardResultError::NotMaterialized(name)) => assert_eq!(name, "people"),
+        other => panic!("expected NotMaterialized, got {other:?}"),
+    }
+    match session.discard_result("ghost") {
+        Err(DiscardResultError::NotFound(name)) => assert_eq!(name, "ghost"),
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert!(session.get("people").is_some(), "the source is untouched");
 }

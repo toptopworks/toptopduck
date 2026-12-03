@@ -95,14 +95,14 @@ pub use cancel::CancelToken;
 pub use commands::StoreCommandError;
 pub use model::{
     builtin_endpoint_identity, CancelledReason, ChartKind, ColumnSchema, DatasetDescriptor,
-    DatasetPrivacy, DeleteImpactEntry, ExportIoStep, ExportRowsError, GuidanceReason,
-    GuidanceRequest, GuidanceSheet, GuidanceSheetState, LoadError, LoadOutcome, ProfileId,
-    ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig, ProviderConfigView,
-    ProviderProfile, RectifyProvenance, RemoveSourceError, RenameError, RowPage, RowReadError,
-    SessionNamedPayload, SheetGuidance, SheetRectify, SkillProvenance, SourceKind,
-    SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason, TextKind, ThinkingTrace,
-    ThreadEntry, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnPhase, TurnProgress,
-    TurnProvenance, TurnRecord, TurnRuntime, VizSpec, DEFAULT_PROFILE_ID,
+    DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, DiscardResultError, ExportIoStep,
+    ExportRowsError, GuidanceReason, GuidanceRequest, GuidanceSheet, GuidanceSheetState, LoadError,
+    LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
+    ProviderConfigView, ProviderProfile, RectifyProvenance, RemoveSourceError, RenameError,
+    RowPage, RowReadError, SessionNamedPayload, SheetGuidance, SheetRectify, SkillProvenance,
+    SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason, TextKind,
+    ThinkingTrace, ThreadEntry, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnPhase,
+    TurnProgress, TurnProvenance, TurnRecord, TurnRuntime, VizSpec, DEFAULT_PROFILE_ID,
     DEFAULT_PROVIDER_BASE_URL,
 };
 pub use persistence::{
@@ -675,6 +675,8 @@ pub fn run() {
             commands::rename_dataset,
             commands::replace_source,
             commands::remove_source,
+            commands::discard_result,
+            commands::preview_discard_impact,
             commands::preview_delete_impact,
             commands::set_dataset_privacy,
             commands::ask,

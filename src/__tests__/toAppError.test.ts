@@ -19,13 +19,14 @@ const intl = catalogIntl("en-US");
 // Engine locale message ("Internal error"); errorDetail surfaces Engine.data.
 const engineReject = { kind: "Engine", data: "close-wait timed out" };
 
-// The six SessionFlowKind values + their en-US catalog verb (issue #139). Kept
+// The SessionFlowKind values + their en-US catalog verb (issue #139). Kept
 // in one place so the verb-prefix and refreshFailed-prefix tables stay aligned.
 const FLOW_KINDS: ReadonlyArray<[SessionFlowKind, string]> = [
   ["load", "Load"],
   ["rename", "Rename"],
   ["replace", "Replace source"],
   ["delete", "Delete source"],
+  ["discard", "Discard result"],
   ["privacy", "Privacy update"],
   ["ask", "Ask"],
 ];

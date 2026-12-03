@@ -29,8 +29,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use toptopduck_lib::{
-    MigrationError, RecipeLoadError, RemoveSourceError, RenameError, RenameSessionError,
-    ResumeError, RowReadError, SaveError, SessionError, SkillError, StoreCommandError, TurnFailure,
+    DiscardResultError, MigrationError, RecipeLoadError, RemoveSourceError, RenameError,
+    RenameSessionError, ResumeError, RowReadError, SaveError, SessionError, SkillError,
+    StoreCommandError, TurnFailure,
 };
 
 /// Read the serde wire `kind` tag off one instance. Every enum here is
@@ -82,6 +83,7 @@ fn session_error() -> Vec<SessionError> {
         SessionError::InFlight,
         SessionError::Resume(ResumeError::Cancelled),
         SessionError::RemoveSource(RemoveSourceError::NotFound(String::new())),
+        SessionError::DiscardResult(DiscardResultError::NotFound(String::new())),
         SessionError::RenameDataset(RenameError::InvalidLabel),
         SessionError::RenameSession(RenameSessionError::EmptyName),
         SessionError::RowRead(RowReadError::UnknownDataset(String::new())),
@@ -90,7 +92,17 @@ fn session_error() -> Vec<SessionError> {
 }
 
 fn remove_source_error() -> Vec<RemoveSourceError> {
-    vec![RemoveSourceError::NotFound(String::new())]
+    vec![
+        RemoveSourceError::NotFound(String::new()),
+        RemoveSourceError::Materialized(String::new()),
+    ]
+}
+
+fn discard_result_error() -> Vec<DiscardResultError> {
+    vec![
+        DiscardResultError::NotFound(String::new()),
+        DiscardResultError::NotMaterialized(String::new()),
+    ]
 }
 
 fn rename_error() -> Vec<RenameError> {
@@ -206,6 +218,7 @@ fn variant_kind_map() -> BTreeMap<&'static str, Vec<String>> {
         ("RecipeLoadError", to_kinds(&recipe_load_error())),
         ("MigrationError", to_kinds(&migration_error())),
         ("RemoveSourceError", to_kinds(&remove_source_error())),
+        ("DiscardResultError", to_kinds(&discard_result_error())),
         ("RenameError", to_kinds(&rename_error())),
         ("RenameSessionError", to_kinds(&rename_session_error())),
         ("ResumeError", to_kinds(&resume_error())),

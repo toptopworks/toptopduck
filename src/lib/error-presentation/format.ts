@@ -10,6 +10,7 @@
 import type { IntlShape } from "react-intl";
 import type {
   RecipeLoadError,
+  DiscardResultError,
   ExportRowsError,
   MigrationError,
   RemoveSourceError,
@@ -364,10 +365,39 @@ const REMOVE_SOURCE_ERROR_FORMATTERS: Record<
       },
       { name: e.data },
     ),
+  Materialized: (_e, intl) =>
+    intl.formatMessage({
+      id: "error.dataset.materialized",
+      defaultMessage: "This is a result; discard it instead of removing it",
+    }),
 };
 
 function formatRemoveSourceError(e: RemoveSourceError, intl: IntlShape): string {
   return REMOVE_SOURCE_ERROR_FORMATTERS[e.kind](e, intl);
+}
+
+// Format a DiscardResultError through the locale catalog (issue #1712).
+const DISCARD_RESULT_ERROR_FORMATTERS: Record<
+  DiscardResultError["kind"],
+  (e: DiscardResultError, intl: IntlShape) => string
+> = {
+  NotFound: (e, intl) =>
+    intl.formatMessage(
+      {
+        id: "error.dataset.notFound",
+        defaultMessage: "No dataset found with reference name \"{name}\"",
+      },
+      { name: e.data },
+    ),
+  NotMaterialized: (_e, intl) =>
+    intl.formatMessage({
+      id: "error.dataset.notMaterialized",
+      defaultMessage: "Only materialized results can be discarded",
+    }),
+};
+
+function formatDiscardResultError(e: DiscardResultError, intl: IntlShape): string {
+  return DISCARD_RESULT_ERROR_FORMATTERS[e.kind](e, intl);
 }
 
 // Format a RenameError (dataset display-label rename) through the locale
@@ -509,6 +539,8 @@ export function fmtError(e: unknown, intl: IntlShape): string {
         return formatResumeError(e.data, intl);
       case "RemoveSource":
         return formatRemoveSourceError(e.data, intl);
+      case "DiscardResult":
+        return formatDiscardResultError(e.data, intl);
       case "RenameDataset":
         return formatRenameDatasetError(e.data, intl);
       case "RenameSession":

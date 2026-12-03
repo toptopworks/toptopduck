@@ -227,15 +227,18 @@ export function findMentionedDataset(
 // kind match a stale anchor (ADR-0047 chip-trace). Causality guarantees the
 // invalidating event follows the turn; "nearest one" resolves same-source
 // repeated lifecycles. No event_id is stored (ADR-0047 YAGNI) -- the match is
-// derived from the existing thread. StaleReason is now the invalidating subset
-// of SourceLifecycleKind (types/lifecycle.ts), so anchor.reason compares to entry.data.kind
-// directly with no conversion function. Returns null when no event follows
-// (resume / stale-map inconsistency); the caller renders the chip disabled then.
+// derived from the existing thread. A discard (issue #1712) is NOT a source
+// event and appends no lifecycle entry, so it has no jump target by
+// construction. For the source-event reasons the anchor compares to
+// entry.data.kind directly. Returns null when no event follows (resume /
+// stale-map inconsistency / discard); the caller renders the chip disabled
+// then.
 export function findStaleSourceIdx(
   entries: ThreadEntry[],
   turnIdx: number,
   anchor: StaleAnchor,
 ): number | null {
+  if (anchor.reason === "Discarded") return null;
   for (let i = turnIdx + 1; i < entries.length; i++) {
     const e = entries[i];
     if (
@@ -252,7 +255,9 @@ export function findStaleSourceIdx(
 // Concise verb for the stale causal surfaces (ADR-0041 honest split, ADR-0052 i18n):
 // a Replaced source -> "Source updated" (the SQL still physically runs on the
 // new backing; v1 just does not recompute); a Deleted source -> "Upstream
-// deleted" (the reference name is gone, truly unavailable). The wording split
+// deleted" (the reference name is gone, truly unavailable); a Discarded
+// result -> "Result discarded" (issue #1712: no source event, no jump target).
+// The wording split
 // signals whether the user could re-ask to recover the result. Distinct from
 // the working-set list's stale row: its badge is the short "Stale" chip with
 // the full causal sentence on its Radix tooltip (workingSet.staleRow.hint,
@@ -269,6 +274,11 @@ export function staleChipVerb(intl: IntlShape, reason: StaleReason): string {
       return intl.formatMessage({
         id: "thread.staleChip.deleted",
         defaultMessage: "Upstream deleted",
+      });
+    case "Discarded":
+      return intl.formatMessage({
+        id: "thread.staleChip.discarded",
+        defaultMessage: "Result discarded",
       });
     default: {
       const unhandled: never = reason;

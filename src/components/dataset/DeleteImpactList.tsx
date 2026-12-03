@@ -1,6 +1,7 @@
 import { FormattedMessage, useIntl } from "react-intl";
 import { fmtError } from "../../lib/error-presentation/format";
 import { useDeleteImpact } from "../../session/useWorkingSet";
+import type { DeleteImpactEntry } from "../../types/dataset";
 
 // The delete-confirm dialogs' cascade-impact list (issue #1063): what the
 // removal would mark stale, read through `useDeleteImpact`. Three states
@@ -38,6 +39,13 @@ export function DeleteImpactList({
   if (error !== null) {
     return <p className="text-xs text-destructive">{fmtError(error, intl)}</p>;
   }
+  return <ImpactEntries entries={entries} />;
+}
+
+/** The shared capped impact list (issues #1063/#1712): the delete and discard
+ *  confirm dialogs render the same "Affected results" block. Empty renders
+ *  nothing -- silence reads as "nothing else is affected". */
+export function ImpactEntries({ entries }: { entries: DeleteImpactEntry[] }) {
   if (entries.length === 0) {
     return null;
   }

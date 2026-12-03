@@ -30,6 +30,12 @@ export const sessionKeys = {
    *  fetches. */
   deleteImpact: (sessionId: string, referenceName: string) =>
     ["session", sessionId, "workingSet", "deleteImpact", referenceName] as const,
+  /** The discard-confirm dialog's preview (issue #1712): downstream results +
+   *  the next default target. Nested under the workingSet prefix like
+   *  `deleteImpact`, so a mutation's invalidation refreshes it; the dialog's
+   *  conditional mount gates the query. */
+  discardImpact: (sessionId: string, referenceName: string) =>
+    ["session", sessionId, "workingSet", "discardImpact", referenceName] as const,
   active: (sessionId: string) => ["session", sessionId, "active"] as const,
   thread: (sessionId: string) => ["session", sessionId, "thread"] as const,
   /** The per-session row tuple (ADR-0051 row pages), read through the

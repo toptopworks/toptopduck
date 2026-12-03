@@ -2,7 +2,7 @@ import { useRef, useState, type RefObject } from "react";
 
 // The working-set row-hint protocol (issues #865 and #759, converged into
 // this one owner by issue #1073): every tooltip on a working-set row -- the
-// three action hints (rename / replace / delete), the stale chip, and the
+// action hints (rename / replace / delete / discard), the stale chip, and the
 // provenance badge -- is a
 // controlled Radix Tooltip driven by ONE open slot keyed by row + kind.
 // This module is the protocol's sole owner: the pure
@@ -83,7 +83,7 @@ import { useRef, useState, type RefObject } from "react";
 
 // The row-tooltip slot identity: which tooltip (kind) on which row owns the
 // mutex.
-export type RowTipKind = "rename" | "replace" | "delete" | "stale" | "provenance";
+export type RowTipKind = "rename" | "replace" | "delete" | "discard" | "stale" | "provenance";
 export interface TipKey {
   row: string;
   kind: RowTipKind;

@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  findStaleSourceIdx,
   LIFECYCLE_FOLD_THRESHOLD,
   lifecycleRunMarks,
   lifecycleVisualRows,
   runtimeMarkerName,
+  staleChipVerb,
   userInvocationNames,
 } from "../turn-visual";
+import type { IntlShape } from "react-intl";
 import type { ThreadEntry, TurnRecord, TurnRuntime } from "../../../types/thread";
 
 // The issue #721 run-position contract, pinned at the pure-algebra seam. The
@@ -265,5 +268,25 @@ describe("lifecycleVisualRows (fold segmentation, issue #737)", () => {
       srcNamed("d"),
     ];
     expect(marksOf(entries)).toEqual(["first", "last"]);
+  });
+});
+
+describe("discarded results (issue #1712)", () => {
+  const discardedAnchor = {
+    reference_name: "result_1",
+    display_name: "result_1",
+    reason: "Discarded" as const,
+  };
+
+  it("has no source event to jump to", () => {
+    const entries: ThreadEntry[] = [turn, source("Deleted")];
+    expect(findStaleSourceIdx(entries, 0, discardedAnchor)).toBeNull();
+  });
+
+  it("reads as a discarded result, not an upstream source event", () => {
+    const intl = {
+      formatMessage: ({ id }: { id: string }) => id,
+    } as unknown as IntlShape;
+    expect(staleChipVerb(intl, "Discarded")).toBe("thread.staleChip.discarded");
   });
 });

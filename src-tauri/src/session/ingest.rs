@@ -960,4 +960,35 @@ mod tests {
             other => panic!("expected Loaded, got {other:?}"),
         }
     }
+
+    #[test]
+    fn replace_source_refuses_a_directory_dataset_before_copy_in() {
+        // The directory branch of the class guard (issue #1712): a reference-form
+        // dataset is a VIEW, not an attached snapshot, so a replace would fail
+        // at DETACH. The refusal lands before any dispatch/copy-in.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_parquet(dir.path(), "a.parquet", "SELECT 1 AS a");
+        let mut session = crate::session::Session::new().expect("session");
+        let dataset = match session.ingest_directory(dir.path()) {
+            LoadOutcome::Loaded(d) => d,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+
+        match session.replace_source(
+            &dataset.reference_name,
+            std::path::Path::new("/nonexistent.csv"),
+        ) {
+            LoadOutcome::Error(crate::model::LoadError::Other { detail }) => {
+                assert!(
+                    detail.contains("directory"),
+                    "the refusal names the class: {detail}"
+                );
+            }
+            other => panic!("expected a typed refusal, got {other:?}"),
+        }
+        assert!(
+            session.get(&dataset.reference_name).is_some(),
+            "the directory dataset descriptor is untouched"
+        );
+    }
 }

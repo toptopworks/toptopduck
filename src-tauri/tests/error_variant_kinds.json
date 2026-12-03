@@ -1,4 +1,8 @@
 {
+  "DiscardResultError": [
+    "NotFound",
+    "NotMaterialized"
+  ],
   "MigrationError": [
     "Field",
     "NoTransform"
@@ -10,6 +14,7 @@
     "VersionMismatch"
   ],
   "RemoveSourceError": [
+    "Materialized",
     "NotFound"
   ],
   "RenameError": [
@@ -42,6 +47,7 @@
     "Serialize"
   ],
   "SessionError": [
+    "DiscardResult",
     "Engine",
     "InFlight",
     "InvalidId",

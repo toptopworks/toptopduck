@@ -157,6 +157,12 @@ pub enum SessionError {
     /// `RemoveSource.data.kind` and renders the source-domain locale message.
     #[error("{0}")]
     RemoveSource(crate::model::RemoveSourceError),
+    /// A result discard was refused (issue #1712): `discard_result` wraps the
+    /// typed [`DiscardResultError`](crate::model::DiscardResultError) here so
+    /// the frontend recurses `DiscardResult.data.kind` and renders the
+    /// result-domain locale message.
+    #[error("{0}")]
+    DiscardResult(crate::model::DiscardResultError),
     /// A dataset display-label rename was refused (issue #121): `rename_dataset`
     /// wraps the typed [`RenameError`](crate::model::RenameError) here.
     #[error("{0}")]

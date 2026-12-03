@@ -115,6 +115,22 @@ pub struct DeleteImpactEntry {
     pub display_name: String,
 }
 
+/// The discard-confirm dialog's preview (issue #1712): the downstream results
+/// a discard would invalidate plus the table that would become the default
+/// target afterwards. Read-only and lenient like [`DeleteImpactEntry`]'s
+/// preview: an unknown name yields an empty downstream list and the current
+/// default (the discard path itself reports the typed refusal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardImpactPreview {
+    /// Live downstream results the discard would mark stale, ascending
+    /// `result_N` order (the discarded result itself is not listed).
+    pub downstream: Vec<DeleteImpactEntry>,
+    /// The result the next question would default to after the discard --
+    /// resolved by the same rule as `resolve_active` with the discard closure
+    /// excluded. `None` means no default target remains.
+    pub next_active: Option<DeleteImpactEntry>,
+}
+
 /// The descriptor of a loaded source Dataset: the artifact registered in the
 /// working set and surfaced to the UI (and, later, the LLM payload).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,11 +218,13 @@ pub enum SourceKind {
     DirectoryView,
 }
 
-/// Why a result_N went stale and which kind of source event invalidated it
-/// (issue #40/#41, ADR-0013/0040/0041). The UI renders each variant distinctly
-/// in the stale badge (issue #41 AC4): `Deleted` -> "因源已删除而失效";
-/// `Replaced` -> "因源已更新而失效". Crosses IPC as a bare variant string (like
-/// [`SourceLifecycleKind`]).
+/// Why a result_N went stale (issue #40/#41/#1712, ADR-0013/0040/0041/0158).
+/// Independent of [`SourceLifecycleKind`](crate::model::SourceLifecycleKind):
+/// a result can also be invalidated by its own discard, which is not a source
+/// event and appends no lifecycle event. The UI renders each variant
+/// distinctly in the stale badge: `Deleted` -> "因源已删除而失效";
+/// `Replaced` -> "因源已更新而失效"; `Discarded` -> "已弃用" on the discarded
+/// result itself and "因「X」已弃用而失效" on a downstream result.
 // `Default` -> `Deleted` is intentional: a StaleAnchor deserialized from a
 // pre-#41 recipe carries no `reason` field, and Deleted was the only stale
 // cause that existed before #41's replace-cascade, so defaulting to Deleted
@@ -223,26 +241,34 @@ pub enum StaleReason {
     /// treats the cascade as a dead turn (ADR-0041) -- the old derivation is
     /// never revived, the user re-asks against the new data.
     Replaced,
+    /// The result was discarded by the user (issue #1712, ADR-0158): a soft
+    /// invalidation of the result itself and its transitive dependents. Not a
+    /// source event -- the descriptor, the visible history row, and the
+    /// physical table all stay; only tool references and the LLM window drop
+    /// it, and GC may reclaim it later (ADR-0013).
+    Discarded,
 }
 
-/// Why a result_N is stale and which source lifecycle event invalidated it
-/// (issue #40/#41, ADR-0013/0040): a snapshot of the invalidating source
-/// event's identity, captured on the dependent when the cascade marks it. The
-/// reference name is the stable identity (the same key SQL / the recipe chain
-/// used); the display label is carried verbatim so the UI can render "因
-/// 「Orders」已删除而失效" / "因「Orders」已更新而失效" after the source itself
-/// is gone or swapped. Each stale result traces back to exactly one
-/// invalidating source event (ADR-0040 traceability anchor); [`StaleReason`]
-/// says which kind.
+/// Why a result_N is stale (issue #40/#41/#1712, ADR-0013/0040): a snapshot
+/// of the invalidating event's identity, captured on the affected result when
+/// the cascade marks it. For a source event the reference name is the source's
+/// stable identity and the display label is carried verbatim so the UI can
+/// render "因「Orders」已删除而失效" / "因「Orders」已更新而失效" after the
+/// source itself is gone or swapped. For a discard (issue #1712) the anchor
+/// points at the discarded result itself, so the discarded row reads "已弃用"
+/// and its downstream rows read "因「result_N」已弃用而失效". Each stale result
+/// traces back to exactly one invalidating event (ADR-0040 traceability
+/// anchor); [`StaleReason`] says which kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleAnchor {
-    /// Reference name of the source whose removal/replacement invalidated this
-    /// result -- the stable key that named the source in SQL / the recipe chain.
+    /// Reference name of the invalidating event's subject -- the source for a
+    /// delete/replace, or the discarded result itself for a discard.
     pub reference_name: String,
-    /// Display label of that source at event time, so the thread still names
-    /// what was removed/replaced after the descriptor is gone.
+    /// Display label of that subject at event time, so the thread still names
+    /// what was removed/replaced/discarded after the descriptor changes or the
+    /// source is gone.
     pub display_name: String,
-    /// Which kind of source event invalidated this result (issue #41).
+    /// Which kind of event invalidated this result (issue #41).
     /// `#[serde(default)]` -> [`StaleReason::Deleted`] keeps pre-#41 recipes
     /// loading (reason was the only stale cause before the replace-cascade).
     #[serde(default)]

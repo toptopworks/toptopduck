@@ -35,10 +35,10 @@ use crate::cancel::CancelToken;
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use crate::mcp::McpClient;
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, GuidanceRequest, LoadOutcome, ProfileId,
-    ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig, ProviderConfigView,
-    RemoveSourceError, RowPage, SessionNamedPayload, SheetGuidance, ThreadEntry, TurnOutcome,
-    TurnProgress, WorkingSetRow,
+    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, GuidanceRequest,
+    LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
+    ProviderConfigView, RemoveSourceError, RowPage, SessionNamedPayload, SheetGuidance,
+    ThreadEntry, TurnOutcome, TurnProgress, WorkingSetRow,
 };
 use crate::persistence::recipe::LastRuntime;
 use crate::persistence::{
@@ -1478,6 +1478,45 @@ pub async fn remove_source(
     with_session_lock_off_thread(&handle, move |s| {
         s.remove_source(&reference_name)
             .map_err(SessionError::RemoveSource)
+    })
+    .await
+}
+
+/// Discard a materialized result (issue #1712): soft-invalidate the result
+/// and its transitive downstream results. The descriptor, visible row, and
+/// physical table stay; tool references and the LLM window drop it, and GC
+/// may reclaim it later (ADR-0013). No source lifecycle event is appended --
+/// discard is not a source event. Typed refusals mirror `remove_source`:
+/// unknown name / non-result name ride [`SessionError::DiscardResult`].
+#[tauri::command]
+pub async fn discard_result(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    reference_name: String,
+) -> Result<(), SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    with_session_lock_off_thread(&handle, move |s| {
+        s.discard_result(&reference_name)
+            .map_err(SessionError::DiscardResult)
+    })
+    .await
+}
+
+/// Preview the discard impact of one result (issue #1712): the live
+/// downstream results a discard would mark stale, plus the table that would
+/// become the next question's default. Read-only and lenient like
+/// `preview_delete_impact`, so a failed preview never blocks the discard
+/// (the commit path reports the typed refusal).
+#[tauri::command]
+pub async fn preview_discard_impact(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    reference_name: String,
+) -> Result<DiscardImpactPreview, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, move |s| {
+        Ok(s.discard_impact_preview(&reference_name))
     })
     .await
 }

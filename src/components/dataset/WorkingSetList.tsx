@@ -1,26 +1,16 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useIntl, FormattedMessage } from "react-intl";
-import { Pencil, RefreshCw, Table2, Trash2, X } from "lucide-react";
+import { Archive, Pencil, RefreshCw, Table2, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
-import { Button } from "../ui/button";
-import { buttonVariants } from "../ui/button-variants";
-import { DeleteImpactList } from "./DeleteImpactList";
 import { provenanceFace } from "./provenanceFace";
-import { Input } from "../ui/input";
-import { Label } from "../ui/label";
-import { Dialog, DialogContent, DialogFooter, DialogTitle } from "../ui/dialog";
+import { rowActions } from "./rowActions";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
+  WorkingSetDeleteDialog,
+  WorkingSetDiscardDialog,
+  WorkingSetRenameDialog,
+} from "./WorkingSetDialogs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import {
   sameTipKey,
@@ -184,6 +174,7 @@ function DatasetRow({
   onSelect,
   onOpenRename,
   onOpenDelete,
+  onOpenDiscard,
   onPickReplace,
 }: {
   d: WorkingSetRow;
@@ -206,25 +197,37 @@ function DatasetRow({
   // button on the pointer path, the row <li> on the context-menu path.
   onOpenRename: (d: DatasetDescriptor, trigger: HTMLElement) => void;
   onOpenDelete?: (d: DatasetDescriptor, trigger: HTMLElement) => void;
+  onOpenDiscard?: (d: DatasetDescriptor, trigger: HTMLElement) => void;
   onPickReplace?: (d: DatasetDescriptor) => void;
 }) {
   const { openKey, setTip } = tip;
   const intl = useIntl();
   const key = (kind: RowTipKind): TipKey => ({ row: d.reference_name, kind });
   const isTipOpen = (kind: RowTipKind) => openKey !== null && sameTipKey(openKey, key(kind));
+  // The action matrix (issue #1712): one pure mapping feeds the pill and the
+  // context menu, so the two surfaces never diverge.
+  const actions = rowActions(d);
   // The stale causal sentence, formatted once for both consumers (#1062):
   // the tooltip's copy and the sr-only described-by carrier stay one
   // source, so the keyboard/AT path and the visual hover path can never
-  // drift apart.
+  // drift apart. A discarded result carries itself as the anchor; the
+  // self-case reads as a plain "Discarded" instead of the circular
+  // "because result_N was discarded".
   const staleCause = d.stale
-    ? intl.formatMessage(
-        {
-          id: "workingSet.staleRow.hint",
-          defaultMessage:
-            "Invalidated because {name} was {reason, select, Deleted {deleted} Replaced {updated} other {changed}}",
-        },
-        { name: d.stale.display_name, reason: d.stale.reason },
-      )
+    ? d.stale.reason === "Discarded" &&
+    d.stale.reference_name === d.reference_name
+      ? intl.formatMessage({
+          id: "workingSet.staleRow.discardedSelf",
+          defaultMessage: "Discarded",
+        })
+      : intl.formatMessage(
+          {
+            id: "workingSet.staleRow.hint",
+            defaultMessage:
+              "Invalidated because {name} was {reason, select, Deleted {deleted} Replaced {updated} Discarded {discarded} other {changed}}",
+          },
+          { name: d.stale.display_name, reason: d.stale.reason },
+        )
     : undefined;
   // The origin face: the shared letter + message-id mapping in the
   // provenanceFace module; the label is formatted once for the tooltip AND
@@ -399,7 +402,7 @@ function DatasetRow({
                 disabled={loading}
                 onActivate={(e) => onOpenRename(d, e.currentTarget)}
               />
-              {onPickReplace && (
+              {actions.replace && onPickReplace && (
                 <RowActionButton
                   hintKey={key("replace")}
                   open={isTipOpen("replace")}
@@ -418,7 +421,7 @@ function DatasetRow({
                   onActivate={() => onPickReplace(d)}
                 />
               )}
-              {onOpenDelete && (
+              {actions.delete && onOpenDelete && (
                 <RowActionButton
                   hintKey={key("delete")}
                   open={isTipOpen("delete")}
@@ -435,6 +438,25 @@ function DatasetRow({
                   icon={<X className="h-3.5 w-3.5" aria-hidden="true" />}
                   disabled={loading}
                   onActivate={(e) => onOpenDelete(d, e.currentTarget)}
+                />
+              )}
+              {actions.discard && onOpenDiscard && (
+                <RowActionButton
+                  hintKey={key("discard")}
+                  open={isTipOpen("discard")}
+                  tip={tip}
+                  title={intl.formatMessage({
+                    id: "workingSet.discard.hint",
+                    defaultMessage: "Discard",
+                  })}
+                  ariaLabel={intl.formatMessage(
+                    { id: "workingSet.discard.ariaLabel", defaultMessage: "Discard {name}" },
+                    { name: d.display_name },
+                  )}
+                  actionClass="discard"
+                  icon={<Archive className="h-3.5 w-3.5" aria-hidden="true" />}
+                  disabled={loading}
+                  onActivate={(e) => onOpenDiscard(d, e.currentTarget)}
                 />
               )}
             </div>
@@ -469,13 +491,13 @@ function DatasetRow({
           <Pencil aria-hidden />
           <FormattedMessage id="common.rename" defaultMessage="Rename" />
         </ContextMenuItem>
-        {onPickReplace && (
+        {actions.replace && onPickReplace && (
           <ContextMenuItem disabled={loading} onSelect={() => onPickReplace(d)}>
             <RefreshCw aria-hidden />
             <FormattedMessage id="workingSet.replace.hint" defaultMessage="Replace" />
           </ContextMenuItem>
         )}
-        {onOpenDelete && (
+        {actions.delete && onOpenDelete && (
           <ContextMenuItem
             disabled={loading}
             variant="destructive"
@@ -487,166 +509,19 @@ function DatasetRow({
             <FormattedMessage id="common.delete" defaultMessage="Delete" />
           </ContextMenuItem>
         )}
+        {actions.discard && onOpenDiscard && (
+          <ContextMenuItem
+            disabled={loading}
+            onSelect={() => {
+              if (rowRef.current) onOpenDiscard(d, rowRef.current);
+            }}
+          >
+            <Archive aria-hidden />
+            <FormattedMessage id="workingSet.discard.hint" defaultMessage="Discard" />
+          </ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
-  );
-}
-
-// Rename dialog (issue #759, ADR-0037): display label only -- the reference
-// name is never touched, so selection / SQL / active references all stay
-// valid. The shell is a Radix Dialog (issue #105 lineage): portal + focus-trap
-// + scroll-lock + ESC + overlay-click dismiss come from the primitive, and ESC
-// / overlay-click route to onCancel via onOpenChange. showCloseButton={false}
-// lets Radix auto-focus the Input (the RenameSessionDialog pattern);
-// aria-describedby={undefined} opts out of a Description (the visible Label
-// already names the field), which also silences Radix's missing-description
-// warning. The submit guard expresses the old window.prompt's blank / no-change
-// ignore: Save stays disabled while the trimmed draft is blank or still the
-// current display name, so onSubmit can only fire with a real, trimmed label.
-// Submit closes immediately (the parent's async rename runs after; a backend
-// rejection -- display-label collision -- surfaces via the existing error
-// channel, same as the native prompt's "dialog gone, async after" shape).
-function WorkingSetRenameDialog({
-  target,
-  onCancel,
-  onSubmit,
-}: {
-  target: DatasetDescriptor;
-  onCancel: () => void;
-  onSubmit: (newDisplay: string) => void;
-}) {
-  const [value, setValue] = useState(target.display_name);
-  const trimmed = value.trim();
-  const canSubmit = trimmed !== "" && trimmed !== target.display_name;
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => {
-        if (!o) onCancel();
-      }}
-    >
-      <DialogContent showCloseButton={false} aria-describedby={undefined}>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (canSubmit) onSubmit(trimmed);
-          }}
-          className="grid gap-4"
-        >
-          <DialogTitle>
-            <FormattedMessage id="common.rename" defaultMessage="Rename" />
-          </DialogTitle>
-          <div className="grid gap-2">
-            <Label htmlFor="working-set-rename-input">
-              <FormattedMessage id="common.displayName" defaultMessage="Display name" />
-            </Label>
-            <Input
-              id="working-set-rename-input"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" type="button" onClick={onCancel}>
-              <FormattedMessage id="common.cancel" defaultMessage="Cancel" />
-            </Button>
-            <Button type="submit" disabled={!canSubmit}>
-              <FormattedMessage id="common.save" defaultMessage="Save" />
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// Delete dialog (issue #759, ADR-0040): the AlertDialog shell keeps the old
-// window.confirm's semantics -- the title names the display name, confirm
-// removes, cancel is a no-op -- and adds the irreversibility description
-// (deletion drops the reference name from the shared namespace; any SQL FROM
-// it will fail, and the file must be re-uploaded). Dismiss is explicit-only
-// (issue #105 destructive-confirm intent):
-// the AlertDialog primitive blocks pointer-outside interactions itself, and
-// the onEscapeKeyDown guard below blocks ESC too (the primitive does NOT --
-// an unguarded AlertDialog still closes on ESC). An irreversible removal must
-// go through 取消 / 删除. The Action closes on click (Radix auto-close, NO
-// preventDefault): the parent's async remove runs after the dialog is gone,
-// and a backend refusal (unknown reference) surfaces via the existing error
-// channel. The destructive variant
-// marks the irreversible action (DESIGN.md).
-function WorkingSetDeleteDialog({
-  sessionId,
-  target,
-  titleFor,
-  onCancel,
-  onConfirm,
-}: {
-  // Session addressing for the impact preview (issue #1063); the right-sidebar
-  // panel has no session, and its confirm renders without the preview.
-  sessionId?: string;
-  target: DatasetDescriptor;
-  // The confirm title's copy slot: the private face names the working set,
-  // the right-sidebar panel overrides with its own neutral wording. A renderer
-  // over the display name -- NOT a {id, defaultMessage} data shape, whose
-  // dynamic id is invisible to the formatjs extractor and would leave the
-  // catalog entry dangling as `extra` in the CI guard. Both faces therefore
-  // spell their title as a static <FormattedMessage> literal at their own
-  // call site.
-  titleFor?: (name: string) => ReactNode;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog defaultOpen>
-      <AlertDialogContent onEscapeKeyDown={(e) => e.preventDefault()}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {titleFor !== undefined ? (
-              titleFor(target.display_name)
-            ) : (
-              <FormattedMessage
-                id="workingSet.delete.confirm"
-                defaultMessage="Remove {name} from the working set?"
-                values={{ name: target.display_name }}
-              />
-            )}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {/* ADR-0156 D6: removing a reference-form dataset drops only the
-                reference -- the external directory is untouched, so the
-                copy-in wording (re-upload the file) must not render. */}
-            {target.source_kind === "directory_view" ? (
-              <FormattedMessage
-                id="workingSet.delete.directoryDescription"
-                defaultMessage="Only the reference is removed — the external directory and its files are untouched. Any SQL reading from it will fail; re-adding the directory restores it."
-              />
-            ) : (
-              <FormattedMessage
-                id="workingSet.delete.description"
-                defaultMessage="The dataset is removed and its name is released — any SQL reading from it will fail. This cannot be undone; the file must be re-uploaded to restore it."
-              />
-            )}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {/* The pre-delete impact preview (issue #1063); DeleteImpactList
-            owns the rendering contract. Session-scoped: the right-sidebar
-            panel's confirm (no session) renders without it. */}
-        {sessionId !== undefined && (
-          <DeleteImpactList sessionId={sessionId} referenceName={target.reference_name} />
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>
-            <FormattedMessage id="common.cancel" defaultMessage="Cancel" />
-          </AlertDialogCancel>
-          <AlertDialogAction
-            className={buttonVariants({ variant: "destructive" })}
-            onClick={onConfirm}
-          >
-            <FormattedMessage id="common.delete" defaultMessage="Delete" />
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }
 
@@ -659,6 +534,7 @@ export function WorkingSetList({
   onRename,
   onReplace,
   onDelete,
+  onDiscard,
   onPickError,
   badgeFor,
   deleteTitleFor,
@@ -703,6 +579,10 @@ export function WorkingSetList({
   // delete can skip it; App always supplies it, and the button is hidden
   // when it is absent (no silent no-op).
   onDelete?: (referenceName: string) => void;
+  // Soft-invalidate a materialized result (issue #1712, ADR-0158). Offered
+  // only on live materialized rows; the session face supplies it, the
+  // workspace manifest face (no provenance) never shows it.
+  onDiscard?: (referenceName: string) => void;
   // A picker-open failure's error channel: the right-sidebar panel routes it to
   // its banner. Absent, the rejection is dropped (the private face's
   // long-standing posture).
@@ -725,6 +605,7 @@ export function WorkingSetList({
   // mount/unmount on these targets, so each open starts from fresh draft state.
   const [renameTarget, setRenameTarget] = useState<DatasetDescriptor | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DatasetDescriptor | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<DatasetDescriptor | null>(null);
   // The row-tooltip protocol -- mutex, suppression window, focus-restore
   // gate, and the dialog-close handoff -- lives in useRowHints (rowHints.ts
   // carries the narrative): this list captures the opening trigger, mounts
@@ -733,6 +614,7 @@ export function WorkingSetList({
   const { tip, listRef, captureTrigger, closeDialog } = useRowHints();
   const closeRename = () => closeDialog(() => setRenameTarget(null));
   const closeDelete = () => closeDialog(() => setDeleteTarget(null));
+  const closeDiscard = () => closeDialog(() => setDiscardTarget(null));
   const openRename = (d: DatasetDescriptor, trigger: HTMLElement) => {
     captureTrigger(trigger);
     setRenameTarget(d);
@@ -740,6 +622,10 @@ export function WorkingSetList({
   const openDelete = (d: DatasetDescriptor, trigger: HTMLElement) => {
     captureTrigger(trigger);
     setDeleteTarget(d);
+  };
+  const openDiscard = (d: DatasetDescriptor, trigger: HTMLElement) => {
+    captureTrigger(trigger);
+    setDiscardTarget(d);
   };
 
   // The empty set never reaches this list: the working-set tab itself mounts
@@ -798,6 +684,7 @@ export function WorkingSetList({
             onOpenRename={openRename}
             onPickReplace={onReplace ? pickReplace : undefined}
             onOpenDelete={onDelete ? openDelete : undefined}
+            onOpenDiscard={onDiscard ? openDiscard : undefined}
           />
         ))}
       </ul>
@@ -820,6 +707,17 @@ export function WorkingSetList({
           onConfirm={() => {
             onDelete?.(deleteTarget.reference_name);
             closeDelete();
+          }}
+        />
+      )}
+      {discardTarget && (
+        <WorkingSetDiscardDialog
+          sessionId={sessionId}
+          target={discardTarget}
+          onCancel={closeDiscard}
+          onConfirm={() => {
+            onDiscard?.(discardTarget.reference_name);
+            closeDiscard();
           }}
         />
       )}

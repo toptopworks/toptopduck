@@ -16,6 +16,7 @@ export type SessionFlowKind =
   | "rename"
   | "replace"
   | "delete"
+  | "discard"
   | "privacy"
   | "ask";
 

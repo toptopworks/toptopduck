@@ -59,6 +59,7 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     InFlight: "error.session.inFlight",
     Resume: null, // recurses ResumeError
     RemoveSource: null, // recurses RemoveSourceError
+    DiscardResult: null, // recurses DiscardResultError
     RenameDataset: null, // recurses RenameError
     RenameSession: "error.session.renameEmpty",
     Turn: null, // recurses RowReadError
@@ -66,6 +67,11 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
   },
   RemoveSourceError: {
     NotFound: "error.dataset.notFound",
+    Materialized: "error.dataset.materialized",
+  },
+  DiscardResultError: {
+    NotFound: "error.dataset.notFound",
+    NotMaterialized: "error.dataset.notMaterialized",
   },
   RenameError: {
     NotFound: "error.dataset.notFound",

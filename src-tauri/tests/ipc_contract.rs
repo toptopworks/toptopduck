@@ -350,11 +350,32 @@ fn row_read_error_serializes_adjacently_tagged() {
 #[test]
 fn remove_source_error_serializes_adjacently_tagged() {
     // RemoveSourceError crosses IPC wrapped in SessionError::RemoveSource (issue
-    // #121). NotFound is the single refusal variant (newtype, string under data).
+    // #121). NotFound is the unknown-name refusal; Materialized routes a result
+    // to discard instead (issue #1712). Both are newtype variants (string under
+    // data).
     use toptopduck_lib::RemoveSourceError;
     assert_wire(
         &RemoveSourceError::NotFound("people".into()),
         r#"{"kind":"NotFound","data":"people"}"#,
+    );
+    assert_wire(
+        &RemoveSourceError::Materialized("result_1".into()),
+        r#"{"kind":"Materialized","data":"result_1"}"#,
+    );
+}
+
+#[test]
+fn discard_result_error_serializes_adjacently_tagged() {
+    // DiscardResultError crosses IPC wrapped in SessionError::DiscardResult
+    // (issue #1712). Both variants are newtype (string under data).
+    use toptopduck_lib::DiscardResultError;
+    assert_wire(
+        &DiscardResultError::NotFound("ghost".into()),
+        r#"{"kind":"NotFound","data":"ghost"}"#,
+    );
+    assert_wire(
+        &DiscardResultError::NotMaterialized("people".into()),
+        r#"{"kind":"NotMaterialized","data":"people"}"#,
     );
 }
 
@@ -1066,10 +1087,16 @@ fn session_error_serializes_as_adjacently_tagged_kind_data() {
     // Issue #121: source-management domain errors wrap their typed sub-enums the
     // same way Resume wraps ResumeError -- the frontend recurses `<variant>.
     // data.kind` uniformly. Each inner enum keeps its own kind/data shape.
-    use toptopduck_lib::{RemoveSourceError, RenameError, RenameSessionError, RowReadError};
+    use toptopduck_lib::{
+        DiscardResultError, RemoveSourceError, RenameError, RenameSessionError, RowReadError,
+    };
     assert_wire(
         &SessionError::RemoveSource(RemoveSourceError::NotFound("people".into())),
         r#"{"kind":"RemoveSource","data":{"kind":"NotFound","data":"people"}}"#,
+    );
+    assert_wire(
+        &SessionError::DiscardResult(DiscardResultError::NotMaterialized("people".into())),
+        r#"{"kind":"DiscardResult","data":{"kind":"NotMaterialized","data":"people"}}"#,
     );
     assert_wire(
         &SessionError::RenameDataset(RenameError::DisplayTaken("员工表".into())),
