@@ -255,7 +255,9 @@ export function findStaleSourceIdx(
 // Concise verb for the stale causal surfaces (ADR-0041 honest split, ADR-0052 i18n):
 // a Replaced source -> "Source updated" (the SQL still physically runs on the
 // new backing; v1 just does not recompute); a Deleted source -> "Upstream
-// deleted" (the reference name is gone, truly unavailable). The wording split
+// deleted" (the reference name is gone, truly unavailable); a Discarded
+// result -> "Result discarded" (issue #1712: no source event, no jump target).
+// The wording split
 // signals whether the user could re-ask to recover the result. Distinct from
 // the working-set list's stale row: its badge is the short "Stale" chip with
 // the full causal sentence on its Radix tooltip (workingSet.staleRow.hint,

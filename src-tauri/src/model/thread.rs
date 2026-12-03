@@ -13,7 +13,11 @@ use super::turn::TurnRecord;
 /// Mirrors the Rust enum as a bare variant string across IPC (like
 /// [`TextKind`]). `Added` lands on every ingest; `Deleted` on a remove (issue
 /// #38); `Replaced` on a re-upload under an existing reference name (issue
-/// #41, ADR-0025 -- the name stays but the snapshot is swapped).
+/// #41, ADR-0025 -- the name stays but the snapshot is swapped). A future
+/// kind that invalidates results must also gain its arm on
+/// [`StaleReason`](crate::model::StaleReason) by hand -- the two enums are
+/// independent since issue #1712 (a discard is not a source event), so no
+/// derivation joins them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceLifecycleKind {
     /// A source Dataset entered the working set (ADR-0022). Appended by every

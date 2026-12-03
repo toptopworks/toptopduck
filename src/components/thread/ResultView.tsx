@@ -346,7 +346,7 @@ export function ResultView({
               ) : (
                 <FormattedMessage
                   id="disclosure.result.stale"
-                  defaultMessage='This result is stale (the dataset "{name}" was {reason, select, Replaced {updated} Discarded {discarded} other {deleted}}) — ask again to recompute against the new dataset.'
+                  defaultMessage='This result is stale (the dataset "{name}" was {reason, select, Replaced {updated} other {deleted}}) — ask again to recompute against the new dataset.'
                   values={{ name: staleAnchor.display_name, reason: staleAnchor.reason }}
                 />
               )}

@@ -1,9 +1,10 @@
 // The clickable stale causal chip (ADR-0041/0047): a compact label that jumps
-// to the invalidating source event. Disabled (not hidden) when no matching event
-// follows the turn, so the chip never promises a jump it cannot perform -- the
-// title then explains why. Extracted so the verb is computed once and the
-// Materialized body reads cleanly. The wording splits honestly by reason:
-// Replaced = re-askable, Deleted = gone.
+// to the invalidating source event (the two source-event reasons). Disabled
+// (not hidden) when no matching event follows the turn, so the chip never
+// promises a jump it cannot perform -- the title then explains why. Extracted
+// so the verb is computed once and the Materialized body reads cleanly. The
+// wording splits honestly by reason: Replaced = re-askable, Deleted = gone,
+// Discarded = no jump at all (issue #1712: a discard appends no source event).
 
 import { useIntl } from "react-intl";
 import { Badge } from "@/components/ui/badge";

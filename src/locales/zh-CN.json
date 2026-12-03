@@ -109,7 +109,7 @@
   "disclosure.result.manyColumns": "此结果含 {count} 列，可横向滚动查看全部。",
   "disclosure.result.discardedSelf": "此结果已被弃用——重新提问以重算。",
   "disclosure.result.discardedUpstream": "此结果已失效（它依赖的结果「{name}」已被弃用）——重新提问以重算。",
-  "disclosure.result.stale": "此结果已失效（数据集「{name}」{reason, select, Replaced {已更新} Discarded {已弃用} other {已删除}}）——重新提问以基于新数据集重算。",
+  "disclosure.result.stale": "此结果已失效（数据集「{name}」{reason, select, Replaced {已更新} other {已删除}}）——重新提问以基于新数据集重算。",
   "disclosure.result.staleRerun": "重跑",
   "disclosure.result.staleRerunLabel": "以原问题重跑",
   "disclosure.result.vizDegraded": "图表无法渲染，已显示表格。{reason}",

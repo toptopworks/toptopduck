@@ -126,7 +126,7 @@ function refreshFailedMessage(
 // Build an AppError from an IPC reject with a kind-driven prefix strategy
 // (ADR-0069 Decision 3). The bare locale message comes from fmtError; the
 // prefix (or lack of one) is chosen by kind:
-//   - SessionFlowKind (load/rename/replace/delete/privacy/ask): "{verb} failed:
+//   - SessionFlowKind (load/rename/replace/delete/discard/privacy/ask): "{verb} failed:
 //     {message}", or "{verb} saved, but refreshing the working set failed:
 //     {message}" when opts.refreshFailed is set (a post-mutation refresh reject
 //     where the mutation itself succeeded).

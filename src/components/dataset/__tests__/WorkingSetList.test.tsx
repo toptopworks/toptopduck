@@ -1886,4 +1886,37 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
     expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
   });
+
+  it("the stale materialized context menu offers rename only", () => {
+    // Review #1714 Important 4: the pill test alone left the menu's three
+    // action conditionals unpinned for the stale-materialized cell -- a stale
+    // result row must offer rename and nothing else.
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[
+          {
+            ...materialized,
+            stale: {
+              reference_name: "result_1",
+              display_name: "result_1",
+              reason: "Deleted",
+            },
+          },
+        ]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "弃用" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
+  });
 });

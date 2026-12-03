@@ -109,7 +109,7 @@
   "disclosure.result.manyColumns": "This result has {count} columns; scroll horizontally to see them all.",
   "disclosure.result.discardedSelf": "This result was discarded — ask again to recompute it.",
   "disclosure.result.discardedUpstream": "This result is stale (the result \"{name}\" it depends on was discarded) — ask again to recompute it.",
-  "disclosure.result.stale": "This result is stale (the dataset \"{name}\" was {reason, select, Replaced {updated} Discarded {discarded} other {deleted}}) — ask again to recompute against the new dataset.",
+  "disclosure.result.stale": "This result is stale (the dataset \"{name}\" was {reason, select, Replaced {updated} other {deleted}}) — ask again to recompute against the new dataset.",
   "disclosure.result.staleRerun": "Rerun",
   "disclosure.result.staleRerunLabel": "Rerun the original question",
   "disclosure.result.vizDegraded": "The chart could not render; the table is shown instead. {reason}",
