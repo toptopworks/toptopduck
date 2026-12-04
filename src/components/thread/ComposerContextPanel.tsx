@@ -12,8 +12,8 @@ import {
 
 // The composer "+" data menu (ADR-0083, issue #351; ADR-0156 adds the
 // directory entry; ADR-0157 unifies both onto the staging). A single trigger
-// opening a two-entry menu: "Add data file" keeps the direct multi-select
-// file dialog, "Add data directory" opens the directory picker. BOTH entries now
+// opening a two-entry menu: the File entry keeps the direct multi-select
+// file dialog, the Directory entry opens the directory picker. BOTH entries now
 // STAGE -- the pick lands as chips on the composer's data staging (cold
 // start's shell-held lists or the active session's), ingested at the commit
 // boundary. The retired shapes: the session-only directory entry with its
@@ -40,6 +40,10 @@ const TRIGGER_CLASS =
 // baseline already sets the pointer hand).
 const ITEM_CLASS = "flex items-center gap-2 rounded-md px-2.5 py-2";
 
+// The right-aligned scope hint shares the row's trailing edge on both
+// entries (the label keeps the front).
+const HINT_CLASS = "ml-auto shrink-0 pl-4 text-xs text-muted-foreground";
+
 export type ComposerContextPanelProps = {
   /** Stage the picked data-file paths onto the composer's data staging
    *  (ADR-0157): cold start stages onto the shell-held lists, an active
@@ -59,9 +63,11 @@ export function ComposerContextPanel({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   // The panel is the composer card's twin (dsh posture): same width, left
   // edges flush, floating above the bar. Radix anchors to the trigger, so
-  // the bar's geometry is measured once per open and fed back as the
-  // content's width + align offset. jsdom reports a zero rect -- the guard
-  // keeps the class fallback (min-w-52) in tests instead of a 0px panel.
+  // the bar's geometry is measured on the trigger's press (pointer or key)
+  // -- in the same event that flips the menu open, so the panel mounts
+  // already seated in one commit -- and fed back as the content's width +
+  // align offset. jsdom reports a zero rect -- the guard keeps the class
+  // fallback (min-w-52) in tests instead of a 0px panel.
   const [menuGeometry, setMenuGeometry] = useState<{
     width: number;
     alignOffset: number;
@@ -124,13 +130,15 @@ export function ComposerContextPanel({
   });
 
   return (
-    <DropdownMenu onOpenChange={(open) => open && measureBar()}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           ref={triggerRef}
           className={TRIGGER_CLASS}
           aria-label={menuLabel}
+          onPointerDown={measureBar}
+          onKeyDown={measureBar}
         >
           <Plus className="size-4" aria-hidden />
         </button>
@@ -152,14 +160,14 @@ export function ComposerContextPanel({
         <DropdownMenuItem className={ITEM_CLASS} onSelect={() => void pickFiles()}>
           <FilePlus className="size-4" aria-hidden />
           <span>{filesLabel}</span>
-          <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+          <span className={HINT_CLASS}>
             {filesHint}
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem className={ITEM_CLASS} onSelect={() => void pickDirectory()}>
           <FolderPlus className="size-4" aria-hidden />
           <span>{directoryLabel}</span>
-          <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+          <span className={HINT_CLASS}>
             {directoryHint}
           </span>
         </DropdownMenuItem>

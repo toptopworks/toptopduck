@@ -1585,9 +1585,11 @@ export default function App() {
                       width). Hoisted to .main-area (ADR-0092) so it spans the
                       full height — including the shell-level QuestionBar
                       overlay (z-index 10 keeps it grabbable across the bar
-                      strip) — matching the sidebar handle's reach. Hidden via
-                      CSS when cold-start, settings mode, right-sidebar
-                      folded, or fullwidth. */}
+                      strip wherever the rail's scrollbar reserves width; under
+                      overlay scrollbars the bar backdrop takes the band's
+                      leftmost 2px, styles.css) — matching the sidebar handle's
+                      reach. Hidden via CSS when cold-start, settings mode,
+                      right-sidebar folded, or fullwidth. */}
                   <div
                     className="right-sidebar-resize-handle"
                     onPointerDown={onRightSidebarResizeStart}

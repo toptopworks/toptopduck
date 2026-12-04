@@ -638,8 +638,10 @@
    * here, scrolled markers (the lifecycle glyph colors) show through the
    * opaque bar card. 12 clears the rail content (10); over the panel column
    * the strip paints nothing and keeps pointer-events:none, so the right
-   * sidebar and its resize handle stay visually and interactively
-   * unaffected. */
+   * sidebar is unaffected. The boundary resize handle keeps its full hit
+   * band wherever the rail's scrollbar reserves width; under overlay
+   * scrollbars (nothing reserved) the backdrop's 1px inset overlaps the
+   * band's left 2px and this level takes it. */
   z-index: 12;
   /* pointer-events:none (see the section comment): the strip's boxes must
    * not shield the rail's scrollbar column; the interactive surfaces below

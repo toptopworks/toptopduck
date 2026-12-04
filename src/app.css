@@ -234,11 +234,13 @@
   [role="menuitemcheckbox"]:not([aria-disabled="true"]) {
     cursor: pointer;
   }
-  /* Radix's modal primitives (Select, DropdownMenu) install a scroll-lock
-     isolation that puts pointer-events:none on the body while open, so the
-     open trigger -- still visible and aria-expanded -- stops hit-testing
-     and its hand cursor dies mid-interaction (Popover triggers, which do
-     not lock, never show this). Re-enable the trigger itself: under the
+  /* While a modal Radix primitive (Select, DropdownMenu) is open,
+     DismissableLayer's outside-pointer isolation puts pointer-events:none
+     on the body (the scroll lock mounted beside it, react-remove-scroll,
+     touches no pointer-events), so the open trigger -- still visible and
+     aria-expanded -- stops hit-testing and its hand cursor dies
+     mid-interaction (Popover triggers, which never disable outside pointer
+     events, never show this). Re-enable the trigger itself: under the
      pointer it is the dismiss affordance, not background content, and a
      second press toggles it shut. Keyed on aria-expanded, NOT data-state:
      a TooltipTrigger asChild wrapper hands the child its own data-state
