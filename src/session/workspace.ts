@@ -403,8 +403,8 @@ export function findMaterializedPayload(
  * a primary (the promotion chain's tail, ADR-0084). Trailing non-materialized
  * turns are skipped -- the right sidebar is inert to them (ADR-0114), so they
  * never age the viewed result -- as are promotion-less Materialized turns.
- * null when the thread materialized no primary. Feeds the first-content
- * readiness memo (its sole consumer). */
+ * null when the thread materialized no primary. Feeds the
+ * hasMaterializedResult derivation (its sole consumer). */
 export function findLatestMaterializedPrimary(thread: ThreadEntry[]): string | null {
   for (let i = thread.length - 1; i >= 0; i--) {
     const entry = thread[i];

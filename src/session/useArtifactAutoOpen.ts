@@ -18,7 +18,7 @@ import type { ThreadEntry } from "../types/thread";
 // including a new turn re-delivering the same paths (a regenerated file:
 // the position changes even though the paths don't). The consumption ref
 // (not state): nothing renders off it, it only guards the transition -- the
-// same shape as useRightSidebarCollapse's contentEverSeenRef.
+// same shape as useRightSidebarCollapse's resultEverSeenRef.
 //
 // Resume posture mirrors #771: the first time the thread resolves WITH
 // content, a session whose manifest already landed has nothing left to

@@ -99,8 +99,8 @@ describe("useRightSidebarCollapse", () => {
     });
   });
 
-  describe("the first-content truth tracks the async landing (issue #771)", () => {
-    it("a session that opened with content starts spent -- no auto-expand", () => {
+  describe("the first-result truth tracks the async landing (issue #771)", () => {
+    it("a session that opened with a result starts spent -- no auto-expand", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(true));
       expect(result.current.rightSidebarCollapsed).toBe(true);
       act(() => result.current.noteResultLanded());

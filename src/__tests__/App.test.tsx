@@ -722,10 +722,13 @@ describe("App ask flow", () => {
   });
 
   it("expands the folded panel onto the first materialized result tab", async () => {
-    // ADR-0155's result leg (#1724): a session with no prior content opens
-    // its folded panel when the first materialized result lands. The thread
-    // stays empty at mount so the first-content guard is still armed; the
+    // ADR-0155's result leg (#1724): a session with no prior materialized
+    // result opens its folded panel when the first materialized result
+    // lands. The thread is cleared here -- the describe's beforeEach never
+    // resets it, and a prior test's leftover Materialized row would spend
+    // the first-result guard at mount -- so the guard stays armed; the
     // recorded row arrives with the turn-end refetch.
+    state.thread = [];
     state.workingSet = [];
     vi.mocked(listWorkingSet).mockResolvedValue([]);
     const outcome = materializedOutcome("result_1");
@@ -1332,7 +1335,7 @@ describe("App working-set empty state (issue #792)", () => {
   it("keeps the folded panel folded through an ingest (ingest stays silent on the fold)", async () => {
     // ADR-0155 as re-decided by #1724: ingest drives NEITHER the fold nor
     // the tabs -- the rail's SourceMarker is the only signal. Only a
-    // materialized result landing spends the first-content guard.
+    // materialized result landing spends the first-result guard.
     vi.mocked(open).mockResolvedValue("/x/a.csv");
     vi.mocked(ingestFile).mockImplementation(async () => {
       state.workingSet = [guidedDataset];

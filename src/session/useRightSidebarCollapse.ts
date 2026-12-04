@@ -46,15 +46,15 @@ export function useRightSidebarCollapse(hasMaterializedResult: boolean): UseRigh
   // (a resume opening onto a materialized result starts spent, issue #771);
   // the effect below tracks the async landing a mount pin cannot see (the
   // resume's thread query resolves AFTER mount) -- it only ever flips the
-  // ref forward, so a session is "contented" from the first render where a
-  // materialized result exists onward. The landing seams read the ref
+  // ref forward, so a session counts as result-seen from the first render
+  // where a materialized result exists onward. The landing seams read the ref
   // BEFORE their settle writes land in the query caches (useTurnFlow
   // appends the settled turn, then calls markProduced synchronously -- the
   // effect for that render has not run yet), so the read stays
   // pre-landing. No scan: the derivation is the caller's memo.
-  const contentEverSeenRef = useRef(hasMaterializedResult);
+  const resultEverSeenRef = useRef(hasMaterializedResult);
   useEffect(() => {
-    if (hasMaterializedResult) contentEverSeenRef.current = true;
+    if (hasMaterializedResult) resultEverSeenRef.current = true;
   }, [hasMaterializedResult]);
 
   // The fold owns the fullwidth reset (issue #1685) -- the single
@@ -78,8 +78,8 @@ export function useRightSidebarCollapse(hasMaterializedResult: boolean): UseRigh
   }, []);
 
   const noteResultLanded = useCallback(() => {
-    if (contentEverSeenRef.current) return;
-    contentEverSeenRef.current = true;
+    if (resultEverSeenRef.current) return;
+    resultEverSeenRef.current = true;
     // Only a CLOSED panel opens (the rule's own condition); an open panel
     // keeps its posture -- the user is already looking at it.
     if (!rightSidebarCollapsed) return;

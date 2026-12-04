@@ -215,7 +215,7 @@ export function useSessionState(
   /** #1689: a settled Materialized turn's primary landed -- the pane opens
    *  its instance tab (open + jump). Called synchronously in the settle
    *  continuation (before React re-renders on the cache write), beside the
-   *  first-content note, so the two sides of the landing stay one tick. */
+   *  first-result note, so the two sides of the landing stay one tick. */
   onProduced?: (referenceName: string) => void,
 ): UseSessionState {
   const queryClient = useQueryClient();
@@ -271,15 +271,13 @@ export function useSessionState(
   // auto-expands a closed panel once, then purely manual -- ingest stays
   // silent on both the fold and the tabs, #1724). Session-ephemeral plain
   // state: never persisted, reset on every pane mount (new / resume). The
-  // first-result truth rides the hasMaterializedResult memo below into the
-  // hook (mount pin + forward-only tracking), so a resume onto an
+  // first-result truth rides the hasMaterializedResult derivation below into
+  // the hook (mount pin + forward-only tracking), so a resume onto an
   // already-materialized session starts spent (issue #771). Materialized
   // results ONLY: a dataset leg would spend the guard on ingest and starve
-  // the session's first result.
-  const hasMaterializedResult = useMemo(
-    () => findLatestMaterializedPrimary(thread) !== null,
-    [thread],
-  );
+  // the session's first result. A plain boolean: reference stability buys
+  // nothing here, so no memo.
+  const hasMaterializedResult = findLatestMaterializedPrimary(thread) !== null;
   const {
     rightSidebarCollapsed,
     rightSidebarFullwidth,
@@ -468,7 +466,7 @@ export function useSessionState(
   // Driven through injected deps; this hook never reaches for
   // the raw queryClient / viewed setters for turn work.
   // A settled Materialized turn opens its instance tab (the pane's onProduced:
-  // open + jump, #1689) AND rides the right sidebar's first-content auto-expand
+  // open + jump, #1689) AND rides the right sidebar's first-result auto-expand
   // (ADR-0155's single rule, replacing the ADR-0083 one-shot): the session's
   // first result opens the closed panel; later promotions never steal the
   // FOLD (the tab jump itself is unconditional). Composed here (not inside
@@ -476,7 +474,7 @@ export function useSessionState(
   // INVARIANT: onProduced must run unconditionally before noteResultLanded
   // -- noteResultLanded spends the first-result guard whether or not the
   // panel actually moved (its own closed-panel check), so any future guard
-  // inside onProduced would desync the two ("content seen but the panel
+  // inside onProduced would desync the two ("result seen but the panel
   // points nowhere"). The pane's onProduced is unconditional by contract;
   // keep it so. The guard itself reads the PRE-landing truth: the settle
   // continuation runs before React re-renders on the cache write, so the

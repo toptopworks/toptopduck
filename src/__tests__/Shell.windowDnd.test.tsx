@@ -447,7 +447,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
 
   it("on resume onto a datasets-only session, the first promotion expands (ingest does not consume the guard)", async () => {
     // #1724: a resumed session whose content is all ingested data has
-    // materialized NO result -- the first-content guard is still armed. The
+    // materialized NO result -- the first-result guard is still armed. The
     // datasets land silently (the panel stays folded); the promotion that
     // follows expands the fold onto its tab.
     const people = { ...src("people"), row_count: 9 };

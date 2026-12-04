@@ -1377,7 +1377,7 @@ describe("SessionPane instance strip (#1689)", () => {
 
   it("auto-opens the produced result's tab and makes it active on a settled Materialized turn", async () => {
     // A fresh session asks; the settle continuation opens the primary's tab
-    // (open + jump) synchronously beside the first-content note, before the
+    // (open + jump) synchronously beside the first-result note, before the
     // turn-end refetch lands the authoritative row.
     vi.mocked(askQuestion).mockImplementation(
       () =>
