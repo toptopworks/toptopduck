@@ -525,7 +525,7 @@ describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
     fireEvent.click(
       screen.getAllByRole("button", { name: /people/, hidden: true })[0],
     );
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "result_1" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "people" })).toBeInTheDocument();
     // Exit fullwidth: the negotiated width returns.
     fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));

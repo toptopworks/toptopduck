@@ -15,6 +15,7 @@ import {
   openTab,
   pruneTabs,
   resolveWorkingSetDetail,
+  resultDisplayName,
   stripRevealDelta,
   STRIP_FADE_PX,
   tabKey,
@@ -84,7 +85,7 @@ describe("findMaterializedPayload", () => {
   });
 });
 
-describe("findLatestMaterializedPrimary (issue #757)", () => {
+describe("findLatestMaterializedPrimary (latest-primary landing policy)", () => {
   it("returns the last Materialized turn's primary (promotion chain tail)", () => {
     expect(
       findLatestMaterializedPrimary([materialized("result_1"), materialized("result_2")]),
@@ -321,18 +322,70 @@ describe("tabResolves / tabTitle (liveness + label)", () => {
     expect(tabResolves(thread, datasets, { kind: "start" })).toBe(true);
   });
 
-  it("labels: result takes the question, dataset the display name, file the file name, viz the generic word", () => {
+  it("labels: result takes the display name (question rides along), dataset the display name, file the file name, viz the generic word", () => {
     const thread = [materialized("result_1"), artifactTurn(["/a/notes.md"])];
-    const datasets = [detailDataset("people")];
+    const datasets = [detailDataset("people"), detailDataset("result_1")];
     datasets[0].display_name = "People";
+    datasets[1].display_name = "Revenue";
     expect(tabTitle(thread, datasets, { kind: "result", referenceName: "result_1" })).toEqual({
-      title: "q:result_1",
+      title: "Revenue",
       question: "q:result_1",
     });
+    // A result no longer in the working set (discarded, still resolvable from
+    // the thread) keeps its stable reference name as the label.
+    expect(tabTitle(thread, [datasets[0]], { kind: "result", referenceName: "result_1" }).title).toBe(
+      "result_1",
+    );
     expect(tabTitle(thread, datasets, { kind: "dataset", referenceName: "people" }).title).toBe("People");
     expect(tabTitle(thread, datasets, { kind: "file", path: "/a/notes.md" }).title).toBe("notes.md");
     // A viz spec has no title to take -- the strip renders the generic word.
     expect(tabTitle(thread, datasets, { kind: "viz", spec: "{}" }).title).toBeNull();
+  });
+
+  it("distinguishes same-turn siblings by display name (#1719)", () => {
+    // ADR-0084: one turn promotes several results that share one question.
+    // The labels must still tell the nodes apart -- the question alone cannot.
+    const multiPromotion: ThreadEntry = {
+      entry: "Turn",
+      data: {
+        question: "q",
+        outcome: {
+          kind: "Materialized",
+          data: {
+            promotions: [
+              { dataset: src("scratch_1"), sql: "SELECT 1" },
+              { dataset: src("result_1"), sql: "SELECT 2" },
+            ],
+            viz: null,
+            body: null,
+            assumption: null,
+          },
+        },
+        trace: [], provenance: { skills: [] },
+      },
+    };
+    const datasets = [detailDataset("scratch_1"), detailDataset("result_1")];
+    datasets[0].display_name = "Scratch";
+    datasets[1].display_name = "Revenue";
+    expect(tabTitle([multiPromotion], datasets, { kind: "result", referenceName: "scratch_1" })).toEqual({
+      title: "Scratch",
+      question: "q",
+    });
+    expect(tabTitle([multiPromotion], datasets, { kind: "result", referenceName: "result_1" })).toEqual({
+      title: "Revenue",
+      question: "q",
+    });
+  });
+
+  it("resultDisplayName: the live display name, falling back to the stable reference name", () => {
+    const datasets = [detailDataset("result_1")];
+    // Empty display name is an unlabelled descriptor (#1623): the stable name
+    // is the honest label, never a blank heading.
+    datasets[0].display_name = "";
+    expect(resultDisplayName(datasets, "result_1")).toBe("result_1");
+    datasets[0].display_name = "Revenue";
+    expect(resultDisplayName(datasets, "result_1")).toBe("Revenue");
+    expect(resultDisplayName(datasets, "result_9")).toBe("result_9");
   });
 
   it("labels are robust against transient races: they fall back to the raw key, never blink", () => {
@@ -408,84 +461,6 @@ describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-
   it("falls back to null when viewedResult points at a turn not in the thread", () => {
     // viewedResult set but the producing turn was GC'd / not yet appended.
     expect(deriveRightSidebarContent([], { kind: "result", referenceName: "result_1" }, new Map())).toBeNull();
-  });
-
-  describe("viewingHistory (issue #757 derived fact)", () => {
-    it("is false when the viewed result is the latest Materialized primary", () => {
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), materialized("result_2")],
-        { kind: "result", referenceName: "result_2" },
-        new Map(),
-      );
-      expect(content?.kind).toBe("result");
-      if (content?.kind === "result") expect(content.viewingHistory).toBe(false);
-    });
-
-    it("is true when the viewed result is an older result", () => {
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), materialized("result_2")],
-        { kind: "result", referenceName: "result_1" },
-        new Map(),
-      );
-      expect(content?.kind).toBe("result");
-      if (content?.kind === "result") expect(content.viewingHistory).toBe(true);
-    });
-
-    it("stays false when a non-materialized turn trails the viewed latest primary", () => {
-      // The comparison target is the latest MATERIALIZED turn -- a trailing
-      // B/C/D turn leaves the view on the latest result (ADR-0114).
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), textual("which name?")],
-        { kind: "result", referenceName: "result_1" },
-        new Map(),
-      );
-      expect(content?.kind).toBe("result");
-      if (content?.kind === "result") expect(content.viewingHistory).toBe(false);
-    });
-
-    it("stays false when the latest Materialized turn carries no primary", () => {
-      // The promotion-less tail must not flag the still-latest view: the scan
-      // skips it and resolves the older turn's primary as the comparison
-      // target (pinned here at the derivation level, not just the helper).
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), noPrimaryTurn],
-        { kind: "result", referenceName: "result_1" },
-        new Map(),
-      );
-      expect(content?.kind).toBe("result");
-      if (content?.kind === "result") expect(content.viewingHistory).toBe(false);
-    });
-
-    it("is true when viewing a non-tail promotion of the latest turn", () => {
-      // ADR-0084: the viewed result matches ANY promotion of a turn, but the
-      // "latest" target is strictly the chain TAIL (the primary). A mid-chain
-      // antecedent counts as history.
-      const multiPromotion: ThreadEntry = {
-        entry: "Turn",
-        data: {
-          question: "q",
-          outcome: {
-            kind: "Materialized",
-            data: {
-              promotions: [
-                { dataset: src("scratch_1"), sql: "SELECT 1" },
-                { dataset: src("result_1"), sql: "SELECT 2" },
-              ],
-              viz: null,
-              body: null,
-              assumption: null,
-            },
-          },
-          trace: [], provenance: { skills: [] },
-        },
-      };
-      const antecedent = deriveRightSidebarContent([multiPromotion], { kind: "result", referenceName: "scratch_1" }, new Map());
-      expect(antecedent?.kind).toBe("result");
-      if (antecedent?.kind === "result") expect(antecedent.viewingHistory).toBe(true);
-      const tail = deriveRightSidebarContent([multiPromotion], { kind: "result", referenceName: "result_1" }, new Map());
-      expect(tail?.kind).toBe("result");
-      if (tail?.kind === "result") expect(tail.viewingHistory).toBe(false);
-    });
   });
 });
 

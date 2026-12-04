@@ -380,7 +380,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // The landing also opens the produced dataset's result tab pane-side
     // (#1689: the tab jump rides every production; the fold expansion is the
     // one-shot this test owns).
-    await screen.findByRole("tab", { name: "第一问" });
+    await screen.findByRole("tab", { name: "result_1" });
     // The user folds it back; the one-shot is spent.
     fireEvent.click(screen.getByRole("button", { name: "收起右侧栏" }));
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
@@ -435,8 +435,8 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /结果：result_2/ })).toBeInTheDocument(),
     );
-    // The tab's label is the producing question (#1689's label contract).
-    expect(await screen.findByRole("tab", { name: "新问" })).toBeInTheDocument();
+    // The tab's label is the node's display name (#1719).
+    expect(await screen.findByRole("tab", { name: "result_2" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
       "aria-current",
       "true",
@@ -476,9 +476,9 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
       expect(screen.getByRole("button", { name: /结果：result_1/ })).toBeInTheDocument(),
     );
     // The view followed the produced result (its tab opened, labelled with
-    // the producing question); the panel stayed folded -- the session was
+    // the node's display name); the panel stayed folded -- the session was
     // already contented by the resumed data alone.
-    expect(await screen.findByRole("tab", { name: "新问" })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "result_1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",
       "true",
@@ -499,7 +499,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // selection landed -- the card reads back as active).
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(false);
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",
@@ -518,7 +518,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // Open the right sidebar onto result_1.
     fireEvent.click(await screen.findByRole("button", { name: /result_1 的预览/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",
@@ -527,7 +527,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // Click result_2's card: the right sidebar swaps + the active marker moves.
     fireEvent.click(screen.getByRole("button", { name: /result_2 的预览/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
       "aria-current",

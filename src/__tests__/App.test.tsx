@@ -287,17 +287,6 @@ const guidedDataset: DatasetDescriptor = {
   privacy: { send_samples: true, type_only_columns: [] },
 };
 
-// A materialized result row (issue #1717): the start index splits on
-// provenance, so a result carries it to land in the results section.
-function materializedRow(referenceName: string): WorkingSetRow {
-  return {
-    ...guidedDataset,
-    reference_name: referenceName,
-    display_name: referenceName,
-    provenance: "materialized",
-  };
-}
-
 // A single-promotion Materialized ask outcome derived from the guided source;
 // the ask-flow tests differ only in the result name.
 function materializedOutcome(referenceName: string): TurnOutcome {
@@ -714,19 +703,18 @@ describe("App ask flow", () => {
       expect(askQuestion).toHaveBeenCalledWith("sess-1", "总共几行", []),
     );
     // The settled Materialized turn opens + focuses its result tab (the
-    // producing question is the tab's label, #1689)...
+    // node's display name is the tab's label, #1719)...
     await waitFor(() =>
       expect(
-        screen.getByRole("tab", { name: "总共几行" }),
+        screen.getByRole("tab", { name: "result_1" }),
       ).toHaveAttribute("aria-selected", "true"),
     );
-    // ...and the result pane appears (ResultView heading, titled with the
-    // producing question, issue #772). The rail's turn card also shows the
-    // question text, so target the heading role to assert the right sidebar
-    // ResultView specifically.
+    // ...and the result pane appears (ResultView heading, named for the node,
+    // #1719). The rail's turn card also shows the question text, so target
+    // the heading role to assert the right sidebar ResultView specifically.
     await waitFor(() =>
       expect(
-        screen.getByRole("heading", { name: /总共几行/ }),
+        screen.getByRole("heading", { name: "result_1" }),
       ).toBeInTheDocument(),
     );
   });
@@ -799,109 +787,6 @@ describe("App ask flow", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.queryByText(/尚无对话/)).not.toBeInTheDocument();
-  });
-});
-
-describe("App right-sidebar history indicator (issue #757)", () => {
-  // The zh-CN catalog strings for the indicator + its exit (renderPane's
-  // default locale), resolved from the catalog so the assertions track the
-  // wording instead of duplicating literals (issue #139 convention).
-  const HISTORY_MESSAGE = catalogFor("zh-CN")["session.historyResult.message"];
-  const BACK_TO_LATEST = catalogFor("zh-CN")["session.historyResult.backToLatest"];
-  const EXPAND_RIGHT_SIDEBAR = catalogFor("zh-CN")["rightSidebar.expand"];
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    state.workingSet = [guidedDataset]; // a source is loaded
-    vi.mocked(listWorkingSet).mockImplementation(async () => state.workingSet);
-    vi.mocked(activeDataset).mockImplementation(async () => guidedDataset);
-    vi.mocked(readRows).mockResolvedValue({
-      columns: [],
-      rows: [],
-      total: 0,
-      offset: 0,
-      limit: 100,
-    });
-    // A resumed session's thread: two Materialized turns (the session
-    // fixtures mint them). R5 lands the view on the latest primary
-    // (result_2); the right sidebar starts folded (ADR-0083), so each flow
-    // opens it via the header toggle or a rail selection. Seeded on
-    // state.thread (not a frozen mockResolvedValue) so an ask-flow test's
-    // turn-end refetch can return the recorded row too (issue #1088). The
-    // explicit mockImplementation re-establishes the dynamic default: a
-    // sibling test's mockResolvedValue clobber survives clearAllMocks
-    // (which clears calls, not implementations).
-    state.thread = [materialized("result_1"), materialized("result_2")];
-    vi.mocked(conversation).mockImplementation(async () => state.thread);
-  });
-
-  it("shows no indicator when the active result tab is the latest primary", async () => {
-    state.workingSet = [
-      guidedDataset,
-      materializedRow("result_1"),
-      materializedRow("result_2"),
-    ];
-    renderPane();
-    // Open the folded right sidebar (ADR-0083 cold-start posture). The resume
-    // lands no view (#1689), so the user opens the latest result from the
-    // start index -- its tab is the active result face.
-    fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
-    // Scope to the start index: the rail's preview button also names the
-    // result in its aria-label.
-    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
-    fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
-    );
-    expect(screen.queryByText(HISTORY_MESSAGE)).not.toBeInTheDocument();
-  });
-
-  it("renders no instance tab (and no indicator surface) when nothing viewable resolves", async () => {
-    // AC "(no result)": ADR-0155/#1689 -- the indicator rides the result
-    // branch of the derivation, and an empty thread opens no instance tab
-    // (the strip is the start tab alone).
-    vi.mocked(conversation).mockResolvedValue([]);
-    renderPane();
-    fireEvent.click(screen.getByRole("button", { name: EXPAND_RIGHT_SIDEBAR }));
-    await screen.findByRole("tab", { name: catalogFor("zh-CN")["session.tab.start"] });
-    expect(screen.queryByText(HISTORY_MESSAGE)).not.toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
-  });
-
-  it("flags a history selection and the exit returns to the latest primary", async () => {
-    renderPane();
-    // Rail result-link click: moves the view onto the older result and opens
-    // the right sidebar (dual-view linkage, ADR-0083).
-    await clickRailResultLink("result_1");
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
-    );
-    expect(screen.getByText(HISTORY_MESSAGE)).toBeInTheDocument();
-
-    // "Back to latest" returns the view to the newest Materialized primary.
-    fireEvent.click(screen.getByRole("button", { name: BACK_TO_LATEST }));
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
-    );
-    expect(screen.queryByText(HISTORY_MESSAGE)).not.toBeInTheDocument();
-  });
-
-  it("the indicator yields when a new turn produces a result (produce = selected)", async () => {
-    renderPane();
-    await clickRailResultLink("result_1");
-    await waitFor(() =>
-      expect(screen.getByText(HISTORY_MESSAGE)).toBeInTheDocument(),
-    );
-
-    const outcome757 = materializedOutcome("result_3");
-    vi.mocked(askQuestion).mockResolvedValueOnce(outcome757);
-    // The recorded row the turn-end refetch returns (mock parity, #1088).
-    state.thread = [...state.thread, recordedTurn("新一问", outcome757)];
-    await submitQuestion("新一问");
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /新一问/ })).toBeInTheDocument(),
-    );
-    expect(screen.queryByText(HISTORY_MESSAGE)).not.toBeInTheDocument();
   });
 });
 
@@ -1085,7 +970,7 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
     const startTab = await screen.findByRole("tab", { name: START_TAB });
     // The rail card is NOT a start-page pick: it opens without the replace.
     fireEvent.click(await screen.findByRole("button", { name: RESULT_CARD }));
-    const resultTab = await screen.findByRole("tab", { name: /q:result_1/ });
+    const resultTab = await screen.findByRole("tab", { name: /result_1/ });
     fireEvent.click(startTab);
     return { startTab, resultTab, datasetTab };
   }
@@ -1126,7 +1011,7 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
     expect(startTab).toHaveAttribute("tabindex", "-1");
     expect(resultTab).toHaveAttribute("tabindex", "0");
     expect(
-      within(panelOf(resultTab)).getByRole("heading", { name: /q:result_1/ }),
+      within(panelOf(resultTab)).getByRole("heading", { name: /result_1/ }),
     ).toBeInTheDocument();
 
     // Second stop: the wrap lands on the head -- the dataset tab, whose
@@ -1353,7 +1238,7 @@ describe("App right-sidebar tab keyboard contract (issue #760, #1689 strip)", ()
     expect(resultTab).toHaveAttribute("aria-selected", "true");
     expect(datasetTab).toHaveAttribute("aria-selected", "false");
     expect(
-      within(panelOf(resultTab)).getByRole("heading", { name: /q:result_1/ }),
+      within(panelOf(resultTab)).getByRole("heading", { name: /result_1/ }),
     ).toBeInTheDocument();
     fireEvent.click(datasetTab);
     expect(datasetTab).toHaveAttribute("aria-selected", "true");

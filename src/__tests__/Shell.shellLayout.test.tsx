@@ -150,14 +150,14 @@ describe("App three-column shell (issue #79 ACs)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
     fireEvent.change(screen.getByLabelText("提问"), { target: { value: "总共几行" } });
     fireEvent.click(screen.getByRole("button", { name: "提问" }));
-    // The settled promotion opens + focuses its result tab (the producing
-    // question is the tab's label, #1689).
+    // The settled promotion opens + focuses its result tab (the node's
+    // display name is the tab's label, #1719).
     await waitFor(() =>
-      expect(screen.getByRole("tab", { name: "总共几行" })).toHaveAttribute("aria-selected", "true"),
+      expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true"),
     );
     // The right-sidebar ResultView heading appears (chart+table pane).
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /总共几行/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
   });
 
@@ -179,7 +179,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
       fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
     }
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument(),
     );
     // Baseline: openSession's creation turn already fired one (rejected) ask.
     const asksBeforeClick = vi.mocked(askQuestion).mock.calls.length;
@@ -187,7 +187,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
     fireEvent.click(screen.getByRole("button", { name: /结果：result_1/ }));
     // viewedResult moved to result_1; the right sidebar now shows result_1.
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
     // No NEW ask / mutation IPC fired by the click -- active is untouched.
     expect(vi.mocked(askQuestion).mock.calls.length).toBe(asksBeforeClick);
@@ -274,11 +274,11 @@ describe("App three-column shell (issue #79 ACs)", () => {
       const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
       fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
     }
-    expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument();
     // Click result_1 in the rail -> only viewedResult moves -> right sidebar shows result_1's table.
     fireEvent.click(screen.getByRole("button", { name: /结果：result_1/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
   });
 

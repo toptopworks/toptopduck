@@ -241,12 +241,29 @@ export function tabResolves(
   }
 }
 
+/** The display label for a result node: the working set's renamable display
+ * name, falling back to the stable reference name (ADR-0037). Reads the live
+ * working-set descriptor, not the turn's promotion snapshot, so the instance
+ * tab strip and the result face follow a rename together; a result no longer
+ * in the working set (a discarded result still resolvable from the thread)
+ * keeps its stable name. Blank (including whitespace-only) names fall back. */
+export function resultDisplayName(
+  datasets: ReadonlyArray<DatasetDescriptor>,
+  referenceName: string,
+): string {
+  const dataset = datasets.find((d) => d.reference_name === referenceName);
+  const name = dataset?.display_name.trim();
+  return name || referenceName;
+}
+
 /** The strip label facts for a tab identity. `title` is the raw label text;
  * null = the kind's generic word (viz: the spec has no title to take) which
- * the strip renders through i18n. Robust against transient races: a payload
- * / descriptor that has not landed yet falls back to the raw identity key
- * (the reference name / path basename), so the strip never blinks -- real
- * disappearances close the tab via `pruneTabs`, not a label change. */
+ * the strip renders through i18n. A result tab names the node by its display
+ * name (#1719) while the producing question rides alongside for the tooltip.
+ * Robust against transient races: a payload / descriptor that has not landed
+ * yet falls back to the raw identity key (the reference name / path basename),
+ * so the strip never blinks -- real disappearances close the tab via
+ * `pruneTabs`, not a label change. */
 export function tabTitle(
   thread: ThreadEntry[],
   datasets: ReadonlyArray<DatasetDescriptor>,
@@ -257,7 +274,10 @@ export function tabTitle(
       return { title: null, question: null };
     case "result": {
       const payload = findMaterializedPayload(thread, id.referenceName);
-      return { title: payload?.question ?? id.referenceName, question: payload?.question ?? null };
+      return {
+        title: resultDisplayName(datasets, id.referenceName),
+        question: payload?.question ?? null,
+      };
     }
     case "dataset": {
       const d = datasets.find((row) => row.reference_name === id.referenceName);
@@ -378,14 +398,14 @@ export function findMaterializedPayload(
   return null;
 }
 
-/** The primary result of the latest Materialized turn (issue #757 "latest"):
- * scan tail-first for the last turn whose outcome is Materialized AND carries
+/** The primary result of the latest Materialized turn (the ADR-0114 landing
+ * policy): scan tail-first for the last turn whose outcome is Materialized AND carries
  * a primary (the promotion chain's tail, ADR-0084). Trailing non-materialized
  * turns are skipped -- the right sidebar is inert to them (ADR-0114), so they
  * never age the viewed result -- as are promotion-less Materialized turns.
  * null when the thread materialized no primary. Shared by the first-content
- * memo and the "back to latest" / auto-open moves so they stay one scan,
- * never two drifting implementations. */
+ * readiness memo and the resume landing so they stay one scan, never two
+ * drifting implementations. */
 export function findLatestMaterializedPrimary(thread: ThreadEntry[]): string | null {
   for (let i = thread.length - 1; i >= 0; i--) {
     const entry = thread[i];
@@ -508,15 +528,9 @@ export type RightSidebarContent =
     assumption: string | null;
     viz: VizSpec | null;
     /** Issue #758: the question that produced this result -- the stale
-     *  banner's rerun fires it. Always present on the result branch: the
-     *  branch implies the payload resolved, and the payload carries it. */
+     *  banner's rerun fires it and the face renders it under the node name. */
     question: string;
     staleAnchor: StaleAnchor | null;
-    /** Issue #757: the viewed result is not the latest Materialized turn's
-     *  primary -- the user is looking at a past result. A derived fact, not a
-     *  state (ADR-0114): a trailing B/C/D turn does not flag the view as
-     *  historical, and a non-tail promotion of the latest turn does. */
-    viewingHistory: boolean;
   }
   | {
     kind: "file";
@@ -585,10 +599,6 @@ export function deriveRightSidebarContent(
           viz: payload.viz,
           question: payload.question,
           staleAnchor: staleByReference.get(viewedResult.referenceName) ?? null,
-          // The result branch implies the thread materialized SOMETHING, so the
-          // latest primary resolves; the comparison still holds when it
-          // wouldn't (any non-null name !== null).
-          viewingHistory: viewedResult.referenceName !== findLatestMaterializedPrimary(thread),
         };
       }
       // viewedResult points at a turn not currently in the thread (optimistic

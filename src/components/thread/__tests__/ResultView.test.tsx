@@ -53,14 +53,25 @@ const MANY_COLUMNS = Array.from({ length: COLUMN_DISCLOSURE_THRESHOLD + 1 }, (_,
   canonical_type: "VARCHAR",
 }));
 
+/** The zh-CN pagination range line -- the only row-count face since #1719
+ *  retired the header meta. */
+function rangeText(start: number, end: number, total: number): string {
+  return catalogFor("zh-CN")["result.pagination.range"]
+    .replace("{start}", String(start))
+    .replace("{end}", String(end))
+    .replace("{total}", String(total));
+}
+
 describe("ResultView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("renders rows, total, and the assumption note from readRows", async () => {
-    // AC: the materialized result is shown as a table + row count; the
-    // assumption note (ADR-0009) renders as a correctable side note.
+  it("renders rows and the assumption note from readRows", async () => {
+    // AC: the materialized result is shown as a table; the assumption note
+    // (ADR-0009) renders as a correctable side note. The header no longer
+    // carries a row-count meta -- the sticky pagination range is the only
+    // count face.
     vi.mocked(readRows).mockResolvedValue({
       columns: [{ name: "n", canonical_type: "BIGINT" }],
       rows: [["5"]],
@@ -72,20 +83,22 @@ describe("ResultView", () => {
     await waitFor(() => expect(readRows).toHaveBeenCalledWith("sess-1", "result_1", 0, 100));
     // The page lands via the query observer (a notifyManager macrotask), so
     // data assertions wait for the render with findBy*, never the fetch call.
-    expect(await screen.findByText(/行数：1/)).toBeInTheDocument();
+    expect(await screen.findByText(rangeText(1, 1, 1))).toBeInTheDocument();
     expect(screen.getByText("n")).toBeInTheDocument(); // column header
     expect(screen.getByText("5")).toBeInTheDocument(); // cell value
     expect(screen.getByText(/假设：把 id 当作主键/)).toBeInTheDocument();
+    // The retired header meta stays retired.
+    expect(screen.queryByText(/行数：/)).not.toBeInTheDocument();
     // Issue #768 "neither" combo: no threshold crossed -> no info banner.
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
-  it("titles the result with the producing question verbatim (issue #772)", async () => {
-    // The question replaces the machine reference name as the pane's title;
-    // the "Result: " prefix retires (the tab already names the pane). The full
-    // text stays in the DOM inside the heading, so the table's accessible name
-    // (aria-labelledby -> this heading) carries the whole question even while
-    // the truncate utility clips it visually.
+  it("names the result with its node display name and renders the question below (#1719)", async () => {
+    // The heading is the node's display name (resolved by the caller from the
+    // live working set), and the producing question rides as a muted second
+    // line -- not inside the heading, so the table's accessible name
+    // (aria-labelledby -> the heading) is the node name.
+    const TITLE = "各部门薪资";
     const QUESTION = "按部门统计平均薪资，并列出前五";
     vi.mocked(readRows).mockResolvedValue({
       columns: [{ name: "n", canonical_type: "BIGINT" }],
@@ -95,24 +108,29 @@ describe("ResultView", () => {
       limit: 100,
     });
     renderI18n(
-      <ResultView sessionId="sess-1" referenceName="result_1" question={QUESTION} assumption={null} viz={null} />,
+      <ResultView sessionId="sess-1" referenceName="result_1" displayName={TITLE} question={QUESTION} assumption={null} viz={null} />,
     );
-    const heading = screen.getByRole("heading", { name: QUESTION });
+    const heading = screen.getByRole("heading", { name: TITLE });
     const table = screen.getByRole("table");
     expect(table.getAttribute("aria-labelledby")).toBe(heading.id);
-    // prefix retired on the normal path
+    // The catalog prefix stays retired on the normal path.
     expect(screen.queryByText(/结果：/)).not.toBeInTheDocument();
     // Truncation posture (jsdom cannot compute layout, so pin the classes per
     // this file's utility-pin convention): the span is block + truncate.
-    const titleText = within(heading).getByText(QUESTION);
+    const titleText = within(heading).getByText(TITLE);
     expect(titleText).toHaveClass("block", "truncate");
     // Issue #864: the pane title carries headline-sm (16px/600) explicitly --
     // the right-sidebar-body 14px baseline inherits into a bare h2, which would
     // flatten the result title to body size with zero hierarchy.
     expect(heading).toHaveClass("text-base", "font-semibold");
+    // The question is the second line, muted and outside the heading.
+    expect(within(heading).queryByText(QUESTION)).not.toBeInTheDocument();
+    const questionText = screen.getByText(QUESTION);
+    expect(questionText).toHaveClass("block", "truncate");
+    expect(questionText.closest("p")).toHaveClass("text-xs", "text-muted-foreground");
     // Hover recovery (ADR-0050): the truncated trigger opens the tooltip with
     // the full question (jsdom reports 0 width, so the overflow gate passes).
-    fireEvent.pointerMove(titleText);
+    fireEvent.pointerMove(questionText);
     await waitFor(() => {
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip.textContent).toContain(QUESTION);
@@ -122,12 +140,9 @@ describe("ResultView", () => {
     });
   });
 
-  it("falls back to the reference-name title when the question is empty (issue #772)", async () => {
-    // The question is required at the derivation layer and the composer
-    // rejects blank submits, so an empty string is the only degenerate form
-    // (an ask caller bypassing the editor's trim guard); the title degrades
-    // to the reference name via the existing catalog key -- never an empty
-    // heading.
+  it("falls back to the reference name when no node title is passed (#1719)", async () => {
+    // A caller with no descriptor (or a direct unit render) degrades to the
+    // stable reference name -- never an empty heading.
     vi.mocked(readRows).mockResolvedValue({
       columns: [{ name: "n", canonical_type: "BIGINT" }],
       rows: [["5"]],
@@ -135,9 +150,27 @@ describe("ResultView", () => {
       offset: 0,
       limit: 100,
     });
-    renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="" assumption={null} viz={null} />);
+    renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
     await waitFor(() => expect(readRows).toHaveBeenCalled());
-    expect(screen.getByRole("heading", { name: "结果：result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "result_1" })).toBeInTheDocument();
+  });
+
+  it("renders no question line when the question is empty (#1719)", async () => {
+    // The question is required at the derivation layer and the composer
+    // rejects blank submits, so an empty string is the only degenerate form
+    // (an ask caller bypassing the editor's trim guard); the second line is
+    // skipped rather than rendered blank.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "n", canonical_type: "BIGINT" }],
+      rows: [["5"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" displayName="Revenue" question="" assumption={null} viz={null} />);
+    await waitFor(() => expect(readRows).toHaveBeenCalled());
+    expect(screen.getByRole("heading", { name: "Revenue" })).toBeInTheDocument();
+    expect(screen.queryByText(/结果：/)).not.toBeInTheDocument();
   });
 
   it("paginates forward and discloses a total larger than the page", async () => {
@@ -169,7 +202,7 @@ describe("ResultView", () => {
     });
     renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
     await waitFor(() => expect(readRows).toHaveBeenCalledWith("sess-1", "result_1", 0, 100));
-    expect(await screen.findByText(/行数：0/)).toBeInTheDocument();
+    expect(await screen.findByText(rangeText(0, 0, 0))).toBeInTheDocument();
     expect(screen.getByText(/（无数据行）/)).toBeInTheDocument();
   });
 
@@ -563,7 +596,7 @@ describe("ResultView", () => {
     await waitFor(() => expect(readRows).toHaveBeenCalled());
     // Wait for the page to land before the negative assertion, or the note's
     // absence could pass on the pre-settle render (a false green).
-    expect(await screen.findByText(/行数：10000/)).toBeInTheDocument();
+    expect(await screen.findByText(rangeText(1, 1, ROW_DISCLOSURE_THRESHOLD))).toBeInTheDocument();
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 

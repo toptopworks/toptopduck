@@ -135,7 +135,7 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
     fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument(),
     );
     // ADR-0047 stage-stale: the right sidebar shows the old table + disclosure.
     expect(screen.getByText(/此结果已失效/)).toBeInTheDocument();

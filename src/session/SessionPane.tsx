@@ -34,6 +34,7 @@ import { useWorkingSet, type ReplaceFlightInfo, type ReplaceProgress, type UseWo
 import { useArtifactAutoOpen } from "./useArtifactAutoOpen";
 import { cn } from "@/lib/utils";
 import type { ThreadEntry } from "../types/thread";
+import type { DatasetDescriptor } from "../types/dataset";
 import {
   INITIAL_TAB_GROUP,
   START_RIGHT_SIDEBAR_TAB,
@@ -42,10 +43,10 @@ import {
   closeTab,
   deriveRightSidebarContent,
   dragDropIndex,
-  findLatestMaterializedPrimary,
   moveTab,
   openTab,
   pruneTabs,
+  resultDisplayName,
   stripRevealDelta,
   STRIP_FADE_PX,
   tabKey,
@@ -628,16 +629,6 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
     (spec: string) => openInstance({ kind: "viz", spec }),
     [openInstance],
   );
-  // Issue #757: the history indicator's "back to latest" exit -- lands on
-  // the latest primary's tab (reopens it if the user closed it). The exit
-  // only renders while a result tab is showing, so no fold composition.
-  const handleJumpToLatest = useCallback(() => {
-    const latest = findLatestMaterializedPrimary(s.thread);
-    if (latest !== null) {
-      setTabGroup((g) => openTab(g, { kind: "result", referenceName: latest }).group);
-    }
-  }, [s.thread]);
-
   // #1689: the artifact auto-open one-shot (ADR-0124 Decision 3) -- a
   // delivered file opens its own tab. The hook's turnMaterialized guard
   // keeps the promotion semantics owning the stage on both-present turns;
@@ -1750,9 +1741,9 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                   key={`result-${regionRetryEpoch}`}
                   content={activeContent}
                   sessionId={sessionId}
+                  datasets={s.datasets}
                   onResetRegion={resetSessionCache}
                   onResetArtifact={resetArtifactCache}
-                  onJumpToLatest={handleJumpToLatest}
                   onRerun={handleAskAgain}
                   busy={s.loading}
                 />
@@ -1842,14 +1833,17 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
 function RightSidebarResult({
   content,
   sessionId,
+  datasets,
   onResetRegion,
   onResetArtifact,
-  onJumpToLatest,
   onRerun,
   busy,
 }: {
   content: RightSidebarContent;
   sessionId: string;
+  /** #1719: the live working-set descriptors -- the result face resolves its
+   *  node name from the same source as the instance tab strip. */
+  datasets: ReadonlyArray<DatasetDescriptor>;
   /** ADR-0058 L2 result-partition retry: remove the session slice so a
    *  remounted ResultView re-fetches fresh rows instead of re-throwing against
    *  the stale page that crashed it. */
@@ -1857,9 +1851,6 @@ function RightSidebarResult({
   /** Issue #1212 artifact-partition retry: drop the viewed file's
    *  exists/text cache entries so a remounted ArtifactView re-reads fresh. */
   onResetArtifact: (path: string) => void;
-  /** Issue #757: the history indicator's "back to latest" exit (moves
-   *  viewedResult to the latest Materialized turn's primary). */
-  onJumpToLatest: () => void;
   /** Issue #758: fires a question as a fresh turn -- the stale banner's
    *  rerun binds the viewed result's producing question onto it. */
   onRerun: (question: string) => void;
@@ -1874,44 +1865,19 @@ function RightSidebarResult({
       // own try/catch stays internal per ADR-0033/0058 L0; this catches the
       // rest) degrades only this block, not the Thread rail or QuestionBar.
       return (
-        <>
-          {content.viewingHistory && (
-            // Issue #757: the right sidebar is showing a past result, not the
-            // latest Materialized primary -- a derived fact (ADR-0114), so the
-            // indicator rides the derivation and adds no state. Informational,
-            // not cautionary (the stale disclosure owns the warning surface),
-            // so the default info Alert + role="note" pairing (alert.tsx). The
-            // exit button shares the alert row; ResultView below is untouched.
-            <Alert role="note" className="mb-2">
-              <AlertDescription className="flex items-center justify-between gap-3">
-                <p className="m-0">
-                  <FormattedMessage
-                    id="session.historyResult.message"
-                    defaultMessage="Viewing a past result, not the latest one."
-                  />
-                </p>
-                <Button variant="outline" size="sm" onClick={onJumpToLatest}>
-                  <FormattedMessage
-                    id="session.historyResult.backToLatest"
-                    defaultMessage="Back to latest"
-                  />
-                </Button>
-              </AlertDescription>
-            </Alert>
-          )}
-          <ErrorBoundary name="result" onReset={onResetRegion}>
-            <ResultView
-              sessionId={sessionId}
-              referenceName={content.referenceName}
-              question={content.question}
-              assumption={content.assumption}
-              viz={content.viz}
-              staleAnchor={content.staleAnchor}
-              onRerun={() => onRerun(content.question)}
-              rerunBusy={busy}
-            />
-          </ErrorBoundary>
-        </>
+        <ErrorBoundary name="result" onReset={onResetRegion}>
+          <ResultView
+            sessionId={sessionId}
+            referenceName={content.referenceName}
+            displayName={resultDisplayName(datasets, content.referenceName)}
+            question={content.question}
+            assumption={content.assumption}
+            viz={content.viz}
+            staleAnchor={content.staleAnchor}
+            onRerun={() => onRerun(content.question)}
+            rerunBusy={busy}
+          />
+        </ErrorBoundary>
       );
     case "file":
       // ADR-0124 Decision 3/4 (issue #1088): the artifact stage -- one file
