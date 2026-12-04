@@ -85,6 +85,9 @@ vi.mock("@/components/ui/dropdown-menu", () => {
       </div>
     );
   }
+  function DropdownMenuLabel({ children }: { children: ReactNode }) {
+    return <div>{children}</div>;
+  }
   function DropdownMenuSeparator() {
     return <div role="separator" />;
   }
@@ -111,6 +114,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
     DropdownMenuTrigger,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuLabel,
     DropdownMenuSeparator,
     DropdownMenuSub,
     DropdownMenuSubTrigger,

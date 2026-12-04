@@ -561,7 +561,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       const dataTrigger = await screen.findByRole("button", { name: "添加数据" });
       fireEvent.pointerDown(dataTrigger);
       fireEvent.click(dataTrigger);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "添加数据文件" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^文件/ }));
       await waitFor(() =>
         expect(screen.getByRole("button", { name: "移除文件：a.csv" })).toBeInTheDocument(),
       );

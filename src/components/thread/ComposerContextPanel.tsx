@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { useIntl } from "react-intl";
 import { FilePlus, FolderPlus, Plus } from "lucide-react";
 import { pickDataDirectory, pickDataFiles } from "../dataset/pickDataFiles";
@@ -5,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
@@ -25,13 +27,18 @@ import {
 // only explicit skill channels). The retired standalone source entry (the
 // right-sidebar-hero FileDropzone button) moved here (ADR-0083).
 
+// While the menu is open Radix stamps data-state="open" on the trigger; the
+// face keeps the transit wash (it reads as held, not just hovered). The glyph
+// stays "+" -- the menu is an insert surface, not a modal the button toggles
+// into a close command.
 const TRIGGER_CLASS =
-  "composer-context-trigger relative inline-flex size-9 items-center justify-center rounded-md border border-border bg-card text-foreground transition-colors hover:bg-transit";
+  "composer-context-trigger relative inline-flex size-9 items-center justify-center rounded-md border border-border bg-card text-foreground transition-colors hover:bg-transit data-[state=open]:bg-transit";
 
-// The menu entry chrome: the icon + label read as one compact row (the
+// The menu entry chrome: roomier than the shadcn default row so each entry
+// carries its label and its right-aligned scope hint on one line (the
 // dropdown's own padding carries the hit area, and app.css's [role=menuitem]
 // baseline already sets the pointer hand).
-const ITEM_CLASS = "flex items-center gap-2";
+const ITEM_CLASS = "flex items-center gap-2 rounded-md px-2.5 py-2";
 
 export type ComposerContextPanelProps = {
   /** Stage the picked data-file paths onto the composer's data staging
@@ -49,6 +56,34 @@ export function ComposerContextPanel({
   onStageDirectory,
 }: ComposerContextPanelProps) {
   const intl = useIntl();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // The panel is the composer card's twin (dsh posture): same width, left
+  // edges flush, floating above the bar. Radix anchors to the trigger, so
+  // the bar's geometry is measured once per open and fed back as the
+  // content's width + align offset. jsdom reports a zero rect -- the guard
+  // keeps the class fallback (min-w-52) in tests instead of a 0px panel.
+  const [menuGeometry, setMenuGeometry] = useState<{
+    width: number;
+    alignOffset: number;
+    sideOffset: number;
+  } | null>(null);
+
+  function measureBar() {
+    const trigger = triggerRef.current;
+    const bar = trigger?.closest("form.question-bar");
+    if (!trigger || !bar) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    if (barRect.width <= 0) return;
+    setMenuGeometry({
+      width: barRect.width,
+      alignOffset: Math.round(barRect.left - triggerRect.left),
+      // Anchor is the trigger inside the card; lift the panel past the
+      // whole bar's top edge (plus the 4px gap) so it floats ABOVE the
+      // composer instead of over it.
+      sideOffset: Math.round(triggerRect.top - barRect.top) + 4,
+    });
+  }
 
   async function pickFiles() {
     const paths = await pickDataFiles(intl);
@@ -66,32 +101,67 @@ export function ComposerContextPanel({
     id: "composer.contextPanel.menuTitle",
     defaultMessage: "Add data",
   });
-  // The item labels share the working-set domain's vocabulary (#1708): the
-  // start face's unified add-data entry formats the same ids.
+  // The panel names its group once (the header) and the rows carry short
+  // labels + their scope hint, so the format coverage ("Parquet") is visible
+  // before the file dialog opens. The start face's unified add-data entry
+  // keeps the shared working-set ids (#1708): this is the menu's own
+  // naming, not a vocabulary fork.
   const filesLabel = intl.formatMessage({
-    id: "workingSet.addData.file",
-    defaultMessage: "Add data file",
+    id: "composer.dataMenu.file",
+    defaultMessage: "File",
+  });
+  const filesHint = intl.formatMessage({
+    id: "composer.dataMenu.fileHint",
+    defaultMessage: "Supports CSV, Excel, JSON, Parquet",
   });
   const directoryLabel = intl.formatMessage({
-    id: "workingSet.addData.directory",
-    defaultMessage: "Add data directory",
+    id: "composer.dataMenu.directory",
+    defaultMessage: "Directory",
+  });
+  const directoryHint = intl.formatMessage({
+    id: "composer.dataMenu.directoryHint",
+    defaultMessage: "Parquet files in the folder, recursive",
   });
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => open && measureBar()}>
       <DropdownMenuTrigger asChild>
-        <button type="button" className={TRIGGER_CLASS} aria-label={menuLabel}>
+        <button
+          type="button"
+          ref={triggerRef}
+          className={TRIGGER_CLASS}
+          aria-label={menuLabel}
+        >
           <Plus className="size-4" aria-hidden />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      {/* The panel is the composer card's twin, so its radius follows the
+          card's rounded-lg rather than the popover token's rounded-md
+          (DESIGN.md) -- a deliberate, user-ruled match. */}
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        alignOffset={menuGeometry?.alignOffset ?? 0}
+        sideOffset={menuGeometry?.sideOffset ?? 4}
+        style={menuGeometry ? { width: menuGeometry.width } : undefined}
+        className="min-w-52 rounded-lg p-1.5"
+      >
+        <DropdownMenuLabel className="px-2.5 pt-1 pb-1 text-xs font-normal text-muted-foreground">
+          {menuLabel}
+        </DropdownMenuLabel>
         <DropdownMenuItem className={ITEM_CLASS} onSelect={() => void pickFiles()}>
           <FilePlus className="size-4" aria-hidden />
-          {filesLabel}
+          <span>{filesLabel}</span>
+          <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+            {filesHint}
+          </span>
         </DropdownMenuItem>
         <DropdownMenuItem className={ITEM_CLASS} onSelect={() => void pickDirectory()}>
           <FolderPlus className="size-4" aria-hidden />
-          {directoryLabel}
+          <span>{directoryLabel}</span>
+          <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+            {directoryHint}
+          </span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

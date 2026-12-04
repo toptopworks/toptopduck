@@ -230,7 +230,7 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     const trigger = await within(bar).findByRole("button", { name: "添加数据" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "添加数据文件" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^文件/ }));
 
     // ADR-0157: the pick STAGES -- both files land as named chips on the
     // bar, ingest waits for the commit boundary (no immediate batch).

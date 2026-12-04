@@ -50,15 +50,19 @@ describe("ComposerContextPanel (+ data menu)", () => {
   it("offers both entries from the single + trigger", () => {
     renderMenu();
     openMenu();
-    expect(screen.getByRole("menuitem", { name: "Add data file" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Add data directory" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /^File/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /^Directory/ })).toBeInTheDocument();
+    // The menu states the file entry's format coverage before the dialog
+    // opens (the dsh-style scope hint).
+    expect(screen.getByRole("menuitem", { name: /^File/ })).toHaveTextContent(/Parquet/);
+    expect(screen.getByRole("menuitem", { name: /^Directory/ })).toHaveTextContent(/Parquet/);
   });
 
   it("stages a file pick through onStageFiles (both postures stage, ADR-0157)", async () => {
     vi.mocked(open).mockResolvedValue(["/a.csv", "/b.csv"]);
     const { onStageFiles } = renderMenu();
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add data file" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^File/ }));
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
     await waitFor(() => expect(onStageFiles).toHaveBeenCalledWith(["/a.csv", "/b.csv"]));
   });
@@ -67,7 +71,7 @@ describe("ComposerContextPanel (+ data menu)", () => {
     vi.mocked(open).mockResolvedValue("/data/logs");
     const { onStageDirectory } = renderMenu();
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add data directory" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Directory/ }));
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({ directory: true, multiple: false }),
     );
@@ -78,7 +82,7 @@ describe("ComposerContextPanel (+ data menu)", () => {
     vi.mocked(open).mockResolvedValue(null);
     const { onStageFiles, onStageDirectory } = renderMenu();
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add data file" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^File/ }));
     await waitFor(() => expect(open).toHaveBeenCalled());
     expect(onStageFiles).not.toHaveBeenCalled();
     expect(onStageDirectory).not.toHaveBeenCalled();
@@ -94,7 +98,7 @@ describe("ComposerContextPanel (+ data menu)", () => {
     openMenu();
     expect(screen.queryByText(/queued/)).not.toBeInTheDocument();
     expect(screen.queryByText(/once a session has started/)).not.toBeInTheDocument();
-    const directoryEntry = screen.getByRole("menuitem", { name: "Add data directory" });
+    const directoryEntry = screen.getByRole("menuitem", { name: /^Directory/ });
     expect(directoryEntry).not.toHaveAttribute("aria-disabled", "true");
   });
 });
