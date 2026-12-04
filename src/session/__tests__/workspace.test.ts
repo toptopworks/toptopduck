@@ -383,6 +383,10 @@ describe("tabResolves / tabTitle (liveness + label)", () => {
     // is the honest label, never a blank heading.
     datasets[0].display_name = "";
     expect(resultDisplayName(datasets, "result_1")).toBe("result_1");
+    // Whitespace-only is the same unlabelled form -- the trim guard makes
+    // the fallback fire (dropping .trim() turns this into a blank label).
+    datasets[0].display_name = "   ";
+    expect(resultDisplayName(datasets, "result_1")).toBe("result_1");
     datasets[0].display_name = "Revenue";
     expect(resultDisplayName(datasets, "result_1")).toBe("Revenue");
     expect(resultDisplayName(datasets, "result_9")).toBe("result_9");

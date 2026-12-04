@@ -256,8 +256,9 @@ export function ResultView({
   const showColumnDisclosure = columns.length > COLUMN_DISCLOSURE_THRESHOLD;
 
   // #1719: the node name -- the working-set display name resolved by the
-  // caller, degrading to the stable reference name (never an empty heading).
-  const nodeTitle = displayName || referenceName;
+  // caller, degrading to the stable reference name (never an empty heading;
+  // blank names fall back, the same policy as resultDisplayName).
+  const nodeTitle = displayName?.trim() || referenceName;
 
   return (
     <section className="result-view">

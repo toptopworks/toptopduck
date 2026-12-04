@@ -703,7 +703,9 @@ describe("App ask flow", () => {
       expect(askQuestion).toHaveBeenCalledWith("sess-1", "总共几行", []),
     );
     // The settled Materialized turn opens + focuses its result tab (the
-    // node's display name is the tab's label, #1719)...
+    // tab names the node, #1719; this fixture's working set carries no
+    // display-named descriptor, so the label resolves through the
+    // reference-name fallback)...
     await waitFor(() =>
       expect(
         screen.getByRole("tab", { name: "result_1" }),

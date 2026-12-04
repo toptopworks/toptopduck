@@ -435,7 +435,8 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /结果：result_2/ })).toBeInTheDocument(),
     );
-    // The tab's label is the node's display name (#1719).
+    // The tab names the node (#1719) -- no display-named descriptor here,
+    // so the label is the reference-name fallback.
     expect(await screen.findByRole("tab", { name: "result_2" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
       "aria-current",
@@ -475,9 +476,10 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /结果：result_1/ })).toBeInTheDocument(),
     );
-    // The view followed the produced result (its tab opened, labelled with
-    // the node's display name); the panel stayed folded -- the session was
-    // already contented by the resumed data alone.
+    // The view followed the produced result (its tab opened, named for the
+    // node -- the reference-name fallback, no display-named descriptor
+    // here); the panel stayed folded -- the session was already contented
+    // by the resumed data alone.
     expect(await screen.findByRole("tab", { name: "result_1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",

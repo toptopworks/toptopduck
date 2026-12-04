@@ -1382,8 +1382,9 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                   const isCarried = dragFace?.key === tabKey(id);
                   // Truncation recovery rides the OS-native title (the
                   // WorkingSetList posture -- no popper to keep
-                  // pointer-transparent); a result tab names the full
-                  // question AND its reference, per #1689's label contract.
+                  // pointer-transparent); a result tab's tooltip carries the
+                  // full question AND its reference, while the chip label is
+                  // the node's display name (#1719).
                   const tabTip =
                     id.kind === "result"
                       ? [label.question, id.referenceName].filter(Boolean).join(" · ")
