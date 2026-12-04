@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useIntl, FormattedMessage } from "react-intl";
-import { Archive, Info, Pencil, RefreshCw, Table2, Trash2, X } from "lucide-react";
+import { ArchiveX, Pencil, RefreshCw, SquareText, Table2, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
 import { provenanceFace } from "./provenanceFace";
@@ -395,25 +395,6 @@ function DatasetRow({
             its own, so the pill div is the buttons' direct flex parent and
             the has-focus-visible hook sees each tabbed-into action. */}
             <div className={ROW_ACTIONS_OVERLAY}>
-              {onOpenDetails && (
-                <RowActionButton
-                  hintKey={key("details")}
-                  open={isTipOpen("details")}
-                  tip={tip}
-                  title={intl.formatMessage({
-                    id: "workingSet.openDetails.hint",
-                    defaultMessage: "Details",
-                  })}
-                  ariaLabel={intl.formatMessage(
-                    { id: "workingSet.openDetails.ariaLabel", defaultMessage: "Open details for {name}" },
-                    { name: d.display_name },
-                  )}
-                  actionClass="details"
-                  icon={<Info className="h-3.5 w-3.5" aria-hidden="true" />}
-                  disabled={loading}
-                  onActivate={() => onOpenDetails(d.reference_name)}
-                />
-              )}
               <RowActionButton
                 hintKey={key("rename")}
                 open={isTipOpen("rename")}
@@ -428,6 +409,25 @@ function DatasetRow({
                 disabled={loading}
                 onActivate={(e) => onOpenRename(d, e.currentTarget)}
               />
+              {onOpenDetails && (
+                <RowActionButton
+                  hintKey={key("details")}
+                  open={isTipOpen("details")}
+                  tip={tip}
+                  title={intl.formatMessage({
+                    id: "workingSet.openDetails.hint",
+                    defaultMessage: "Details",
+                  })}
+                  ariaLabel={intl.formatMessage(
+                    { id: "workingSet.openDetails.ariaLabel", defaultMessage: "Open details for {name}" },
+                    { name: d.display_name },
+                  )}
+                  actionClass="details"
+                  icon={<SquareText className="h-3.5 w-3.5" aria-hidden="true" />}
+                  disabled={loading}
+                  onActivate={() => onOpenDetails(d.reference_name)}
+                />
+              )}
               {actions.replace && onPickReplace && (
                 <RowActionButton
                   hintKey={key("replace")}
@@ -480,7 +480,7 @@ function DatasetRow({
                     { name: d.display_name },
                   )}
                   actionClass="discard"
-                  icon={<Archive className="h-3.5 w-3.5" aria-hidden="true" />}
+                  icon={<ArchiveX className="h-3.5 w-3.5" aria-hidden="true" />}
                   disabled={loading}
                   onActivate={(e) => onOpenDiscard(d, e.currentTarget)}
                 />
@@ -508,12 +508,6 @@ function DatasetRow({
         {/* Icon + text rows mirror the session-header menu's item shape
             (ADR-0093), and the labels reuse its catalog keys instead of a
             menu-specific namespace (delete rides Trash2 there, not X). */}
-        {onOpenDetails && (
-          <ContextMenuItem disabled={loading} onSelect={() => onOpenDetails(d.reference_name)}>
-            <Info aria-hidden />
-            <FormattedMessage id="workingSet.openDetails.hint" defaultMessage="Details" />
-          </ContextMenuItem>
-        )}
         <ContextMenuItem
           disabled={loading}
           onSelect={() => {
@@ -523,6 +517,12 @@ function DatasetRow({
           <Pencil aria-hidden />
           <FormattedMessage id="common.rename" defaultMessage="Rename" />
         </ContextMenuItem>
+        {onOpenDetails && (
+          <ContextMenuItem disabled={loading} onSelect={() => onOpenDetails(d.reference_name)}>
+            <SquareText aria-hidden />
+            <FormattedMessage id="workingSet.openDetails.hint" defaultMessage="Details" />
+          </ContextMenuItem>
+        )}
         {actions.replace && onPickReplace && (
           <ContextMenuItem disabled={loading} onSelect={() => onPickReplace(d)}>
             <RefreshCw aria-hidden />
@@ -548,7 +548,7 @@ function DatasetRow({
               if (rowRef.current) onOpenDiscard(d, rowRef.current);
             }}
           >
-            <Archive aria-hidden />
+            <ArchiveX aria-hidden />
             <FormattedMessage id="workingSet.discard.hint" defaultMessage="Discard" />
           </ContextMenuItem>
         )}

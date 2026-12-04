@@ -94,12 +94,19 @@ interface ResultViewProps {
   /** ADR-0056: the session this result belongs to -- readRows addresses it. */
   sessionId: string;
   referenceName: string;
-  /** Issue #772: the question that produced this result -- the pane title's
-   * text, rendered verbatim (user data, never the catalog). Required like its
-   * domain source (RightSidebarContent.result.question, itself derived from the
-   * required persisted turn field); an empty string (the only degenerate form
-   * -- an ask IPC caller bypassing the composer's trim guard) falls back to
-   * the reference-name title, never an empty heading. */
+  /** #1719: the result node's display name -- the pane heading's text. The
+   * caller resolves it from the live working-set descriptor (display name,
+   * falling back to the stable reference name); absent here (a direct unit
+   * render, or a caller with no descriptor) it degrades to the reference
+   * name, never an empty heading. */
+  displayName?: string;
+  /** Issue #772/#1719: the question that produced this result -- rendered
+   * verbatim (user data, never the catalog) as the muted second line under
+   * the node name, and the stale banner's rerun source. Required like its
+   * domain source (RightSidebarContent.result.question, itself derived from
+   * the required persisted turn field); an empty string (the only degenerate
+   * form -- an ask IPC caller bypassing the composer's trim guard) renders no
+   * second line. */
   question: string;
   assumption: string | null;
   /** The provider's optional viz spec for this result (ADR-0016/0033): null =
@@ -138,6 +145,7 @@ interface ResultViewProps {
 export function ResultView({
   sessionId,
   referenceName,
+  displayName,
   question,
   assumption,
   viz,
@@ -247,12 +255,17 @@ export function ResultView({
   const showRowDisclosure = total > ROW_DISCLOSURE_THRESHOLD;
   const showColumnDisclosure = columns.length > COLUMN_DISCLOSURE_THRESHOLD;
 
+  // #1719: the node name -- the working-set display name resolved by the
+  // caller, degrading to the stable reference name (never an empty heading;
+  // blank names fall back, the same policy as resultDisplayName).
+  const nodeTitle = displayName?.trim() || referenceName;
+
   return (
     <section className="result-view">
       {/* Issue #769: the header's take-it-away actions (export CSV / copy all)
-          sit right of the title + row-count meta. They live inside this view,
-          so the hero empty state (no result) never renders them. Failures land
-          in the same read-error banner as page-load rejects (issue #194 lane:
+          sit right of the title block. They live inside this view, so the
+          hero empty state (no result) never renders them. Failures land in
+          the same read-error banner as page-load rejects (issue #194 lane:
           toAppError kind "read"). */}
       <div className="flex items-start justify-between gap-2">
         {/* min-w-0 lets this flex child shrink so the truncating title clips
@@ -261,15 +274,24 @@ export function ResultView({
           {/* ADR-0067 (issue #173): the .result-view h2 margin rule retired
               from styles.css onto utility. */}
           <h2 id={headingId} className="mb-1 text-base font-semibold">
-            {question ? (
-              /* Issue #772: the title is the producing question's verbatim
-               * text -- a human coordinate, not the machine reference name
-               * (which stays rail-side). Single-line truncate with hover
-               * recovery; the full text stays in the DOM, so the table's
-               * aria-labelledby name carries it whole. The recovery tooltip
-               * keeps the question's line structure (the rail bubble's
-               * whitespace-pre-wrap posture, ADR-0103) so a multi-line
-               * question is recovered whole, not space-joined. */
+            {/* #1719: the heading names the node -- its display name (the
+             * reference name when no descriptor resolves). Single-line
+             * truncate with hover recovery; the full text stays in the DOM, so
+             * the table's aria-labelledby name carries it whole. */}
+            <TruncatingTooltip
+              text={nodeTitle}
+              className="block truncate"
+            >
+              {nodeTitle}
+            </TruncatingTooltip>
+          </h2>
+          {question && (
+            /* #1719: the producing question rides under the node name as a
+             * muted second line -- a human coordinate, rendered verbatim.
+             * The recovery tooltip keeps its line structure (the rail
+             * bubble's whitespace-pre-wrap posture, ADR-0103) so a multi-line
+             * question is recovered whole, not space-joined. */
+            <p className="mb-1 text-xs text-muted-foreground">
               <TruncatingTooltip
                 text={question}
                 className="block truncate"
@@ -277,26 +299,8 @@ export function ResultView({
               >
                 {question}
               </TruncatingTooltip>
-            ) : (
-              /* Degenerate-empty-string fallback (defense in depth: the
-               * derivation layer types the question required and the composer
-               * rejects blank submits, so only an ask caller bypassing the
-               * editor can land here): the reference-name title, never an
-               * empty heading. */
-              <FormattedMessage
-                id="result.title"
-                defaultMessage="Result: {name}"
-                values={{ name: referenceName }}
-              />
-            )}
-          </h2>
-          <p className="meta">
-            <FormattedMessage
-              id="result.rowCount"
-              defaultMessage="Rows: {count}"
-              values={{ count: total }}
-            />
-          </p>
+            </p>
+          )}
         </div>
         <ResultActions
           sessionId={sessionId}

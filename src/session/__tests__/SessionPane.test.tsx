@@ -1255,12 +1255,12 @@ describe("right-sidebar toggle placement", () => {
     // Open a result beside it, fold, and re-expand: the strip is exactly
     // what it folded with.
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    await screen.findByRole("tab", { name: "q:result_1" });
+    await screen.findByRole("tab", { name: "result_1" });
     fireEvent.click(screen.getByRole("button", { name: "Collapse right sidebar" }));
     fireEvent.click(await screen.findByRole("button", { name: "Expand right sidebar" }));
-    await screen.findByRole("tab", { name: "q:result_1" });
+    await screen.findByRole("tab", { name: "result_1" });
     expect(screen.getAllByRole("tab", { name: "Start" })).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
   });
 });
 
@@ -1391,7 +1391,7 @@ describe("SessionPane instance strip (#1689)", () => {
     vi.mocked(conversation).mockResolvedValue([materialized("result_1")]);
     view.ask();
 
-    const resultTab = await screen.findByRole("tab", { name: "q:result_1" });
+    const resultTab = await screen.findByRole("tab", { name: "result_1" });
     expect(resultTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "Start" })).not.toHaveClass("active");
   });
@@ -1418,7 +1418,7 @@ describe("SessionPane instance strip (#1689)", () => {
     );
     view.ask();
 
-    const secondTab = await screen.findByRole("tab", { name: "q:result_2" });
+    const secondTab = await screen.findByRole("tab", { name: "result_2" });
     expect(secondTab).toHaveAttribute("aria-selected", "true");
     expect(view.container.querySelector(".right-sidebar-collapsed")).not.toBeNull();
   });
@@ -1426,7 +1426,7 @@ describe("SessionPane instance strip (#1689)", () => {
   it("opens a second tab on a rerun's fresh reference and keeps the first", async () => {
     const view = renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    const firstTab = await screen.findByRole("tab", { name: "q:result_1" });
+    const firstTab = await screen.findByRole("tab", { name: "result_1" });
 
     // The rerun: a fresh turn materializes a NEW reference beside the old
     // tab -- the old one is retained, not replaced.
@@ -1442,9 +1442,9 @@ describe("SessionPane instance strip (#1689)", () => {
     );
     view.ask();
 
-    const secondTab = await screen.findByRole("tab", { name: "q:result_2" });
+    const secondTab = await screen.findByRole("tab", { name: "result_2" });
     expect(secondTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toBe(firstTab);
+    expect(screen.getByRole("tab", { name: "result_1" })).toBe(firstTab);
     expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
 
@@ -1533,7 +1533,7 @@ describe("SessionPane instance strip (#1689)", () => {
   it("auto-closes a GC'd result's tab; with no neighbor the pointer falls back to start", async () => {
     const view = renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    await screen.findByRole("tab", { name: "q:result_1" });
+    await screen.findByRole("tab", { name: "result_1" });
 
     // The backend GC'd the result: the turn-end refetch lands without the
     // producing turn, and the prune effect closes the tab.
@@ -1541,7 +1541,7 @@ describe("SessionPane instance strip (#1689)", () => {
       view.queryClient.setQueryData(sessionKeys.thread(SID), []);
     });
     await waitFor(() =>
-      expect(screen.queryByRole("tab", { name: "q:result_1" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("tab", { name: "result_1" })).not.toBeInTheDocument(),
     );
 
     // The neighbor chain's floor: the strip empties and the panel folds
@@ -1566,7 +1566,7 @@ describe("SessionPane instance strip (#1689)", () => {
     // closes through the same pass.
     const view = renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    expect(await screen.findByRole("tab", { name: "q:result_1" })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "result_1" })).toBeInTheDocument();
 
     // The reset window: resetQueries drops the data and refetches -- hold
     // that refetch in flight with a deferred promise (a refetchQueries leg
@@ -1724,7 +1724,7 @@ describe("SessionPane instance strip (#1689)", () => {
     // The "+" pin opens the start tab: it joins the chips as a member.
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     const startChip = await screen.findByRole("tab", { name: "Start" });
-    const firstTab = screen.getByRole("tab", { name: "q:result_1" });
+    const firstTab = screen.getByRole("tab", { name: "result_1" });
 
     // The move rides the ACTIVE tab (the roving tabindex's reality): the
     // arrows wrap across the WHOLE strip -- start is a member now, so the
@@ -1747,9 +1747,9 @@ describe("SessionPane instance strip (#1689)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await screen.findByRole("tab", { name: "Start" });
-    fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
+    fireEvent.click(screen.getByRole("tab", { name: "result_1" }));
 
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
   });
 
@@ -1798,7 +1798,7 @@ describe("SessionPane instance strip (#1689)", () => {
     // openInstance hand-off (the roving tabindex would be unreachable).
     renderPane({ thread: [materialized("result_1")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
-    await screen.findByRole("tab", { name: "q:result_1" });
+    await screen.findByRole("tab", { name: "result_1" });
     const pin = screen.getByRole("button", { name: "Start" });
     pin.focus();
     fireEvent.click(pin);
@@ -1823,7 +1823,7 @@ describe("SessionPane instance strip (#1689)", () => {
     // Close the content behind it: the start chip stands ALONE -- selected,
     // close withheld, no pin.
     fireEvent.click(
-      screen.getByRole("tab", { name: "q:result_1" }).querySelector("span[aria-hidden]")!,
+      screen.getByRole("tab", { name: "result_1" }).querySelector("span[aria-hidden]")!,
     );
     const startChip = screen.getByRole("tab", { name: "Start" });
     expect(startChip).toHaveAttribute("aria-selected", "true");
@@ -1853,7 +1853,7 @@ describe("SessionPane instance strip (#1689)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
 
     const tabs = await screen.findAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["people", "q:result_1"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["people", "result_1"]);
     // The start pin sits OUTSIDE the tablist (APG ownership; the pin never
     // scrolls away with the strip).
     const startPin = screen.getByRole("button", { name: "Start" });
@@ -1903,8 +1903,8 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     const view = renderPane({ thread: [materialized("result_1"), materialized("result_2")] });
     fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
     fireEvent.click(screen.getByRole("button", { name: /Result: result_2/, hidden: true }));
-    await screen.findByRole("tab", { name: "q:result_1" });
-    await screen.findByRole("tab", { name: "q:result_2" });
+    await screen.findByRole("tab", { name: "result_1" });
+    await screen.findByRole("tab", { name: "result_2" });
     return view;
   }
 
@@ -1945,7 +1945,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
 
   it("opens the three-item close menu on a chip's contextmenu and claims the event", async () => {
     await openTwoResultTabs();
-    const prevented = triggerContextMenu(screen.getByRole("tab", { name: "q:result_1" }));
+    const prevented = triggerContextMenu(screen.getByRole("tab", { name: "result_1" }));
     expect(prevented).toBe(true);
     expect(screen.getByRole("menuitem", { name: "Close" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Close other tabs" })).toBeInTheDocument();
@@ -1954,24 +1954,24 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
 
   it("close other tabs keeps only the anchor and lands the pointer on it", async () => {
     await openTwoResultTabs();
-    triggerContextMenu(screen.getByRole("tab", { name: "q:result_1" }));
+    triggerContextMenu(screen.getByRole("tab", { name: "result_1" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
     // The focus hand-off rides the transition's landing: the anchor
     // receives focus, the same pin the single close carries.
     await waitFor(() =>
-      expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveFocus(),
+      expect(screen.getByRole("tab", { name: "result_1" })).toHaveFocus(),
     );
   });
 
   it("close to the right drops the right side; the pointer falls to the anchor when taken", async () => {
     await openTwoResultTabs();
     // The tail (q:result_2) is active; anchoring the head takes it.
-    triggerContextMenu(screen.getByRole("tab", { name: "q:result_1" }));
+    triggerContextMenu(screen.getByRole("tab", { name: "result_1" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Close tabs to the right" }));
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("a sole start chip disables every menu item", async () => {
@@ -1991,7 +1991,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
 
   it("the rightmost chip disables close-to-the-right; the others stay live", async () => {
     await openTwoResultTabs();
-    triggerContextMenu(screen.getByRole("tab", { name: "q:result_2" }));
+    triggerContextMenu(screen.getByRole("tab", { name: "result_2" }));
     expect(screen.getByRole("menuitem", { name: "Close tabs to the right" })).toHaveAttribute("data-disabled");
     expect(screen.getByRole("menuitem", { name: "Close other tabs" })).not.toHaveAttribute("data-disabled");
     expect(screen.getByRole("menuitem", { name: "Close" })).not.toHaveAttribute("data-disabled");
@@ -2000,7 +2000,7 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
   it("drag previews through a drop caret and commits once on release; the drag's click dies", async () => {
     await openTwoResultTabs();
     const tabs = stubChipRects();
-    expect(tabs.map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
 
     // Press the head; inside the sibling's left half (mid 150) the target
     // folds back to the chip's own slot -- the row holds still, but the
@@ -2009,12 +2009,12 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     const drag = tabs[0];
     fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 50 });
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120, buttons: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
     const selfCaret = document.querySelector<HTMLElement>("[data-drop-index]")!;
     expect(selfCaret).toHaveAttribute("data-drop-index", "0");
     expect(selfCaret.style.transform).toBe("translateX(100px)");
     // The carried chip fades while the drag holds it.
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveClass("opacity-50");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveClass("opacity-50");
 
     // Clearing the midpoint (160) names the tail gap: the caret moves to the
     // sibling's right edge, clamped into the 200px viewport (198), and the
@@ -2023,34 +2023,34 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     const caret = document.querySelector<HTMLElement>("[data-drop-index]")!;
     expect(caret).toHaveAttribute("data-drop-index", "1");
     expect(caret.style.transform).toBe("translateX(198px)");
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
 
     // The release commits ONCE: the swap lands, the caret and the fade go.
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2", "q:result_1"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_2", "result_1"]);
     expect(document.querySelector("[data-drop-index]")).toBeNull();
-    expect(screen.getByRole("tab", { name: "q:result_1" })).not.toHaveClass("opacity-50");
+    expect(screen.getByRole("tab", { name: "result_1" })).not.toHaveClass("opacity-50");
     // The reorder is layout, not selection: q:result_2 stays active.
-    expect(screen.getByRole("tab", { name: "q:result_2" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_2" })).toHaveAttribute("aria-selected", "true");
 
     // Dragging the tail back left names the head gap from its LEFT edge
     // (the mirror branch of the caret x), and its release commits too.
     stubChipRects();
-    const tail = screen.getByRole("tab", { name: "q:result_1" });
+    const tail = screen.getByRole("tab", { name: "result_1" });
     fireEvent.pointerDown(tail, { button: 0, pointerId: 2, clientX: 150 });
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 2, clientX: 40, buttons: 1 });
     const leftCaret = document.querySelector<HTMLElement>("[data-drop-index]")!;
     expect(leftCaret).toHaveAttribute("data-drop-index", "0");
     expect(leftCaret.style.transform).toBe("translateX(0px)");
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 2 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
 
     // The end gaps name themselves too: past the head the caret sits on the
     // first edge, past the tail it clamps to the viewport's inner edge (the
     // probe's live case: a strip a few px under its content buries the last
     // gap) -- feedback all the way out, always inside the clip.
     stubChipRects();
-    const head = screen.getByRole("tab", { name: "q:result_1" });
+    const head = screen.getByRole("tab", { name: "result_1" });
     fireEvent.pointerDown(head, { button: 0, pointerId: 3, clientX: 50 });
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 3, clientX: -50, buttons: 1 });
     expect(document.querySelector<HTMLElement>("[data-drop-index]")!.style.transform).toBe("translateX(0px)");
@@ -2060,28 +2060,28 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     // Releasing past the tail is a no-op: the chip already lives in the
     // slot the caret named (dropIndex == its own), so the order holds.
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 3 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2", "q:result_1"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_2", "result_1"]);
 
     // The release's synthesized click is eaten (one-shot suppressor)...
-    fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
-    expect(screen.getByRole("tab", { name: "q:result_2" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "result_1" }));
+    expect(screen.getByRole("tab", { name: "result_2" })).toHaveAttribute("aria-selected", "true");
     // ...and the NEXT click activates again.
-    fireEvent.click(screen.getByRole("tab", { name: "q:result_1" }));
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "result_1" }));
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
 
     // A fresh PRESS also disarms: re-arm through another drag's release,
     // then press the sibling (no bare click first) -- the press must leave
     // the click live, the leak path being a release whose synthesized
     // click never reaches a chip (a release on an open menu item).
     stubChipRects();
-    const again = screen.getByRole("tab", { name: "q:result_1" });
+    const again = screen.getByRole("tab", { name: "result_1" });
     fireEvent.pointerDown(again, { button: 0, pointerId: 4, clientX: 50 });
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 4, clientX: 160, buttons: 1 });
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 4 });
-    const sibling = screen.getByRole("tab", { name: "q:result_2" });
+    const sibling = screen.getByRole("tab", { name: "result_2" });
     fireEvent.pointerDown(sibling, { button: 0, pointerId: 5, clientX: 150 });
     fireEvent.click(sibling);
-    expect(screen.getByRole("tab", { name: "q:result_2" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_2" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("a press under the drag threshold stays an ordinary click", async () => {
@@ -2093,11 +2093,11 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
 
     // No swap, no caret, no suppression: the release activates the chip.
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
     expect(document.querySelector("[data-drop-index]")).toBeNull();
     expect(drag).not.toHaveClass("opacity-50");
     fireEvent.click(drag);
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("a cancelled drag commits nothing and leaves the next click alive", async () => {
@@ -2111,11 +2111,11 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     // The cancel retires the preview without the commit, and since a
     // cancelled pointer synthesizes no click, the suppressor stays unarmed.
     fireEvent.pointerCancel(screen.getByRole("tablist"), { pointerId: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
     expect(document.querySelector("[data-drop-index]")).toBeNull();
     expect(drag).not.toHaveClass("opacity-50");
     fireEvent.click(drag);
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("a buttonless move retires the drag: a lost terminal up strands no phantom caret", async () => {
@@ -2131,16 +2131,16 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     // drag must retire instead of letting the hover drive a phantom caret.
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120 });
     expect(document.querySelector("[data-drop-index]")).toBeNull();
-    expect(screen.getByRole("tab", { name: "q:result_1" })).not.toHaveClass("opacity-50");
+    expect(screen.getByRole("tab", { name: "result_1" })).not.toHaveClass("opacity-50");
     // A later release on the strip commits nothing -- the state is gone.
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1", "q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1", "result_2"]);
   });
 
   it("a mid-drag prune re-resolves the slot instead of indexing stale rects", async () => {
     const view = await openTwoResultTabs();
     stubChipRects();
-    const drag = screen.getByRole("tab", { name: "q:result_2" });
+    const drag = screen.getByRole("tab", { name: "result_2" });
     fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 150 });
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120, buttons: 1 });
     expect(document.querySelector("[data-drop-index]")).not.toBeNull();
@@ -2153,15 +2153,15 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     });
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 40, buttons: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_2"]);
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_2"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_2"]);
   });
 
   it("a mid-drag prune of the dragged tab itself cancels the drag", async () => {
     const view = await openTwoResultTabs();
     stubChipRects();
-    const drag = screen.getByRole("tab", { name: "q:result_2" });
+    const drag = screen.getByRole("tab", { name: "result_2" });
     fireEvent.pointerDown(drag, { button: 0, pointerId: 1, clientX: 150 });
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 120, buttons: 1 });
     expect(document.querySelector("[data-drop-index]")).not.toBeNull();
@@ -2176,15 +2176,66 @@ describe("SessionPane chip context menu + drag reorder (#1698)", () => {
     fireEvent.pointerMove(screen.getByRole("tablist"), { pointerId: 1, clientX: 60, buttons: 1 });
     expect(document.querySelector("[data-drop-index]")).toBeNull();
     fireEvent.pointerUp(screen.getByRole("tablist"), { pointerId: 1 });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["q:result_1"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["result_1"]);
   });
 
   it("the menu is the keyboard's close path: Enter on an item closes the tab", async () => {
     await openTwoResultTabs();
-    triggerContextMenu(screen.getByRole("tab", { name: "q:result_2" }));
+    triggerContextMenu(screen.getByRole("tab", { name: "result_2" }));
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Close" }), { key: "Enter" });
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
     // The closed tail was active; the neighbor chain lands on the head.
-    expect(screen.getByRole("tab", { name: "q:result_1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("result face node identity (#1719)", () => {
+  beforeEach(stubSessionApis);
+
+  it("distinguishes same-turn siblings in the strip AND the heading", async () => {
+    // ADR-0084: one turn promotes several results that share one question.
+    // The labels alone cannot tell them apart, so each node takes its own
+    // display name -- in the strip and in the result face's heading.
+    vi.mocked(listWorkingSet).mockResolvedValue([
+      { ...src("scratch_1"), display_name: "Scratch", provenance: "materialized" },
+      { ...src("result_1"), display_name: "Revenue", provenance: "materialized" },
+    ]);
+    const multiPromotion: ThreadEntry = {
+      entry: "Turn",
+      data: {
+        question: "q",
+        outcome: {
+          kind: "Materialized",
+          data: {
+            promotions: [
+              { dataset: src("scratch_1"), sql: "SELECT 1" },
+              { dataset: src("result_1"), sql: "SELECT 2" },
+            ],
+            viz: null,
+            body: null,
+            assumption: null,
+          },
+        },
+        trace: [], provenance: { skills: [] },
+      },
+    };
+    renderPane({ thread: [multiPromotion] });
+    fireEvent.click(screen.getByRole("button", { name: "Expand right sidebar" }));
+
+    // Open the chain antecedent from the start index; its tab and heading
+    // carry its own display name.
+    fireEvent.click(await screen.findByRole("button", { name: /^Scratch/ }));
+    await screen.findByRole("tab", { name: "Scratch" });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Scratch" })).toBeInTheDocument(),
+    );
+
+    // The start panel is now the hidden keep-alive posture; the sibling row
+    // still opens its own tab and heading.
+    fireEvent.click(screen.getByRole("button", { name: /^Revenue/, hidden: true }));
+    await screen.findByRole("tab", { name: "Revenue" });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Revenue" })).toBeInTheDocument(),
+    );
   });
 });
