@@ -748,7 +748,7 @@ mod tests {
     /// A working set where the attached source `people` landed stale at
     /// restore (mount failure / fingerprint mismatch / entry gone) with NO
     /// `source_files` entry -- the restore arms never write the map; its only
-    /// write point is the attach success path.
+    /// restore-side write point is the attach success path.
     fn ws_with_stale_attached_source() -> WorkingSet {
         let mut ws = WorkingSet::default();
         ws.register(DatasetDescriptor {

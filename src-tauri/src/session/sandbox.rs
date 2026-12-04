@@ -109,10 +109,9 @@ fn extension_channel_config(channel: ExtensionChannel) -> Result<duckdb::Config,
 /// Attach every loaded source into the sandbox READ_ONLY so the `"<ref>".data`
 /// FROM form resolves identically to the admin instance. Iteration is over the
 /// working set's registered sources (the source of truth), not the
-/// `source_files` map directly: stale members skip the bind (a stale name
-/// must not anchor new queries -- see the loop), and the map is insert-only
-/// with a rolled-back multi-sheet ingest able to leave stale entries for
-/// already-removed files, which must not be re-attached.
+/// `source_files` map directly: stale members skip the bind (see the loop),
+/// and reference-form directory members carry no map entry at all -- the map
+/// records attached snapshot files, it is not the ledger of what to bind.
 /// `source_files` maps each source's reference name to the `.duckdb` file admin
 /// currently holds attached (tracked by Session at each attach site -- needed
 /// because a replace may leave the file at a swap path, not the canonical
