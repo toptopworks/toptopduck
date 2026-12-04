@@ -108,9 +108,10 @@ fn extension_channel_config(channel: ExtensionChannel) -> Result<duckdb::Config,
 
 /// Attach every loaded source into the sandbox READ_ONLY so the `"<ref>".data`
 /// FROM form resolves identically to the admin instance. Iteration is over the
-/// working set's registered sources (the source of truth), not the `source_files`
-/// map directly: the map is insert-only and a rolled-back multi-sheet ingest can
-/// leave stale entries for already-removed files, which must not be re-attached.
+/// working set's registered sources (the source of truth), not the
+/// `source_files` map directly: stale members skip the bind (see the loop),
+/// and reference-form directory members carry no map entry at all -- the map
+/// records attached snapshot files, it is not the ledger of what to bind.
 /// `source_files` maps each source's reference name to the `.duckdb` file admin
 /// currently holds attached (tracked by Session at each attach site -- needed
 /// because a replace may leave the file at a swap path, not the canonical
@@ -125,17 +126,20 @@ pub(crate) fn attach_sources(
         if working_set.is_result(&d.reference_name) {
             continue; // results are mirrored separately, not attached
         }
+        // A stale member skips the bind, whatever its kind: stale must not
+        // anchor a new derivation, and binding one would fail the whole
+        // sandbox open -- a resume-degraded directory (ADR-0156 D3) fails
+        // the CREATE's read_parquet bind against a gone directory, and a
+        // restore-degraded shared attach (ADR-0141 D9) has no file record
+        // to mount -- taking down every query, not just the ones naming
+        // the member. The gateway's stale refusal already covers
+        // referencing SQL; inside the sandbox the name simply resolves to
+        // "does not exist" (the same defense-in-depth posture as
+        // `mirror_results`).
+        if d.stale.is_some() {
+            continue;
+        }
         if d.source_kind == crate::model::SourceKind::DirectoryView {
-            // A resume-degraded directory (ADR-0156 D3) skips the bind: the
-            // view must not answer queries, and building it against a gone
-            // directory would fail the CREATE's read_parquet bind and take
-            // the whole sandbox open down with it -- every query, not just
-            // the ones naming this dataset. The gateway's stale refusal
-            // already covers referencing SQL; inside the sandbox the name
-            // simply resolves to "does not exist".
-            if d.stale.is_some() {
-                continue;
-            }
             // Reference-form (ADR-0156 D4): no snapshot to attach -- the
             // view IS the face, created here so the reference name resolves
             // like any attached source. Every query reads the directory's
@@ -153,8 +157,10 @@ pub(crate) fn attach_sources(
             })?;
             continue;
         }
-        // Every registered source records its file at attach, so a miss is an
-        // invariant break -- surface it honestly rather than silently skip.
+        // Every live registered source records its file at attach (stale
+        // members were skipped above; the restore arms land those without a
+        // file record), so a miss is an invariant break -- surface it
+        // honestly rather than silently skip.
         let file = source_files.get(&d.reference_name).ok_or_else(|| {
             ExecError::new(
                 ExecErrorKind::Runtime,
