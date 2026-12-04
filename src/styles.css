@@ -631,6 +631,18 @@
 .shell-bar-slot.bottom {
   bottom: 0;
   transform: translateY(0);
+  /* Paint above the rail's own content. The rail hosts positioned boxes at
+   * z-index 10 (the source-marker and fold nodes keep the jump-select ring
+   * over their connector), and any positive z-index beats the card's
+   * z-auto positioned box in the same stacking context -- without a level
+   * here, scrolled markers (the lifecycle glyph colors) show through the
+   * opaque bar card. 12 clears the rail content (10); over the panel column
+   * the strip paints nothing and keeps pointer-events:none, so the right
+   * sidebar is unaffected. The boundary resize handle keeps its full hit
+   * band wherever the rail's scrollbar reserves width; under overlay
+   * scrollbars (nothing reserved) the backdrop's 1px inset overlaps the
+   * band's left 2px and this level takes it. */
+  z-index: 12;
   /* pointer-events:none (see the section comment): the strip's boxes must
    * not shield the rail's scrollbar column; the interactive surfaces below
    * re-enable it. */
@@ -873,17 +885,18 @@
    (size-8) -- NO width declaration here: this unlayered rule would override
    the utilities layer and reshape the round button. Seated above the bar
    card on the same --shell-bar-h the rail's bottom padding reads; z-index
-   5 -- above the rail's in-flow content, below the rail resize handle
-   (10). The bar slot itself is z-auto: should the two ever overlap (the
-   transient frames after a bar-height change, before --shell-bar-h lands),
-   the pill paints over it. */
+   15 -- above the rail's content (10) and the bar slot (12), so the pill
+   keeps painting over the card in the transient frames after a
+   bar-height change, before --shell-bar-h lands. The pill is centered in
+   the conversation column and never reaches the boundary resize handle,
+   so its level above that handle is immaterial. */
 .rail-follow-pill {
   position: absolute;
   grid-column: 2 / 3;
   inset-inline: 0;
   margin-inline: auto;
   bottom: calc(var(--shell-bar-h, 0px) + 0.5rem);
-  z-index: 5;
+  z-index: 15;
 }
 /* Draggable right-sidebar resize handle (conversation/right-sidebar
    boundary, issue #1685). A thin strip straddling the conversation/panel
