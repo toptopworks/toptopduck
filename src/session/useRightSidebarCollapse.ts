@@ -24,16 +24,16 @@ export interface UseRightSidebarCollapse {
   collapseRightSidebar: () => void;
   /** The tab-row cluster's fullwidth toggle (the manual enter/exit path). */
   toggleRightSidebarFullwidth: () => void;
-  /** Content just landed (ADR-0155's single auto-expand rule, replacing the
-   *  ADR-0083 init-scan + one-shot). The session's FIRST content expands a
-   *  closed panel; an open panel keeps its posture (the user is already
-   *  looking at something), and later landings are no-ops. The landing tab
-   *  itself is pane-side: the caller opens the tab first, this expands the
-   *  fold around it. */
-  noteContentLanded: () => void;
+  /** A materialized result just landed (ADR-0155's single auto-expand rule,
+   *  replacing the ADR-0083 init-scan + one-shot; ingest stays silent,
+   *  #1724). The session's FIRST result expands a closed panel; an open
+   *  panel keeps its posture (the user is already looking at something), and
+   *  later landings are no-ops. The landing tab itself is pane-side: the
+   *  caller opens the tab first, this expands the fold around it. */
+  noteResultLanded: () => void;
 }
 
-export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCollapse {
+export function useRightSidebarCollapse(hasMaterializedResult: boolean): UseRightSidebarCollapse {
   // Cold start (app / session start) is always folded (ADR-0083).
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(true);
   // Issue #1685's fullwidth posture: session-ephemeral (never persisted),
@@ -42,20 +42,20 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
   // reset rides the fold path below (the only transition onto collapsed),
   // not an effect.
   const [rightSidebarFullwidth, setRightSidebarFullwidth] = useState(false);
-  // The first-content guard. The ref initialization pins the mount truth
-  // (a resume opening onto materialized content starts spent, issue #771);
+  // The first-result guard. The ref initialization pins the mount truth
+  // (a resume opening onto a materialized result starts spent, issue #771);
   // the effect below tracks the async landing a mount pin cannot see (the
-  // resume's thread / descriptor queries resolve AFTER mount) -- it only
-  // ever flips the ref forward, so a session is "contented" from the first
-  // render where content exists onward. The landing seams read the ref
+  // resume's thread query resolves AFTER mount) -- it only ever flips the
+  // ref forward, so a session counts as result-seen from the first render
+  // where a materialized result exists onward. The landing seams read the ref
   // BEFORE their settle writes land in the query caches (useTurnFlow
   // appends the settled turn, then calls markProduced synchronously -- the
   // effect for that render has not run yet), so the read stays
   // pre-landing. No scan: the derivation is the caller's memo.
-  const contentEverSeenRef = useRef(hasContent);
+  const resultEverSeenRef = useRef(hasMaterializedResult);
   useEffect(() => {
-    if (hasContent) contentEverSeenRef.current = true;
-  }, [hasContent]);
+    if (hasMaterializedResult) resultEverSeenRef.current = true;
+  }, [hasMaterializedResult]);
 
   // The fold owns the fullwidth reset (issue #1685) -- the single
   // transition onto collapsed, so both fold paths carry it once, here.
@@ -77,9 +77,9 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     setRightSidebarFullwidth((fullwidth) => !fullwidth);
   }, []);
 
-  const noteContentLanded = useCallback(() => {
-    if (contentEverSeenRef.current) return;
-    contentEverSeenRef.current = true;
+  const noteResultLanded = useCallback(() => {
+    if (resultEverSeenRef.current) return;
+    resultEverSeenRef.current = true;
     // Only a CLOSED panel opens (the rule's own condition); an open panel
     // keeps its posture -- the user is already looking at it.
     if (!rightSidebarCollapsed) return;
@@ -93,6 +93,6 @@ export function useRightSidebarCollapse(hasContent: boolean): UseRightSidebarCol
     expandRightSidebar,
     collapseRightSidebar,
     toggleRightSidebarFullwidth,
-    noteContentLanded,
+    noteResultLanded,
   };
 }

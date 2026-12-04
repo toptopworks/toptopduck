@@ -445,13 +445,11 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
   });
 
-  it("on resume onto a datasets-only session, the first promotion never auto-expands (ADR-0155 mount truth counts ingested data)", async () => {
-    // The thread leg above rides findLatestMaterializedPrimary; this pin
-    // carries the memo's OTHER half -- a resumed session whose content is
-    // all ingested data (empty thread, non-empty working set) also starts
-    // spent. The start index's working-set section proves the datasets
-    // landed through the resume queries (the forward-only ref consumed them
-    // silently); the promotion that follows must then keep the fold.
+  it("on resume onto a datasets-only session, the first promotion expands (ingest does not consume the guard)", async () => {
+    // #1724: a resumed session whose content is all ingested data has
+    // materialized NO result -- the first-result guard is still armed. The
+    // datasets land silently (the panel stays folded); the promotion that
+    // follows expands the fold onto its tab.
     const people = { ...src("people"), row_count: 9 };
     vi.mocked(listWorkingSet).mockResolvedValue([people]);
     render(<App />);
@@ -478,14 +476,14 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     );
     // The view followed the produced result (its tab opened, named for the
     // node -- the reference-name fallback, no display-named descriptor
-    // here); the panel stayed folded -- the session was already contented
-    // by the resumed data alone.
+    // here), and the first result expanded the fold: the resumed datasets
+    // alone had not contented the session.
     expect(await screen.findByRole("tab", { name: "result_1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",
       "true",
     );
-    expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
+    expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(false);
   });
 
   it("a rail preview-card click opens the right sidebar on the same dataset (dual view, issue #298)", async () => {

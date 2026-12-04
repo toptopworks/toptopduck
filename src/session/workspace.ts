@@ -403,8 +403,8 @@ export function findMaterializedPayload(
  * a primary (the promotion chain's tail, ADR-0084). Trailing non-materialized
  * turns are skipped -- the right sidebar is inert to them (ADR-0114), so they
  * never age the viewed result -- as are promotion-less Materialized turns.
- * null when the thread materialized no primary. Feeds the first-content
- * readiness memo (its sole consumer). */
+ * null when the thread materialized no primary. Feeds the
+ * hasMaterializedResult derivation (its sole consumer). */
 export function findLatestMaterializedPrimary(thread: ThreadEntry[]): string | null {
   for (let i = thread.length - 1; i >= 0; i--) {
     const entry = thread[i];
@@ -483,10 +483,6 @@ export interface ArtifactAutoOpenCandidate {
   /** The manifest's primary -- the first entry (#1090: derived order, never
    * a stored flag). */
   primaryPath: string;
-  /** The candidate turn ALSO materialized a result: the existing promotion
-   * semantics own the stage (the view follows the produced result), so the
-   * artifact auto-open must not steal it. */
-  turnMaterialized: boolean;
 }
 
 export function latestArtifactCandidate(
@@ -504,7 +500,6 @@ export function latestArtifactCandidate(
       // re-delivering the same paths yields a new signature and re-arms.
       signature: `${i}:${artifacts.map((a) => a.path).join("\n")}`,
       primaryPath: artifacts[0].path,
-      turnMaterialized: entry.data.outcome.kind === "Materialized",
     };
   }
   return null;

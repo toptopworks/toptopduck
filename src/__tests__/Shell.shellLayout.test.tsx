@@ -145,7 +145,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
     render(<App />);
     await openSession();
     // The thread already carries a Materialized turn, so the resume truth
-    // spends the first-content guard (ADR-0155) -- the ask's promotion opens
+    // spends the first-result guard (ADR-0155) -- the ask's promotion opens
     // its instance tab pane-side without moving the fold the user opened.
     fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
     fireEvent.change(screen.getByLabelText("提问"), { target: { value: "总共几行" } });

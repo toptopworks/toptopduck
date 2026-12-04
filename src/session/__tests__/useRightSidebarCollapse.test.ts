@@ -9,7 +9,7 @@ import { useRightSidebarCollapse } from "../useRightSidebarCollapse";
 // #1689: the requested-tab state retired with the single viewed slot -- the
 // open tabs + active pointer live in the pane, so this hook is posture-only
 // (expandRightSidebar surfaces the panel; the landing tab is the pane's
-// concern, opened before noteContentLanded runs).
+// concern, opened before noteResultLanded runs).
 describe("useRightSidebarCollapse", () => {
   describe("cold start (ADR-0083 default fold)", () => {
     it("starts collapsed on mount (app / session start)", () => {
@@ -70,46 +70,46 @@ describe("useRightSidebarCollapse", () => {
   describe("content landing (ADR-0155's single rule)", () => {
     it("the first landing expands the collapsed panel (the landing tab is pane-side)", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(false));
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(false);
     });
 
     it("a landing on an OPEN panel keeps its posture (no focus steal)", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(false));
       act(() => result.current.toggleRightSidebar()); // open
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(false);
     });
 
     it("a later landing is a no-op even after a manual collapse", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(false));
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       act(() => result.current.toggleRightSidebar()); // fold again
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
 
     it("a manual expand before any landing still spends the guard", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(false));
       act(() => result.current.toggleRightSidebar()); // open manually
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       act(() => result.current.toggleRightSidebar()); // fold again
       // The landing was consumed while open; no retro-fire.
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
   });
 
-  describe("the first-content truth tracks the async landing (issue #771)", () => {
-    it("a session that opened with content starts spent -- no auto-expand", () => {
+  describe("the first-result truth tracks the async landing (issue #771)", () => {
+    it("a session that opened with a result starts spent -- no auto-expand", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(true));
       expect(result.current.rightSidebarCollapsed).toBe(true);
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
 
     it("a fresh session's first landing still fires (the resume query lands empty)", () => {
       const { result } = renderHook(() => useRightSidebarCollapse(false));
-      act(() => result.current.noteContentLanded());
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(false);
     });
 
@@ -118,11 +118,11 @@ describe("useRightSidebarCollapse", () => {
       // query resolves WITH content -- the forward-only tracking spends the
       // guard, so a later promotion never auto-expands.
       const { result, rerender } = renderHook(
-        ({ hasContent }) => useRightSidebarCollapse(hasContent),
-        { initialProps: { hasContent: false } },
+        ({ hasMaterializedResult }) => useRightSidebarCollapse(hasMaterializedResult),
+        { initialProps: { hasMaterializedResult: false } },
       );
-      rerender({ hasContent: true });
-      act(() => result.current.noteContentLanded());
+      rerender({ hasMaterializedResult: true });
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
   });

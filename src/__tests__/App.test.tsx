@@ -721,6 +721,35 @@ describe("App ask flow", () => {
     );
   });
 
+  it("expands the folded panel onto the first materialized result tab", async () => {
+    // ADR-0155's result leg (#1724): a session with no prior materialized
+    // result opens its folded panel when the first materialized result
+    // lands. The thread is cleared here -- the describe's beforeEach never
+    // resets it, and a prior test's leftover Materialized row would spend
+    // the first-result guard at mount -- so the guard stays armed; the
+    // recorded row arrives with the turn-end refetch.
+    state.thread = [];
+    state.workingSet = [];
+    vi.mocked(listWorkingSet).mockResolvedValue([]);
+    const outcome = materializedOutcome("result_1");
+    vi.mocked(askQuestion).mockImplementation(async () => {
+      state.thread = [recordedTurn("总共几行", outcome)];
+      return outcome;
+    });
+    renderPane();
+    const pane = document.querySelector(".session-pane")!;
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(true);
+    await submitQuestion("总共几行");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("tab", { name: "result_1" }),
+      ).toHaveAttribute("aria-selected", "true"),
+    );
+    await waitFor(() =>
+      expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false),
+    );
+  });
+
   it("labels an ask failure distinctly from a load failure", async () => {
     vi.mocked(askQuestion).mockRejectedValueOnce("未配置有效的 LLM 提供方");
     renderPane();
@@ -1303,10 +1332,10 @@ describe("App working-set empty state (issue #792)", () => {
     expect(screen.queryByText(/这里还什么都没有/)).not.toBeInTheDocument();
   });
 
-  it("auto-expands the folded panel onto the start tab on the first content landing", async () => {
-    // ADR-0155's ingest leg of the landing semantics: a fresh session's
-    // first dataset load expands the cold-start-folded panel, and ingest
-    // opens nothing (#1689) -- the landing tab stays start.
+  it("keeps the folded panel folded through an ingest (ingest stays silent on the fold)", async () => {
+    // ADR-0155 as re-decided by #1724: ingest drives NEITHER the fold nor
+    // the tabs -- the rail's SourceMarker is the only signal. Only a
+    // materialized result landing spends the first-result guard.
     vi.mocked(open).mockResolvedValue("/x/a.csv");
     vi.mocked(ingestFile).mockImplementation(async () => {
       state.workingSet = [guidedDataset];
@@ -1324,15 +1353,13 @@ describe("App working-set empty state (issue #792)", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "添加数据文件" }));
+    // The load settles: the dataset surfaces in the start index...
     await waitFor(() =>
-      expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false),
+      expect(within(sidebar).getByText("people")).toBeInTheDocument(),
     );
-    // The landing expands onto the EMPTY strip: the start face is what
-    // shows, held by the "+" pin -- no chip, no pointer to move.
-    expect(screen.queryByRole("tab", { name: "开始" })).not.toBeInTheDocument();
+    // ...and the fold never moved, and no tab opened.
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(true);
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
-    // The landing opened no instance tab either.
   });
 });
 
@@ -1552,6 +1579,74 @@ describe("SessionPane pending-payload consumption (#500)", () => {
     // Both payloads clear upfront so a remount cannot re-fire either.
     expect(onIngestConsumed).toHaveBeenCalledTimes(1);
     expect(onQuestionConsumed).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds the fold through the pending ingest (ingest does not spend the expand guard)", async () => {
+    // #1724: the cold-start file's ingest completes and the held question is
+    // in flight -- the fold has not moved and no tab opened. The guard is
+    // still armed for the first materialized result.
+    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: loadedDataset });
+    vi.mocked(askQuestion).mockImplementation(() => new Promise<TurnOutcome>(() => {}));
+    state.workingSet = [loadedDataset];
+    vi.mocked(listWorkingSet).mockResolvedValue([loadedDataset]);
+    renderPaneWithPending({
+      pendingIngestPaths: ["/x/a.csv"],
+      pendingQuestion: "how many rows?",
+    });
+    const pane = document.querySelector(".session-pane")!;
+    await waitFor(() => expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/a.csv"));
+    // The question fires only after the ingest's refresh settles, so its
+    // call is the barrier: the ingest cascade is done when it runs.
+    await waitFor(() => expect(askQuestion).toHaveBeenCalled());
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(true);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("expands on the first materialized result after the pending ingest", async () => {
+    // The full cold-start sequence (#1724): ingests land datasets silently
+    // (they do NOT spend the guard), then the held question settles a
+    // Materialized turn -- the first result expands the fold onto its tab.
+    const outcome = materializedOutcome("result_1");
+    vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: loadedDataset });
+    state.thread = [];
+    state.workingSet = [loadedDataset];
+    vi.mocked(listWorkingSet).mockResolvedValue([loadedDataset]);
+    vi.mocked(activeDataset).mockResolvedValue(loadedDataset);
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    // Hold the question open: the ingest must fully land AND render (the
+    // dataset shows in the start index) before the result settles, or a
+    // dataset-shaped guard would never get the chance to spend in the test.
+    let releaseQuestion!: (value: TurnOutcome) => void;
+    vi.mocked(askQuestion).mockImplementation(
+      () => new Promise<TurnOutcome>((resolve) => { releaseQuestion = resolve; }),
+    );
+    renderPaneWithPending({
+      pendingIngestPaths: ["/x/a.csv"],
+      pendingQuestion: "how many rows?",
+    });
+    await waitFor(() => expect(askQuestion).toHaveBeenCalled());
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    await waitFor(() => expect(within(sidebar).getAllByText("people").length).toBeGreaterThan(0));
+    const pane = document.querySelector(".session-pane")!;
+    expect(pane.classList.contains("right-sidebar-collapsed")).toBe(true);
+
+    // The recorded row lands with the turn-end refetch, not at mount.
+    state.thread = [recordedTurn("how many rows?", outcome)];
+    await act(async () => {
+      releaseQuestion(outcome);
+    });
+    await waitFor(() =>
+      expect(pane.classList.contains("right-sidebar-collapsed")).toBe(false),
+    );
+    expect(
+      screen.getByRole("tab", { name: "result_1" }),
+    ).toHaveAttribute("aria-selected", "true");
   });
 
   it("fires the pending question alone when no files are pending", async () => {

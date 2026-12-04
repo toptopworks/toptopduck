@@ -1377,7 +1377,7 @@ describe("SessionPane instance strip (#1689)", () => {
 
   it("auto-opens the produced result's tab and makes it active on a settled Materialized turn", async () => {
     // A fresh session asks; the settle continuation opens the primary's tab
-    // (open + jump) synchronously beside the first-content note, before the
+    // (open + jump) synchronously beside the first-result note, before the
     // turn-end refetch lands the authoritative row.
     vi.mocked(askQuestion).mockImplementation(
       () =>
@@ -1465,6 +1465,44 @@ describe("SessionPane instance strip (#1689)", () => {
     });
     const fileTab = await screen.findByRole("tab", { name: "report.md" });
     expect(fileTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a both-present turn moves the pointer onto the artifact tab and keeps the result tab", async () => {
+    // #1724: the artifact is the explicit delivery -- it takes the active
+    // pointer; the settle-opened result tab stays on the strip, clickable.
+    vi.mocked(askQuestion).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve((materialized("result_1").data as TurnRecord).outcome), 0),
+        ),
+    );
+    const view = renderPane();
+    // The settle refetch lands the manifest-less materialized row: the
+    // promotion opens + activates the result tab, and the auto-open's init
+    // scan arms (non-empty thread, no manifest).
+    vi.mocked(conversation).mockResolvedValue([materialized("result_1")]);
+    view.ask();
+    const resultTab = await screen.findByRole("tab", { name: "result_1" });
+    expect(resultTab).toHaveAttribute("aria-selected", "true");
+
+    // The same turn's recorded row then carries the manifest (the turn-end
+    // refetch lands it): the artifact takes the active pointer.
+    const both = artifactTurn(
+      ["C:/artifacts/out/page.html", "C:/artifacts/out/report.pdf"],
+      (materialized("result_1").data as TurnRecord).outcome,
+    );
+    await act(async () => {
+      view.queryClient.setQueryData(sessionKeys.thread(SID), [both]);
+    });
+
+    const fileTab = await screen.findByRole("tab", { name: "page.html" });
+    expect(fileTab).toHaveAttribute("aria-selected", "true");
+    expect(
+      screen.getByRole("tab", { name: "result_1" }),
+    ).not.toHaveAttribute("aria-selected", "true");
+    // Only the primary auto-opens; the second delivered file waits for its
+    // rail card's row entry.
+    expect(screen.queryByRole("tab", { name: "report.pdf" })).not.toBeInTheDocument();
   });
 
   it("keeps ONE file tab across a same-path re-delivery (a regeneration dedupes)", async () => {

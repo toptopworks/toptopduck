@@ -432,10 +432,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   // NOT the union `loading` (turn OR mutation, ADR-0040) -- a dataset
   // mutation's in-flight window must not flip the bar's Ask/Stop button (the
   // reported flicker). rightSidebarCollapsed (bar-shaping, ADR-0083 fold)
-  // changes on the fold toggle + the first-content rule's single expansion
-  // (ADR-0155: the first promotion or ingest landing opens a closed panel
-  // once); the effect fires on those changes so the shell's registry entry
-  // stays fresh for the active session.
+  // changes on the fold toggle + the first-result rule's single expansion
+  // (ADR-0155, #1724: the first materialized result landing opens a closed
+  // panel once; ingest stays silent); the effect fires on those changes so
+  // the shell's registry entry stays fresh for the active session.
   useEffect(() => {
     onComposerFields(sessionId, {
       loading: s.turnLoading,
@@ -629,10 +629,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
     (spec: string) => openInstance({ kind: "viz", spec }),
     [openInstance],
   );
-  // #1689: the artifact auto-open one-shot (ADR-0124 Decision 3) -- a
-  // delivered file opens its own tab. The hook's turnMaterialized guard
-  // keeps the promotion semantics owning the stage on both-present turns;
-  // its resume init-scan keeps a reopened session silent (#771 posture).
+  // #1689: the artifact auto-open one-shot (ADR-0124 Decision 3, #1724) -- a
+  // delivered file opens its own tab and takes the active pointer; a
+  // both-present turn keeps its result tab on the strip. Its resume
+  // init-scan keeps a reopened session silent (#771 posture).
   // The delivery callback IS the file select entry (same open-or-focus).
   useArtifactAutoOpen(s.thread, handleSelectFile);
 
@@ -907,9 +907,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   // chip never empties the strip (its sole-tab close is withheld). The way
   // back is the header toggle, which lands on the start face. The fold
   // rides the TRANSITION (held open -> empty): an expand that lands on an
-  // empty strip (the first-content landing's auto-expand) must not be
-  // folded back the same tick, so a standing emptiness never folds -- only
-  // the departure does.
+  // empty strip must not be folded back the same tick, so a standing
+  // emptiness never folds -- only the departure does. (Defensive only since
+  // #1724: every auto-expand opens its tab first, so no live landing
+  // produces the empty-strip expand anymore.)
   const rightSidebarCollapsed = s.rightSidebarCollapsed;
   const collapseRightSidebar = s.collapseRightSidebar;
   const prevOpenCount = useRef(tabGroup.open.length);
