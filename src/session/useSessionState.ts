@@ -267,15 +267,18 @@ export function useSessionState(
 
   // --- Client UI state -----------------------------------------------------
   // Right-sidebar fold (ADR-0083 fold, ADR-0155 tabs; #1689: tabs live in
-  // cold-start collapsed; the session's FIRST content landing auto-expands a
-  // closed panel once, then purely manual. Session-ephemeral plain state --
-  // never persisted, reset on every pane mount (new / resume). The
-  // first-content truth rides the hasContent memo below into the hook
-  // (mount pin + forward-only tracking), so a resume onto an
-  // already-materialized session starts spent (issue #771).
-  const hasContent = useMemo(
-    () => findLatestMaterializedPrimary(thread) !== null || datasets.length > 0,
-    [thread, datasets],
+  // cold-start collapsed; the session's FIRST materialized result landing
+  // auto-expands a closed panel once, then purely manual -- ingest stays
+  // silent on both the fold and the tabs, #1724). Session-ephemeral plain
+  // state: never persisted, reset on every pane mount (new / resume). The
+  // first-result truth rides the hasMaterializedResult memo below into the
+  // hook (mount pin + forward-only tracking), so a resume onto an
+  // already-materialized session starts spent (issue #771). Materialized
+  // results ONLY: a dataset leg would spend the guard on ingest and starve
+  // the session's first result.
+  const hasMaterializedResult = useMemo(
+    () => findLatestMaterializedPrimary(thread) !== null,
+    [thread],
   );
   const {
     rightSidebarCollapsed,
@@ -284,8 +287,8 @@ export function useSessionState(
     expandRightSidebar,
     collapseRightSidebar,
     toggleRightSidebarFullwidth,
-    noteContentLanded,
-  } = useRightSidebarCollapse(hasContent);
+    noteResultLanded,
+  } = useRightSidebarCollapse(hasMaterializedResult);
   // Two loading domains (kept apart so the shell bar keys off the turn domain
   // only -- a dataset mutation's loading flag leaking into the shell bar made
   // the Ask/Stop button flip for the mutation's whole in-flight window):
@@ -453,17 +456,8 @@ export function useSessionState(
       } catch (refreshErr) {
         setError(toAppError(refreshErr, intl, kind, { refreshFailed: true }));
       }
-      // ADR-0155: the "load" kind is the ingest domain's Loaded cascade -- the
-      // only refresh that lands dataset content -- so it is the ingest leg of
-      // the first-content auto-expand seam (the promotion leg rides
-      // markProducedWithExpand below). The hook's first-content guard makes
-      // later loads no-ops.
-      // Ingest stays silent on tabs (#1689) -- the landing tab is whatever
-      // the session already shows (start on a fresh landing); this only
-      // expands the fold.
-      if (kind === "load") noteContentLanded();
     },
-    [queryClient, sessionId, intl, setError, noteContentLanded],
+    [queryClient, sessionId, intl, setError],
   );
 
   // --- Actions -------------------------------------------------------------
@@ -476,11 +470,11 @@ export function useSessionState(
   // A settled Materialized turn opens its instance tab (the pane's onProduced:
   // open + jump, #1689) AND rides the right sidebar's first-content auto-expand
   // (ADR-0155's single rule, replacing the ADR-0083 one-shot): the session's
-  // first content opens the closed panel; later promotions never steal the
+  // first result opens the closed panel; later promotions never steal the
   // FOLD (the tab jump itself is unconditional). Composed here (not inside
   // either hook) so each hook keeps owning exactly one state domain.
-  // INVARIANT: onProduced must run unconditionally before noteContentLanded
-  // -- noteContentLanded spends the first-content guard whether or not the
+  // INVARIANT: onProduced must run unconditionally before noteResultLanded
+  // -- noteResultLanded spends the first-result guard whether or not the
   // panel actually moved (its own closed-panel check), so any future guard
   // inside onProduced would desync the two ("content seen but the panel
   // points nowhere"). The pane's onProduced is unconditional by contract;
@@ -490,9 +484,9 @@ export function useSessionState(
   const markProducedWithExpand = useCallback(
     (referenceName: string) => {
       onProduced?.(referenceName);
-      noteContentLanded();
+      noteResultLanded();
     },
-    [onProduced, noteContentLanded],
+    [onProduced, noteResultLanded],
   );
   const {
     liveTurn,

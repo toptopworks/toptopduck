@@ -560,7 +560,6 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       // The owning turn's thread position leads the paths (the delivery
       // identity -- see the same-path re-arm test below).
       expect(candidate?.signature).toBe("1:/a/page.html\n/a/report.pdf");
-      expect(candidate?.turnMaterialized).toBe(false);
     });
 
     it("a new turn re-delivering the same paths yields a fresh signature (re-arms)", () => {
@@ -572,9 +571,12 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       expect(second?.signature).not.toBe(first?.signature);
     });
 
-    it("flags a both-present turn (no stage steal) and skips artifact-less tails", () => {
+    it("treats a both-present turn as a plain candidate and skips artifact-less tails", () => {
+      // #1724: the artifact takes the stage even when the turn also
+      // materialized a result -- the candidate carries no stage-ownership
+      // verdict, just the primary to open.
       const both = artifactTurn(["/a/x.pdf"], (materialized("result_1").data as TurnRecord).outcome);
-      expect(latestArtifactCandidate([both])?.turnMaterialized).toBe(true);
+      expect(latestArtifactCandidate([both])?.primaryPath).toBe("/a/x.pdf");
       // A trailing artifact-less turn is skipped, not a re-arm: the candidate
       // stays the older delivery (its signature already consumed -- the
       // one-shot does not re-fire on it).

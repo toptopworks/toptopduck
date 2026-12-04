@@ -483,10 +483,6 @@ export interface ArtifactAutoOpenCandidate {
   /** The manifest's primary -- the first entry (#1090: derived order, never
    * a stored flag). */
   primaryPath: string;
-  /** The candidate turn ALSO materialized a result: the existing promotion
-   * semantics own the stage (the view follows the produced result), so the
-   * artifact auto-open must not steal it. */
-  turnMaterialized: boolean;
 }
 
 export function latestArtifactCandidate(
@@ -504,7 +500,6 @@ export function latestArtifactCandidate(
       // re-delivering the same paths yields a new signature and re-arms.
       signature: `${i}:${artifacts.map((a) => a.path).join("\n")}`,
       primaryPath: artifacts[0].path,
-      turnMaterialized: entry.data.outcome.kind === "Materialized",
     };
   }
   return null;

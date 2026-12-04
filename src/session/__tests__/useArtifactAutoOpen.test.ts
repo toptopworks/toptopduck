@@ -5,11 +5,11 @@ import { artifactTurn, materialized, textual } from "./fixtures";
 import type { ThreadEntry, TurnRecord } from "../../types/thread";
 
 // Tests for the artifact auto-open one-shot (ADR-0124 Decision 3, issue
-// #1088): a delivered manifest with no Materialized result delivers the
-// manifest's primary ONCE per candidate -- the signature key absorbs rerenders
-// and late duplicate arrivals, while a fresh delivery re-arms. The hook is
-// plain React refs over a thread argument, so renderHook drives it directly
-// (the useRightSidebarCollapse pattern).
+// #1088): a delivered manifest opens the manifest's primary file tab ONCE
+// per candidate -- the signature key absorbs rerenders and late duplicate
+// arrivals, while a fresh delivery re-arms. The hook is plain React refs
+// over a thread argument, so renderHook drives it directly (the
+// useRightSidebarCollapse pattern).
 
 function harness(initial: ThreadEntry[]) {
   const deliverFile = vi.fn();
@@ -79,15 +79,22 @@ describe("useArtifactAutoOpen", () => {
     expect(h.deliverFile).toHaveBeenLastCalledWith("/a/report.pdf");
   });
 
-  it("a both-present turn never steals the stage (ADR-0124 Decision 3)", () => {
+  it("a both-present turn puts the artifact on stage (the result tab stays on the strip)", () => {
+    // ADR-0124 Decision 3 (#1724): the artifact is the explicit delivery, so
+    // it takes the active pointer; the promotion's result tab was opened by
+    // the settle path and stays clickable on the strip.
     const h = harness([]);
+    // The live sequence: the optimistic append carries no manifest (the init
+    // scan spends nothing), then the turn-end refetch brings the recorded row
+    // with BOTH the Materialized outcome and the manifest.
+    act(() => h.rerender({ thread: [textual("optimistic append")] }));
     const both = artifactTurn(["/a/x.pdf"], (materialized("result_1").data as TurnRecord).outcome);
     act(() => h.rerender({ thread: [both] }));
-    expect(h.deliverFile).not.toHaveBeenCalled();
-    // And the no-steal verdict is per-delivery: a later rerender must not
-    // revisit it.
+    expect(h.deliverFile).toHaveBeenCalledTimes(1);
+    expect(h.deliverFile).toHaveBeenCalledWith("/a/x.pdf");
+    // The verdict is per-delivery: a later rerender must not re-fire it.
     act(() => h.rerender({ thread: [{ ...both }] }));
-    expect(h.deliverFile).not.toHaveBeenCalled();
+    expect(h.deliverFile).toHaveBeenCalledTimes(1);
   });
 
   it("spends silently on resume: a thread that already carries a manifest", () => {

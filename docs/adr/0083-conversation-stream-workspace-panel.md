@@ -1,6 +1,6 @@
 # shell 形态:对话流 + 持久工作集面板
 
-> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：Consequences「会话内首个 `result_N` 晋升自动展开一次」重写为「首条内容落地且面板关闭 → 自动展开」（内容含数据集落地，落点随内容）；one-shot 自动展开及其 resume init 扫描的结构退役。冷启动折叠、折叠会话内临时态、rail 升主变宽、对话流形态保留。详见 ADR-0155。
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：Consequences「会话内首个 `result_N` 晋升自动展开一次」重写为「首条物化结果落地且面板关闭 → 自动展开」（不含 ingest，落点随内容）；one-shot 自动展开及其 resume init 扫描的结构退役。冷启动折叠、折叠会话内临时态、rail 升主变宽、对话流形态保留。详见 ADR-0155。
 
 ## Decision
 

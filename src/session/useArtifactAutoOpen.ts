@@ -2,12 +2,14 @@ import { useEffect, useRef } from "react";
 import { latestArtifactCandidate } from "./workspace";
 import type { ThreadEntry } from "../types/thread";
 
-// The artifact auto-open one-shot (ADR-0124 Decision 3, issue #1088): a turn
-// that delivered artifacts but materialized no result has nothing else to
-// show for itself -- the right sidebar expands and the view moves onto the
-// manifest's primary. A turn that did BOTH keeps the existing promotion
-// semantics (the view follows the produced dataset, noteContentLanded
-// expands): the artifact arrives without stealing the stage.
+// The artifact auto-open one-shot (ADR-0124 Decision 3, issue #1088): the
+// latest turn carrying a manifest surfaces its primary file tab -- the
+// delivered file is what the user asked to see. A turn that did BOTH opens
+// both: the result tab stays on the strip (still one click away), the file
+// tab takes the active pointer (the artifact takes the stage, #1724). The
+// order is harmless either way -- the promotion opens its result tab at
+// settle, the manifest lands with the turn-end refetch and moves the pointer
+// after.
 //
 // Consumption is keyed by the candidate's signature (the owning turn's
 // thread position + the manifest's paths) so the ONE candidate never fires
@@ -49,11 +51,6 @@ export function useArtifactAutoOpen(
     if (candidate === null) return;
     if (consumedRef.current === candidate.signature) return;
     consumedRef.current = candidate.signature;
-    // Both-present turn (ADR-0124 Decision 3): the promotion semantics own
-    // the stage. The signature is still consumed -- the decision not to
-    // steal is per-delivery, not a pending state that a later rerender
-    // revisits.
-    if (candidate.turnMaterialized) return;
     deliverFile(candidate.primaryPath);
   }, [thread, deliverFile]);
 }

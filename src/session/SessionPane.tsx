@@ -629,10 +629,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
     (spec: string) => openInstance({ kind: "viz", spec }),
     [openInstance],
   );
-  // #1689: the artifact auto-open one-shot (ADR-0124 Decision 3) -- a
-  // delivered file opens its own tab. The hook's turnMaterialized guard
-  // keeps the promotion semantics owning the stage on both-present turns;
-  // its resume init-scan keeps a reopened session silent (#771 posture).
+  // #1689: the artifact auto-open one-shot (ADR-0124 Decision 3, #1724) -- a
+  // delivered file opens its own tab and takes the active pointer; a
+  // both-present turn keeps its result tab on the strip. Its resume
+  // init-scan keeps a reopened session silent (#771 posture).
   // The delivery callback IS the file select entry (same open-or-focus).
   useArtifactAutoOpen(s.thread, handleSelectFile);
 
