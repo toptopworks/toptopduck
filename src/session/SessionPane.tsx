@@ -23,7 +23,7 @@ import { ErrorBoundary } from "../components/common/ErrorBoundary";
 import { DatasetDetail } from "../components/dataset/DatasetDetail";
 import { GuidedLoadDialog } from "../components/dataset/GuidedLoadDialog";
 import { ArtifactView } from "../components/thread/ArtifactView";
-import { ResultView } from "../components/thread/ResultView";
+import { ResultView, type ResultViewMode } from "../components/thread/ResultView";
 import { SelectionToolbar } from "../components/thread/SelectionToolbar";
 import { TechnicalDetailsFold } from "../components/common/TechnicalDetailsFold";
 import { Thread } from "../components/thread/Thread";
@@ -275,6 +275,13 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   // composer registry's handler comparison holds.
   const handleProduced = useCallback((referenceName: string) => {
     setTabGroup((g) => openTab(g, { kind: "result", referenceName }).group);
+  }, []);
+  // ADR-0159 D6: each result tab remembers its own table / lineage view. The
+  // map is keyed by the result reference (the tab identity) and lives beside
+  // the tab group, so it is session-scoped by the pane's keep-alive posture.
+  const [resultViewModes, setResultViewModes] = useState<Record<string, ResultViewMode>>({});
+  const handleResultViewMode = useCallback((referenceName: string, mode: ResultViewMode) => {
+    setResultViewModes((modes) => ({ ...modes, [referenceName]: mode }));
   }, []);
   const s = useSessionState(
     sessionId,
@@ -1748,6 +1755,16 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                   onResetArtifact={resetArtifactCache}
                   onRerun={handleAskAgain}
                   busy={s.loading}
+                  resultViewMode={
+                    activeContent.kind === "result"
+                      ? resultViewModes[activeContent.referenceName] ?? "table"
+                      : "table"
+                  }
+                  onResultViewModeChange={handleResultViewMode}
+                  // ADR-0159 D6: a lineage result node opens (or focuses)
+                  // that result's tab -- the same open + activate path the
+                  // produced-tab continuation uses.
+                  onOpenResult={handleProduced}
                 />
               </div>
             )}
@@ -1840,6 +1857,9 @@ function RightSidebarResult({
   onResetArtifact,
   onRerun,
   busy,
+  resultViewMode,
+  onResultViewModeChange,
+  onOpenResult,
 }: {
   content: RightSidebarContent;
   sessionId: string;
@@ -1859,6 +1879,12 @@ function RightSidebarResult({
   /** Issue #758: the session busy gate (the composer's mirror) -- a turn or
    *  mutation in flight; the rerun button renders disabled until it clears. */
   busy: boolean;
+  /** ADR-0159 D6: the active result tab's view (each tab keeps its own). */
+  resultViewMode: ResultViewMode;
+  /** Records a view switch against the result reference. */
+  onResultViewModeChange: (referenceName: string, mode: ResultViewMode) => void;
+  /** ADR-0159 D6: switches to a lineage result node's tab. */
+  onOpenResult: (referenceName: string) => void;
 }) {
   switch (content.kind) {
     case "result":
@@ -1878,6 +1904,9 @@ function RightSidebarResult({
             staleAnchor={content.staleAnchor}
             onRerun={() => onRerun(content.question)}
             rerunBusy={busy}
+            viewMode={resultViewMode}
+            onViewModeChange={(mode) => onResultViewModeChange(content.referenceName, mode)}
+            onOpenResult={onOpenResult}
           />
         </ErrorBoundary>
       );

@@ -1,5 +1,6 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
+import { bareButtonReset } from "../../lib/buttonReset";
 import { toAppError } from "../../lib/error-presentation";
 import { useRowPage } from "../../session/useRowPage";
 import { useResultLineage } from "../../session/useWorkingSet";
@@ -92,6 +93,10 @@ function isNumericType(canonicalType: string): boolean {
   return NUMERIC_TYPES.has(base);
 }
 
+/** The result face's two peer views (ADR-0159 D6): the data table and the
+ *  upstream lineage graph. */
+export type ResultViewMode = "table" | "lineage";
+
 interface ResultViewProps {
   /** ADR-0056: the session this result belongs to -- readRows addresses it. */
   sessionId: string;
@@ -129,15 +134,25 @@ interface ResultViewProps {
   /** Issue #758: the session busy gate (the composer's mirror) -- a turn or
    * mutation in flight; the rerun button renders disabled until it clears. */
   rerunBusy?: boolean;
+  /** ADR-0159 D6: the face's current view. The caller owns it so each result
+   * tab remembers its own (an inactive tab unmounts this view); absent, the
+   * view keeps a local fallback -- a direct unit render still switches. */
+  viewMode?: ResultViewMode;
+  onViewModeChange?: (mode: ResultViewMode) => void;
+  /** ADR-0159 D6: opens a lineage result node's tab. Absent degrades those
+   * cards to focusable-only, never a dead navigation affordance. */
+  onOpenResult?: (referenceName: string) => void;
   pageSize?: number;
 }
 
-// The right sidebar's "result" pane (ADR-0045/0062 R4). Layout order is fixed:
-// assumption -> Vega chart -> table, all in one scroll; the table is ALWAYS
-// present (it is the evidence layer), the chart sits above it as the "answer".
-// An emitted viz that fails to decode/render REPLACES the chart slot with a
-// disclosure (ADR-0033) -- it is not a fourth stacked item. Pagination sticks
-// to the pane bottom so it stays reachable after scrolling past the chart.
+// The right sidebar's "result" pane (ADR-0045/0062 R4, ADR-0159 D6). The face
+// has two peer views: the table view is the data page -- assumption -> Vega
+// chart -> table, all in one scroll, the table ALWAYS present as the evidence
+// layer and the chart above it as the "answer"; the lineage view is the same
+// result's upstream dependency graph. An emitted viz that fails to
+// decode/render REPLACES the chart slot with a disclosure (ADR-0033) -- it is
+// not a stacked item. Pagination sticks to the pane bottom; the stale
+// disclosure sits above both views, so switching never loses it.
 //
 // Rendering rules (ADR-0057): row-server pagination <=100/page, columns render
 // in full with horizontal scroll (no column cap, no virtualization), numeric
@@ -154,8 +169,23 @@ export function ResultView({
   staleAnchor = null,
   onRerun = null,
   rerunBusy = false,
+  viewMode: viewModeProp,
+  onViewModeChange,
+  onOpenResult,
   pageSize = DEFAULT_PAGE_SIZE,
 }: ResultViewProps) {
+  // ADR-0159 D6: the table / lineage switch. The caller owns the value (each
+  // result tab keeps its own); the local fallback keeps a direct render
+  // switchable, and the controlled path never relies on it.
+  const [localViewMode, setLocalViewMode] = useState<ResultViewMode>("table");
+  const viewMode = viewModeProp ?? localViewMode;
+  const changeViewMode = (mode: ResultViewMode) => {
+    setLocalViewMode(mode);
+    onViewModeChange?.(mode);
+  };
+  const viewTabsId = useId();
+  const tablePanelId = `${viewTabsId}-table-panel`;
+  const lineagePanelId = `${viewTabsId}-lineage-panel`;
   // The paging window is this view's UI state (the seam takes offset as a
   // parameter, issue #1079): a result switch resets it to page 0 -- adjusted
   // during render so the seam never fetches the prior result's offset
@@ -177,9 +207,10 @@ export function ResultView({
   // cached query per (reference, offset) window.
   const { page, inFlight, error: readError, refetch } = useRowPage(sessionId, referenceName, offset, pageSize);
 
-  // ADR-0159 D6: the upstream lineage is auxiliary context, read once here so
-  // the stale disclosure can mark a conservative inference and the lineage
-  // face below can render the closure without a second query.
+  // ADR-0159 D6: the lineage read feeds both the shared stale disclosure (its
+  // conservative-inference note) and the lineage view. Read once per result,
+  // mounted whether or not the lineage view is showing -- switching views
+  // never re-queries, and a pending or failed read never blocks the table.
   const lineage = useResultLineage(sessionId, referenceName);
 
   // An errored window has no placeholder (keepPreviousData holds only while
@@ -323,10 +354,31 @@ export function ResultView({
         />
       </div>
 
-      {/* ADR-0159 D6: the read-only upstream sources face -- direct and
-          transitive dependencies, precision, and a conservative sentinel.
-          Auxiliary context; it renders nothing when empty or unavailable. */}
-      <ResultLineage view={lineage.error !== null ? null : lineage.view} />
+      {/* ADR-0159 D6: the result face's two peer views -- the table (data
+          page) and the lineage graph (upstream dependencies). A pressed-button
+          group is the form (the issue leaves it to implementation): this is a
+          view switch, not panel navigation, and a second tablist nested in the
+          pane's strip would double the tab role for no navigation gain. Both
+          panels stay mounted so a page turn's offset and the graph's layout
+          survive the switch; the inactive one is hidden. */}
+      <div
+        className="mb-2 inline-flex items-center gap-1 rounded-lg bg-muted p-0.5"
+        role="group"
+        aria-label={intl.formatMessage({ id: "result.view.label", defaultMessage: "Result view" })}
+      >
+        <ViewToggleButton
+          panelId={tablePanelId}
+          active={viewMode === "table"}
+          onClick={() => changeViewMode("table")}
+          label={<FormattedMessage id="result.view.table" defaultMessage="Table" />}
+        />
+        <ViewToggleButton
+          panelId={lineagePanelId}
+          active={viewMode === "lineage"}
+          onClick={() => changeViewMode("lineage")}
+          label={<FormattedMessage id="result.view.lineage" defaultMessage="Lineage" />}
+        />
+      </div>
 
       {staleAnchor && (
         // ADR-0047 stage-stale / ADR-0041 honest wording: the rows below are
@@ -405,17 +457,18 @@ export function ResultView({
         </Alert>
       )}
 
-      {assumption && (
-        <p className="assumption">
-          <FormattedMessage
-            id="result.assumption"
-            defaultMessage="Assumption: {text}"
-            values={{ text: assumption }}
-          />
-        </p>
-      )}
+      <div id={tablePanelId} hidden={viewMode !== "table"}>
+        {assumption && (
+          <p className="assumption">
+            <FormattedMessage
+              id="result.assumption"
+              defaultMessage="Assumption: {text}"
+              values={{ text: assumption }}
+            />
+          </p>
+        )}
 
-      {(showRowDisclosure || showColumnDisclosure) && (
+        {(showRowDisclosure || showColumnDisclosure) && (
         // ADR-0057 disclosures, merged into one banner (issue #768): the two
         // info-class hints share a trigger scenario (result scale) and a
         // semantic ("big result; the UI answers with pagination / horizontal
@@ -425,65 +478,65 @@ export function ResultView({
         // Info Alert (ADR-0050); role="note" is static reference, not
         // announced. The segments sit an xxs (4px) apart via space-y -- the
         // intra-banner rhythm is tighter than the banner-to-banner rhythm.
-        <Alert role="note" className="my-2">
-          <AlertDescription className="space-y-1">
-            {showRowDisclosure && (
-              <p>
-                <FormattedMessage
-                  id="disclosure.result.largeRows"
-                  defaultMessage="This result is large ({count} rows) and is paginated; ask a follow-up to focus on part of it."
-                  values={{ count: total }}
-                />
-              </p>
-            )}
-            {showColumnDisclosure && (
-              <p>
-                <FormattedMessage
-                  id="disclosure.result.manyColumns"
-                  defaultMessage="This result has {count} columns; scroll horizontally to see them all."
-                  values={{ count: columns.length }}
-                />
-              </p>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
+          <Alert role="note" className="my-2">
+            <AlertDescription className="space-y-1">
+              {showRowDisclosure && (
+                <p>
+                  <FormattedMessage
+                    id="disclosure.result.largeRows"
+                    defaultMessage="This result is large ({count} rows) and is paginated; ask a follow-up to focus on part of it."
+                    values={{ count: total }}
+                  />
+                </p>
+              )}
+              {showColumnDisclosure && (
+                <p>
+                  <FormattedMessage
+                    id="disclosure.result.manyColumns"
+                    defaultMessage="This result has {count} columns; scroll horizontally to see them all."
+                    values={{ count: columns.length }}
+                  />
+                </p>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
 
-      {/*
+        {/*
         Chart slot (ADR-0062 R4): the chart, OR -- when a viz was emitted but
         failed -- the degradation disclosure REPLACING this slot (not a fourth
         stacked item). A null viz (plain table turn) renders neither.
       */}
-      {showChart && decoded?.ok && (
+        {showChart && decoded?.ok && (
         // The export-bearing frame (issue #1093): the chart plus its PNG/SVG
         // pair; the swap-in disclosure below carries no affordance, so a
         // failed chart has nothing to export.
-        <VizExportFrame spec={decoded.spec} onError={onError} />
-      )}
-      {degradedReason && (
+          <VizExportFrame spec={decoded.spec} onError={onError} />
+        )}
+        {degradedReason && (
         // ADR-0033: an emitted viz that failed to decode/render REPLACES the
         // chart slot with this honest disclosure (not a fourth stacked item).
         // Warning Alert (ADR-0050), role="status"; the table still shows, so it
         // reads as a caution, not a fatal error. {reason} is the typed
         // decode/render failure rendered through formatVizFailure so it always
         // lands in the active locale (ADR-0052, issue #138).
-        <Alert variant="warning" role="status" className={WARNING_NOTICE_MARGIN}>
-          <AlertDescription>
-            <FormattedMessage
-              id="disclosure.result.vizDegraded"
-              defaultMessage="The chart could not render; the table is shown instead. {reason}"
-              values={{ reason: formatVizFailure(degradedReason, intl) }}
-            />
-          </AlertDescription>
-        </Alert>
-      )}
+          <Alert variant="warning" role="status" className={WARNING_NOTICE_MARGIN}>
+            <AlertDescription>
+              <FormattedMessage
+                id="disclosure.result.vizDegraded"
+                defaultMessage="The chart could not render; the table is shown instead. {reason}"
+                values={{ reason: formatVizFailure(degradedReason, intl) }}
+              />
+            </AlertDescription>
+          </Alert>
+        )}
 
-      {/* The read-error banner rides the warning rhythm (issue #768) via its
+        {/* The read-error banner rides the warning rhythm (issue #768) via its
           className passthrough -- the only ErrorBanner caller that stacks
           against the other notices. */}
-      {error && <ErrorBanner error={error} className={WARNING_NOTICE_MARGIN} />}
+        {error && <ErrorBanner error={error} className={WARNING_NOTICE_MARGIN} />}
 
-      {/*
+        {/*
         Table (ADR-0057): always present below the chart. Columns render in full
         with horizontal scroll; numeric cells right-align; NULL cells (server
         NULL -> "") render as muted whitespace, never the literal "NULL".
@@ -495,51 +548,51 @@ export function ResultView({
         td.cell-null); the .result hook stays on the <table> as a semantic
         marker for the caller-scoped contract.
       */}
-      <Table className="result" aria-labelledby={headingId}>
-        <TableHeader>
-          <TableRow>
-            {columns.map((c) => (
-              <TableHead
-                key={c.name}
-                className={isNumericType(c.canonical_type) ? NUMERIC_CELL : undefined}
-              >
-                {c.name}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {shown === 0 && !inFlight && (
+        <Table className="result" aria-labelledby={headingId}>
+          <TableHeader>
             <TableRow>
-              <TableCell className="text-muted-foreground">
-                <FormattedMessage id="result.emptyRows" defaultMessage="(no data rows)" />
-              </TableCell>
+              {columns.map((c) => (
+                <TableHead
+                  key={c.name}
+                  className={isNumericType(c.canonical_type) ? NUMERIC_CELL : undefined}
+                >
+                  {c.name}
+                </TableHead>
+              ))}
             </TableRow>
-          )}
-          {/* key is the in-window index, not offset+i: rows are window-scoped,
+          </TableHeader>
+          <TableBody>
+            {shown === 0 && !inFlight && (
+              <TableRow>
+                <TableCell className="text-muted-foreground">
+                  <FormattedMessage id="result.emptyRows" defaultMessage="(no data rows)" />
+                </TableCell>
+              </TableRow>
+            )}
+            {/* key is the in-window index, not offset+i: rows are window-scoped,
               so a position-derived key would mis-reuse DOM when one page's last
               rows overlap the next page's first rows. */}
-          {rows.map((row, i) => (
-            <TableRow key={i}>
-              {row.map((cell, j) => {
-                const numeric = numericFlags[j] ?? false;
-                // NULL handling (ADR-0057): server CASTs NULL to "", rendered
-                // as muted whitespace, never the literal "NULL" (honest display).
-                if (cell === "") {
-                  return <TableCell key={j} className="cell-null bg-muted" />;
-                }
-                return (
-                  <TableCell key={j} className={numeric ? NUMERIC_CELL : undefined}>
-                    {cell}
-                  </TableCell>
-                );
-              })}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+            {rows.map((row, i) => (
+              <TableRow key={i}>
+                {row.map((cell, j) => {
+                  const numeric = numericFlags[j] ?? false;
+                  // NULL handling (ADR-0057): server CASTs NULL to "", rendered
+                  // as muted whitespace, never the literal "NULL" (honest display).
+                  if (cell === "") {
+                    return <TableCell key={j} className="cell-null bg-muted" />;
+                  }
+                  return (
+                    <TableCell key={j} className={numeric ? NUMERIC_CELL : undefined}>
+                      {cell}
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
 
-      {/*
+        {/*
         Pagination (ADR-0057/0062 R4): sticky at the pane bottom so it stays
         reachable after scrolling past the chart. No jump-page (ADR-0057).
 
@@ -553,8 +606,8 @@ export function ResultView({
         matching the right-sidebar tab buttons; the sub-pixel shift from the
         retired 0.3rem 0.8rem / 0.88rem is imperceptible.
       */}
-      <div className="page-info sticky bottom-0 bg-background border-t border-border py-2 m-0 flex gap-2 items-center">
-        {/* Issue #773: the count's content mounts only after the first load
+        <div className="page-info sticky bottom-0 bg-background border-t border-border py-2 m-0 flex gap-2 items-center">
+          {/* Issue #773: the count's content mounts only after the first load
           settles. Before that, the pre-settle state (no page yet) would
           render "Rows 0–0 (of 0)" -- a fake value flashing in the count bar.
           The region itself stays mounted from the first frame, so the first
@@ -564,49 +617,100 @@ export function ResultView({
           buttons disable while in flight, so the stale count is never
           actionable), and a 0-row result renders its honest true "0–0 (of
           0)". */}
-        <span aria-live="polite">
-          {settled ? (
-            <FormattedMessage
-              id="result.pagination.range"
-              defaultMessage="Rows {start}–{end} (of {total})"
-              values={{
-                start: total === 0 ? 0 : shownOffset + 1,
-                end: shownOffset + shown,
-                total,
-              }}
-            />
-          ) : null}
-        </span>
-        <button
-          type="button"
-          disabled={!hasPrev || inFlight}
-          onClick={() => {
-            setOffset(Math.max(0, offset - pageSize));
-            setActionError(null);
-          }}
-          className={PAGE_BTN}
-        >
-          <FormattedMessage id="result.pagination.prev" defaultMessage="Previous" />
-        </button>
-        <button
-          type="button"
-          disabled={!hasNext || inFlight}
-          onClick={() => {
+          <span aria-live="polite">
+            {settled ? (
+              <FormattedMessage
+                id="result.pagination.range"
+                defaultMessage="Rows {start}–{end} (of {total})"
+                values={{
+                  start: total === 0 ? 0 : shownOffset + 1,
+                  end: shownOffset + shown,
+                  total,
+                }}
+              />
+            ) : null}
+          </span>
+          <button
+            type="button"
+            disabled={!hasPrev || inFlight}
+            onClick={() => {
+              setOffset(Math.max(0, offset - pageSize));
+              setActionError(null);
+            }}
+            className={PAGE_BTN}
+          >
+            <FormattedMessage id="result.pagination.prev" defaultMessage="Previous" />
+          </button>
+          <button
+            type="button"
+            disabled={!hasNext || inFlight}
+            onClick={() => {
             // An errored window's Next is the in-place retry: the offset
             // already points at the failed window, so re-targeting it would
             // bail out on the same value -- refetch through the seam.
-            if (readError !== null && page === null) {
-              refetch();
-            } else {
-              setOffset(offset + pageSize);
-            }
-            setActionError(null);
-          }}
-          className={PAGE_BTN}
-        >
-          <FormattedMessage id="result.pagination.next" defaultMessage="Next" />
-        </button>
+              if (readError !== null && page === null) {
+                refetch();
+              } else {
+                setOffset(offset + pageSize);
+              }
+              setActionError(null);
+            }}
+            className={PAGE_BTN}
+          >
+            <FormattedMessage id="result.pagination.next" defaultMessage="Next" />
+          </button>
+        </div>
+      </div>
+
+      {/* ADR-0159 D6: the lineage panel -- the current result as the graph's
+          root, its upstream closure layered below, and the conservative /
+          invalidated explanations under the graph. Data wins over errors
+          (TanStack keeps query.data on a failed refetch): a transient
+          rejection keeps the graph on screen, and only a failed read with
+          no data falls to the root-alone "unavailable" wording (the shared
+          stale alert above survives the switch either way). */}
+      <div id={lineagePanelId} hidden={viewMode !== "lineage"}>
+        <ResultLineage
+          referenceName={referenceName}
+          displayName={nodeTitle}
+          view={lineage.view}
+          loading={lineage.isPending}
+          failed={lineage.error !== null && lineage.view === null}
+          stale={staleAnchor !== null}
+          onOpenResult={onOpenResult ?? null}
+        />
       </div>
     </section>
+  );
+}
+
+function ViewToggleButton({
+  panelId,
+  active,
+  onClick,
+  label,
+}: {
+  panelId: string;
+  active: boolean;
+  onClick: () => void;
+  label: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      aria-controls={panelId}
+      onClick={onClick}
+      className={cn(
+        bareButtonReset,
+        "rounded-md px-3 py-1 text-sm font-medium transition-colors",
+        "focus-visible:outline-ring focus-visible:outline-2 focus-visible:outline-offset-2",
+        active
+          ? "bg-background text-foreground shadow-sm"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {label}
+    </button>
   );
 }

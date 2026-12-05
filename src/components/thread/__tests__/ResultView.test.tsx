@@ -748,6 +748,37 @@ describe("ResultView", () => {
     );
   });
 
+  it("says upstream is unavailable on a failed first lineage read (ADR-0159 D6)", async () => {
+    // The failed read must not claim "no upstream dependencies": the empty
+    // wording is reserved for a successful empty closure, the unavailable
+    // wording carries the failure honestly (ADR-0041).
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(resultLineage).mockRejectedValue(new Error("ipc down"));
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        viewMode="lineage"
+      />,
+    );
+
+    expect(
+      await screen.findByText(catalogFor("zh-CN")["result.lineage.unavailable"]),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(catalogFor("zh-CN")["result.lineage.empty"]),
+    ).not.toBeInTheDocument();
+  });
+
   it("splits the stale verb by anchor reason: Deleted -> 已删除 (ADR-0041, issue #108)", async () => {
     // The stale disclosure's ICU select has two branches: Replaced -> 已更新
     // (new backing exists, re-ask recovers) and Deleted -> 已删除 (truly gone).
@@ -1323,5 +1354,74 @@ describe("ResultView viz (ADR-0016/0033, issue #26)", () => {
     expect(
       screen.queryByRole("button", { name: "下载图表" }),
     ).not.toBeInTheDocument();
+  });
+
+  describe("table / lineage views (ADR-0159 D6)", () => {
+    const zh = catalogFor("zh-CN");
+    const lineageTitle = zh["result.lineage.title"];
+    const page = {
+      columns: [{ name: "n", canonical_type: "BIGINT" }],
+      rows: [["5"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    };
+
+    beforeEach(() => {
+      vi.mocked(readRows).mockResolvedValue(page);
+      vi.mocked(resultLineage).mockResolvedValue({
+        precision: "precise",
+        upstream: [
+          {
+            reference_name: "people",
+            display_name: "员工表",
+            precision: "precise",
+            kind: "source",
+            upstream: [],
+          },
+        ],
+      });
+    });
+
+    it("defaults to the table and switches to the lineage graph without re-querying", async () => {
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(resultLineage).toHaveBeenCalledTimes(1));
+
+      // Default: the table view's toggle is pressed and the (hidden) lineage
+      // panel is out of the accessibility tree.
+      expect(screen.getByRole("button", { name: zh["result.view.table"] })).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("table")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: lineageTitle })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      expect(screen.getByRole("button", { name: zh["result.view.lineage"] })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: zh["result.view.table"] })).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByRole("region", { name: lineageTitle })).toBeInTheDocument();
+      expect(screen.getByText("员工表")).toBeInTheDocument();
+      // The table panel is hidden, not refetched.
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+      expect(resultLineage).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getByRole("table")).toBeInTheDocument();
+      expect(resultLineage).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the stale disclosure across the view switch", async () => {
+      renderI18n(
+        <ResultView
+          sessionId="sess-1"
+          referenceName="result_1"
+          question="q:result_1"
+          assumption={null}
+          viz={null}
+          staleAnchor={{ reference_name: "people", display_name: "员工表", reason: "Deleted" as const }}
+        />,
+      );
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // The shared alert sits above both panels, so switching cannot lose it.
+      expect(screen.getByRole("status")).toHaveTextContent(/已删除/);
+    });
   });
 });

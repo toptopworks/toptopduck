@@ -226,8 +226,9 @@ export type LineagePrecision = "precise" | "conservative";
 // the Rust LineageKind (snake_case on the wire).
 export type LineageKind = "result" | "source" | "ghost" | "conservative_sentinel";
 
-// One node of the upstream lineage closure. Read-only: the view renders these
-// as plain text, never as navigation targets.
+// One node of the upstream lineage closure. Read-only data: the view renders
+// sources and ghosts as plain text, while live result nodes are navigation
+// targets (the lineage face opens their result tab).
 export interface LineageNode {
   reference_name: string;
   display_name: string;
