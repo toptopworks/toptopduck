@@ -25,7 +25,9 @@ use duckdb::{params, AccessMode, Config, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{DatasetDescriptor, RectifyProvenance, SourceKind, StaleAnchor};
+use crate::model::{
+    DatasetDescriptor, LineagePrecision, RectifyProvenance, SourceKind, StaleAnchor,
+};
 use crate::persistence::recipe::{
     Recipe, RecipeEntry, RecipeOutcome, RecipePromotion, RECIPE_FORMAT_VERSION,
 };
@@ -69,13 +71,70 @@ pub(super) struct WorkingSetMeta {
     pub descriptors: Vec<DatasetDescriptor>,
     /// The `results` membership set (reference names registered as results).
     pub results: Vec<String>,
-    /// Provenance edges (result -> dependency reference names), the stale
-    /// cascade's input.
-    pub provenance: Vec<(String, Vec<String>)>,
+    /// Provenance edges (result -> dependency reference names + precision),
+    /// the stale cascade's input. A validated cache of the SQL-derived edges
+    /// (ADR-0159 D2), never a second authority.
+    pub provenance: Vec<ProvenanceRecord>,
+    /// The parsing-rule version that produced `provenance` (ADR-0159 D3).
+    /// A mismatch makes the cached edges stale and the restore rebuilds them
+    /// from the recorded SQL.
+    #[serde(default)]
+    pub provenance_rule_version: u32,
     /// Per-source (mtime, size) captured at settle -- the hit path's
     /// existence/drift heuristic. Sources without a readable stat at settle
     /// are absent; the hit path then checks existence only.
     pub source_stats: HashMap<String, SourceStat>,
+}
+
+/// One persisted provenance edge (ADR-0159 D2): the result, its dependency
+/// reference names, and the precision the parser assigned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct ProvenanceRecord {
+    pub reference_name: String,
+    pub deps: Vec<String>,
+    pub precision: LineagePrecision,
+}
+
+/// Backward-compatible cache reader: a pre-ADR-0159 companion stored edges as
+/// `(result, [deps])` tuples with no precision. Reading them as conservative
+/// keeps the hit (the tables are still valid) and lets the rule-version check
+/// rebuild the edges from SQL instead of forcing a full replay.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProvenanceRecordWire {
+    Structured {
+        reference_name: String,
+        deps: Vec<String>,
+        precision: LineagePrecision,
+    },
+    Legacy((String, Vec<String>)),
+}
+
+impl<'de> Deserialize<'de> for ProvenanceRecord {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(match ProvenanceRecordWire::deserialize(deserializer)? {
+            ProvenanceRecordWire::Structured {
+                reference_name,
+                deps,
+                precision,
+            } => Self {
+                reference_name,
+                deps,
+                precision,
+            },
+            // The legacy shape carried no precision; conservative is the
+            // honest default and the cache still rebuilds on the rule-version
+            // mismatch.
+            ProvenanceRecordWire::Legacy((reference_name, deps)) => Self {
+                reference_name,
+                deps,
+                precision: LineagePrecision::Conservative,
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +168,20 @@ impl WorkingSetMeta {
         working_set: &WorkingSet,
         source_stats: HashMap<String, SourceStat>,
     ) -> Self {
+        let mut provenance: Vec<ProvenanceRecord> = working_set
+            .provenance_map()
+            .into_iter()
+            .map(|(reference_name, edge)| {
+                let mut deps: Vec<String> = edge.deps.into_iter().collect();
+                deps.sort();
+                ProvenanceRecord {
+                    reference_name,
+                    deps,
+                    precision: edge.precision,
+                }
+            })
+            .collect();
+        provenance.sort_by(|a, b| a.reference_name.cmp(&b.reference_name));
         Self {
             descriptors: working_set.list().to_vec(),
             results: working_set
@@ -117,11 +190,8 @@ impl WorkingSetMeta {
                 .filter(|d| working_set.is_result(&d.reference_name))
                 .map(|d| d.reference_name.clone())
                 .collect(),
-            provenance: working_set
-                .provenance_map()
-                .into_iter()
-                .map(|(k, v)| (k, v.into_iter().collect()))
-                .collect(),
+            provenance,
+            provenance_rule_version: crate::provenance::RULE_VERSION,
             source_stats,
         }
     }
@@ -144,7 +214,7 @@ struct CompanionMeta {
 /// by the digest (what a rebuild would re-execute) and the degraded-settle
 /// check (each live promotion's result must be in the working set), so the
 /// two views can never drift apart.
-fn live_promotions(recipe: &Recipe) -> impl Iterator<Item = &RecipePromotion> {
+pub(super) fn live_promotions(recipe: &Recipe) -> impl Iterator<Item = &RecipePromotion> {
     recipe
         .history
         .iter()
@@ -553,15 +623,57 @@ mod tests {
         let json = serde_json::json!({
             "descriptors": [],
             "results": [],
-            "provenance": [],
+            "provenance": [["result_1", ["people"]]],
             "active": "people",
             "source_stats": {},
         });
         let meta: WorkingSetMeta = serde_json::from_value(json).expect("legacy meta reads");
         assert!(meta.descriptors.is_empty());
+        // The pre-ADR-0159 tuple edge still reads -- as conservative, so the
+        // rule-version mismatch rebuilds it instead of trusting an unknown
+        // precision.
+        assert_eq!(meta.provenance[0].reference_name, "result_1");
+        assert_eq!(meta.provenance[0].deps, vec!["people".to_string()]);
+        assert_eq!(meta.provenance[0].precision, LineagePrecision::Conservative);
+        assert_eq!(meta.provenance_rule_version, 0);
         // New writes carry no `active` key.
         let wire = serde_json::to_value(&meta).expect("serialize");
         assert!(wire.get("active").is_none());
+    }
+
+    #[test]
+    fn meta_captures_edge_precision_and_the_rule_version() {
+        // ADR-0159 D2/D3: the cache carries the precision and the parser-rule
+        // version that produced the edges, so the hit path can validate it.
+        let mut ws = WorkingSet::default();
+        ws.register_result(DatasetDescriptor {
+            reference_name: "result_1".into(),
+            display_name: "result_1".into(),
+            source_path: String::new(),
+            columns: Vec::new(),
+            row_count: 0,
+            sample: Vec::new(),
+            fingerprint: String::new(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: Default::default(),
+            size_bytes: 0,
+            stale: None,
+            source_kind: SourceKind::File,
+        });
+        ws.record_provenance(
+            "result_1",
+            std::collections::HashSet::new(),
+            LineagePrecision::Conservative,
+        );
+        let meta = WorkingSetMeta::capture(&ws, HashMap::new());
+        assert_eq!(
+            meta.provenance_rule_version,
+            crate::provenance::RULE_VERSION
+        );
+        assert_eq!(meta.provenance.len(), 1);
+        assert_eq!(meta.provenance[0].reference_name, "result_1");
+        assert!(meta.provenance[0].deps.is_empty());
+        assert_eq!(meta.provenance[0].precision, LineagePrecision::Conservative);
     }
 
     #[test]

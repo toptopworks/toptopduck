@@ -1344,7 +1344,16 @@ impl Session {
     /// `result_N` order. Read-only convenience for the delete-confirm
     /// dialogs; see [`WorkingSet::stale_impact_preview`].
     pub fn delete_impact_preview(&self, reference_name: &str) -> Vec<DeleteImpactEntry> {
+        // A source removal is a Deleted event: conservative results are
+        // sensitive to it (ADR-0159 D3), so the preview includes them.
         self.working_set.stale_impact_preview(reference_name)
+    }
+
+    /// The read-only upstream lineage view for one result (ADR-0159 D6). A
+    /// derived read over the runtime graph: no persistence, no mutation. An
+    /// unknown name yields `None`; the command layer maps it to a typed error.
+    pub fn result_lineage(&self, reference_name: &str) -> Option<crate::model::LineageView> {
+        self.working_set.lineage_view(reference_name)
     }
 
     pub fn active(&self) -> Option<DatasetDescriptor> {

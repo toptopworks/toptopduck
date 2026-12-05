@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { toAppError } from "../../lib/error-presentation";
 import { useRowPage } from "../../session/useRowPage";
+import { useResultLineage } from "../../session/useWorkingSet";
 import type { RowPage } from "../../types/dataset";
 import { decodeViz } from "../viz/viz";
 import { useVizChartGate } from "../viz/useVizChartGate";
@@ -10,6 +11,7 @@ import { formatVizFailure } from "../viz/viz-failure";
 import { cn } from "@/lib/utils";
 import { ErrorBanner } from "../common/ErrorBanner";
 import { ResultActions } from "./ResultActions";
+import { ResultLineage } from "./ResultLineage";
 import { TruncatingTooltip } from "./TruncatingTooltip";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -175,6 +177,11 @@ export function ResultView({
   // cached query per (reference, offset) window.
   const { page, inFlight, error: readError, refetch } = useRowPage(sessionId, referenceName, offset, pageSize);
 
+  // ADR-0159 D6: the upstream lineage is auxiliary context, read once here so
+  // the stale disclosure can mark a conservative inference and the lineage
+  // face below can render the closure without a second query.
+  const lineage = useResultLineage(sessionId, referenceName);
+
   // An errored window has no placeholder (keepPreviousData holds only while
   // the new key is pending), so the last landed page is tracked separately
   // and shown through the error: without it a rejected turn renders a false
@@ -316,6 +323,11 @@ export function ResultView({
         />
       </div>
 
+      {/* ADR-0159 D6: the read-only upstream sources face -- direct and
+          transitive dependencies, precision, and a conservative sentinel.
+          Auxiliary context; it renders nothing when empty or unavailable. */}
+      <ResultLineage view={lineage.error !== null ? null : lineage.view} />
+
       {staleAnchor && (
         // ADR-0047 stage-stale / ADR-0041 honest wording: the rows below are
         // real (they still load), but the result is no longer valid to build on
@@ -355,6 +367,16 @@ export function ResultView({
                 />
               )}
             </p>
+            {lineage.view?.precision === "Conservative" && (
+              // ADR-0159 D3/D4: a parse-failed edge hits every source event,
+              // so the disclosure says the reach is inferred, not known.
+              <p className="m-0 text-muted-foreground">
+                <FormattedMessage
+                  id="disclosure.result.conservative"
+                  defaultMessage="This result's exact dependencies could not be determined, so it is handled as a conservative inference: any source deletion or update may affect it."
+                />
+              </p>
+            )}
             {onRerun && (
               // Issue #758: the disclosure's "ask again" advice, made an
               // action -- fires the producing question as a fresh turn. The

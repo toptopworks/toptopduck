@@ -389,8 +389,9 @@ fn delete_impact_entry_serializes_flat() {
         &DeleteImpactEntry {
             reference_name: "result_1".into(),
             display_name: "员工表".into(),
+            conservative: false,
         },
-        r#"{"reference_name":"result_1","display_name":"员工表"}"#,
+        r#"{"reference_name":"result_1","display_name":"员工表","conservative":false}"#,
     );
 }
 

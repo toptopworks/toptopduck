@@ -36,6 +36,12 @@ export const sessionKeys = {
    *  conditional mount gates the query. */
   discardImpact: (sessionId: string, referenceName: string) =>
     ["session", sessionId, "workingSet", "discardImpact", referenceName] as const,
+  /** The result detail's read-only upstream lineage view (ADR-0159 D6),
+   *  nested under the workingSet prefix so a mutation's invalidation refreshes
+   *  it -- a source delete/replace or a discard changes stale anchors and
+   *  edges. */
+  lineage: (sessionId: string, referenceName: string) =>
+    ["session", sessionId, "workingSet", "lineage", referenceName] as const,
   active: (sessionId: string) => ["session", sessionId, "active"] as const,
   thread: (sessionId: string) => ["session", sessionId, "thread"] as const,
   /** The per-session row tuple (ADR-0051 row pages), read through the

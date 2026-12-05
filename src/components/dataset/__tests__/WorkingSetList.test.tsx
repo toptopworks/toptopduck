@@ -763,7 +763,7 @@ describe("WorkingSetList", () => {
     // confirm stays executable with the list shown (the preview never
     // blocks the delete).
     vi.mocked(previewDeleteImpact).mockResolvedValue([
-      { reference_name: "result_1", display_name: "销量汇总" },
+      { reference_name: "result_1", display_name: "销量汇总", conservative: false },
     ]);
     renderList(
       <WorkingSetList
@@ -1875,8 +1875,8 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
 
   it("opening discard shows the handoff target and confirms via onDiscard", async () => {
     vi.mocked(previewDiscardImpact).mockResolvedValue({
-      downstream: [{ reference_name: "result_2", display_name: "销量汇总" }],
-      next_active: { reference_name: "result_0", display_name: "上一个结果" },
+      downstream: [{ reference_name: "result_2", display_name: "销量汇总", conservative: false }],
+      next_active: { reference_name: "result_0", display_name: "上一个结果", conservative: false },
     });
     const onDiscard = vi.fn();
     renderList(

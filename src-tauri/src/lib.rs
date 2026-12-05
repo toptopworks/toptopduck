@@ -678,6 +678,7 @@ pub fn run() {
             commands::discard_result,
             commands::preview_discard_impact,
             commands::preview_delete_impact,
+            commands::result_lineage,
             commands::set_dataset_privacy,
             commands::ask,
             commands::cancel,

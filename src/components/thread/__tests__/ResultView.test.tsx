@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderI18n as renderI18nBase, withIntl, embedOk } from "../../common/__tests__/helpers";
 import { COLUMN_DISCLOSURE_THRESHOLD, ResultView, ROW_DISCLOSURE_THRESHOLD } from "../ResultView";
 import { catalogFor } from "../../../i18n";
-import { readRows, exportRowsCsv } from "../../../api";
+import { readRows, exportRowsCsv, resultLineage } from "../../../api";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import embed from "vega-embed";
 
@@ -35,6 +35,7 @@ vi.mock("../../../api", async (importOriginal) => {
     readRows: vi.fn(),
     readRowsTsv: vi.fn(),
     exportRowsCsv: vi.fn(),
+    resultLineage: vi.fn(),
   };
 });
 // The export action opens the native save dialog before the IPC call; stubbed
@@ -65,6 +66,15 @@ function rangeText(start: number, end: number, total: number): string {
 describe("ResultView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The lineage face is auxiliary (ADR-0159 D6): default to an empty view so
+    // these result-rendering tests never depend on it. Its own behavior is
+    // pinned in ResultLineage.test.tsx.
+    vi.mocked(resultLineage).mockResolvedValue({
+      reference_name: "result_1",
+      display_name: "result_1",
+      precision: "Precise",
+      upstream: [],
+    });
   });
 
   it("renders rows and the assumption note from readRows", async () => {
@@ -673,6 +683,46 @@ describe("ResultView", () => {
     expect(alert.getAttribute("data-slot")).toBe("alert");
     expect(alert).toHaveTextContent(/员工表/);
     expect(alert).toHaveTextContent(/已更新/);
+  });
+
+  it("marks a conservative result's invalidation as an inference (ADR-0159 D3)", async () => {
+    // A parse-failed result is sensitive to any source event, so the stale
+    // disclosure must say the reach is inferred rather than certain.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(resultLineage).mockResolvedValue({
+      reference_name: "result_1",
+      display_name: "result_1",
+      precision: "Conservative",
+      upstream: [
+        {
+          reference_name: "",
+          display_name: "",
+          precision: "Conservative",
+          kind: "conservative_sentinel",
+          upstream: [],
+        },
+      ],
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        staleAnchor={{ reference_name: "people", display_name: "员工表", reason: "Deleted" as const }}
+      />,
+    );
+
+    expect(
+      await screen.findByText(catalogFor("zh-CN")["disclosure.result.conservative"]),
+    ).toBeInTheDocument();
   });
 
   it("splits the stale verb by anchor reason: Deleted -> 已删除 (ADR-0041, issue #108)", async () => {

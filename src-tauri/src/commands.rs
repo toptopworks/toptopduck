@@ -1521,6 +1521,28 @@ pub async fn preview_discard_impact(
     .await
 }
 
+/// The read-only upstream lineage view for one result (ADR-0159 D6): direct
+/// and transitive dependencies with their precision, conservative nodes
+/// terminating with a sentinel, and the invalidating event for a stale node.
+/// Derived from the runtime graph -- no persistence, no mutation. Usable
+/// while resuming, like the other read-only working-set commands.
+#[tauri::command]
+pub async fn result_lineage(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    reference_name: String,
+) -> Result<crate::model::LineageView, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, move |s| {
+        s.result_lineage(&reference_name).ok_or_else(|| {
+            SessionError::Engine(format!(
+                "unknown dataset: `{reference_name}` is not in the working set"
+            ))
+        })
+    })
+    .await
+}
+
 /// Preview the delete impact of one source (issue #1063): the live results a
 /// removal would mark stale, resolved to display labels in ascending
 /// `result_N` order. Read-only and lenient -- an unknown reference yields an

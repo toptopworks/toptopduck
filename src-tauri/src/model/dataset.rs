@@ -113,6 +113,11 @@ pub struct DeleteImpactEntry {
     pub reference_name: String,
     /// Display label, as shown in the confirm dialog's impact list.
     pub display_name: String,
+    /// Whether the entry is a conservative inference rather than a known
+    /// dependency (ADR-0159 D3): a parse-failed result is sensitive to any
+    /// source event, so the dialog labels it as such instead of presenting
+    /// it as certain.
+    pub conservative: bool,
 }
 
 /// The discard-confirm dialog's preview (issue #1712): the downstream results
@@ -129,6 +134,67 @@ pub struct DiscardImpactPreview {
     /// resolved by the same rule as `resolve_active` with the discard closure
     /// excluded. `None` means no default target remains.
     pub next_active: Option<DeleteImpactEntry>,
+}
+
+/// How a result's lineage edge was determined (ADR-0159 D1/D3). `Precise`
+/// means the producing SQL parsed and the edge lists the names it actually
+/// read; `Conservative` means the SQL could not be parsed, so the result is
+/// treated as sensitive to any source event instead of pretending to know
+/// its members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LineagePrecision {
+    #[default]
+    Precise,
+    Conservative,
+}
+
+/// The role of one node in the read-only upstream lineage view (ADR-0159 D6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineageKind {
+    /// A materialized result; expandable into its upstream edges.
+    Result,
+    /// A live source; always a leaf.
+    Source,
+    /// A dependency whose descriptor is gone; rendered read-only.
+    Ghost,
+    /// The terminal marker under a conservative result: the view cannot name
+    /// the dependencies, so expansion stops here (ADR-0159 D3).
+    ConservativeSentinel,
+}
+
+/// One node of the upstream lineage closure (ADR-0159 D6). Nodes are
+/// read-only: the UI renders them as plain text, never as navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageNode {
+    /// Reference name; empty for the conservative sentinel.
+    pub reference_name: String,
+    /// Display label; empty for the conservative sentinel.
+    pub display_name: String,
+    /// This node's own dependency precision (sources are precise).
+    pub precision: LineagePrecision,
+    pub kind: LineageKind,
+    /// Direct upstream dependencies. Empty for sources, ghosts, and the
+    /// sentinel; a conservative result carries exactly the sentinel.
+    pub upstream: Vec<LineageNode>,
+    /// The invalidating event that made this node stale, if any. The UI
+    /// renders it as a read-only ghost line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalidated_by: Option<StaleAnchor>,
+}
+
+/// The read-only upstream lineage view for one materialized result (ADR-0159
+/// D6). Derived at read time from the runtime graph; no persisted fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageView {
+    pub reference_name: String,
+    pub display_name: String,
+    pub precision: LineagePrecision,
+    /// Direct dependencies; each recursive node carries its own upstream.
+    pub upstream: Vec<LineageNode>,
+    /// The root's invalidating event, if it is stale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalidated_by: Option<StaleAnchor>,
 }
 
 /// The descriptor of a loaded source Dataset: the artifact registered in the
