@@ -50,6 +50,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useCopiedAck } from "./useCopiedAck";
+import { useTooltipPointerLeg } from "./useTooltipPointerLeg";
 import { cancelQuery, exportRowsCsv, readRowsTsv } from "../../api";
 import { classifyFullPullRejection } from "../../lib/error-presentation";
 import { log } from "../../lib/log";
@@ -83,6 +84,22 @@ export function ResultActions({
   // copied ack ORing in to force it open for the hold window.
   const { copied, acknowledge } = useCopiedAck();
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  // The export tooltip is controlled with a pointer leg (the shared #1438
+  // machine, useTooltipPointerLeg): the native save dialog and the TooLarge
+  // confirm dialog both hand focus back to the trigger as a programmatic
+  // focus, and Radix's tooltip opens on ANY focus -- without the leg the hint
+  // pops back up after the overlay closes. A genuine hover always re-enters
+  // with pointerenter, so nothing legitimate is lost; a keyboard-only focus
+  // never opens the hint (the sr-only span already carries the same text as
+  // the tooltip, the ArtifactHeader precedent's accepted cost).
+  const [exportTipOpen, setExportTipOpen] = useState(false);
+  const {
+    attachTrigger: attachExportTrigger,
+    onPointerEnter: onExportPointerEnter,
+    onPointerLeave: onExportPointerLeave,
+    isPointerOnTrigger: isExportPointerOnTrigger,
+    clearPointer: clearExportPointer,
+  } = useTooltipPointerLeg();
   // The parked TooLarge refusal awaiting the confirm dialog's decision.
   const [pendingLargePull, setPendingLargePull] = useState<PendingLargePull | null>(null);
   // Latest-props mirror: the handlers are async, so the props they closed over
@@ -103,9 +120,17 @@ export function ResultActions({
   // only -- a confirmed re-send reuses the destination the user already chose.
   async function runPull(action: "export" | "copy", confirmed: boolean, dest?: string | null) {
     const atStart = { sessionId, referenceName };
+    // The overlay (save picker / TooLarge confirm) owns the pointer's truth
+    // from here: a stale "on trigger" marker must not wave the close-time
+    // focus restore through (the pointer can sit still over the trigger while
+    // a keyboard-driven dialog closes).
+    clearExportPointer();
     let target = dest ?? null;
-    setBusy(true);
     try {
+      // Busy starts only once there is a pull to run: the save dialog is a
+      // picker, not a pull. Flipping to the stop pair while the OS dialog is
+      // up just showed two empty squares behind it -- and stopping would not
+      // even dismiss that dialog.
       if (action === "export") {
         // Native save dialog; a cancel (null) is a quiet no-op -- no export,
         // no error surface.
@@ -116,8 +141,10 @@ export function ResultActions({
             filters: [{ name: "CSV", extensions: ["csv"] }],
           }));
         if (target === null) return;
+        setBusy(true);
         await exportRowsCsv(atStart.sessionId, atStart.referenceName, target, confirmed);
       } else {
+        setBusy(true);
         const tsv = await readRowsTsv(atStart.sessionId, atStart.referenceName, confirmed);
         await navigator.clipboard.writeText(tsv);
         if (!isStale(atStart)) acknowledge();
@@ -187,9 +214,19 @@ export function ResultActions({
   });
   return (
     <div className="flex shrink-0 gap-1">
-      <Tooltip>
+      <Tooltip
+        open={exportTipOpen}
+        onOpenChange={(next) => {
+          // Refuse every open intent that is not a real pointer re-entry:
+          // the save / confirm dialog's close restores programmatic focus to
+          // this trigger and Radix opens the hint on any focus.
+          if (next && !isExportPointerOnTrigger()) return;
+          setExportTipOpen(next);
+        }}
+      >
         <TooltipTrigger asChild>
           <Button
+            ref={attachExportTrigger}
             type="button"
             variant="ghost"
             // Busy does not disable: the button becomes the pull's stop
@@ -202,6 +239,8 @@ export function ResultActions({
                 void runPull("export", false);
               }
             }}
+            onPointerEnter={onExportPointerEnter}
+            onPointerLeave={onExportPointerLeave}
             className="size-6 p-1 text-muted-foreground"
           >
             {busy ? (

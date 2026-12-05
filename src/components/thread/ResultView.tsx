@@ -28,14 +28,6 @@ import type { VizSpec } from "../../types/thread";
 
 const DEFAULT_PAGE_SIZE = 100;
 
-// Pagination prev/next button base for the sticky bar (ADR-0057/0062 R4) --
-// retired from styles.css's .page-info.sticky button rule onto utility +
-// ADR-0050 token (ADR-0067, issue #173). Shared so prev/next stay in sync;
-// padding / font snap to the Tailwind scale per ADR-0067 (2), matching the
-// right-sidebar tab buttons.
-const PAGE_BTN =
-  "px-3 py-1.5 text-sm border border-border bg-card rounded-md disabled:opacity-50 disabled:cursor-progress";
-
 // Numeric column header + cell chrome (issue #222): the .num hook stays for
 // selector / test stability; text-right right-aligns per ADR-0057; tabular-nums
 // (font-variant-numeric) lines digits up in a column under a proportional UI
@@ -54,8 +46,8 @@ const EMPTY_ROWS: string[][] = [];
 // disclosure, the viz degradation, the read-error banner) take the sm step
 // (my-3, 12px) while the info banner keeps xs (my-2, 8px), so a multi-banner
 // stack no longer reads as one uniform rhythm. Shared by all three warning
-// surfaces (cf. PAGE_BTN) -- the rhythm is a cross-banner contract, not a
-// per-banner choice, so the call sites must not drift apart.
+// surfaces -- the rhythm is a cross-banner contract, not a per-banner
+// choice, so the call sites must not drift apart.
 const WARNING_NOTICE_MARGIN = "my-3";
 
 // Disclosure thresholds (ADR-0057: precise values are visual iteration, not
@@ -183,6 +175,9 @@ export function ResultView({
     setLocalViewMode(mode);
     onViewModeChange?.(mode);
   };
+  // The two panels and the row actions all gate on the same switch; one
+  // derived flag keeps the three `hidden`s from drifting apart.
+  const isTableView = viewMode === "table";
   const viewTabsId = useId();
   const tablePanelId = `${viewTabsId}-table-panel`;
   const lineagePanelId = `${viewTabsId}-lineage-panel`;
@@ -299,13 +294,13 @@ export function ResultView({
   const nodeTitle = displayName?.trim() || referenceName;
 
   return (
-    <section className="result-view">
+    <section className="result-view flex min-h-full flex-col">
       {/* Issue #769: the header's take-it-away actions (export CSV / copy all)
           sit right of the title block. They live inside this view, so the
           hero empty state (no result) never renders them. Failures land in
           the same read-error banner as page-load rejects (issue #194 lane:
           toAppError kind "read"). */}
-      <div className="flex items-start justify-between gap-2">
+      <div className="mb-2 flex items-start justify-between gap-2">
         {/* min-w-0 lets this flex child shrink so the truncating title clips
             instead of stretching the header row past the actions. */}
         <div className="min-w-0">
@@ -340,44 +335,62 @@ export function ResultView({
             </p>
           )}
         </div>
-        <ResultActions
-          sessionId={sessionId}
-          referenceName={referenceName}
-          onError={(e) => {
-            // The error write owns only the error slot: ResultActions holds
-            // the click-time closure across the pull's awaits, and its stale
-            // guard does not cover paging within the same result, so
-            // restating the window here would yank the view back to the
-            // pull's start offset.
-            setActionError(toAppError(e, intl, "read"));
-          }}
-        />
-      </div>
+        {/* The header's chrome cluster: the view switch on the title row, the
+            take-away actions under it. Keeping the switch in this corner
+            instead of a full-width band under the question keeps the face's
+            chrome out of the data's rhythm -- the table header follows the
+            title block directly. shrink-0 so a long title truncates before the
+            cluster ever wraps. */}
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          {/* ADR-0159 D6: the result face's two peer views -- the table (data
+              page) and the lineage graph (upstream dependencies). A
+              pressed-button group is the form (the issue leaves it to
+              implementation): this is a view switch, not panel navigation,
+              and a second tablist nested in the pane's strip would double the
+              tab role for no navigation gain. Both panels stay mounted so a
+              page turn's offset and the graph's layout survive the switch;
+              the inactive one is hidden. */}
+          <div
+            className="inline-flex items-center gap-1 rounded-lg bg-muted p-0.5"
+            role="group"
+            aria-label={intl.formatMessage({ id: "result.view.label", defaultMessage: "Result view" })}
+          >
+            <ViewToggleButton
+              panelId={tablePanelId}
+              active={viewMode === "table"}
+              onClick={() => changeViewMode("table")}
+              label={<FormattedMessage id="result.view.table" defaultMessage="Table" />}
+            />
+            <ViewToggleButton
+              panelId={lineagePanelId}
+              active={viewMode === "lineage"}
+              onClick={() => changeViewMode("lineage")}
+              label={<FormattedMessage id="result.view.lineage" defaultMessage="Lineage" />}
+            />
+          </div>
 
-      {/* ADR-0159 D6: the result face's two peer views -- the table (data
-          page) and the lineage graph (upstream dependencies). A pressed-button
-          group is the form (the issue leaves it to implementation): this is a
-          view switch, not panel navigation, and a second tablist nested in the
-          pane's strip would double the tab role for no navigation gain. Both
-          panels stay mounted so a page turn's offset and the graph's layout
-          survive the switch; the inactive one is hidden. */}
-      <div
-        className="mb-2 inline-flex items-center gap-1 rounded-lg bg-muted p-0.5"
-        role="group"
-        aria-label={intl.formatMessage({ id: "result.view.label", defaultMessage: "Result view" })}
-      >
-        <ViewToggleButton
-          panelId={tablePanelId}
-          active={viewMode === "table"}
-          onClick={() => changeViewMode("table")}
-          label={<FormattedMessage id="result.view.table" defaultMessage="Table" />}
-        />
-        <ViewToggleButton
-          panelId={lineagePanelId}
-          active={viewMode === "lineage"}
-          onClick={() => changeViewMode("lineage")}
-          label={<FormattedMessage id="result.view.lineage" defaultMessage="Lineage" />}
-        />
+          {/* The take-away actions act on the result's ROWS, so they belong to
+              the table face: on the lineage view they would read as exporting
+              or copying the graph. Kept mounted but hidden, not unmounted --
+              an in-flight pull keeps its busy/stop state and a parked confirm
+              dialog still lands; the HTML hidden attribute also drops the
+              affordances out of the accessibility tree, so they are never
+              announced over a graph. */}
+          <div hidden={!isTableView}>
+            <ResultActions
+              sessionId={sessionId}
+              referenceName={referenceName}
+              onError={(e) => {
+                // The error write owns only the error slot: ResultActions holds
+                // the click-time closure across the pull's awaits, and its stale
+                // guard does not cover paging within the same result, so
+                // restating the window here would yank the view back to the
+                // pull's start offset.
+                setActionError(toAppError(e, intl, "read"));
+              }}
+            />
+          </div>
+        </div>
       </div>
 
       {staleAnchor && (
@@ -457,7 +470,7 @@ export function ResultView({
         </Alert>
       )}
 
-      <div id={tablePanelId} hidden={viewMode !== "table"}>
+      <div id={tablePanelId} hidden={!isTableView}>
         {assumption && (
           <p className="assumption">
             <FormattedMessage
@@ -593,20 +606,33 @@ export function ResultView({
         </Table>
 
         {/*
-        Pagination (ADR-0057/0062 R4): sticky at the pane bottom so it stays
-        reachable after scrolling past the chart. No jump-page (ADR-0057).
+        Pagination (ADR-0057/0062 R4): stuck to the pane's bottom edge so it
+        stays reachable after scrolling past the chart. No jump-page
+        (ADR-0057).
+
+        The host is the right sidebar's tab panel (SessionPane's
+        EDGE_DOCKED_SCROLL_CLASS: `-m-4 overflow-y-auto p-4`), i.e. a padded
+        scroll container. A plain `bottom-0` sticky box is clamped to the
+        container's CONTENT box, so it stops a full padding step (16px) above
+        the visible bottom and the scrolling rows stay visible in that band --
+        the bar floats over the table instead of docking. The negative offsets
+        break the bar out to the padding edge on all three sides (the bar is
+        the pane's true footer): `-bottom-4` reaches the scrollport's bottom
+        edge, `-mx-4`/`-mb-4` extend the opaque surface over the padding band,
+        and `px-4` restores the content inset. If the host's padding step ever
+        changes, these negatives must move with it.
 
         ADR-0067 (issue #173): the .page-info.sticky container visual chrome
-        (bg / border-top / padding / flex row) + the .page-info.sticky button
-        rules (border / bg-card / radius / font / disabled opacity + cursor)
-        retired from styles.css onto utility + ADR-0050 token. The bare `sticky`
-        class is the Tailwind position utility (position: sticky); `page-info`
-        stays as a semantic hook. The button padding / font-size snap to the
-        Tailwind scale (PAGE_BTN: px-3 / py-1.5 / text-sm) per ADR-0067 (2),
-        matching the right-sidebar tab buttons; the sub-pixel shift from the
-        retired 0.3rem 0.8rem / 0.88rem is imperceptible.
+        (bg / border-top / padding / flex row) retired from styles.css onto
+        utility + ADR-0050 token. The bare `sticky` class is the Tailwind
+        position utility (position: sticky); `page-info` stays as a semantic
+        hook. The prev/next pair is the design system's outline/sm Button --
+        its chrome comes from the shared variants, so the retired bespoke
+        border/bg-card/radius/font/disabled rules have no local replacement.
+        In-flight turns the pair disabled (the Button's own disabled
+        treatment), so a page turn cannot re-target mid-flight.
       */}
-        <div className="page-info sticky bottom-0 bg-background border-t border-border py-2 m-0 flex gap-2 items-center">
+        <div className="page-info sticky -bottom-4 -mx-4 -mb-4 flex items-center justify-between gap-2 border-t border-border bg-background px-4 py-2">
           {/* Issue #773: the count's content mounts only after the first load
           settles. Before that, the pre-settle state (no page yet) would
           render "Rows 0–0 (of 0)" -- a fake value flashing in the count bar.
@@ -630,35 +656,44 @@ export function ResultView({
               />
             ) : null}
           </span>
-          <button
-            type="button"
-            disabled={!hasPrev || inFlight}
-            onClick={() => {
-              setOffset(Math.max(0, offset - pageSize));
-              setActionError(null);
-            }}
-            className={PAGE_BTN}
-          >
-            <FormattedMessage id="result.pagination.prev" defaultMessage="Previous" />
-          </button>
-          <button
-            type="button"
-            disabled={!hasNext || inFlight}
-            onClick={() => {
-            // An errored window's Next is the in-place retry: the offset
-            // already points at the failed window, so re-targeting it would
-            // bail out on the same value -- refetch through the seam.
-              if (readError !== null && page === null) {
-                refetch();
-              } else {
-                setOffset(offset + pageSize);
-              }
-              setActionError(null);
-            }}
-            className={PAGE_BTN}
-          >
-            <FormattedMessage id="result.pagination.next" defaultMessage="Next" />
-          </button>
+          {/* The conventional footer split: the count anchors the leading
+              edge, the page-turn pair the trailing edge. The pair is the
+              design system's outline/sm Button (ADR-0050) -- no bespoke
+              button chrome: height, radius, border and disabled treatment
+              come from the variants. */}
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!hasPrev || inFlight}
+              onClick={() => {
+                setOffset(Math.max(0, offset - pageSize));
+                setActionError(null);
+              }}
+            >
+              <FormattedMessage id="result.pagination.prev" defaultMessage="Previous" />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!hasNext || inFlight}
+              onClick={() => {
+              // An errored window's Next is the in-place retry: the offset
+              // already points at the failed window, so re-targeting it would
+              // bail out on the same value -- refetch through the seam.
+                if (readError !== null && page === null) {
+                  refetch();
+                } else {
+                  setOffset(offset + pageSize);
+                }
+                setActionError(null);
+              }}
+            >
+              <FormattedMessage id="result.pagination.next" defaultMessage="Next" />
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -669,7 +704,7 @@ export function ResultView({
           rejection keeps the graph on screen, and only a failed read with
           no data falls to the root-alone "unavailable" wording (the shared
           stale alert above survives the switch either way). */}
-      <div id={lineagePanelId} hidden={viewMode !== "lineage"}>
+      <div id={lineagePanelId} hidden={isTableView} className="flex min-h-0 flex-1 flex-col">
         <ResultLineage
           referenceName={referenceName}
           displayName={nodeTitle}

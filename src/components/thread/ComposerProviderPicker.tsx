@@ -47,6 +47,7 @@ import {
 import { Select, SelectTrigger } from "../ui/select";
 import { MENU_REENTRY_GRACE_MS } from "../../session/sidebarHoverCard";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { useTooltipPointerLeg } from "./useTooltipPointerLeg";
 
 // Composer runtime entry (ADR-0099, issues #353/#574; ADR-0071/0081/0085/
 // 0091 lineage). TWO resident controls at the QuestionBar edge, each with one
@@ -152,7 +153,17 @@ export function ComposerProviderPicker({
   const [selectOpen, setSelectOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const selectClosedAtRef = useRef(0);
-  const pointerOnTriggerRef = useRef(false);
+  // The shared pointer leg (useTooltipPointerLeg, issue #1438): marks whether
+  // the pointer is genuinely on the trigger so the select-close focus restore
+  // cannot phantom-open the runtime hint; the hook's callback ref rebinds the
+  // native pointerleave backstop when the trigger remounts across a
+  // runtimeError transition.
+  const {
+    attachTrigger: attachRuntimeTrigger,
+    onPointerEnter: onRuntimePointerEnter,
+    onPointerLeave: onRuntimePointerLeave,
+    isPointerOnTrigger: isPointerOnRuntimeTrigger,
+  } = useTooltipPointerLeg();
 
   // Per-profile has_key overlay (issue #154 / ADR-0029). Fetched on mount AND
   // on a profileKeyEpoch bump -- App bumps the epoch on settings-close so a
@@ -813,7 +824,7 @@ export function ComposerProviderPicker({
               if (
                 next &&
                 (selectOpen ||
-                  !pointerOnTriggerRef.current ||
+                  !isPointerOnRuntimeTrigger() ||
                   Date.now() - selectClosedAtRef.current <
                     MENU_REENTRY_GRACE_MS)
               )
@@ -823,26 +834,7 @@ export function ComposerProviderPicker({
           >
             <TooltipTrigger asChild>
               <SelectTrigger
-                ref={(el) => {
-                  if (!el) return;
-                  // Native pointerleave backstop: when the pointer leaves
-                  // the trigger INTO the select's portal, the layer's
-                  // pointer-events suppression can keep React from deriving
-                  // the synthetic onPointerLeave -- the marker would strand
-                  // "on" and the pointer leg would wave a phantom open
-                  // through. The native event is authoritative; a double
-                  // run is idempotent. A ref callback (not a mount effect)
-                  // because the trigger unmounts and remounts across a
-                  // runtimeError transition -- the listener must rebind to
-                  // the new node, where a mount effect would stay attached
-                  // to the detached one.
-                  const onNativeLeave = () => {
-                    pointerOnTriggerRef.current = false;
-                  };
-                  el.addEventListener("pointerleave", onNativeLeave);
-                  return () =>
-                    el.removeEventListener("pointerleave", onNativeLeave);
-                }}
+                ref={attachRuntimeTrigger}
                 aria-label={intl.formatMessage(
                   {
                     id: "composer.providerPicker.triggerAria",
@@ -855,12 +847,8 @@ export function ComposerProviderPicker({
                   },
                 )}
                 className="size-9 justify-center border-border bg-card px-0 text-foreground shadow-none transition-colors hover:bg-transit dark:border-border dark:bg-card [&>svg:last-child]:hidden"
-                onPointerEnter={() => {
-                  pointerOnTriggerRef.current = true;
-                }}
-                onPointerLeave={() => {
-                  pointerOnTriggerRef.current = false;
-                }}
+                onPointerEnter={onRuntimePointerEnter}
+                onPointerLeave={onRuntimePointerLeave}
               >
                 {/* The unified entry glyph alone (the Settings runtime
                     section's Box icon, NOT a provider logo; ADR-0071) -- the

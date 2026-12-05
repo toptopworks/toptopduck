@@ -14,7 +14,7 @@
 // (#1543): role="alert" + the destructive tone, never a quiet muted line --
 // the MemorySection failure posture.
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { Button } from "../ui/button";
 import {
@@ -29,6 +29,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { copyArtifactFile } from "../../api";
 import { MENU_REENTRY_GRACE_MS } from "../../session/sidebarHoverCard";
+import { useTooltipPointerLeg } from "./useTooltipPointerLeg";
 import { log } from "../../lib/log";
 
 type FailureKind = "open" | "folder" | "save";
@@ -63,24 +64,16 @@ export function ArtifactHeader({
   const [moreOpen, setMoreOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const menuClosedAtRef = useRef(0);
-  const pointerOnTriggerRef = useRef(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  // Native pointerleave backstop (the sidebar hover-card machine's same
-  // measured artifact): when the pointer leaves the trigger INTO the menu
-  // portal, the modal layer's pointer-events suppression can keep React
-  // from deriving the synthetic onPointerLeave -- the marker would strand
-  // "on" and the pointer leg would wave the Save-as focus return through.
-  // The native event is authoritative; a double-run (synthetic + native)
-  // is idempotent -- both just clear the marker.
-  useEffect(() => {
-    const el = triggerRef.current;
-    if (!el) return;
-    const onNativeLeave = () => {
-      pointerOnTriggerRef.current = false;
-    };
-    el.addEventListener("pointerleave", onNativeLeave);
-    return () => el.removeEventListener("pointerleave", onNativeLeave);
-  }, []);
+  // The shared pointer leg (useTooltipPointerLeg, issue #1438): marks whether
+  // the pointer is genuinely on the trigger so the menu / save-as focus
+  // restore cannot phantom-open the hint, with the native pointerleave
+  // backstop for the portal-leave channel.
+  const {
+    attachTrigger: attachTooltipTrigger,
+    onPointerEnter: onTooltipPointerEnter,
+    onPointerLeave: onTooltipPointerLeave,
+    isPointerOnTrigger: isPointerOnTooltipTrigger,
+  } = useTooltipPointerLeg();
   const intl = useIntl();
   const openLabel = intl.formatMessage({
     id: "rightSidebar.artifact.openExternal",
@@ -177,7 +170,7 @@ export function ArtifactHeader({
                   if (
                     next &&
                     (moreOpen ||
-                      !pointerOnTriggerRef.current ||
+                      !isPointerOnTooltipTrigger() ||
                       Date.now() - menuClosedAtRef.current <
                         MENU_REENTRY_GRACE_MS)
                   )
@@ -188,19 +181,15 @@ export function ArtifactHeader({
                 <TooltipTrigger asChild>
                   <DropdownMenuTrigger asChild>
                     <Button
-                      ref={triggerRef}
+                      ref={attachTooltipTrigger}
                       type="button"
                       variant="ghost"
                       size="icon"
                       data-testid="artifact-more-menu"
                       aria-label={moreLabel}
                       className="size-7 text-muted-foreground"
-                      onPointerEnter={() => {
-                        pointerOnTriggerRef.current = true;
-                      }}
-                      onPointerLeave={() => {
-                        pointerOnTriggerRef.current = false;
-                      }}
+                      onPointerEnter={onTooltipPointerEnter}
+                      onPointerLeave={onTooltipPointerLeave}
                     >
                       {/* The SessionHeaderMenu trigger shape (ADR-0067 #171). */}
                       <MoreHorizontal aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2.5} />

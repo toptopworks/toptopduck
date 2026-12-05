@@ -1407,6 +1407,28 @@ describe("ResultView viz (ADR-0016/0033, issue #26)", () => {
       expect(resultLineage).toHaveBeenCalledTimes(1);
     });
 
+    it("scopes the row actions (export / copy all) to the table view", async () => {
+      renderI18n(
+        <ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />,
+      );
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+
+      const exportName = zh["result.action.exportCsv"];
+      const copyName = zh["result.action.copyAll"];
+      expect(screen.getByRole("button", { name: exportName })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: copyName })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // The actions pull the result's rows, not the graph: over the lineage
+      // view they leave the accessibility tree (and the screen) entirely, so
+      // neither can be misread as exporting / copying the dependency graph.
+      expect(screen.queryByRole("button", { name: exportName })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: copyName })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getByRole("button", { name: exportName })).toBeInTheDocument();
+    });
+
     it("keeps the stale disclosure across the view switch", async () => {
       renderI18n(
         <ResultView
