@@ -192,6 +192,11 @@ export function ResultView({
   const [windowRef, setWindowRef] = useState(referenceName);
   const [offset, setOffset] = useState(0);
   const [actionError, setActionError] = useState<AppError | null>(null);
+  // The row actions' busy state, lifted for visibility only (issue #1730
+  // review): while a pull runs, the action group stays revealed even off the
+  // table view so its stop entry remains reachable -- the composer's stop
+  // only covers turn loading, and a full-result pull never raises that.
+  const [actionsBusy, setActionsBusy] = useState(false);
   if (windowRef !== referenceName) {
     setWindowRef(referenceName);
     setOffset(0);
@@ -375,11 +380,16 @@ export function ResultView({
               an in-flight pull keeps its busy/stop state and a parked confirm
               dialog still lands; the HTML hidden attribute also drops the
               affordances out of the accessibility tree, so they are never
-              announced over a graph. */}
-          <div hidden={!isTableView}>
+              announced over a graph. While a pull is in flight the group stays
+              revealed even off the table view: its stop entry is the pull's
+              only reachable cancel there, and a visible stop over the graph
+              still reads as stopping the row pull, not exporting the graph. */}
+          <div hidden={!isTableView && !actionsBusy}>
             <ResultActions
               sessionId={sessionId}
               referenceName={referenceName}
+              onBusyChange={setActionsBusy}
+              visible={isTableView || actionsBusy}
               onError={(e) => {
                 // The error write owns only the error slot: ResultActions holds
                 // the click-time closure across the pull's awaits, and its stale
@@ -470,6 +480,16 @@ export function ResultView({
         </Alert>
       )}
 
+      {/* The error banner sits at the section level, outside both panels
+          (issue #1730 review): a pull's failure can land while the lineage
+          view is active, and inside the table panel it would render into a
+          display:none region with no visual and no accessibility tree entry.
+          The stale disclosure above is the precedent -- result-level notices
+          outrank the view switch. The banner rides the warning rhythm (issue
+          #768) via its className passthrough -- the only ErrorBanner caller
+          that stacks against the other notices. */}
+      {error && <ErrorBanner error={error} className={WARNING_NOTICE_MARGIN} />}
+
       <div id={tablePanelId} hidden={!isTableView}>
         {assumption && (
           <p className="assumption">
@@ -543,11 +563,6 @@ export function ResultView({
             </AlertDescription>
           </Alert>
         )}
-
-        {/* The read-error banner rides the warning rhythm (issue #768) via its
-          className passthrough -- the only ErrorBanner caller that stacks
-          against the other notices. */}
-        {error && <ErrorBanner error={error} className={WARNING_NOTICE_MARGIN} />}
 
         {/*
         Table (ADR-0057): always present below the chart. Columns render in full

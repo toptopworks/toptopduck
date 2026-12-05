@@ -367,6 +367,62 @@ describe("ResultActions", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("keeps the tooltip closed when a parked pointer survives a cancelled save dialog", async () => {
+    // The pointer never leaves the trigger through the dialog (no
+    // pointerleave fires -- the OS dialog swallows the pointer): the
+    // runPull-entry pointer clear, not an intermediate leave, must be what
+    // refuses the close-time focus restore.
+    let resolveDialog: (v: string | null) => void = () => {};
+    vi.mocked(saveDialog).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        }),
+    );
+    renderActions();
+    const trigger = exportButton();
+
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("导出 CSV");
+
+    fireEvent.pointerDown(trigger);
+    fireEvent.pointerUp(trigger);
+    fireEvent.click(trigger);
+    await waitFor(() => expect(saveDialog).toHaveBeenCalledTimes(1));
+
+    // No pointerLeave: the marker is still true here, so the entry clear is
+    // the only thing standing between the restored focus and a reopen.
+    await act(async () => {
+      resolveDialog(null);
+    });
+    fireEvent.focus(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("swallows a second click while the save picker is still opening", async () => {
+    // The picker phase deliberately carries no busy flag, so a synchronous
+    // re-entry guard stands in for it: a double-click before the OS dialog's
+    // modality establishes must not stack a second picker (and, once both
+    // resolved, a second pull).
+    let resolveDialog: (v: string | null) => void = () => {};
+    vi.mocked(saveDialog).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        }),
+    );
+    vi.mocked(exportRowsCsv).mockImplementation(() => new Promise<void>(() => {}));
+    renderActions();
+    fireEvent.click(exportButton());
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(saveDialog).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      resolveDialog(null);
+    });
+    expect(exportRowsCsv).not.toHaveBeenCalled();
+  });
+
   it("drops a late copy failure and ack when the result switched under it", async () => {
     // The header instance is reused across result switches; settle-time
     // effects (the error lane, the ack) land only on the result that started

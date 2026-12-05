@@ -161,7 +161,6 @@ export function ComposerProviderPicker({
   const {
     attachTrigger: attachRuntimeTrigger,
     onPointerEnter: onRuntimePointerEnter,
-    onPointerLeave: onRuntimePointerLeave,
     isPointerOnTrigger: isPointerOnRuntimeTrigger,
   } = useTooltipPointerLeg();
 
@@ -848,7 +847,6 @@ export function ComposerProviderPicker({
                 )}
                 className="size-9 justify-center border-border bg-card px-0 text-foreground shadow-none transition-colors hover:bg-transit dark:border-border dark:bg-card [&>svg:last-child]:hidden"
                 onPointerEnter={onRuntimePointerEnter}
-                onPointerLeave={onRuntimePointerLeave}
               >
                 {/* The unified entry glyph alone (the Settings runtime
                     section's Box icon, NOT a provider logo; ADR-0071) -- the

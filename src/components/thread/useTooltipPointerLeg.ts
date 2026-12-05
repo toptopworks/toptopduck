@@ -41,9 +41,6 @@ export function useTooltipPointerLeg() {
   const onPointerEnter = useCallback(() => {
     pointerOnTriggerRef.current = true;
   }, []);
-  const onPointerLeave = useCallback(() => {
-    pointerOnTriggerRef.current = false;
-  }, []);
 
   // The marker and the reset escape as functions, never as the ref itself:
   // the React hooks lint forbids reading a ref during render, and a ref
@@ -55,5 +52,10 @@ export function useTooltipPointerLeg() {
     pointerOnTriggerRef.current = false;
   }, []);
 
-  return { attachTrigger, onPointerEnter, onPointerLeave, isPointerOnTrigger, clearPointer };
+  // The leave side is NOT a member: the native pointerleave backstop bound by
+  // attachTrigger already writes the same marker to the same value and is a
+  // strict superset of the synthetic leave (the portal-suppression case it
+  // exists for), so a consumer-facing onPointerLeave prop would be a browser
+  // no-op.
+  return { attachTrigger, onPointerEnter, isPointerOnTrigger, clearPointer };
 }

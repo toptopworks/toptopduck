@@ -220,9 +220,6 @@ export function ResultLineage({
   // names the view); the accessible name stays on the section.
   return (
     <section aria-label={title} className="flex flex-1 flex-col justify-center gap-2">
-      {/* The switch above already names the view ("Lineage"); a visible
-          "Upstream data sources" caption repeated the obvious. The section
-          keeps the accessible name only. */}
       <div ref={containerRef} className="overflow-x-auto" data-lineage-graph data-layout={narrow ? "narrow" : "wide"}>
         {/* mx-auto centers the graph in the pane (a wide/fullwidth pane would
             otherwise leave the narrow layer stack hugging the left edge).

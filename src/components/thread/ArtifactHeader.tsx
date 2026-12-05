@@ -71,7 +71,6 @@ export function ArtifactHeader({
   const {
     attachTrigger: attachTooltipTrigger,
     onPointerEnter: onTooltipPointerEnter,
-    onPointerLeave: onTooltipPointerLeave,
     isPointerOnTrigger: isPointerOnTooltipTrigger,
   } = useTooltipPointerLeg();
   const intl = useIntl();
@@ -189,7 +188,6 @@ export function ArtifactHeader({
                       aria-label={moreLabel}
                       className="size-7 text-muted-foreground"
                       onPointerEnter={onTooltipPointerEnter}
-                      onPointerLeave={onTooltipPointerLeave}
                     >
                       {/* The SessionHeaderMenu trigger shape (ADR-0067 #171). */}
                       <MoreHorizontal aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2.5} />

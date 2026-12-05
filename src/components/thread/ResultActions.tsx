@@ -30,8 +30,9 @@
 // and the row loop observes the flag within one row.
 //
 // i18n (ADR-0052): the shared "Copied" flip reuses thread.copy.copied's id;
-// the idle / stop labels and the confirm dialog are this file's own literals
-// for @formatjs/cli extract.
+// the idle labels and the confirm dialog's title/body are this file's own
+// literals for @formatjs/cli extract; the stop/cancel/continue labels reuse
+// the shared common.* ids (removing this file does not retire those keys).
 
 import { useEffect, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
@@ -58,21 +59,27 @@ import { log } from "../../lib/log";
 // A TooLarge refusal parked on the confirm dialog (issue #779): which action
 // to re-send with confirmed, the export destination (null for copy), and the
 // row count the prompt quotes.
-type PendingLargePull = {
-  action: "export" | "copy";
-  dest: string | null;
-  rowCount: number;
-};
+type PendingLargePull =
+  | { action: "export"; dest: string; rowCount: number }
+  | { action: "copy"; dest: null; rowCount: number };
 
 export function ResultActions({
   sessionId,
   referenceName,
   onError,
+  onBusyChange,
+  visible = true,
 }: {
   sessionId: string;
   referenceName: string;
   /** Failure lane: the caller wraps the reject with toAppError read semantics. */
   onError: (e: unknown) => void;
+  /** Busy lift: the host keeps the group revealed while a pull runs so the
+   * stop entry stays reachable off the table view. */
+  onBusyChange?: (busy: boolean) => void;
+  /** The group's actual visibility at the host: a copied ack landing while
+   * hidden must not force its portal open from a collapsed anchor. */
+  visible?: boolean;
 }) {
   const intl = useIntl();
   // One busy flag covers both actions, so neither can re-trigger (or start
@@ -88,15 +95,18 @@ export function ResultActions({
   // machine, useTooltipPointerLeg): the native save dialog and the TooLarge
   // confirm dialog both hand focus back to the trigger as a programmatic
   // focus, and Radix's tooltip opens on ANY focus -- without the leg the hint
-  // pops back up after the overlay closes. A genuine hover always re-enters
-  // with pointerenter, so nothing legitimate is lost; a keyboard-only focus
-  // never opens the hint (the sr-only span already carries the same text as
-  // the tooltip, the ArtifactHeader precedent's accepted cost).
+  // pops back up after the overlay closes. A hover that re-enters fires
+  // pointerenter and reopens the hint; one corner stays dark by design --
+  // a pointer parked on the trigger through a keyboard-dismissed dialog never
+  // re-enters and the pull-start clear has already falsified the marker, so
+  // the hint returns only after the pointer actually leaves and comes back.
+  // A keyboard-only focus never opens the hint (the sr-only span already
+  // carries the same text as the tooltip, the ArtifactHeader precedent's
+  // accepted cost).
   const [exportTipOpen, setExportTipOpen] = useState(false);
   const {
     attachTrigger: attachExportTrigger,
     onPointerEnter: onExportPointerEnter,
-    onPointerLeave: onExportPointerLeave,
     isPointerOnTrigger: isExportPointerOnTrigger,
     clearPointer: clearExportPointer,
   } = useTooltipPointerLeg();
@@ -110,6 +120,11 @@ export function ResultActions({
   useEffect(() => {
     currentRef.current = { sessionId, referenceName };
   });
+  // The busy lift's report line: every busy transition tells the host, which
+  // keeps the group revealed while a pull runs.
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
   const isStale = (at: { sessionId: string; referenceName: string }) =>
     currentRef.current.sessionId !== at.sessionId ||
     currentRef.current.referenceName !== at.referenceName;
@@ -118,7 +133,15 @@ export function ResultActions({
   // TooLarge parking, cancel quieting, and the error lane live here once
   // (issue #769/#779). The export's save dialog runs on the first attempt
   // only -- a confirmed re-send reuses the destination the user already chose.
+  // The picker phase deliberately carries no busy flag (the dialog is not a
+  // pull), so this synchronous guard stands in for it: from the click until
+  // the OS dialog's modality actually establishes, a second click would
+  // otherwise start a second picker -- two stacked dialogs and, once both
+  // resolve, two pulls.
+  const pickerInFlightRef = useRef(false);
+
   async function runPull(action: "export" | "copy", confirmed: boolean, dest?: string | null) {
+    if (pickerInFlightRef.current) return;
     const atStart = { sessionId, referenceName };
     // The overlay (save picker / TooLarge confirm) owns the pointer's truth
     // from here: a stale "on trigger" marker must not wave the close-time
@@ -134,12 +157,17 @@ export function ResultActions({
       if (action === "export") {
         // Native save dialog; a cancel (null) is a quiet no-op -- no export,
         // no error surface.
-        target =
-          target ??
-          (await saveDialog({
-            defaultPath: `${referenceName}.csv`,
-            filters: [{ name: "CSV", extensions: ["csv"] }],
-          }));
+        if (target === null) {
+          pickerInFlightRef.current = true;
+          try {
+            target = await saveDialog({
+              defaultPath: `${referenceName}.csv`,
+              filters: [{ name: "CSV", extensions: ["csv"] }],
+            });
+          } finally {
+            pickerInFlightRef.current = false;
+          }
+        }
         if (target === null) return;
         setBusy(true);
         await exportRowsCsv(atStart.sessionId, atStart.referenceName, target, confirmed);
@@ -153,12 +181,17 @@ export function ResultActions({
       const guardrail = classifyFullPullRejection(e);
       if (guardrail?.kind === "tooLarge") {
         log.info("ResultActions", "full-result pull refused by the confirm gate", e);
-        if (!isStale(atStart)) {
-          setPendingLargePull({
-            action,
-            dest: action === "export" ? target : null,
-            rowCount: guardrail.rowCount,
-          });
+        if (action === "export") {
+          if (target === null) {
+            // Cannot happen: the export arm only pulls after a destination
+            // resolved; the check keeps the parked type honest.
+            return;
+          }
+          if (!isStale(atStart)) {
+            setPendingLargePull({ action, dest: target, rowCount: guardrail.rowCount });
+          }
+        } else if (!isStale(atStart)) {
+          setPendingLargePull({ action, dest: null, rowCount: guardrail.rowCount });
         }
       } else if (guardrail?.kind === "cancelled") {
         // Quiet end (the save-dialog cancel precedent): the user asked for
@@ -182,7 +215,7 @@ export function ResultActions({
     const pending = pendingLargePull;
     setPendingLargePull(null);
     if (pending === null) return;
-    void runPull(pending.action, true, pending.dest);
+    void runPull(pending.action, true, pending.action === "export" ? pending.dest : null);
   }
 
   // Stop the in-flight pull: best-effort fire of the session's cancel token.
@@ -240,7 +273,6 @@ export function ResultActions({
               }
             }}
             onPointerEnter={onExportPointerEnter}
-            onPointerLeave={onExportPointerLeave}
             className="size-6 p-1 text-muted-foreground"
           >
             {busy ? (
@@ -256,7 +288,10 @@ export function ResultActions({
         </TooltipTrigger>
         <TooltipContent>{busy ? stopLabel : exportLabel}</TooltipContent>
       </Tooltip>
-      <Tooltip open={copied || tooltipOpen} onOpenChange={setTooltipOpen}>
+      {/* A copied ack landing while the host has the group hidden must not
+          force this portal open: the trigger's collapsed rect would float the
+          acknowledgment detached from anything (issue #1730 review). */}
+      <Tooltip open={visible && (copied || tooltipOpen)} onOpenChange={setTooltipOpen}>
         <TooltipTrigger asChild>
           <Button
             type="button"
@@ -286,8 +321,8 @@ export function ResultActions({
       </Tooltip>
       {pendingLargePull !== null && (
         // The confirm gate's prompt (issue #779): mounted only while a
-        // TooLarge refusal is parked, defaultOpen-uncontrolled (the
-        // the dataset delete confirm precedent). ESC is guarded (issue #766):
+        // TooLarge refusal is parked, defaultOpen-uncontrolled (the dataset
+        // delete confirm precedent). ESC is guarded (issue #766):
         // abandoning a pull this large must be an explicit Cancel, not a
         // stray keypress -- though Cancel is safe either way (nothing ran).
         <AlertDialog defaultOpen>
