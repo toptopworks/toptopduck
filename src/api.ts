@@ -10,6 +10,7 @@ import type {
   DeleteImpactEntry,
   DiscardImpactPreview,
   GuidanceRequest,
+  LineageView,
   LoadOutcome,
   RowPage,
   SheetGuidance,
@@ -559,6 +560,16 @@ export async function previewDiscardImpact(
     sessionId,
     referenceName,
   });
+}
+
+// The read-only upstream lineage view for one result (ADR-0159): direct and
+// transitive dependencies with precision, conservative sentinels, and the
+// invalidating event for a stale node. Derived backend-side; no mutation.
+export async function resultLineage(
+  sessionId: string,
+  referenceName: string,
+): Promise<LineageView> {
+  return invoke<LineageView>("result_lineage", { sessionId, referenceName });
 }
 
 // Preview the delete impact of one source (issue #1063): the live results a

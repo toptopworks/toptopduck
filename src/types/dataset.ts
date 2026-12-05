@@ -212,6 +212,38 @@ export interface RowPage {
 export interface DeleteImpactEntry {
   reference_name: string;
   display_name: string;
+  // ADR-0159 D3: a conservative result has no named dependencies and is
+  // invalidated by any source event, so the impact list labels it as an
+  // inference instead of a certain dependency.
+  conservative: boolean;
+}
+
+// How a result's lineage edge was determined (ADR-0159 D1/D3). Mirrors the
+// Rust LineagePrecision (snake_case on the wire, same as LineageKind).
+export type LineagePrecision = "precise" | "conservative";
+
+// The role of one node in the read-only upstream view (ADR-0159 D6). Mirrors
+// the Rust LineageKind (snake_case on the wire).
+export type LineageKind = "result" | "source" | "ghost" | "conservative_sentinel";
+
+// One node of the upstream lineage closure. Read-only: the view renders these
+// as plain text, never as navigation targets.
+export interface LineageNode {
+  reference_name: string;
+  display_name: string;
+  precision: LineagePrecision;
+  kind: LineageKind;
+  upstream: LineageNode[];
+  // The invalidating event that made this node stale; rendered as a ghost.
+  invalidated_by?: StaleAnchor;
+}
+
+// The read-only upstream lineage view for one result (ADR-0159 D6). Derived
+// at read time; no persisted fact. The root is identified by the caller's
+// request; its stale anchor renders in the result view's stale disclosure.
+export interface LineageView {
+  precision: LineagePrecision;
+  upstream: LineageNode[];
 }
 
 // The discard-confirm dialog's preview (issue #1712): the downstream results a

@@ -389,8 +389,36 @@ fn delete_impact_entry_serializes_flat() {
         &DeleteImpactEntry {
             reference_name: "result_1".into(),
             display_name: "员工表".into(),
+            conservative: false,
         },
-        r#"{"reference_name":"result_1","display_name":"员工表"}"#,
+        r#"{"reference_name":"result_1","display_name":"员工表","conservative":false}"#,
+    );
+}
+
+#[test]
+fn lineage_view_serializes_with_snake_case_enums() {
+    // LineageView (ADR-0159 D6) crosses IPC as a plain struct carrying only
+    // the root precision and the upstream closure. Both enums serialize
+    // snake_case, which the TS side compares as bare string literals -- the
+    // casing and the two-field shape are load-bearing on the wire.
+    use toptopduck_lib::model::{LineageKind, LineageNode, LineagePrecision, LineageView};
+    assert_wire(
+        &LineageView {
+            precision: LineagePrecision::Conservative,
+            upstream: vec![LineageNode {
+                reference_name: String::new(),
+                display_name: String::new(),
+                precision: LineagePrecision::Conservative,
+                kind: LineageKind::ConservativeSentinel,
+                upstream: Vec::new(),
+                invalidated_by: None,
+            }],
+        },
+        concat!(
+            r#"{"precision":"conservative","upstream":[{"reference_name":"","#,
+            r#""display_name":"","precision":"conservative","#,
+            r#""kind":"conservative_sentinel","upstream":[]}]}"#
+        ),
     );
 }
 

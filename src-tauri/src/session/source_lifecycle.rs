@@ -129,6 +129,9 @@ impl super::Session {
     /// discard would mark stale (self + live downstream), so the preview and
     /// the committed `resolve_active` cannot disagree.
     pub fn discard_impact_preview(&self, reference_name: &str) -> DiscardImpactPreview {
+        // A discard is a result event, not a source event: `dependents_of`
+        // scopes the conservative fallback to source subjects (ADR-0159 D3),
+        // so no conservative result enters this reach.
         let downstream = self.working_set.stale_impact_preview(reference_name);
         let mut excluded: HashSet<String> = downstream
             .iter()
@@ -139,6 +142,7 @@ impl super::Session {
             turn_window::resolve_active_excluding(&self.working_set, &self.turns(), &excluded)
                 .and_then(|name| {
                     self.working_set.get(&name).map(|d| DeleteImpactEntry {
+                        conservative: self.working_set.is_conservative(&name),
                         reference_name: name,
                         display_name: d.display_name.clone(),
                     })

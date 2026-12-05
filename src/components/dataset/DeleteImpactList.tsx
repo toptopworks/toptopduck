@@ -61,7 +61,19 @@ export function ImpactEntries({ entries }: { entries: DeleteImpactEntry[] }) {
           instead of stretching it past the viewport (issue #1063). */}
       <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-xs">
         {entries.map((entry) => (
-          <li key={entry.reference_name}>{entry.display_name}</li>
+          <li key={entry.reference_name}>
+            {entry.display_name}
+            {/* ADR-0159 D3: a conservative result has no known dependencies;
+                label the inference so the user does not read it as certain. */}
+            {entry.conservative && (
+              <span className="ml-1 text-muted-foreground">
+                <FormattedMessage
+                  id="workingSet.delete.impactConservative"
+                  defaultMessage="(dependencies unknown; may be affected)"
+                />
+              </span>
+            )}
+          </li>
         ))}
       </ul>
     </div>

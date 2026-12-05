@@ -13,6 +13,7 @@ import {
   previewDeleteImpact,
   previewDiscardImpact,
   readRows,
+  resultLineage,
   removeSource,
   renameDataset,
   replaceSource,
@@ -20,6 +21,7 @@ import {
 } from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { loadErrorDisplay } from "../lib/loadErrorDisplay";
+import { log } from "../lib/log";
 import { sessionKeys } from "./queryKeys";
 import { resolveWorkingSetDetail } from "./workspace";
 import type { BatchProgress } from "./useWorkspaceDatasets";
@@ -29,6 +31,7 @@ import type {
   DatasetPrivacy,
   DeleteImpactEntry,
   DiscardImpactPreview,
+  LineageView,
   RowPage,
   StaleAnchor,
   WorkingSetRow,
@@ -481,6 +484,37 @@ export function useDiscardImpact(
   return {
     preview: query.data ?? EMPTY_DISCARD_IMPACT,
     isFetching: query.isFetching,
+    error: query.error,
+  };
+}
+
+/** The result detail's read-only upstream lineage view (ADR-0159 D6): direct
+ *  and transitive dependencies, precision, conservative sentinels, and the
+ *  invalidating event for a stale node. A read-only convenience: a failure
+ *  degrades to no lineage section and never affects the result view. */
+export function useResultLineage(
+  sessionId: string,
+  referenceName: string,
+): {
+  view: LineageView | null;
+  error: unknown;
+} {
+  const query = useQuery<LineageView, unknown>({
+    queryKey: sessionKeys.lineage(sessionId, referenceName),
+    queryFn: () =>
+      resultLineage(sessionId, referenceName).catch((e: unknown) => {
+        // The degrade itself is the commented design decision; the log keeps
+        // it observable -- a silent IPC failure would also strip the
+        // conservative disclosure off the stale alert with no trace.
+        log.warn("session/lineage", "result lineage fetch failed", {
+          referenceName,
+          error: e,
+        });
+        throw e;
+      }),
+  });
+  return {
+    view: query.data ?? null,
     error: query.error,
   };
 }

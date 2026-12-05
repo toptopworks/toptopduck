@@ -8,8 +8,11 @@
 //! hit into an immediate Failed turn (a stale result may not anchor a new
 //! derivation).
 //!
-//! A failed parse falls back to "depends on every current working-set member"
-//! so the cascade never under-invalidates ("宁可多失效不漏失效", issue #40).
+//! A failed parse yields an empty edge tagged `Conservative` (ADR-0159 D3):
+//! the result names no members and is instead sensitive to any source
+//! deletion or replacement, so the cascade never under-invalidates
+//! ("宁可多失效不漏失效", issue #40) without freezing the materialization-
+//! time member set into fake dependencies.
 //! v1 walks the structured FROM/JOIN surface (relations, derived subqueries,
 //! set-op branches, CTEs) plus scalar subqueries nested in projection / WHERE
 //! / GROUP BY / HAVING expressions (issue #441). Provider SQL (ADR-0009
@@ -29,17 +32,28 @@ use sqlparser::ast::{
 use sqlparser::dialect::DuckDbDialect;
 use sqlparser::parser::Parser;
 
+use crate::model::LineagePrecision;
 use crate::workingset::WorkingSet;
 
-/// The analyzed outcome of a provider SQL (issue #40): the dependency set to
-/// record on a successful materialization, plus any stale-reference hit the
-/// session must refuse.
+/// Version of the SQL-to-references parsing rules (ADR-0159 D3). The companion
+/// caches the edges this module produced together with this version; a bump
+/// invalidates the cache and the edges are rebuilt by the same rules. Bump it
+/// whenever [`extract_references`]' output can change for a given SQL.
+pub const RULE_VERSION: u32 = 1;
+
+/// The analyzed outcome of a provider SQL (issue #40, ADR-0159): the dependency
+/// set to record on a successful materialization, its precision, plus any
+/// stale-reference hit the session must refuse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dependencies {
     /// The working-set reference names this SQL read from (FROM/JOIN targets
-    /// intersected with the live working set). Conservative fallback (parse
-    /// failure) yields every current member.
+    /// intersected with the live working set). Empty on a parse failure: the
+    /// conservative edge names no members (ADR-0159 D3).
     pub refs: HashSet<String>,
+    /// How the edge was determined: precise on a successful parse, conservative
+    /// when the SQL could not be parsed and the result is sensitive to any
+    /// source event.
+    pub precision: LineagePrecision,
     /// The first stale result_N this SQL referenced, if any. The session turns
     /// this into a refused turn -- stale results may not anchor new
     /// derivations (ADR-0013 invariant 2). `None` on conservative fallback: a
@@ -60,14 +74,21 @@ pub fn analyze(sql: &str, ws: &WorkingSet) -> Dependencies {
             // A stale reference is refused (ADR-0013 invariant 2). Only names
             // the parse resolved AND that are registered stale results.
             let stale_ref = referenced.into_iter().find(|r| ws.is_stale(r));
-            Dependencies { refs, stale_ref }
+            Dependencies {
+                refs,
+                precision: LineagePrecision::Precise,
+                stale_ref,
+            }
         }
-        // Conservative fallback (issue #40): parse failed -> depend on every
-        // current member so a delete never under-cascades. No stale check -- a
-        // ref we could not parse cannot be named; the sandbox mirror excludes
-        // stale tables so a FROM of one fails at execution instead.
+        // Conservative fallback (issue #40, ADR-0159 D3): parse failed -> the
+        // edge names no members and is marked conservative, so the cascade
+        // treats the result as sensitive to ANY source event instead of
+        // freezing the then-current member set into fake edges. No stale check
+        // -- a ref we could not parse cannot be named; the sandbox mirror
+        // excludes stale tables so a FROM of one fails at execution instead.
         None => Dependencies {
-            refs: ws.member_names(),
+            refs: HashSet::new(),
+            precision: LineagePrecision::Conservative,
             stale_ref: None,
         },
     }
@@ -442,6 +463,7 @@ mod tests {
         let ws = ws_with_members(&["people", "orders"]);
         let deps = analyze(r#"SELECT COUNT(*) AS n FROM "people".data"#, &ws);
         assert_eq!(deps.refs, ["people".to_string()].into_iter().collect());
+        assert_eq!(deps.precision, LineagePrecision::Precise);
         assert!(deps.stale_ref.is_none());
     }
 
@@ -502,16 +524,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_failure_falls_back_to_all_members() {
+    fn parse_failure_is_conservative_and_names_no_members() {
         let ws = ws_with_members(&["people", "orders"]);
-        // Garbage SQL -> None -> conservative: every member is a dependency.
+        // Garbage SQL -> None -> conservative: the edge names no members and
+        // is marked sensitive to any source event (ADR-0159 D3). Freezing the
+        // then-current member set into edges is exactly what this retires.
         let deps = analyze("this is not sql at all", &ws);
-        assert_eq!(
-            deps.refs,
-            ["people".to_string(), "orders".to_string()]
-                .into_iter()
-                .collect()
-        );
+        assert!(deps.refs.is_empty(), "conservative names no members");
+        assert_eq!(deps.precision, LineagePrecision::Conservative);
         assert!(deps.stale_ref.is_none());
     }
 

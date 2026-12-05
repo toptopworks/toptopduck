@@ -286,6 +286,9 @@ pub(crate) struct PreflightAnalysis {
     /// intersected with the live working set). Recorded on a successful
     /// materialize via `WorkingSet::record_provenance`; unused by explore.
     pub refs: HashSet<String>,
+    /// How the dependency set was determined (ADR-0159 D3): precise on a
+    /// successful parse, conservative when the SQL could not be parsed.
+    pub precision: crate::model::LineagePrecision,
     /// ADR-0150: the explicit `INSTALL` / `LOAD` statements, verbatim, that
     /// the caller runs one by one on the sandbox BEFORE the CTAS-wrapped
     /// SELECT -- the only boundary at which the network may act.
@@ -430,6 +433,7 @@ pub(crate) fn preflight_read_sql(
     }
     Ok(PreflightAnalysis {
         refs: analyzed.refs,
+        precision: analyzed.precision,
         prelude,
         select_sql,
     })
