@@ -748,6 +748,37 @@ describe("ResultView", () => {
     );
   });
 
+  it("says upstream is unavailable on a failed first lineage read (ADR-0159 D6)", async () => {
+    // The failed read must not claim "no upstream dependencies": the empty
+    // wording is reserved for a successful empty closure, the unavailable
+    // wording carries the failure honestly (ADR-0041).
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(resultLineage).mockRejectedValue(new Error("ipc down"));
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        viewMode="lineage"
+      />,
+    );
+
+    expect(
+      await screen.findByText(catalogFor("zh-CN")["result.lineage.unavailable"]),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(catalogFor("zh-CN")["result.lineage.empty"]),
+    ).not.toBeInTheDocument();
+  });
+
   it("splits the stale verb by anchor reason: Deleted -> 已删除 (ADR-0041, issue #108)", async () => {
     // The stale disclosure's ICU select has two branches: Replaced -> 已更新
     // (new backing exists, re-ask recovers) and Deleted -> 已删除 (truly gone).

@@ -266,6 +266,7 @@
   "result.lineage.source": "来源",
   "result.lineage.stale": "已失效",
   "result.lineage.title": "上游数据来源",
+  "result.lineage.unavailable": "上游依赖读取失败。",
   "result.view.label": "结果视图",
   "result.view.lineage": "血缘关系",
   "result.view.table": "表格",

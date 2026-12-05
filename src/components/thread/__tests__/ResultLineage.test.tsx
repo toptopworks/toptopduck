@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
-import { renderI18n } from "../../common/__tests__/helpers";
+import { renderI18n, withIntl } from "../../common/__tests__/helpers";
 import { catalogFor } from "../../../i18n";
 import { ResultLineage } from "../ResultLineage";
 import type { LineageView } from "../../../types/dataset";
@@ -134,7 +134,7 @@ describe("ResultLineage", () => {
   it("highlights a node's upstream and downstream path on hover", () => {
     renderGraph();
 
-    fireEvent.mouseOver(cardFor("员工表"));
+    fireEvent.mouseEnter(cardFor("员工表"));
     // The hovered node, its result parent and the root stay lit; the sibling
     // branch dims.
     expect(cardFor("员工表")).not.toHaveClass("opacity-40");
@@ -150,6 +150,75 @@ describe("ResultLineage", () => {
     expect(cardFor("订单表")).not.toHaveClass("opacity-40");
     expect(cardFor("明细")).not.toHaveClass("opacity-40");
     expect(cardFor("员工表")).toHaveClass("opacity-40");
+  });
+
+  it("clears the highlight when the pointer leaves the card", () => {
+    renderGraph();
+
+    const card = cardFor("员工表");
+    fireEvent.mouseEnter(card);
+    expect(cardFor("订单表")).toHaveClass("opacity-40");
+    fireEvent.mouseLeave(card);
+    expect(cardFor("订单表")).not.toHaveClass("opacity-40");
+    expect(cardFor("员工表")).not.toHaveClass("opacity-40");
+  });
+
+  it("clears the highlight when a focused card blurs", () => {
+    renderGraph();
+
+    const card = cardFor("订单表");
+    fireEvent.focusIn(card);
+    expect(cardFor("员工表")).toHaveClass("opacity-40");
+    fireEvent.focusOut(card);
+    expect(cardFor("员工表")).not.toHaveClass("opacity-40");
+  });
+
+  it("resets the highlight when the result switches", () => {
+    // Node keys are positional, so result B carries its own node at the same
+    // key a hovered node of result A used: the highlight must not survive.
+    const { rerender } = renderGraph();
+
+    fireEvent.focusIn(cardFor("汇总"));
+    expect(cardFor("订单表")).toHaveClass("opacity-40");
+
+    rerender(
+      withIntl(
+        <ResultLineage
+          referenceName="result_3"
+          displayName="合计"
+          view={preciseView}
+          stale={false}
+          onOpenResult={vi.fn()}
+        />,
+      ),
+    );
+    expect(cardFor("合计")).toBeInTheDocument();
+    expect(cardFor("订单表")).not.toHaveClass("opacity-40");
+    expect(cardFor("员工表")).not.toHaveClass("opacity-40");
+  });
+
+  it("dims nothing when a refetch replaces the closure under a live highlight", () => {
+    // A hovered positional key that no longer exists in the new closure must
+    // not dim the whole graph (the stale-key guard).
+    const { rerender } = renderGraph();
+
+    fireEvent.focusIn(cardFor("员工表"));
+    expect(cardFor("订单表")).toHaveClass("opacity-40");
+
+    rerender(
+      withIntl(
+        <ResultLineage
+          referenceName="result_2"
+          displayName="明细"
+          view={{ precision: "precise", upstream: [] }}
+          stale={false}
+          onOpenResult={vi.fn()}
+        />,
+      ),
+    );
+    expect(cardFor("明细")).toBeInTheDocument();
+    expect(cardFor("明细")).not.toHaveClass("opacity-40");
+    expect(screen.queryByText("订单表")).not.toBeInTheDocument();
   });
 
   it("stops a conservative result at the sentinel and explains it below the graph", () => {
@@ -179,10 +248,11 @@ describe("ResultLineage", () => {
     expect(screen.getByText(catalog["result.lineage.empty"])).toBeInTheDocument();
   });
 
-  it("degrades a failed lineage read to the same empty state", () => {
-    renderGraph({ view: null });
+  it("says upstream is unavailable on a failed read, never no dependencies", () => {
+    renderGraph({ view: null, failed: true });
     expect(cardFor("明细")).toBeInTheDocument();
-    expect(screen.getByText(catalog["result.lineage.empty"])).toBeInTheDocument();
+    expect(screen.getByText(catalog["result.lineage.unavailable"])).toBeInTheDocument();
+    expect(screen.queryByText(catalog["result.lineage.empty"])).not.toBeInTheDocument();
   });
 
   it("keeps duplicate reference names as distinct cards", () => {

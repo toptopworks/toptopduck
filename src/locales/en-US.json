@@ -266,6 +266,7 @@
   "result.lineage.source": "source",
   "result.lineage.stale": "stale",
   "result.lineage.title": "Upstream data sources",
+  "result.lineage.unavailable": "Upstream dependencies could not be read.",
   "result.view.label": "Result view",
   "result.view.lineage": "Lineage",
   "result.view.table": "Table",

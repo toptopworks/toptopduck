@@ -1,11 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { cn } from "@/lib/utils";
 import {
   LINEAGE_CARD_HEIGHT,
   LINEAGE_CARD_WIDTH,
   layoutLineageGraph,
-  type LayoutTree,
 } from "./lineage-graph-layout";
 import type {
   LineageKind,
@@ -24,8 +23,8 @@ import type {
 // but only live result nodes are navigation targets -- clicking one switches
 // to its result tab. Deleted or replaced sources (ghost) and plain sources
 // never expand or navigate. A conservative result stops at a sentinel node
-// instead of pretending to name members; a failed or empty read degrades to
-// the root alone with an explanation, never to a banner.
+// instead of pretending to name members; a pending, failed, or empty read
+// degrades to the root alone with its own honest wording, never to a banner.
 //
 // Layout is deterministic geometry (lineage-graph-layout): wide stacks depth
 // layers, narrow (the right sidebar's 300px floor) becomes one column with
@@ -41,13 +40,19 @@ export type ResultLineageProps = {
   /** The root's display name, resolved by the caller (falls back to the
    *  reference name rather than rendering a blank card). */
   displayName: string;
-  /** The read-only upstream view; null degrades to the root-alone empty
-   *  state (a failed read is auxiliary, never a result datum). */
+  /** The read-only upstream view; null degrades to the root alone with the
+   *  loading / failed / empty wording (a failed read is auxiliary, never a
+   *  result datum). */
   view: LineageView | null;
   /** The read's first load is still in flight: the empty state says
    *  "loading", never "no dependencies" for a result we have not heard
    *  back on. A refetch over cached data keeps rendering the graph. */
   loading?: boolean;
+  /** The read failed and no data survived -- a failed refetch over cached
+   *  data keeps the graph and never sets this. The empty state says
+   *  "unavailable", never "no dependencies": the same honesty line the
+   *  loading flag draws (ADR-0041). */
+  failed?: boolean;
   /** The root result's own stale state (its anchor renders in the shared
    *  stale disclosure; the card only carries the marker). */
   stale?: boolean;
@@ -65,9 +70,8 @@ interface GraphNode {
   kind: LineageKind;
   precision: LineagePrecision | null;
   invalidatedBy: StaleAnchor | null;
-  isRoot: boolean;
-  /** Root only: its own stale state (an upstream node's staleness is its
-   *  invalidating anchor, rendered by `invalidatedBy`). */
+  /** Root only (parentKey null): its own stale state (an upstream node's
+   *  staleness is its invalidating anchor, rendered by `invalidatedBy`). */
   stale: boolean;
   children: GraphNode[];
 }
@@ -85,7 +89,6 @@ function buildUpstreamNode(
     kind: node.kind,
     precision: node.precision,
     invalidatedBy: node.invalidated_by ?? null,
-    isRoot: false,
     stale: false,
     children: node.upstream.map((child, index) =>
       buildUpstreamNode(child, `${key}.${index}`, key),
@@ -107,16 +110,11 @@ function buildGraph(
     kind: "result",
     precision: view?.precision ?? null,
     invalidatedBy: null,
-    isRoot: true,
     stale,
     children: (view?.upstream ?? []).map((node, index) =>
       buildUpstreamNode(node, `0.${index}`, "0"),
     ),
   };
-}
-
-function toLayoutTree(node: GraphNode): LayoutTree {
-  return { key: node.key, children: node.children.map(toLayoutTree) };
 }
 
 function flattenGraph(root: GraphNode): GraphNode[] {
@@ -153,6 +151,7 @@ export function ResultLineage({
   displayName,
   view,
   loading = false,
+  failed = false,
   stale = false,
   onOpenResult = null,
 }: ResultLineageProps) {
@@ -168,7 +167,6 @@ export function ResultLineage({
   );
   const nodes = useMemo(() => flattenGraph(root), [root]);
   const byKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
-  const layoutTree = useMemo(() => toLayoutTree(root), [root]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
@@ -184,11 +182,20 @@ export function ResultLineage({
   }, []);
 
   const layout = useMemo(
-    () => layoutLineageGraph(layoutTree, narrow ? "narrow" : "wide"),
-    [layoutTree, narrow],
+    () => layoutLineageGraph(root, narrow ? "narrow" : "wide"),
+    [root, narrow],
   );
 
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  // A result switch must not carry the highlight over: node keys are
+  // positional, so the next result has its own node at the same key and the
+  // stale-key guard below cannot tell them apart. Adjusted during render
+  // (the paging-window precedent in ResultView).
+  const [activeRef, setActiveRef] = useState(referenceName);
+  if (activeRef !== referenceName) {
+    setActiveRef(referenceName);
+    setActiveKey(null);
+  }
   // A refetch can replace the closure while a node is hovered/focused; a key
   // that no longer exists must not dim the whole graph.
   const liveKey = activeKey !== null && byKey.has(activeKey) ? activeKey : null;
@@ -289,7 +296,15 @@ export function ResultLineage({
           <FormattedMessage id="result.lineage.loading" defaultMessage="Loading upstream dependencies…" />
         </p>
       )}
-      {empty && !loading && (
+      {empty && !loading && failed && (
+        <p className="text-xs text-muted-foreground">
+          <FormattedMessage
+            id="result.lineage.unavailable"
+            defaultMessage="Upstream dependencies could not be read."
+          />
+        </p>
+      )}
+      {empty && !loading && !failed && (
         <p className="text-xs text-muted-foreground">
           <FormattedMessage id="result.lineage.empty" defaultMessage="No upstream dependencies." />
         </p>
@@ -334,7 +349,7 @@ function NodeCard({
   const sentinel = node.kind === "conservative_sentinel";
   const ghost = node.kind === "ghost";
   const navigable =
-    !node.isRoot && node.kind === "result" && node.invalidatedBy === null && onOpenResult !== null;
+    node.parentKey !== null && node.kind === "result" && node.invalidatedBy === null && onOpenResult !== null;
 
   const label = sentinel
     ? intl.formatMessage({ id: "result.lineage.conservative", defaultMessage: "dependencies unknown" })
@@ -344,7 +359,7 @@ function NodeCard({
     "absolute flex flex-col justify-center gap-0.5 overflow-hidden rounded-md border px-2 py-1 text-left text-xs",
     "transition-colors motion-reduce:transition-none",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-    node.isRoot
+    node.parentKey === null
       ? "border-primary/50 bg-card shadow-sm"
       : ghost || sentinel
         ? "border-dashed border-border bg-muted/30 text-muted-foreground"
@@ -392,11 +407,8 @@ function NodeCard({
   );
 
   const handlers = {
-    onMouseOver: onActivate,
-    onMouseOut: (event: MouseEvent<HTMLElement>) => {
-      const next = event.relatedTarget;
-      if (!(next instanceof Node) || !event.currentTarget.contains(next)) onDeactivate();
-    },
+    onMouseEnter: onActivate,
+    onMouseLeave: onDeactivate,
     onFocus: onActivate,
     onBlur: onDeactivate,
   };

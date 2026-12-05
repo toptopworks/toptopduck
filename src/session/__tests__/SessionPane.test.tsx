@@ -1423,6 +1423,36 @@ describe("SessionPane instance strip (#1689)", () => {
     expect(screen.getByRole("button", { name: "Lineage" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("opens a lineage result node's tab from the graph (ADR-0159 D6)", async () => {
+    // The pane wires onOpenResult to the produced-tab path: a live result
+    // card in the lineage graph opens (and activates) that result's tab --
+    // the same continuation the produced entries use.
+    vi.mocked(resultLineage).mockResolvedValue({
+      precision: "precise",
+      upstream: [
+        {
+          reference_name: "result_2",
+          display_name: "Revenue",
+          precision: "precise",
+          kind: "result",
+          upstream: [],
+        },
+      ],
+    });
+    renderPane({ thread: [materialized("result_1"), materialized("result_2")] });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    await screen.findByRole("tab", { name: "result_1" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Lineage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open result \"Revenue\"" }));
+
+    expect(await screen.findByRole("tab", { name: "result_2" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
   it("opens a later produced tab without lifting the fold", async () => {
     // ADR-0155's single rule: the fold follows the FIRST content only; the
     // tab jump is unconditional. The resume mount starts spent, so the

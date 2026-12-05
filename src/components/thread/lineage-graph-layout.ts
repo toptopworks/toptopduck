@@ -37,15 +37,14 @@ export interface LayoutTree {
 
 export interface LineageLayoutNode {
   key: string;
-  depth: number;
   x: number;
   y: number;
 }
 
 export interface LineageLayoutEdge {
-  /** The dependent (upstream) node's key. */
+  /** The dependency (upstream) node's key the edge leaves. */
   from: string;
-  /** The result node's key the edge feeds into. */
+  /** The dependent (result) node's key the edge feeds into. */
   to: string;
   /** The SVG path, already in the layout's coordinate space. */
   d: string;
@@ -60,7 +59,6 @@ export interface LineageLayout {
 
 interface FlatNode {
   key: string;
-  depth: number;
   parentKey: string | null;
   siblingIndex: number;
 }
@@ -79,9 +77,8 @@ function flatten(root: LayoutTree): FlatNode[][] {
 
   while (frontier.length > 0) {
     levels.push(
-      frontier.map(({ tree, parentKey, depth, siblingIndex }) => ({
+      frontier.map(({ tree, parentKey, siblingIndex }) => ({
         key: tree.key,
-        depth,
         parentKey,
         siblingIndex,
       })),
@@ -117,7 +114,6 @@ function wideLayout(levels: FlatNode[][]): LineageLayout {
     level.forEach((flat, index) => {
       const node: LineageLayoutNode = {
         key: flat.key,
-        depth,
         x: startX + index * (LINEAGE_CARD_WIDTH + LINEAGE_GAP_X),
         y: LINEAGE_PADDING + depth * rowStep,
       };
@@ -154,7 +150,6 @@ function narrowLayout(levels: FlatNode[][]): LineageLayout {
   const flat = levels.flat();
   const nodes: LineageLayoutNode[] = flat.map((entry, index) => ({
     key: entry.key,
-    depth: entry.depth,
     x: NARROW_LEFT,
     y: LINEAGE_PADDING + index * rowStep,
   }));

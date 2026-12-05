@@ -664,15 +664,18 @@ export function ResultView({
 
       {/* ADR-0159 D6: the lineage panel -- the current result as the graph's
           root, its upstream closure layered below, and the conservative /
-          invalidated explanations under the graph. A failed read degrades to
-          the root-alone empty state (the shared stale alert above survives
-          the switch). */}
+          invalidated explanations under the graph. Data wins over errors
+          (TanStack keeps query.data on a failed refetch): a transient
+          rejection keeps the graph on screen, and only a failed read with
+          no data falls to the root-alone "unavailable" wording (the shared
+          stale alert above survives the switch either way). */}
       <div id={lineagePanelId} hidden={viewMode !== "lineage"}>
         <ResultLineage
           referenceName={referenceName}
           displayName={nodeTitle}
-          view={lineage.error !== null ? null : lineage.view}
-          loading={lineage.error === null && lineage.isPending}
+          view={lineage.view}
+          loading={lineage.isPending}
+          failed={lineage.error !== null && lineage.view === null}
           stale={staleAnchor !== null}
           onOpenResult={onOpenResult ?? null}
         />

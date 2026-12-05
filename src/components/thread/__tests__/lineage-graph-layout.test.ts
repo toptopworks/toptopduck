@@ -29,17 +29,14 @@ describe("layoutLineageGraph", () => {
     const widestLayerWidth = 2 * LINEAGE_CARD_WIDTH + LINEAGE_GAP_X;
     expect(layout.width).toBe(widestLayerWidth + 2 * LINEAGE_PADDING);
     expect(byKey.get("root")).toMatchObject({
-      depth: 0,
       x: (widestLayerWidth - LINEAGE_CARD_WIDTH) / 2 + LINEAGE_PADDING,
       y: LINEAGE_PADDING,
     });
-    expect(byKey.get("a")).toMatchObject({ depth: 1, x: LINEAGE_PADDING });
+    expect(byKey.get("a")).toMatchObject({ x: LINEAGE_PADDING });
     expect(byKey.get("b")).toMatchObject({
-      depth: 1,
       x: LINEAGE_PADDING + LINEAGE_CARD_WIDTH + LINEAGE_GAP_X,
     });
     expect(byKey.get("a1")).toMatchObject({
-      depth: 2,
       y: LINEAGE_PADDING + 2 * rowStep,
     });
   });

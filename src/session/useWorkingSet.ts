@@ -39,8 +39,9 @@ import type {
 
 // The working-set seam (ADR-0123): the single owner of the working-set
 // domain -- its descriptor queries (workingSet / active / previewRows /
-// deleteImpact), its four mutations (rename / replace / delete / privacy),
-// the detail-pick resolution, and the post-mutation invalidation cascade. Consumers: the session pane renders this
+// deleteImpact / discardImpact / lineage), its five mutations (rename /
+// replace / delete / discard / privacy), the detail-pick resolution, and
+// the post-mutation invalidation cascade. Consumers: the session pane renders this
 // hook directly (the active dataset tab's detail face -- the master-detail
 // tab retired, #1689; the pane passes it session addressing, the
 // cross-domain busy gate, the empty card's ingest entry, and the mutation
@@ -490,8 +491,10 @@ export function useDiscardImpact(
 
 /** The result detail's read-only upstream lineage view (ADR-0159 D6): direct
  *  and transitive dependencies, precision, conservative sentinels, and the
- *  invalidating event for a stale node. A read-only convenience: a failure
- *  degrades to no lineage section and never affects the result view. */
+ *  invalidating event for a stale node. A read-only convenience: data wins
+ *  over errors (a failed refetch keeps the cached view; only a failed first
+ *  read yields error-without-view, which the lineage face renders with its
+ *  own unavailable wording) and never affects the result view. */
 export function useResultLineage(
   sessionId: string,
   referenceName: string,
@@ -506,9 +509,9 @@ export function useResultLineage(
     queryKey: sessionKeys.lineage(sessionId, referenceName),
     queryFn: () =>
       resultLineage(sessionId, referenceName).catch((e: unknown) => {
-        // The degrade itself is the commented design decision; the log keeps
-        // it observable -- a silent IPC failure would also strip the
-        // conservative disclosure off the stale alert with no trace.
+        // The degrade stays observable: a first-read failure strips the
+        // lineage face and the conservative disclosure with it, so the log
+        // is the trace the user-facing surfaces do not carry.
         log.warn("session/lineage", "result lineage fetch failed", {
           referenceName,
           error: e,
