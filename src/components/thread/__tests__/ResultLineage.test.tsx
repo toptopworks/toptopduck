@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderI18n } from "../../common/__tests__/helpers";
 import { catalogFor } from "../../../i18n";
 import { ResultLineage } from "../ResultLineage";
@@ -25,83 +25,193 @@ const preciseView: LineageView = {
         },
       ],
     },
+    {
+      reference_name: "orders",
+      display_name: "订单表",
+      precision: "precise",
+      kind: "ghost",
+      upstream: [],
+      invalidated_by: {
+        reference_name: "orders",
+        display_name: "订单表",
+        reason: "Deleted",
+      },
+    },
   ],
 };
 
-describe("ResultLineage", () => {
-  it("renders direct and transitive dependencies with a source leaf", () => {
-    renderI18n(<ResultLineage view={preciseView} />);
+function renderGraph(overrides: Partial<Parameters<typeof ResultLineage>[0]> = {}) {
+  return renderI18n(
+    <ResultLineage
+      referenceName="result_2"
+      displayName="明细"
+      view={preciseView}
+      stale={false}
+      onOpenResult={vi.fn()}
+      {...overrides}
+    />,
+  );
+}
 
-    expect(screen.getByText("汇总")).toBeInTheDocument();
-    expect(screen.getByText("员工表")).toBeInTheDocument();
-    expect(screen.getByText(catalog["result.lineage.source"])).toBeInTheDocument();
-    // Read-only by design (ADR-0159 D6): no node is a button or a link.
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+/** The focusable card that carries this display name. */
+function cardFor(name: string): HTMLElement {
+  const text = screen.getByText(name);
+  const card = text.closest("[data-node-key]");
+  expect(card).not.toBeNull();
+  return card as HTMLElement;
+}
+
+describe("ResultLineage", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it("stops a conservative result at the sentinel", () => {
-    renderI18n(
-      <ResultLineage
-        view={{
-          precision: "conservative",
-          upstream: [
-            {
-              reference_name: "",
-              display_name: "",
-              precision: "conservative",
-              kind: "conservative_sentinel",
-              upstream: [],
-            },
-          ],
-        }}
-      />,
-    );
+  it("renders the root result and every upstream node with its kind and precision", () => {
+    renderGraph();
+
+    expect(screen.getByText(catalog["result.lineage.title"])).toBeInTheDocument();
+    // Root (the current result) plus the two direct upstream branches.
+    expect(cardFor("明细")).toBeInTheDocument();
+    expect(cardFor("汇总")).toBeInTheDocument();
+    expect(cardFor("员工表")).toBeInTheDocument();
+    expect(cardFor("订单表")).toBeInTheDocument();
+    // Kind + precision markers ride the cards.
+    expect(screen.getByText(catalog["result.lineage.source"])).toBeInTheDocument();
+    expect(screen.getByText(catalog["result.lineage.ghost"])).toBeInTheDocument();
+    expect(screen.getAllByText(catalog["result.lineage.precise"]).length).toBeGreaterThan(0);
+  });
+
+  it("navigates from a result node's card to its tab", () => {
+    const onOpenResult = vi.fn();
+    renderGraph({ onOpenResult });
+
+    const resultCard = screen.getByRole("button", {
+      name: new RegExp(catalog["result.lineage.openResult"].replace("{name}", "汇总")),
+    });
+    fireEvent.click(resultCard);
+    expect(onOpenResult).toHaveBeenCalledWith("result_1");
+    // The root card is not a navigation target.
+    expect(screen.queryByRole("button", { name: /明细/ })).not.toBeInTheDocument();
+  });
+
+  it("renders deleted or replaced sources as read-only, focusable cards", () => {
+    renderGraph();
+
+    // Only the live result node is a button; the ghost and the source are
+    // focusable for path highlighting but expose no expand or navigate action
+    // (ADR-0159 D6).
+    expect(screen.getByRole("button", { name: /汇总/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /订单表/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /员工表/ })).not.toBeInTheDocument();
+    expect(cardFor("订单表")).toHaveAttribute("tabindex", "0");
+    expect(cardFor("员工表")).toHaveAttribute("tabindex", "0");
+    // The invalidating event keeps its explanation under the graph.
+    expect(screen.getByText(/因「订单表」已删除而失效/)).toBeInTheDocument();
+  });
+
+  it("highlights a node's upstream and downstream path on hover", () => {
+    renderGraph();
+
+    fireEvent.mouseOver(cardFor("员工表"));
+    // The hovered node, its result parent and the root stay lit; the sibling
+    // branch dims.
+    expect(cardFor("员工表")).not.toHaveClass("opacity-40");
+    expect(cardFor("汇总")).not.toHaveClass("opacity-40");
+    expect(cardFor("明细")).not.toHaveClass("opacity-40");
+    expect(cardFor("订单表")).toHaveClass("opacity-40");
+  });
+
+  it("highlights the same path when a card takes keyboard focus", () => {
+    renderGraph();
+
+    fireEvent.focusIn(cardFor("订单表"));
+    expect(cardFor("订单表")).not.toHaveClass("opacity-40");
+    expect(cardFor("明细")).not.toHaveClass("opacity-40");
+    expect(cardFor("员工表")).toHaveClass("opacity-40");
+  });
+
+  it("stops a conservative result at the sentinel and explains it below the graph", () => {
+    renderGraph({
+      view: {
+        precision: "conservative",
+        upstream: [
+          {
+            reference_name: "",
+            display_name: "",
+            precision: "conservative",
+            kind: "conservative_sentinel",
+            upstream: [],
+          },
+        ],
+      },
+    });
 
     expect(screen.getByText(catalog["result.lineage.sentinel"])).toBeInTheDocument();
-    expect(screen.queryByText("员工表")).not.toBeInTheDocument();
+    // The conservative marker rides both the root card and the sentinel.
+    expect(screen.getAllByText(catalog["result.lineage.conservative"]).length).toBeGreaterThan(0);
   });
 
-  it("renders a deleted source as a read-only ghost node", () => {
-    renderI18n(
-      <ResultLineage
-        view={{
-          precision: "precise",
-          upstream: [
-            {
-              reference_name: "people",
-              display_name: "员工表",
-              precision: "precise",
-              kind: "ghost",
-              upstream: [],
-              invalidated_by: {
-                reference_name: "people",
-                display_name: "员工表",
-                reason: "Deleted",
-              },
-            },
-          ],
-        }}
-      />,
-    );
-
-    expect(screen.getByText(/因「员工表」已删除而失效/)).toBeInTheDocument();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  it("shows the root alone with an explanation when there is no upstream", () => {
+    renderGraph({ view: { precision: "precise", upstream: [] } });
+    expect(cardFor("明细")).toBeInTheDocument();
+    expect(screen.getByText(catalog["result.lineage.empty"])).toBeInTheDocument();
   });
 
-  it("renders nothing when the view is unavailable or has no upstream", () => {
-    const { container: noView } = renderI18n(<ResultLineage view={null} />);
-    expect(noView.textContent).toBe("");
+  it("degrades a failed lineage read to the same empty state", () => {
+    renderGraph({ view: null });
+    expect(cardFor("明细")).toBeInTheDocument();
+    expect(screen.getByText(catalog["result.lineage.empty"])).toBeInTheDocument();
+  });
 
-    const { container: empty } = renderI18n(
-      <ResultLineage
-        view={{
-          precision: "precise",
-          upstream: [],
-        }}
-      />,
-    );
-    expect(empty.textContent).toBe("");
+  it("keeps duplicate reference names as distinct cards", () => {
+    renderGraph({
+      view: {
+        precision: "precise",
+        upstream: [
+          {
+            reference_name: "people",
+            display_name: "员工表",
+            precision: "precise",
+            kind: "source",
+            upstream: [],
+          },
+          {
+            reference_name: "people",
+            display_name: "员工表",
+            precision: "precise",
+            kind: "source",
+            upstream: [],
+          },
+        ],
+      },
+    });
+    expect(screen.getAllByText("员工表")).toHaveLength(2);
+  });
+
+  it("switches to a single-column layout at narrow widths", () => {
+    // The right sidebar's 300px floor: a firing observer reports a narrow
+    // container, and the graph must not lay out wider than the card column.
+    class FiringResizeObserver {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe() {
+        this.cb(
+          [{ contentRect: { width: 300 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+
+    renderGraph();
+
+    const graph = screen.getByText(catalog["result.lineage.title"]).closest("section")
+      ?.querySelector("[data-lineage-graph]");
+    expect(graph).not.toBeNull();
+    expect(graph).toHaveAttribute("data-layout", "narrow");
+    const frame = graph?.firstElementChild as HTMLElement;
+    expect(Number.parseInt(frame.style.width, 10)).toBeLessThanOrEqual(196);
   });
 });

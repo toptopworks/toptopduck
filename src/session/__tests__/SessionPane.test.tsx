@@ -20,6 +20,7 @@ import {
   peekPendingConflict,
   readRows,
   replaceSource,
+  resultLineage,
   takeSourceNotices,
 } from "../../api";
 import { TooltipProvider } from "../../components/ui/tooltip";
@@ -78,6 +79,7 @@ vi.mock("../../api", async (importOriginal) => {
     getApprovalParamValues: vi.fn(),
     listSkills: vi.fn(),
     artifactExists: vi.fn(),
+    resultLineage: vi.fn(),
     onTurnProgress: vi.fn(async () => () => {}),
   };
 });
@@ -163,6 +165,9 @@ function stubSessionApis() {
   vi.mocked(artifactExists).mockResolvedValue(true);
   vi.mocked(getApprovalParamValues).mockResolvedValue([]);
   vi.mocked(askQuestion).mockImplementation(() => new Promise(() => {}));
+  // The lineage read is mounted with every result face; default it to a
+  // precise empty closure so no test reaches the Tauri bridge.
+  vi.mocked(resultLineage).mockResolvedValue({ precision: "precise", upstream: [] });
 }
 
 // Empty-catalog English IntlProvider (the TraceView test convention):
@@ -1394,6 +1399,28 @@ describe("SessionPane instance strip (#1689)", () => {
     const resultTab = await screen.findByRole("tab", { name: "result_1" });
     expect(resultTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "Start" })).not.toHaveClass("active");
+  });
+
+  it("remembers each result tab's table / lineage view across tab switches (ADR-0159 D6)", async () => {
+    // The face's view state is pane-owned and keyed by the result reference:
+    // an inactive result tab unmounts its view, so a local state would reset
+    // on every switch. Open two result tabs, flip the second to lineage,
+    // visit the first (default table) and come back (lineage retained).
+    renderPane({ thread: [materialized("result_1"), materialized("result_2")] });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_1/ }));
+    await screen.findByRole("tab", { name: "result_1" });
+    fireEvent.click(await screen.findByRole("button", { name: /Result: result_2/ }));
+    expect(await screen.findByRole("tab", { name: "result_2" })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Lineage" }));
+    expect(screen.getByRole("button", { name: "Lineage" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "result_1" }));
+    expect(screen.getByRole("button", { name: "Table" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "result_2" }));
+    expect(screen.getByRole("button", { name: "Lineage" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("opens a later produced tab without lifting the fold", async () => {
