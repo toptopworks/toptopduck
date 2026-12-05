@@ -85,7 +85,7 @@ jobs:
       # failure fails the release build here -- the loud end of a pipeline
       # whose runtime half is fully silent.
       - name: Generate model catalog snapshot
-        run: cargo run --manifest-path src-tauri/Cargo.toml --release --bin model-catalog-snapshot -- src-tauri/snapshots/model-catalog.gz
+        run: cargo run --manifest-path src-tauri/Cargo.toml --release --example model_catalog_snapshot -- src-tauri/snapshots/model-catalog.gz
 
       # Quality gates are NOT repeated here: the CI workflow's frontend/rust
       # jobs own them, and tauri's beforeBuildCommand (tsc --noEmit + vite
