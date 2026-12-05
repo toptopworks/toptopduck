@@ -69,6 +69,14 @@ jobs:
 
       - run: npm ci
 
+      # tauri-build validates the externalBin sidecars on every src-tauri
+      # compile, and the snapshot generator compiles that crate before
+      # beforeBuildCommand has had a chance to stage them. Stage the sidecar
+      # first; the tauri build below re-runs the same staging against the
+      # same target dirs, so the second pass is warm.
+      - name: Stage ACP bridge sidecar
+        run: cargo build -p acp-bridge --release && node scripts/stage-acp-bridge.mjs
+
       # Model-catalog snapshot (ADR-0152): stage the gitignored
       # `snapshots/model-catalog.gz` the build script embeds into the
       # binary. Runs on every matrix leg right before the tauri build;
