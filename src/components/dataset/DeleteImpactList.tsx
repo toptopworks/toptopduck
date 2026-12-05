@@ -63,7 +63,7 @@ export function ImpactEntries({ entries }: { entries: DeleteImpactEntry[] }) {
         {entries.map((entry) => (
           <li key={entry.reference_name}>
             {entry.display_name}
-            {/* ADR-0159 D4: a conservative result has no known dependencies;
+            {/* ADR-0159 D3: a conservative result has no known dependencies;
                 label the inference so the user does not read it as certain. */}
             {entry.conservative && (
               <span className="ml-1 text-muted-foreground">

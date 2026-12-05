@@ -141,9 +141,9 @@ pub struct DiscardImpactPreview {
 /// read; `Conservative` means the SQL could not be parsed, so the result is
 /// treated as sensitive to any source event instead of pretending to know
 /// its members.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LineagePrecision {
-    #[default]
     Precise,
     Conservative,
 }
@@ -184,17 +184,14 @@ pub struct LineageNode {
 }
 
 /// The read-only upstream lineage view for one materialized result (ADR-0159
-/// D6). Derived at read time from the runtime graph; no persisted fact.
+/// D6). Derived at read time from the runtime graph; no persisted fact. The
+/// root is identified by the caller's request; its stale anchor renders in
+/// the result view's stale disclosure and is not repeated here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineageView {
-    pub reference_name: String,
-    pub display_name: String,
     pub precision: LineagePrecision,
     /// Direct dependencies; each recursive node carries its own upstream.
     pub upstream: Vec<LineageNode>,
-    /// The root's invalidating event, if it is stale.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub invalidated_by: Option<StaleAnchor>,
 }
 
 /// The descriptor of a loaded source Dataset: the artifact registered in the

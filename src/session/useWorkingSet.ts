@@ -21,6 +21,7 @@ import {
 } from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { loadErrorDisplay } from "../lib/loadErrorDisplay";
+import { log } from "../lib/log";
 import { sessionKeys } from "./queryKeys";
 import { resolveWorkingSetDetail } from "./workspace";
 import type { BatchProgress } from "./useWorkspaceDatasets";
@@ -500,7 +501,17 @@ export function useResultLineage(
 } {
   const query = useQuery<LineageView, unknown>({
     queryKey: sessionKeys.lineage(sessionId, referenceName),
-    queryFn: () => resultLineage(sessionId, referenceName),
+    queryFn: () =>
+      resultLineage(sessionId, referenceName).catch((e: unknown) => {
+        // The degrade itself is the commented design decision; the log keeps
+        // it observable -- a silent IPC failure would also strip the
+        // conservative disclosure off the stale alert with no trace.
+        log.warn("session/lineage", "result lineage fetch failed", {
+          referenceName,
+          error: e,
+        });
+        throw e;
+      }),
   });
   return {
     view: query.data ?? null,

@@ -8,20 +8,18 @@ import type { LineageView } from "../../../types/dataset";
 const catalog = catalogFor("zh-CN");
 
 const preciseView: LineageView = {
-  reference_name: "result_2",
-  display_name: "销量",
-  precision: "Precise",
+  precision: "precise",
   upstream: [
     {
       reference_name: "result_1",
       display_name: "汇总",
-      precision: "Precise",
+      precision: "precise",
       kind: "result",
       upstream: [
         {
           reference_name: "people",
           display_name: "员工表",
-          precision: "Precise",
+          precision: "precise",
           kind: "source",
           upstream: [],
         },
@@ -46,14 +44,12 @@ describe("ResultLineage", () => {
     renderI18n(
       <ResultLineage
         view={{
-          reference_name: "result_2",
-          display_name: "销量",
-          precision: "Conservative",
+          precision: "conservative",
           upstream: [
             {
               reference_name: "",
               display_name: "",
-              precision: "Conservative",
+              precision: "conservative",
               kind: "conservative_sentinel",
               upstream: [],
             },
@@ -70,14 +66,12 @@ describe("ResultLineage", () => {
     renderI18n(
       <ResultLineage
         view={{
-          reference_name: "result_2",
-          display_name: "销量",
-          precision: "Precise",
+          precision: "precise",
           upstream: [
             {
               reference_name: "people",
               display_name: "员工表",
-              precision: "Precise",
+              precision: "precise",
               kind: "ghost",
               upstream: [],
               invalidated_by: {
@@ -103,9 +97,7 @@ describe("ResultLineage", () => {
     const { container: empty } = renderI18n(
       <ResultLineage
         view={{
-          reference_name: "result_2",
-          display_name: "销量",
-          precision: "Precise",
+          precision: "precise",
           upstream: [],
         }}
       />,

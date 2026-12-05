@@ -219,8 +219,8 @@ export interface DeleteImpactEntry {
 }
 
 // How a result's lineage edge was determined (ADR-0159 D1/D3). Mirrors the
-// Rust LineagePrecision.
-export type LineagePrecision = "Precise" | "Conservative";
+// Rust LineagePrecision (snake_case on the wire, same as LineageKind).
+export type LineagePrecision = "precise" | "conservative";
 
 // The role of one node in the read-only upstream view (ADR-0159 D6). Mirrors
 // the Rust LineageKind (snake_case on the wire).
@@ -239,13 +239,11 @@ export interface LineageNode {
 }
 
 // The read-only upstream lineage view for one result (ADR-0159 D6). Derived
-// at read time; no persisted fact.
+// at read time; no persisted fact. The root is identified by the caller's
+// request; its stale anchor renders in the result view's stale disclosure.
 export interface LineageView {
-  reference_name: string;
-  display_name: string;
   precision: LineagePrecision;
   upstream: LineageNode[];
-  invalidated_by?: StaleAnchor;
 }
 
 // The discard-confirm dialog's preview (issue #1712): the downstream results a

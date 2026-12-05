@@ -70,9 +70,7 @@ describe("ResultView", () => {
     // these result-rendering tests never depend on it. Its own behavior is
     // pinned in ResultLineage.test.tsx.
     vi.mocked(resultLineage).mockResolvedValue({
-      reference_name: "result_1",
-      display_name: "result_1",
-      precision: "Precise",
+      precision: "precise",
       upstream: [],
     });
   });
@@ -696,14 +694,12 @@ describe("ResultView", () => {
       limit: 100,
     });
     vi.mocked(resultLineage).mockResolvedValue({
-      reference_name: "result_1",
-      display_name: "result_1",
-      precision: "Conservative",
+      precision: "conservative",
       upstream: [
         {
           reference_name: "",
           display_name: "",
-          precision: "Conservative",
+          precision: "conservative",
           kind: "conservative_sentinel",
           upstream: [],
         },
@@ -723,6 +719,33 @@ describe("ResultView", () => {
     expect(
       await screen.findByText(catalogFor("zh-CN")["disclosure.result.conservative"]),
     ).toBeInTheDocument();
+  });
+
+  it("omits the inference note for a precise result", async () => {
+    // The inference note is conditional on the lineage precision (ADR-0159
+    // D3): a precise result -- the beforeEach default mock -- must never
+    // carry the dependencies-unknown copy.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        staleAnchor={{ reference_name: "people", display_name: "员工表", reason: "Deleted" as const }}
+      />,
+    );
+    const alert = await screen.findByRole("status");
+    expect(alert).not.toHaveTextContent(
+      catalogFor("zh-CN")["disclosure.result.conservative"],
+    );
   });
 
   it("splits the stale verb by anchor reason: Deleted -> 已删除 (ADR-0041, issue #108)", async () => {

@@ -339,44 +339,49 @@ export function ResultView({
           <AlertDescription
             className={cn(onRerun && "flex items-center justify-between gap-3")}
           >
-            <p className="m-0">
-              {/* A discard (issue #1712) is not a source event: the source-
+            {/* The message and the conservative note stack vertically inside
+                one flex endpoint; the rerun button stays the row's other
+                endpoint instead of wedging between two paragraphs. */}
+            <div className={cn("flex flex-col gap-1", onRerun && "flex-1")}>
+              <p className="m-0">
+                {/* A discard (issue #1712) is not a source event: the source-
                   oriented "recompute against the new dataset" advice would be
                   wrong, and the sentence splits on whether THIS result was
                   discarded or an upstream result was. The discard arm uses
                   separate literal-id FormattedMessages (a dynamic id would be
                   invisible to the formatjs extractor). */}
-              {staleAnchor.reason === "Discarded" ? (
-                staleAnchor.reference_name === referenceName ? (
-                  <FormattedMessage
-                    id="disclosure.result.discardedSelf"
-                    defaultMessage="This result was discarded — ask again to recompute it."
-                  />
+                {staleAnchor.reason === "Discarded" ? (
+                  staleAnchor.reference_name === referenceName ? (
+                    <FormattedMessage
+                      id="disclosure.result.discardedSelf"
+                      defaultMessage="This result was discarded — ask again to recompute it."
+                    />
+                  ) : (
+                    <FormattedMessage
+                      id="disclosure.result.discardedUpstream"
+                      defaultMessage='This result is stale (the result "{name}" it depends on was discarded) — ask again to recompute it.'
+                      values={{ name: staleAnchor.display_name }}
+                    />
+                  )
                 ) : (
                   <FormattedMessage
-                    id="disclosure.result.discardedUpstream"
-                    defaultMessage='This result is stale (the result "{name}" it depends on was discarded) — ask again to recompute it.'
-                    values={{ name: staleAnchor.display_name }}
+                    id="disclosure.result.stale"
+                    defaultMessage='This result is stale (the dataset "{name}" was {reason, select, Replaced {updated} other {deleted}}) — ask again to recompute against the new dataset.'
+                    values={{ name: staleAnchor.display_name, reason: staleAnchor.reason }}
                   />
-                )
-              ) : (
-                <FormattedMessage
-                  id="disclosure.result.stale"
-                  defaultMessage='This result is stale (the dataset "{name}" was {reason, select, Replaced {updated} other {deleted}}) — ask again to recompute against the new dataset.'
-                  values={{ name: staleAnchor.display_name, reason: staleAnchor.reason }}
-                />
-              )}
-            </p>
-            {lineage.view?.precision === "Conservative" && (
-              // ADR-0159 D3/D4: a parse-failed edge hits every source event,
-              // so the disclosure says the reach is inferred, not known.
-              <p className="m-0 text-muted-foreground">
-                <FormattedMessage
-                  id="disclosure.result.conservative"
-                  defaultMessage="This result's exact dependencies could not be determined, so it is handled as a conservative inference: any source deletion or update may affect it."
-                />
+                )}
               </p>
-            )}
+              {lineage.view?.precision === "conservative" && (
+                // ADR-0159 D3: a parse-failed edge hits every source event,
+                // so the disclosure says the reach is inferred, not known.
+                <p className="m-0 text-muted-foreground">
+                  <FormattedMessage
+                    id="disclosure.result.conservative"
+                    defaultMessage="This result's exact dependencies could not be determined, so it is handled as a conservative inference: any source deletion or update may affect it."
+                  />
+                </p>
+              )}
+            </div>
             {onRerun && (
               // Issue #758: the disclosure's "ask again" advice, made an
               // action -- fires the producing question as a fresh turn. The

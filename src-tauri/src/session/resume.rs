@@ -38,9 +38,9 @@ use super::{
 use crate::cancel::CancelToken;
 use crate::ingest::schema::attach_sql;
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, LoadError, RectifyProvenance, SourceKind, StaleAnchor,
-    StaleReason, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnProvenance, TurnRecord,
-    TurnRuntime,
+    DatasetDescriptor, DatasetPrivacy, LineagePrecision, LoadError, RectifyProvenance, SourceKind,
+    StaleAnchor, StaleReason, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnProvenance,
+    TurnRecord, TurnRuntime,
 };
 use crate::persistence::read_recipe;
 use crate::persistence::recipe::{
@@ -1542,8 +1542,9 @@ impl super::Session {
 }
 
 /// The provenance edges a hit restore records (ADR-0159 D2/D3). A cache hit
-/// whose parsing-rule version matches and whose dependencies all still
-/// resolve reads verbatim -- no SQL is parsed. Anything else invalidates the
+/// whose parsing-rule version matches, whose dependencies all still resolve,
+/// and whose records respect the D3 shape (a conservative edge names no
+/// members) reads verbatim -- no SQL is parsed. Anything else invalidates the
 /// cache and the edges are rebuilt by the current rules.
 fn restored_provenance(
     recipe: &Recipe,
@@ -1551,20 +1552,27 @@ fn restored_provenance(
     meta: &companion::WorkingSetMeta,
 ) -> Vec<companion::ProvenanceRecord> {
     let cache_valid = meta.provenance_rule_version == crate::provenance::RULE_VERSION
-        && meta
-            .provenance
-            .iter()
-            .all(|record| record.deps.iter().all(|dep| working_set.get(dep).is_some()));
+        && meta.provenance.iter().all(|record| {
+            record.deps.iter().all(|dep| working_set.get(dep).is_some())
+                && (record.precision == LineagePrecision::Precise || record.deps.is_empty())
+        });
     if cache_valid {
         meta.provenance.clone()
     } else {
+        log::info!(
+            target: "toptopduck::session",
+            "provenance cache miss (rule version {} vs {}); rebuilding edges from SQL",
+            meta.provenance_rule_version,
+            crate::provenance::RULE_VERSION
+        );
         rebuild_provenance(recipe, working_set)
     }
 }
 
 /// Rebuild every result's lineage edge from the recorded SQL (ADR-0159 D2/D3):
-/// the fallback when the companion cache fails validation (a parser-rule bump
-/// or an edge naming a member since dropped). Pure -- no engine, no file IO --
+/// the fallback when the companion cache fails validation (a parser-rule bump,
+/// an edge naming a member since dropped, or a record violating the
+/// conservative-names-no-members shape). Pure -- no engine, no file IO --
 /// and deterministic: dependencies are sorted for a stable result.
 fn rebuild_provenance(
     recipe: &Recipe,
@@ -1814,6 +1822,40 @@ mod tests {
         };
         let records = restored_provenance(&recipe, &ws, &meta);
         assert_eq!(records[0].deps, vec!["people".to_string()]);
+    }
+
+    #[test]
+    fn restored_provenance_rebuilds_on_a_conservative_record_with_members() {
+        // ADR-0159 D3 shape: a conservative edge names no members. A record
+        // violating the shape (a corrupted companion or a future write-side
+        // bug) fails validation and rebuilds -- recorded verbatim, the
+        // deps.contains reach in dependents_of would make the conservative
+        // result sensitive to result events. The SQL is deliberately
+        // unparseable, so a rebuild must yield an EMPTY conservative edge;
+        // a verbatim read would carry the members.
+        let recipe = recipe_with(
+            vec![materialized_turn("result_1", "not sql at all")],
+            Some("people"),
+        );
+        let mut ws = WorkingSet::default();
+        ws.register(result_descriptor("people"));
+        ws.register_result(result_descriptor("result_1"));
+        let meta = companion::WorkingSetMeta {
+            provenance: vec![companion::ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: vec!["people".into()],
+                precision: crate::model::LineagePrecision::Conservative,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION,
+            ..Default::default()
+        };
+        let records = restored_provenance(&recipe, &ws, &meta);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].deps.is_empty(), "rebuilt, not read verbatim");
+        assert_eq!(
+            records[0].precision,
+            crate::model::LineagePrecision::Conservative
+        );
     }
 
     /// A throwaway `DispatchDeps` for phase 3. `FakeMaterializer` never touches

@@ -16,7 +16,7 @@ type ResultLineageProps = {
 
 export function ResultLineage({ view }: ResultLineageProps) {
   const intl = useIntl();
-  // The root's own stale anchor already renders in the stale Alert above
+  // The root's own stale anchor already renders in the stale Alert below
   // (ResultView); repeating it here would say the same thing twice.
   if (view === null || view.upstream.length === 0) {
     return null;
@@ -71,7 +71,7 @@ function NodeItem({ node }: { node: LineageNode }) {
           <FormattedMessage id="result.lineage.ghost" defaultMessage="unavailable" />
         </span>
       )}
-      {node.precision === "Conservative" && (
+      {node.precision === "conservative" && (
         <span className="ml-1 text-muted-foreground">
           <FormattedMessage id="result.lineage.conservative" defaultMessage="dependencies unknown" />
         </span>

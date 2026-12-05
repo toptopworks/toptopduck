@@ -411,17 +411,28 @@ impl WorkingSet {
         // SOURCE deletion or replacement (ADR-0159 D3). The subject must be a
         // source, not a result: a result event (discard / GC) must never
         // ripple "backwards" into a result that cannot name its own upstream.
+        // A registered result with NO recorded edge degrades the same way
+        // (provenance_precision's missing-edge reading), so the walk goes
+        // over the result registry, not the edge map -- iterating the map
+        // would leave an unrecorded result invisible to every cascade.
         // Self is never its own dependent.
         let conservative_hits = !self.is_result(reference_name);
-        self.provenance
+        self.results
             .iter()
-            .filter(|(result, edge)| {
-                let conservative_hit =
-                    conservative_hits && edge.precision == LineagePrecision::Conservative;
-                result.as_str() != reference_name
-                    && (conservative_hit || edge.deps.contains(reference_name))
+            .filter(|result| {
+                if result.as_str() == reference_name {
+                    return false;
+                }
+                match self.provenance.get(result.as_str()) {
+                    Some(edge) => {
+                        (conservative_hits && edge.precision == LineagePrecision::Conservative)
+                            || edge.deps.contains(reference_name)
+                    }
+                    // No recorded edge: conservative by degrade.
+                    None => conservative_hits,
+                }
             })
-            .map(|(r, _)| r.clone())
+            .cloned()
             .collect()
     }
 
@@ -429,9 +440,11 @@ impl WorkingSet {
     /// ADR-0025, ADR-0159): the working-set reference names its SQL named as
     /// FROM/JOIN targets and how the set was determined. The cascade reads
     /// this on a later source event to find dependents; a conservative edge
-    /// names no members but hits every source event. The caller pre-intersects
-    /// with the live working set and has already checked no name is a stale
-    /// reference (ADR-0013 invariant 2).
+    /// names no members but hits every source event. A fresh derivation
+    /// pre-intersects with the live working set and has already checked no
+    /// name is a stale reference (ADR-0013 invariant 2); the resume cache-hit
+    /// leg instead records validated persisted edges verbatim, which may
+    /// legitimately name stale-but-registered results.
     pub fn record_provenance(
         &mut self,
         result_name: &str,
@@ -444,8 +457,10 @@ impl WorkingSet {
 
     /// The precision recorded for a result's edge. A missing edge means the
     /// dependency set is unknown (a legacy record or a rebuild that skipped
-    /// the promotion), so it degrades to `Conservative` -- the honest and
-    /// safe direction, never a fake "precise, no dependencies".
+    /// the promotion), so it degrades to `Conservative` -- never a fake
+    /// "precise, no dependencies". `dependents_of` honors the same degrade:
+    /// an unrecorded result hits every source event, and `lineage_view`
+    /// terminates it with the sentinel.
     pub fn provenance_precision(&self, reference_name: &str) -> LineagePrecision {
         self.provenance
             .get(reference_name)
@@ -459,8 +474,8 @@ impl WorkingSet {
     }
 
     /// The reference names of every currently registered member (sources +
-    /// results, stale or active) -- the conservative-fallback dependency set
-    /// (issue #40 "宁可多失效不漏失效").
+    /// results, stale or active). Consumed by the exact-path SQL analysis
+    /// intersection (ADR-0159 D1); a conservative edge names no members.
     pub fn member_names(&self) -> HashSet<String> {
         self.datasets
             .iter()
@@ -548,13 +563,16 @@ impl WorkingSet {
     }
 
     /// The read-only upstream lineage view for one result (ADR-0159 D6):
-    /// direct and transitive dependencies, each carrying its precision. A
-    /// conservative result terminates expansion with a sentinel child; a
-    /// stale node carries the event that invalidated it; a dependency whose
-    /// descriptor is gone renders as a ghost leaf. Derived purely from the
-    /// runtime graph -- no persistence, no working-set mutation.
+    /// the root's precision plus direct and transitive dependencies, each
+    /// carrying its own. A conservative result terminates expansion with a
+    /// sentinel child; a stale node carries the event that invalidated it; a
+    /// dependency whose descriptor is gone renders as a ghost leaf. The root
+    /// itself is identified by the caller's request; its stale anchor
+    /// already renders in the result view's stale disclosure, so it is not
+    /// repeated here. Derived purely from the runtime graph -- no
+    /// persistence, no working-set mutation.
     pub fn lineage_view(&self, reference_name: &str) -> Option<LineageView> {
-        let root = self.get(reference_name)?;
+        self.get(reference_name)?;
         let precision = self.provenance_precision(reference_name);
         let mut path = HashSet::new();
         path.insert(reference_name.to_string());
@@ -564,11 +582,8 @@ impl WorkingSet {
             self.upstream_nodes(reference_name, &path)
         };
         Some(LineageView {
-            reference_name: root.reference_name.clone(),
-            display_name: root.display_name.clone(),
             precision,
             upstream,
-            invalidated_by: root.stale.clone(),
         })
     }
 
@@ -576,8 +591,14 @@ impl WorkingSet {
         let Some(edge) = self.provenance.get(reference_name) else {
             return Vec::new();
         };
+        // Same ascending numeric result_N order as the impact preview, so
+        // the two faces of the same graph list identically.
         let mut names: Vec<&String> = edge.deps.iter().collect();
-        names.sort();
+        names.sort_by_key(|n| {
+            n.strip_prefix("result_")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(u64::MAX)
+        });
         names
             .into_iter()
             .map(|name| self.lineage_node(name, path))
@@ -586,9 +607,9 @@ impl WorkingSet {
 
     fn lineage_node(&self, reference_name: &str, path: &HashSet<String>) -> LineageNode {
         let Some(dataset) = self.get(reference_name) else {
-            // A dependency outside the registry (a legacy cache edge): keep
-            // it visible as a read-only ghost rather than silently dropping
-            // the row.
+            // A dependency whose descriptor is gone (defensive against a
+            // descriptor dropped while an edge still names it): keep the row
+            // visible as a read-only ghost rather than silently dropping it.
             return LineageNode {
                 reference_name: reference_name.to_string(),
                 display_name: reference_name.to_string(),
@@ -1585,6 +1606,72 @@ mod tests {
             StaleReason::Deleted
         );
         assert!(ghost.upstream.is_empty(), "a ghost is a read-only leaf");
+    }
+
+    #[test]
+    fn lineage_view_keeps_a_replaced_source_as_a_live_leaf() {
+        // Replaced, not deleted (ADR-0159 D6): the source still exists under
+        // the same reference name, so it stays a live source leaf -- never a
+        // ghost -- and the invalidated intermediate result keeps its own
+        // "updated" anchor rather than pushing a same-name ghost child.
+        let mut ws = ws_with_chained_provenance();
+        ws.cascade_stale(
+            "people",
+            StaleAnchor {
+                reference_name: "people".into(),
+                display_name: "people".into(),
+                reason: StaleReason::Replaced,
+            },
+        );
+        // The replacement swaps the descriptor but keeps the name
+        // registered -- the source's return is the proof of liveness.
+        assert!(ws.replace(descriptor("people")));
+        let view = ws.lineage_view("result_2").expect("registered");
+        assert_eq!(view.upstream.len(), 1);
+        let result_1 = &view.upstream[0];
+        assert_eq!(result_1.kind, LineageKind::Result);
+        assert_eq!(
+            result_1
+                .invalidated_by
+                .as_ref()
+                .expect("marker kept on the result")
+                .reason,
+            StaleReason::Replaced
+        );
+        // Exactly one child, a live source -- the same-name ghost never
+        // appears alongside it.
+        assert_eq!(result_1.upstream.len(), 1);
+        assert_eq!(result_1.upstream[0].kind, LineageKind::Source);
+        assert_eq!(result_1.upstream[0].reference_name, "people");
+        assert!(result_1.upstream[0].invalidated_by.is_none());
+    }
+
+    #[test]
+    fn an_unrecorded_result_cascades_like_a_conservative_one() {
+        // A registered result with NO recorded edge degrades to conservative
+        // (provenance_precision); dependents_of walks the result registry,
+        // not the edge map, so the degrade reaches cascade and preview alike
+        // -- never a silent "precise, no dependencies" blind spot.
+        let mut ws = ws_with_chained_provenance();
+        ws.provenance.remove("result_1");
+        // Removing "orders" hits result_3 (recorded dep) AND the unrecorded
+        // result_1 (conservative degrade), whose ripple pulls result_2.
+        let mut preview = ws.stale_closure_preview("orders");
+        preview.sort();
+        assert_eq!(
+            preview,
+            vec![
+                "result_1".to_string(),
+                "result_2".to_string(),
+                "result_3".to_string()
+            ]
+        );
+        let entry = ws
+            .stale_impact_preview("orders")
+            .into_iter()
+            .find(|e| e.reference_name == "result_1")
+            .expect("unrecorded result listed");
+        assert!(entry.conservative, "labeled as an inference");
     }
 
     // --- Result discard (issue #1712, ADR-0158) -------------------------------

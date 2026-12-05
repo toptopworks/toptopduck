@@ -8,8 +8,11 @@
 //! hit into an immediate Failed turn (a stale result may not anchor a new
 //! derivation).
 //!
-//! A failed parse falls back to "depends on every current working-set member"
-//! so the cascade never under-invalidates ("宁可多失效不漏失效", issue #40).
+//! A failed parse yields an empty edge tagged `Conservative` (ADR-0159 D3):
+//! the result names no members and is instead sensitive to any source
+//! deletion or replacement, so the cascade never under-invalidates
+//! ("宁可多失效不漏失效", issue #40) without freezing the materialization-
+//! time member set into fake dependencies.
 //! v1 walks the structured FROM/JOIN surface (relations, derived subqueries,
 //! set-op branches, CTEs) plus scalar subqueries nested in projection / WHERE
 //! / GROUP BY / HAVING expressions (issue #441). Provider SQL (ADR-0009

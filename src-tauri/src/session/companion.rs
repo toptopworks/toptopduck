@@ -677,6 +677,29 @@ mod tests {
     }
 
     #[test]
+    fn structured_provenance_record_round_trips_serde() {
+        // The structured record's derived Serialize must agree with the
+        // hand-written untagged Deserialize (which also reads the legacy
+        // tuple shape): a drift between the two would fail every probe
+        // silently and force a full replay on each resume -- correct, but
+        // invisible. This pins the wire pair both directions.
+        let meta = WorkingSetMeta {
+            provenance: vec![ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: vec!["people".into()],
+                precision: LineagePrecision::Precise,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION,
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&meta).expect("meta serializes");
+        let back: WorkingSetMeta =
+            serde_json::from_value(wire).expect("structured meta round-trips");
+        assert_eq!(back.provenance, meta.provenance);
+        assert_eq!(back.provenance_rule_version, meta.provenance_rule_version);
+    }
+
+    #[test]
     fn meta_round_trips_the_settled_shape() {
         // The meta the hit path restores is the settled shape verbatim: the
         // one registered result + its membership.
