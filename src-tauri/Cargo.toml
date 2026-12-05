@@ -125,9 +125,13 @@ required-features = ["test-fixtures"]
 # library's own refresh pipeline so the snapshot and the runtime cache
 # trim identically. Its only network call is the public, unauthenticated
 # models.dev endpoint.
-[[bin]]
-name = "model-catalog-snapshot"
-path = "src/bin/model_catalog_snapshot.rs"
+# An EXAMPLE, not a [[bin]]: the macOS universal build collects every bin
+# target into its lipo set and the bundler then expects each one in the
+# universal output dir -- a release-only tool bin would fail the bundle.
+# Examples stay out of the app's binary targets.
+[[example]]
+name = "model_catalog_snapshot"
+path = "examples/model_catalog_snapshot.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
