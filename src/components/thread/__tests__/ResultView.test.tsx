@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderI18n as renderI18nBase, withIntl, embedOk } from "../../common/__tests__/helpers";
 import { COLUMN_DISCLOSURE_THRESHOLD, ResultView, ROW_DISCLOSURE_THRESHOLD } from "../ResultView";
@@ -1405,6 +1405,97 @@ describe("ResultView viz (ADR-0016/0033, issue #26)", () => {
       fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
       expect(screen.getByRole("table")).toBeInTheDocument();
       expect(resultLineage).toHaveBeenCalledTimes(1);
+    });
+
+    it("scopes the row actions (export / copy all) to the table view", async () => {
+      renderI18n(
+        <ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />,
+      );
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+
+      const exportName = zh["result.action.exportCsv"];
+      const copyName = zh["result.action.copyAll"];
+      expect(screen.getByRole("button", { name: exportName })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: copyName })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // The actions pull the result's rows, not the graph: over the lineage
+      // view they leave the accessibility tree (and the screen) entirely, so
+      // neither can be misread as exporting / copying the dependency graph.
+      expect(screen.queryByRole("button", { name: exportName })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: copyName })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getByRole("button", { name: exportName })).toBeInTheDocument();
+    });
+
+    it("keeps the stop entry reachable and alive across a mid-pull view switch", async () => {
+      // The scoping hides the group off the table view, but an in-flight
+      // pull's stop is the pull's only reachable cancel there (the composer's
+      // stop covers turn loading only): the group stays revealed while busy,
+      // and stays mounted -- not unmounted by the scoping -- so the stop
+      // survives the round trip.
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      vi.mocked(saveDialog).mockResolvedValue("C:/out/result_1.csv");
+      // A pull that never settles: busy latches for good.
+      vi.mocked(exportRowsCsv).mockImplementation(() => new Promise<void>(() => {}));
+      fireEvent.click(screen.getByRole("button", { name: zh["result.action.exportCsv"] }));
+      // One busy flag flips both buttons to stop entries (the shared-busy
+      // contract), so the pair is the reachability unit.
+      await waitFor(() => expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2));
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // Over the lineage graph the stop stays reachable: the busy lift keeps
+      // the group revealed instead of hiding the pull's only cancel.
+      expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2);
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2);
+    });
+
+    it("lands a parked confirm dialog after the view switched mid-pull", async () => {
+      // The stay-mounted contract's other half: a TooLarge refusal parks its
+      // confirm dialog, and an unmount of the group would tear that dialog
+      // down with it. The real sequence switches views while the pull is
+      // still busy (the only moment the switch is reachable), so the
+      // refusal lands with the group already hidden -- the dialog rides a
+      // portal, so the host's hidden state never reaches it.
+      let rejectPull: (v: unknown) => void = () => {};
+      vi.mocked(saveDialog).mockResolvedValue("C:/out/result_1.csv");
+      vi.mocked(exportRowsCsv).mockImplementation(
+        () => new Promise((_resolve, reject) => { rejectPull = reject; }),
+      );
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: zh["result.action.exportCsv"] }));
+      await waitFor(() => expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2));
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      await act(async () => {
+        rejectPull({
+          kind: "Export",
+          data: {
+            kind: "RowRead",
+            data: { kind: "TooLarge", data: { row_count: 1_200_000, limit: 1_000_000 } },
+          },
+        });
+      });
+      expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    });
+
+    it("surfaces an export failure on the lineage view", async () => {
+      // A pull's failure can land while the lineage view is active: the
+      // error banner sits at the section level, visible over the graph,
+      // never inside the hidden table panel.
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      vi.mocked(saveDialog).mockResolvedValue("C:/out/result_1.csv");
+      vi.mocked(exportRowsCsv).mockRejectedValue(new Error("export boom"));
+      fireEvent.click(screen.getByRole("button", { name: zh["result.action.exportCsv"] }));
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: lineageTitle })).toBeInTheDocument();
     });
 
     it("keeps the stale disclosure across the view switch", async () => {

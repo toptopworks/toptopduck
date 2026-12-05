@@ -11,7 +11,7 @@
 // stop entries firing the session's cancel token.
 
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { renderI18n, withIntl } from "../../common/__tests__/helpers";
 import { TooltipProvider } from "../../ui/tooltip";
@@ -297,6 +297,130 @@ describe("ResultActions", () => {
     expect(exportRowsCsv).toHaveBeenCalledTimes(1);
     resolveExport(undefined);
     await waitFor(() => expect(exportButton()).toBeEnabled());
+  });
+
+  it("keeps the pair normal while the save dialog owns the interaction", async () => {
+    // The picker is not a pull: no stop entries behind the OS dialog (they
+    // read as two empty squares, and stopping would not dismiss that dialog
+    // anyway). Busy starts only once the pull proper begins.
+    let resolveDialog: (v: string | null) => void = () => {};
+    vi.mocked(saveDialog).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        }),
+    );
+    // A pull that never settles: if a cancelled picker wrongly started the
+    // export, the busy pair would latch and the assertions below would catch
+    // it instead of a quietly-resolved mock.
+    vi.mocked(exportRowsCsv).mockImplementation(() => new Promise<void>(() => {}));
+    renderActions();
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(saveDialog).toHaveBeenCalledTimes(1));
+
+    expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
+    expect(exportButton()).toBeEnabled();
+
+    // A cancelled picker is a quiet no-op -- nothing pulled, pair untouched.
+    // act flushes the awaited continuation before the assertions run.
+    await act(async () => {
+      resolveDialog(null);
+    });
+    expect(exportRowsCsv).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
+    expect(exportButton()).toBeEnabled();
+  });
+
+  it("does not resurrect the export tooltip when the dialog returns focus", async () => {
+    // The save dialog is a separate overlay: on close it hands focus back to
+    // the trigger as a programmatic focus, and Radix's tooltip opens on any
+    // focus. The pointer leg refuses it -- only a real pointer re-entry may
+    // re-open the hint (issue #1438's problem, native-dialog flavour).
+    let resolveDialog: (v: string | null) => void = () => {};
+    vi.mocked(saveDialog).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        }),
+    );
+    renderActions();
+    const trigger = exportButton();
+
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    // Radix opens on the move edge, not on enter: the enter sets our pointer
+    // leg first, the move then runs the tooltip's own open intent through it.
+    fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("导出 CSV");
+
+    // Press and let the pointer move onto the OS dialog (a leave, synthetic
+    // and native). pointerup resets Radix's isPointerDownRef, or the
+    // close-time focus restore below would be swallowed instead of tested.
+    fireEvent.pointerDown(trigger);
+    fireEvent.pointerUp(trigger);
+    fireEvent.pointerLeave(trigger);
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(saveDialog).toHaveBeenCalledTimes(1));
+
+    resolveDialog(null);
+    fireEvent.focus(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("keeps the tooltip closed when a parked pointer survives a cancelled save dialog", async () => {
+    // The pointer never leaves the trigger through the dialog (no
+    // pointerleave fires -- the OS dialog swallows the pointer): the
+    // runPull-entry pointer clear, not an intermediate leave, must be what
+    // refuses the close-time focus restore.
+    let resolveDialog: (v: string | null) => void = () => {};
+    vi.mocked(saveDialog).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        }),
+    );
+    renderActions();
+    const trigger = exportButton();
+
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("导出 CSV");
+
+    fireEvent.pointerDown(trigger);
+    fireEvent.pointerUp(trigger);
+    fireEvent.click(trigger);
+    await waitFor(() => expect(saveDialog).toHaveBeenCalledTimes(1));
+
+    // No pointerLeave: the marker is still true here, so the entry clear is
+    // the only thing standing between the restored focus and a reopen.
+    await act(async () => {
+      resolveDialog(null);
+    });
+    fireEvent.focus(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("swallows a second click while the save picker is still opening", async () => {
+    // The picker phase deliberately carries no busy flag, so a synchronous
+    // re-entry guard stands in for it: a double-click before the OS dialog's
+    // modality establishes must not stack a second picker (and, once both
+    // resolved, a second pull).
+    let resolveDialog: (v: string | null) => void = () => {};
+    vi.mocked(saveDialog).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        }),
+    );
+    vi.mocked(exportRowsCsv).mockImplementation(() => new Promise<void>(() => {}));
+    renderActions();
+    fireEvent.click(exportButton());
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(saveDialog).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      resolveDialog(null);
+    });
+    expect(exportRowsCsv).not.toHaveBeenCalled();
   });
 
   it("drops a late copy failure and ack when the result switched under it", async () => {

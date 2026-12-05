@@ -69,7 +69,11 @@ describe("ResultLineage", () => {
   it("renders the root result and every upstream node with its kind and precision", () => {
     renderGraph();
 
-    expect(screen.getByText(catalog["result.lineage.title"])).toBeInTheDocument();
+    // The view's name rides the section's accessible name only (no visible
+    // caption -- the result face's view switch already names it).
+    expect(
+      screen.getByRole("region", { name: catalog["result.lineage.title"] }),
+    ).toBeInTheDocument();
     // Root (the current result) plus the two direct upstream branches.
     expect(cardFor("明细")).toBeInTheDocument();
     expect(cardFor("汇总")).toBeInTheDocument();
@@ -299,8 +303,9 @@ describe("ResultLineage", () => {
 
     renderGraph();
 
-    const graph = screen.getByText(catalog["result.lineage.title"]).closest("section")
-      ?.querySelector("[data-lineage-graph]");
+    const graph = screen
+      .getByRole("region", { name: catalog["result.lineage.title"] })
+      .querySelector("[data-lineage-graph]");
     expect(graph).not.toBeNull();
     expect(graph).toHaveAttribute("data-layout", "narrow");
     const frame = graph?.firstElementChild as HTMLElement;
