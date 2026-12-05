@@ -16,12 +16,13 @@ export function src(name: string): DatasetDescriptor {
     sample: [["1"]],
     fingerprint: "ff".repeat(32),
     size_bytes: 0,
+    source_kind: "file",
     rectify: { kind: "NotApplicable" },
     privacy: { send_samples: true, type_only_columns: [] },
   };
 }
 
-export function materialized(referenceName: string): ThreadEntry {
+export function materialized(referenceName: string, body: string | null = null): ThreadEntry {
   return {
     entry: "Turn",
     data: {
@@ -33,7 +34,7 @@ export function materialized(referenceName: string): ThreadEntry {
           // chain tail is the primary result.
           promotions: [{ dataset: src(referenceName), sql: "SELECT 1" }],
           viz: null,
-          body: null,
+          body,
           assumption: null,
         },
       },

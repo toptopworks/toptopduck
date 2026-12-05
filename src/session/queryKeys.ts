@@ -30,6 +30,18 @@ export const sessionKeys = {
    *  fetches. */
   deleteImpact: (sessionId: string, referenceName: string) =>
     ["session", sessionId, "workingSet", "deleteImpact", referenceName] as const,
+  /** The discard-confirm dialog's preview (issue #1712): downstream results +
+   *  the next default target. Nested under the workingSet prefix like
+   *  `deleteImpact`, so a mutation's invalidation refreshes it; the dialog's
+   *  conditional mount gates the query. */
+  discardImpact: (sessionId: string, referenceName: string) =>
+    ["session", sessionId, "workingSet", "discardImpact", referenceName] as const,
+  /** The result detail's read-only upstream lineage view (ADR-0159 D6),
+   *  nested under the workingSet prefix so a mutation's invalidation refreshes
+   *  it -- a source delete/replace or a discard changes stale anchors and
+   *  edges. */
+  lineage: (sessionId: string, referenceName: string) =>
+    ["session", sessionId, "workingSet", "lineage", referenceName] as const,
   active: (sessionId: string) => ["session", sessionId, "active"] as const,
   thread: (sessionId: string) => ["session", sessionId, "thread"] as const,
   /** The per-session row tuple (ADR-0051 row pages), read through the
@@ -115,6 +127,31 @@ export const adapterKeys = {
    *  cascade's clearing row via the #581 clear IPC. Not under the session
    *  prefix: the entry is process-global, like the adapter table. */
   posture: (adapterId: string) => ["adapters", "posture", adapterId] as const,
+  /** The prefix of every built-in startup-entry read (ADR-0154); the
+   *  invalidations after a built-in set ride it. */
+  builtinPostureFamily: () => ["adapters", "builtinPosture"] as const,
+  /** The built-in runtime's startup model-posture entry (ADR-0154): the
+   *  pair a NEW built-in session on the ACTIVE endpoint starts with. Read
+   *  through the argument-less IPC (the backend alone derives the entry
+   *  from the active profile); this key only tells the cache which endpoint
+   *  the cached answer was for -- the raw app-config spelling the built-in
+   *  catalog key already uses, so an endpoint edit reads the new endpoint's
+   *  entry instead of lingering on the old one. */
+  builtinPosture: (endpoint: string) =>
+    ["adapters", "builtinPosture", endpoint] as const,
+  /** The built-in runtime's posture-menu catalog (issue #1639, ADR-0153):
+   *  the active profile endpoint's first-hand model list. Session-agnostic
+   *  and process-global like `posture`. Keyed by the endpoint identity
+   *  (protocol + base_url, raw app-config spelling here) so a settings edit
+   *  on the profile re-fetches on the NEXT menu open -- the arm is
+   *  endpoint-scoped in the picker, so the new key never fires on a mere
+   *  re-render. The backend's in-process cache (keyed by protocol + list
+   *  URL) absorbs repeat opens. staleTime Infinity: one fetch per endpoint
+   *  per arm while the answer is non-empty; the picker re-asks explicitly
+   *  on every open that follows an empty answer (it may be a failed probe,
+   *  which the backend leaves uncached). */
+  builtinPostureCatalog: (endpoint: string) =>
+    ["adapters", "builtinPostureCatalog", endpoint] as const,
 } as const;
 
 /** Session-AGNOSTIC skills registry (issue #362, ADR-0086) -- the keys the

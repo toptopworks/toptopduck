@@ -56,7 +56,7 @@ use crate::provider::http::truncate;
 /// The preflight probes carry the same header value the upstream provider
 /// construction uses, so a probe authenticates exactly like a turn would; a
 /// version bump must update both (kept in sync by this comment).
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Wall-clock ceiling on one preflight HTTP call. Tighter than the turn
 /// adapter's 120s ceiling (ADR-0021) -- a preflight is a quick reachability
@@ -153,6 +153,17 @@ pub(crate) fn probe(
         // 200-but-not-a-model-list, or a non-auth HTTP error: the endpoint may
         // still serve turns -- degrade to a minimal ping before declaring
         // incompatibility (ADR-0070 ping fallback).
+        // ADR-0154: an unpinned profile has no model to ping with, so the
+        // fallback cannot vouch for a turn (a ping with an empty model would
+        // only manufacture a 400). It then answers what the list response
+        // alone established -- the endpoint is reachable and accepted the
+        // key, any non-auth status included -- as the connected-without-a-
+        // list verdict, the class the ping's own success lands in. Whether a
+        // turn works is left to the turn: reporting Incompatible here would
+        // claim a fault the probe never observed (ADR-0070).
+        ModelsOutcome::NeedsFallback if model.trim().is_empty() => {
+            ProfileTestOutcome::Ok { models: Vec::new() }
+        }
         ModelsOutcome::NeedsFallback => match ping(protocol, base_url, model, key) {
             PingOutcome::Ok => ProfileTestOutcome::Ok { models: Vec::new() },
             PingOutcome::KeyRejected => ProfileTestOutcome::KeyRejected,
@@ -187,9 +198,24 @@ fn egress_client() -> Result<reqwest::blocking::Client, reqwest::Error> {
     crate::egress::blocking_client()
 }
 
-/// Issue `GET {base_url}/<models_path>` and classify the result.
-fn list_models(protocol: Protocol, base_url: &str, key: &str) -> ModelsOutcome {
-    let url = join_url(base_url, models_path(protocol));
+/// One models-list request's outcome on the shared no-redirect egress
+/// client -- the single wire posture behind the preflight probe and the
+/// posture menu's first-hand list (issue #1639): per-protocol auth
+/// headers, the request timeout, redirects pinned off. The caller owns
+/// the URL and reads the body itself.
+pub(crate) enum ModelsReply {
+    /// A 2xx answer; carries the status and the raw body text.
+    Answered(reqwest::StatusCode, String),
+    /// 401 / 403: the endpoint refused the key.
+    KeyRejected,
+    /// Another status: 3xx (not followed), 404, 5xx, any non-auth 4xx.
+    Status(reqwest::StatusCode),
+    /// No response (DNS / TCP / TLS / timeout) or no client at all.
+    Unreachable,
+}
+
+/// Issue one models-list GET and classify the transport outcome.
+pub(crate) fn models_get(protocol: Protocol, url: &str, key: &str) -> ModelsReply {
     // AC #244: the shared egress client disables redirect-following, so
     // x-api-key (anthropic) and Authorization (openai) cannot reach a second
     // host via a 3xx Location -- uniform with the turn path.
@@ -197,52 +223,61 @@ fn list_models(protocol: Protocol, base_url: &str, key: &str) -> ModelsOutcome {
         Ok(client) => client,
         // A construction failure means no request can leave the process at
         // all; that reads as unreachable (the probe's closest verdict) and
-        // the failed build stays uncached so the next press retries. Logged
-        // so a local TLS/runtime failure cannot masquerade as a network
-        // diagnosis with no trace.
+        // the failed build stays uncached so the next attempt retries.
+        // Logged so a local TLS/runtime failure cannot masquerade as a
+        // network diagnosis with no trace.
         Err(err) => {
-            log::warn!("preflight egress client construction failed: {err}");
-            return ModelsOutcome::Unreachable;
+            log::warn!("egress client construction failed for a models request: {err}");
+            return ModelsReply::Unreachable;
         }
     };
     let request = match protocol {
         Protocol::Anthropic => client
-            .get(&url)
+            .get(url)
             .timeout(REQUEST_TIMEOUT)
             .header("x-api-key", key)
             .header("anthropic-version", ANTHROPIC_VERSION),
         Protocol::Openai => client
-            .get(&url)
+            .get(url)
             .timeout(REQUEST_TIMEOUT)
             .header("Authorization", format!("Bearer {key}")),
     };
+    // Every response the endpoint produced (2xx/3xx/4xx/5xx) lands in the
+    // Ok arm: the no-redirect client surfaces status distinctions instead
+    // of sorting them into the transport library's error bucket, so
+    // classification reads the status directly.
     match request.send() {
-        // Every response the endpoint produced (2xx/3xx/4xx/5xx) lands in
-        // the Ok arm: the no-redirect client surfaces status distinctions
-        // instead of sorting them into the transport library's error bucket,
-        // so classification reads the status directly.
-        Ok(response) => {
+        Ok(response) if is_auth_rejected(response.status().as_u16()) => ModelsReply::KeyRejected,
+        Ok(response) if response.status().is_success() => {
             let status = response.status();
-            if is_auth_rejected(status.as_u16()) {
-                ModelsOutcome::KeyRejected
-            } else if status.is_success() {
-                match response.json::<ModelsResponse>() {
-                    Ok(list) => ModelsOutcome::Listed(list.into_ids()),
-                    // 200 but not a `{data:[{id}]}` shape -- the endpoint
-                    // answered but does not implement the models contract; a
-                    // turn may still work.
-                    Err(_) => ModelsOutcome::NeedsFallback,
-                }
-            } else {
-                // 3xx (not followed), 404 (path not implemented), 5xx
-                // (overloaded), or another non-auth 4xx -- the endpoint
-                // responded, so let the ping decide whether a turn actually
-                // works.
-                ModelsOutcome::NeedsFallback
-            }
+            // A body that cannot be read (stream fault, bad charset) is an
+            // empty answer: unusable for every caller, classified by each
+            // one's own body read.
+            ModelsReply::Answered(status, response.text().unwrap_or_default())
         }
+        Ok(response) => ModelsReply::Status(response.status()),
         // Transport (DNS / TCP / TLS / timeout) -- the endpoint is unreachable.
-        Err(_) => ModelsOutcome::Unreachable,
+        Err(_) => ModelsReply::Unreachable,
+    }
+}
+
+/// Issue `GET {base_url}/<models_path>` and classify the result.
+fn list_models(protocol: Protocol, base_url: &str, key: &str) -> ModelsOutcome {
+    let url = join_url(base_url, models_path(protocol));
+    match models_get(protocol, &url, key) {
+        ModelsReply::Answered(_, body) => match serde_json::from_str::<ModelsResponse>(&body) {
+            Ok(list) => ModelsOutcome::Listed(list.into_ids()),
+            // 200 but not a `{data:[{id}]}` shape -- the endpoint answered
+            // but does not implement the models contract; a turn may still
+            // work.
+            Err(_) => ModelsOutcome::NeedsFallback,
+        },
+        ModelsReply::KeyRejected => ModelsOutcome::KeyRejected,
+        // 3xx (not followed), 404 (path not implemented), 5xx (overloaded),
+        // or another non-auth 4xx -- the endpoint responded, so let the
+        // ping decide whether a turn actually works.
+        ModelsReply::Status(_) => ModelsOutcome::NeedsFallback,
+        ModelsReply::Unreachable => ModelsOutcome::Unreachable,
     }
 }
 
@@ -638,6 +673,39 @@ mod tests {
         // endpoint must receive Bearer on the fallback path, not the anthropic
         // x-api-key header.
         ping.assert();
+    }
+
+    /// ADR-0154: an unpinned profile has no model to ping with, so the
+    /// fallback is answered off the list response alone. A 2xx non-list body
+    /// reads as connected-without-a-list -- and NO ping fires: an unmatched
+    /// request would answer an auth status and the verdict would not be Ok.
+    #[test]
+    fn list_models_200_non_json_without_a_model_is_ok_without_a_ping() {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/v1/models")
+            .with_status(200)
+            .with_body("<html>not a models list</html>")
+            .create();
+        let outcome = probe(Some("sk-test"), Protocol::Anthropic, &server.url(), "");
+        assert_eq!(outcome, ProfileTestOutcome::Ok { models: vec![] });
+    }
+
+    /// The non-auth-status half: the endpoint answered and did not refuse
+    /// the key, which is all the list response establishes without a model
+    /// to ping -- the same connected-without-a-list verdict, never an
+    /// Incompatible the probe did not observe. Again no ping fires (an
+    /// unmatched request would answer an auth status).
+    #[test]
+    fn list_models_404_without_a_model_is_ok_without_a_ping() {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/models")
+            .with_status(404)
+            .with_body(r#"{"error":"not found"}"#)
+            .create();
+        let outcome = probe(Some("sk-test"), Protocol::Openai, &server.url(), "   ");
+        assert_eq!(outcome, ProfileTestOutcome::Ok { models: vec![] });
     }
 
     #[test]

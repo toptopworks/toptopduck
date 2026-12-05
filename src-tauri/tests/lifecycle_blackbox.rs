@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::Workbook;
 use serde_json::json;
+use toptopduck_lib::persistence::recipe::{RecipeEntry, RecipeOutcome};
 use toptopduck_lib::provider::tool_calling::{
     ToolTurnMessage, ToolTurnReply, ToolTurnRequest, ToolUse,
 };
 use toptopduck_lib::{
-    FakeProvider, LoadOutcome, RemoveSourceError, Session, SheetGuidance, SheetRectify,
-    SourceLifecycleKind, StaleReason, ThreadEntry, TurnFailure, TurnOutcome,
+    DiscardResultError, FakeProvider, LoadError, LoadOutcome, RemoveSourceError, Session,
+    SheetGuidance, SheetRectify, SourceLifecycleKind, StaleReason, ThreadEntry, TurnFailure,
+    TurnOutcome,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -188,13 +190,13 @@ fn guided_multi_sheet_ingest_appends_an_added_event_per_sheet() {
 }
 
 #[test]
-fn remove_source_drops_a_non_active_no_result_source() {
-    // AC1/AC2 (issue #38): removing a non-active source with no derived results
-    // drops it from the working set (member -1), makes it unreferenceable, and
-    // appends exactly one `Deleted` event. The active source is untouched.
+fn remove_source_drops_a_source_with_no_result() {
+    // AC1/AC2 (issue #38): removing a source with no derived results drops it
+    // from the working set (member -1), makes it unreferenceable, and appends
+    // exactly one `Deleted` event. The other source is untouched.
     let mut session = session_with_scripts(&[]);
-    load_source(&mut session, &fixture("people.csv")); // active = people
-    load_source(&mut session, &fixture("orders.csv")); // active = orders now
+    load_source(&mut session, &fixture("people.csv"));
+    load_source(&mut session, &fixture("orders.csv"));
     assert_eq!(session.list().len(), 2);
 
     // Capture people's display label BEFORE removal so the Deleted event can be
@@ -206,10 +208,9 @@ fn remove_source_drops_a_non_active_no_result_source() {
         .expect("people present before removal")
         .display_name;
 
-    // people is non-active (orders is); no results exist -> safe to remove.
-    session
-        .remove_source("people")
-        .expect("remove non-active source");
+    // No results exist, so there is no resolved active; removal is a plain
+    // management action (ADR-0158).
+    session.remove_source("people").expect("remove source");
 
     assert_eq!(
         session.list().len(),
@@ -218,8 +219,6 @@ fn remove_source_drops_a_non_active_no_result_source() {
     );
     assert!(session.get("people").is_none(), "removed source is gone");
     assert!(session.get("orders").is_some(), "other source untouched");
-    // active stayed on orders -- removing a non-active source never moves focus.
-    assert_eq!(session.active().unwrap().reference_name, "orders");
     // AC1: the removed source is no longer referenceable (read path rejects it).
     assert!(session.read_rows("people", 0, 1).is_err());
 
@@ -242,18 +241,14 @@ fn remove_source_drops_a_non_active_no_result_source() {
 }
 
 #[test]
-fn remove_source_empties_when_last_active_source_removed() {
-    // AC4 (issue #39): when the active source IS the last source, removal is
-    // allowed through -- the working set goes empty and the UI prompts upload.
-    // No silent focus jump happens because there is nothing left to jump to;
-    // an empty working set is the user's explicit end state. This is the
-    // exception to the IsActive refusal that `remove_active_source` exists to
-    // resolve in the multi-source case.
+fn remove_source_empties_when_last_source_removed() {
+    // Removing the last source leaves an empty working set and the UI prompts
+    // upload. There is no stored current-source pointer to protect (ADR-0158).
     let mut session = session_with_scripts(&[]);
-    load_source(&mut session, &fixture("people.csv")); // active = people (only source)
+    load_source(&mut session, &fixture("people.csv"));
     session
         .remove_source("people")
-        .expect("last active source removal allowed");
+        .expect("remove the most recently uploaded source");
 
     assert!(session.list().is_empty(), "working set is empty");
     assert!(session.get("people").is_none());
@@ -269,40 +264,25 @@ fn remove_source_empties_when_last_active_source_removed() {
 }
 
 #[test]
-fn remove_source_refuses_active_when_other_sources_remain() {
-    // ADR-0035 / issue #39: removing the active source while OTHER sources
-    // remain would silently move the user's focus. `remove_source` refuses
-    // with `IsActive` so the caller must go through `remove_active_source` to
-    // name an explicit continuation (no silent jump). The refusal leaves the
-    // working set + thread untouched.
+fn remove_source_allows_the_most_recently_uploaded_source() {
+    // ADR-0158: removal is a plain management action. The most recently
+    // uploaded source can be deleted even while other sources remain -- no
+    // stored pointer, no IsActive refusal, no continuation dialog.
     let mut session = session_with_scripts(&[]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders now
+    load_source(&mut session, &fixture("orders.csv")); // most recent upload
     assert_eq!(session.list().len(), 2);
 
-    let err = session.remove_source("orders").unwrap_err();
-    match err {
-        RemoveSourceError::IsActive {
-            reference_name,
-            display_name,
-        } => {
-            assert_eq!(reference_name, "orders");
-            assert!(!display_name.is_empty(), "display label carried for the UI");
-        }
-        other => panic!("expected IsActive refusal, got {other:?}"),
-    }
-    // Refusal left the working set + thread untouched.
-    assert_eq!(session.list().len(), 2, "no source dropped on refusal");
-    assert!(session.get("orders").is_some());
+    session
+        .remove_source("orders")
+        .expect("removing the most recent source is allowed");
+
+    assert_eq!(session.list().len(), 1, "one source dropped");
+    assert!(session.get("orders").is_none());
     assert!(session.get("people").is_some());
     assert_eq!(
-        session.active().unwrap().reference_name,
-        "orders",
-        "focus unchanged"
-    );
-    assert_eq!(
         count_events(&session.conversation(), SourceLifecycleKind::Deleted),
-        0
+        1
     );
 }
 
@@ -315,7 +295,7 @@ fn remove_source_cascades_stale_to_dependent_result() {
     let mut session =
         session_with_scripts(&[("count people", r#"SELECT COUNT(*) AS n FROM "people".data"#)]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     let outcome = session.ask("count people");
     assert!(matches!(outcome, TurnOutcome::Materialized { .. }));
     assert!(session.get("result_1").is_some(), "a result exists now");
@@ -344,148 +324,22 @@ fn remove_source_cascades_stale_to_dependent_result() {
 }
 
 #[test]
-fn remove_active_source_switches_focus_and_deletes() {
-    // AC1/AC2 (issue #39): deleting the active source with an explicit
-    // continuation switches the focus pointer to the chosen source, drops the
-    // removed source, and appends a Deleted event -- no silent jump, the user
-    // picked where focus goes. The alternative of letting `remove_source` fall
-    // through would have moved focus implicitly; this is the explicit path.
-    let mut session = session_with_scripts(&[]);
-    load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
-    assert_eq!(session.list().len(), 2);
-
-    let orders_display = session
-        .get("orders")
-        .expect("orders present")
-        .display_name
-        .clone();
-
-    session
-        .remove_active_source("orders", "people")
-        .expect("switch focus + delete");
-
-    // Removed source gone; the other source remains.
-    assert!(session.get("orders").is_none());
-    assert!(session.get("people").is_some());
-    assert_eq!(session.list().len(), 1);
-    // AC2: focus switched to the user's explicit choice.
-    assert_eq!(
-        session.active().unwrap().reference_name,
-        "people",
-        "focus moved to the chosen continuation"
-    );
-    // AC2: one Deleted event carrying the removed source's identity + display.
-    let conv = session.conversation();
-    let deleted: Vec<_> = conv
-        .iter()
-        .filter_map(|e| match e {
-            ThreadEntry::Source(ev) if ev.kind == SourceLifecycleKind::Deleted => Some(ev),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(deleted.len(), 1, "exactly one Deleted event");
-    assert_eq!(deleted[0].reference_name, "orders");
-    assert_eq!(
-        deleted[0].display_name, orders_display,
-        "Deleted event names the removed source's display label"
-    );
-    // The removed source is no longer referenceable.
-    assert!(session.read_rows("orders", 0, 1).is_err());
-}
-
-#[test]
-fn remove_active_source_refuses_non_active() {
-    // The dialog only fires for the active source, so reaching this path with a
-    // non-active name means a stale view raced a concurrent mutation (or a
-    // direct IPC). Refuse with `NotActive` before touching anything; the
-    // caller refreshes and uses `remove_source` instead.
-    let mut session = session_with_scripts(&[]);
-    load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
-
-    let err = session
-        .remove_active_source("people", "orders")
-        .unwrap_err();
-    assert!(
-        matches!(err, RemoveSourceError::NotActive(ref n) if n == "people"),
-        "non-active ref refused, got {err:?}"
-    );
-    // Refusal left the working set + focus untouched.
-    assert_eq!(session.list().len(), 2);
-    assert!(session.get("people").is_some());
-    assert_eq!(
-        session.active().unwrap().reference_name,
-        "orders",
-        "focus unchanged"
-    );
-    assert_eq!(
-        count_events(&session.conversation(), SourceLifecycleKind::Deleted),
-        0
-    );
-}
-
-#[test]
-fn remove_active_source_refuses_invalid_continue() {
-    // The continuation must be a remaining source -- not the removed name, not
-    // missing. (A registered `result_N` name is unreachable on the live path:
-    // the dialog's candidate list filters results out, and the result-name
-    // rejection itself is pinned in `workingset::tests`.) Both invalid forms
-    // refuse with `InvalidContinueWith` and leave things put.
-    let mut session = session_with_scripts(&[]);
-    load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
-
-    // Equal to the removed name (the dialog lists only the OTHER sources).
-    let err = session
-        .remove_active_source("orders", "orders")
-        .unwrap_err();
-    assert!(
-        matches!(err, RemoveSourceError::InvalidContinueWith(ref n) if n == "orders"),
-        "self-continuation refused, got {err:?}"
-    );
-    // Unknown reference.
-    let err = session.remove_active_source("orders", "ghost").unwrap_err();
-    assert!(
-        matches!(err, RemoveSourceError::InvalidContinueWith(ref n) if n == "ghost"),
-        "unknown continuation refused, got {err:?}"
-    );
-    // Both refusals left the working set + focus untouched.
-    assert_eq!(session.list().len(), 2);
-    assert!(session.get("orders").is_some());
-    assert!(session.get("people").is_some());
-    assert_eq!(session.active().unwrap().reference_name, "orders");
-    assert_eq!(
-        count_events(&session.conversation(), SourceLifecycleKind::Deleted),
-        0
-    );
-}
-
-#[test]
-fn remove_active_source_cascades_stale_to_dependent_result() {
-    // AC1/AC7 (issue #40): the cascade reaches the active-source path too --
-    // deleting the focus source with an explicit continuation still marks its
-    // dependent results stale. result_1 FROM orders ->
-    // remove_active_source(orders, people) -> result_1 stale (anchored to
-    // orders), focus now on the chosen continuation.
+fn remove_source_cascades_stale_for_the_most_recent_source() {
+    // ADR-0158 + issue #40: deleting the most recently uploaded source is
+    // allowed and still marks its dependent results stale. result_1 FROM
+    // orders -> remove_source(orders) -> result_1 stale (anchored to orders).
     let mut session =
         session_with_scripts(&[("count", r#"SELECT COUNT(*) AS n FROM "orders".data"#)]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv")); // most recent upload
     let outcome = session.ask("count");
     assert!(matches!(outcome, TurnOutcome::Materialized { .. }));
     assert!(session.get("result_1").is_some());
 
     session
-        .remove_active_source("orders", "people")
-        .expect("cascade-stale active removal");
+        .remove_source("orders")
+        .expect("cascade-stale removal of the most recent source");
 
-    // Focus moved to the explicit continuation (ADR-0035 / issue #39).
-    assert_eq!(
-        session.active().unwrap().reference_name,
-        "people",
-        "focus moved to the chosen continuation"
-    );
     // result_1 stale, anchored to orders (the removed source).
     let result_1 = session.get("result_1").expect("result_1 still registered");
     let anchor = result_1.stale.as_ref().expect("result_1 marked stale");
@@ -506,7 +360,7 @@ fn timeline_interleaves_turns_and_source_events_in_order() {
     let mut session =
         session_with_scripts(&[("count", r#"SELECT COUNT(*) AS n FROM "orders".data"#)]);
     load_source(&mut session, &fixture("people.csv")); // [Added]
-    load_source(&mut session, &fixture("orders.csv")); // [Added, Added]; active = orders
+    load_source(&mut session, &fixture("orders.csv")); // [Added, Added]
     session
         .remove_source("people")
         .expect("remove non-active before any result"); // [Added, Added, Deleted]
@@ -599,8 +453,8 @@ fn source_events_neither_advance_result_n_nor_are_turns() {
     let mut session =
         session_with_scripts(&[("count", r#"SELECT COUNT(*) AS n FROM "orders".data"#)]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
-                                                       // remove a non-active source (no results yet) -> a Deleted event, no result.
+    load_source(&mut session, &fixture("orders.csv"));
+    // remove a non-active source (no results yet) -> a Deleted event, no result.
     session.remove_source("people").expect("remove non-active");
     // Three source events now sit in the timeline; the next result is result_1.
     assert_eq!(
@@ -634,15 +488,13 @@ fn delete_source_cascades_transitively_through_chained_results() {
         ("second", r#"SELECT * FROM "result_1""#),
     ]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.ask("first"); // result_1 FROM orders
     session.ask("second"); // result_2 FROM result_1
     assert!(session.get("result_2").is_some());
 
     // delete orders -> cascade: result_1 (direct) + result_2 (via result_1).
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade");
+    session.remove_source("orders").expect("cascade");
     let r1 = session.get("result_1").expect("result_1 registered");
     let r2 = session.get("result_2").expect("result_2 registered");
     assert!(r1.stale.is_some(), "result_1 stale (direct dependency)");
@@ -663,9 +515,7 @@ fn stale_result_remains_visible_in_working_set_and_thread() {
     load_source(&mut session, &fixture("people.csv"));
     load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade");
+    session.remove_source("orders").expect("cascade");
 
     // Working set still lists result_1 (soft, not removed).
     assert!(
@@ -711,12 +561,10 @@ fn new_question_referencing_stale_result_is_rejected() {
         .scripted_tool_turn("again", materialize(r#"SELECT * FROM "result_1""#));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1 FROM orders
                           // delete orders -> result_1 (FROM orders) goes stale.
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade");
+    session.remove_source("orders").expect("cascade");
     assert!(session.get("result_1").unwrap().stale.is_some());
 
     let outcome = session.ask("again"); // materialize FROM result_1 -> refused
@@ -768,12 +616,10 @@ fn stale_reference_self_corrects_by_redirecting_to_active_source() {
     let captured = provider.captured_tool_turns();
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1 FROM orders
                           // Delete orders -> result_1 cascade-stale (anchored to the deleted source).
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade");
+    session.remove_source("orders").expect("cascade");
     assert!(session.get("result_1").unwrap().stale.is_some());
 
     // Snapshot the capture count to isolate this turn's round-trips.
@@ -827,11 +673,9 @@ fn stale_result_excluded_from_llm_window() {
     let captured = provider.captured_tool_turns();
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1 from orders
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade"); // result_1 stale
+    session.remove_source("orders").expect("cascade"); // result_1 stale
     session.ask("next"); // window built here
 
     let reqs = captured.lock().expect("capture lock");
@@ -856,9 +700,7 @@ fn read_rows_returns_history_for_stale_result() {
     load_source(&mut session, &fixture("people.csv"));
     load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1 (COUNT -> 1 row)
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade");
+    session.remove_source("orders").expect("cascade");
     assert!(session.get("result_1").unwrap().stale.is_some());
 
     // read_rows still works on the stale result, returning its preserved rows.
@@ -879,9 +721,7 @@ fn export_and_copy_still_work_on_a_stale_result() {
     load_source(&mut session, &fixture("people.csv"));
     load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1 (COUNT -> 1 row)
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade");
+    session.remove_source("orders").expect("cascade");
     assert!(session.get("result_1").unwrap().stale.is_some());
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -908,11 +748,9 @@ fn result_number_takes_max_plus_one_after_stale() {
         ("more", r#"SELECT COUNT(*) AS n FROM "people".data"#),
     ]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.ask("count"); // result_1 from orders
-    session
-        .remove_active_source("orders", "people")
-        .expect("cascade"); // result_1 stale; people now active source
+    session.remove_source("orders").expect("cascade"); // result_1 stale; people now active source
     assert!(session.get("result_1").unwrap().stale.is_some());
 
     let outcome = session.ask("more"); // FROM people -> new result
@@ -938,16 +776,16 @@ fn already_stale_result_keeps_first_anchor_on_second_cascade() {
     // orders; a subsequent delete of people reaches it again (it also depends
     // on people), but must NOT overwrite the first anchor.
     //
-    // leading_zero is loaded last so it becomes the active source -- both
-    // orders and people are then non-active, so each delete goes through the
-    // plain `remove_source` path (no active-continuation dance needed).
+    // leading_zero is a bystander third source (loaded last); every delete
+    // goes through the plain `remove_source` path (ADR-0158 -- load order
+    // carries no deletion semantics).
     let mut session = session_with_scripts(&[(
         "both",
         r#"SELECT COUNT(*) AS n FROM "orders".data UNION ALL SELECT COUNT(*) AS n FROM "people".data"#,
     )]);
     load_source(&mut session, &fixture("people.csv"));
     load_source(&mut session, &fixture("orders.csv"));
-    load_source(&mut session, &fixture("leading_zero.csv")); // active = leading_zero
+    load_source(&mut session, &fixture("leading_zero.csv"));
     session.ask("both"); // result_1 depends on {orders, people}
     assert!(session.get("result_1").is_some());
 
@@ -997,7 +835,7 @@ fn replace_source_cascades_stale_to_dependent_result() {
     let mut session =
         session_with_scripts(&[("count people", r#"SELECT COUNT(*) AS n FROM "people".data"#)]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     let outcome = session.ask("count people");
     assert!(matches!(outcome, TurnOutcome::Materialized { .. }));
     assert!(session.get("result_1").is_some(), "a result exists now");
@@ -1036,7 +874,7 @@ fn replace_source_appends_a_replaced_event() {
     // turn -- never enters the LLM window (ADR-0040).
     let mut session = session_with_scripts(&[]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     let people_display = session
         .get("people")
         .expect("people present")
@@ -1087,7 +925,7 @@ fn replace_does_not_revive_stale_result_fresh_ask_yields_new_number() {
         ("q2", r#"SELECT COUNT(*) AS n FROM "people".data"#),
     ]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.ask("q1"); // result_1
     assert!(session.get("result_1").is_some());
 
@@ -1132,7 +970,7 @@ fn replace_cascade_keeps_already_stale_first_anchor() {
     )]);
     load_source(&mut session, &fixture("people.csv"));
     load_source(&mut session, &fixture("orders.csv"));
-    load_source(&mut session, &fixture("leading_zero.csv")); // active = leading_zero
+    load_source(&mut session, &fixture("leading_zero.csv"));
     session.ask("both"); // result_1 depends on {orders, people}
 
     // First: delete orders -> result_1 stale, anchored to orders (Deleted).
@@ -1186,8 +1024,8 @@ fn gc_reclaims_oldest_stale_when_result_count_exceeds_cap() {
         ("q3", r#"SELECT COUNT(*) AS n FROM "people".data"#),
         ("q4", r#"SELECT COUNT(*) AS n FROM "people".data"#),
     ]);
-    load_source(&mut session, &fixture("people.csv")); // active = people
-    load_source(&mut session, &fixture("orders.csv")); // active = orders now
+    load_source(&mut session, &fixture("people.csv"));
+    load_source(&mut session, &fixture("orders.csv"));
     session.set_result_count_cap(3);
 
     session.ask("q1"); // result_1 FROM people
@@ -1285,7 +1123,7 @@ fn gc_preserves_producing_turn_in_thread() {
         ("q2", r#"SELECT COUNT(*) AS n FROM "people".data"#),
     ]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.set_result_count_cap(1);
 
     session.ask("q1"); // result_1 FROM people
@@ -1322,7 +1160,7 @@ fn gc_leaves_number_holes_never_reused() {
         ("q5", r#"SELECT COUNT(*) AS n FROM "people".data"#),
     ]);
     load_source(&mut session, &fixture("people.csv"));
-    load_source(&mut session, &fixture("orders.csv")); // active = orders
+    load_source(&mut session, &fixture("orders.csv"));
     session.set_result_count_cap(3);
 
     session.ask("q1"); // result_1
@@ -1347,4 +1185,226 @@ fn gc_leaves_number_holes_never_reused() {
         }
         other => panic!("expected Materialized result_5, got {other:?}"),
     }
+}
+
+// --- Result discard and the two-class action gate (issue #1712) ---------------
+
+#[test]
+fn replace_source_refuses_a_materialized_result_before_copy_in() {
+    // The replace class guard (issue #1712): a materialized result is a main-DB
+    // table, not an attached snapshot -- DETACH would fail, so the refusal must
+    // land before any copy-in and leave the working set + result untouched.
+    let mut session =
+        session_with_scripts(&[("count people", r#"SELECT COUNT(*) AS n FROM "people".data"#)]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("count people"),
+        TurnOutcome::Materialized { .. }
+    ));
+
+    match session.replace_source("result_1", &fixture("flat.json")) {
+        LoadOutcome::Error(LoadError::Other { detail }) => {
+            assert!(
+                detail.contains("materialized"),
+                "the refusal names the result class: {detail}"
+            );
+        }
+        other => panic!("expected a typed refusal, got {other:?}"),
+    }
+
+    assert!(
+        session.get("result_1").is_some(),
+        "the result descriptor is untouched"
+    );
+    assert!(
+        session.read_rows("result_1", 0, 10).is_ok(),
+        "the physical table still reads"
+    );
+    assert!(session.get("people").is_some(), "the source is untouched");
+}
+
+#[test]
+fn remove_source_refuses_a_materialized_result() {
+    // Removing a result's descriptor would drop its `results` membership (so GC
+    // could no longer see the physical table) while leaving the table behind --
+    // an orphan. The guard routes results to discard instead (issue #1712).
+    let mut session =
+        session_with_scripts(&[("count people", r#"SELECT COUNT(*) AS n FROM "people".data"#)]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("count people"),
+        TurnOutcome::Materialized { .. }
+    ));
+    let events_before = session.conversation().len();
+
+    match session.remove_source("result_1") {
+        Err(RemoveSourceError::Materialized(name)) => assert_eq!(name, "result_1"),
+        other => panic!("expected Materialized refusal, got {other:?}"),
+    }
+
+    assert!(
+        session.get("result_1").is_some(),
+        "the result descriptor is untouched"
+    );
+    assert!(
+        session.read_rows("result_1", 0, 10).is_ok(),
+        "the physical table still reads"
+    );
+    assert_eq!(
+        session.conversation().len(),
+        events_before,
+        "a refused removal appends no lifecycle event"
+    );
+}
+
+#[test]
+fn discard_result_soft_invalidates_self_and_downstream() {
+    // ADR-0158 / issue #1712: discard = soft invalidation of the result and its
+    // transitive dependents. Rows and physical tables stay; tool references and
+    // the LLM window drop it; no source lifecycle event is appended.
+    let mut session = session_with_scripts(&[
+        ("q1", r#"SELECT COUNT(*) AS n FROM "people".data"#),
+        ("q2", r#"SELECT COUNT(*) AS n FROM "result_1""#),
+    ]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("q1"),
+        TurnOutcome::Materialized { .. }
+    ));
+    assert!(matches!(
+        session.ask("q2"),
+        TurnOutcome::Materialized { .. }
+    ));
+    assert_eq!(
+        session.active().map(|d| d.reference_name),
+        Some("result_2".to_string()),
+        "result_2 is the default before the discard"
+    );
+    let events_before = session.conversation().len();
+
+    session
+        .discard_result("result_1")
+        .expect("a materialized result discards");
+
+    let result_1 = session.get("result_1").expect("the discarded row stays");
+    let anchor = result_1
+        .stale
+        .as_ref()
+        .expect("the discarded result is stale");
+    assert_eq!(anchor.reason, StaleReason::Discarded);
+    assert_eq!(
+        anchor.reference_name, "result_1",
+        "the anchor points at the discarded result itself"
+    );
+    assert_eq!(
+        session
+            .get("result_2")
+            .and_then(|d| d.stale.as_ref().map(|a| a.reason)),
+        Some(StaleReason::Discarded),
+        "the downstream result is stale too"
+    );
+    assert_eq!(
+        session.conversation().len(),
+        events_before,
+        "discard appends no source lifecycle event"
+    );
+    assert!(
+        session.read_rows("result_1", 0, 10).is_ok(),
+        "the physical table is retained (GC owns the drop)"
+    );
+    assert!(
+        session.active().is_none(),
+        "no live result remains, so there is no default target"
+    );
+
+    // The recipe projection reads each promotion's `stale` from the live
+    // descriptor -- the shape the persisted file carries. The actual
+    // save/reopen round trip is pinned separately in persistence_blackbox
+    // (`discard_survives_the_restart_boundary`).
+    let recipe = session.build_recipe();
+    let promotion = recipe
+        .history
+        .iter()
+        .find_map(|entry| match entry {
+            RecipeEntry::Turn(turn) => match &turn.outcome {
+                RecipeOutcome::Materialized { promotions, .. } => {
+                    promotions.iter().find(|p| p.reference_name == "result_1")
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("result_1's promotion is in the recipe");
+    assert_eq!(
+        promotion.stale.as_ref().map(|a| a.reason),
+        Some(StaleReason::Discarded),
+        "the discard is persisted on the promotion"
+    );
+}
+
+#[test]
+fn discard_result_preview_names_the_handoff_target() {
+    // The confirm dialog names the next default (issue #1712). Discarding the
+    // current default falls back to the previous live primary; discarding an
+    // upstream result that also takes the default down leaves no default.
+    let mut session = session_with_scripts(&[
+        ("q1", r#"SELECT COUNT(*) AS n FROM "people".data"#),
+        ("q2", r#"SELECT COUNT(*) AS n FROM "result_1""#),
+    ]);
+    load_source(&mut session, &fixture("people.csv"));
+    assert!(matches!(
+        session.ask("q1"),
+        TurnOutcome::Materialized { .. }
+    ));
+    assert!(matches!(
+        session.ask("q2"),
+        TurnOutcome::Materialized { .. }
+    ));
+
+    let discard_default = session.discard_impact_preview("result_2");
+    assert!(
+        discard_default.downstream.is_empty(),
+        "no downstream results"
+    );
+    assert_eq!(
+        discard_default
+            .next_active
+            .as_ref()
+            .map(|e| e.reference_name.as_str()),
+        Some("result_1"),
+        "the previous live primary takes over"
+    );
+
+    let discard_upstream = session.discard_impact_preview("result_1");
+    assert_eq!(
+        discard_upstream
+            .downstream
+            .iter()
+            .map(|e| e.reference_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["result_2"],
+        "result_2 is downstream of result_1"
+    );
+    assert!(
+        discard_upstream.next_active.is_none(),
+        "the only live chain is the discard closure, so no default remains"
+    );
+}
+
+#[test]
+fn discard_result_refuses_a_source_and_an_unknown_name() {
+    // The discard class guard: only materialized results discard; a source is
+    // removed, and an unknown name is NotFound (issue #1712).
+    let mut session = session_with_scripts(&[]);
+    load_source(&mut session, &fixture("people.csv"));
+
+    match session.discard_result("people") {
+        Err(DiscardResultError::NotMaterialized(name)) => assert_eq!(name, "people"),
+        other => panic!("expected NotMaterialized, got {other:?}"),
+    }
+    match session.discard_result("ghost") {
+        Err(DiscardResultError::NotFound(name)) => assert_eq!(name, "ghost"),
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert!(session.get("people").is_some(), "the source is untouched");
 }

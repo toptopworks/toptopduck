@@ -99,6 +99,13 @@ export interface SessionModelConfig {
   model: string | null;
   thought_level: string | null;
   cached_discovered: DiscoveredRuntime | null;
+  // Whether the held pair injects on the next turn as displayed
+  // (ADR-0154) -- the picker's display predicate. Always true on an
+  // external runtime; on the built-in runtime true only while the pair was
+  // selected under the active profile's endpoint. False renders the
+  // unselected state: the button never shows a model the next turn would
+  // not inject.
+  in_scope: boolean;
 }
 
 // The adapter diagnostic probe's success shape (ADR-0096, issues #534/#535;
@@ -135,6 +142,29 @@ export interface CatalogModel {
   default_reasoning_effort: string;
   supported_reasoning_efforts: string[];
 }
+
+// --- Built-in posture catalog (issue #1639, ADR-0153) -----------------------
+
+// One row of the built-in runtime's posture menu: the active profile
+// endpoint's first-hand model id plus the model catalog's metadata (an
+// uncataloged id renders verbatim with no tiers; only the tiers the built-in
+// wire carries reach the row). The `CatalogModel` shape minus the
+// CLI-current fields -- no CLI reports a current here, and the effective
+// default is the profile's own model, read live from app-config. Mirrors the
+// Rust `BuiltinCatalogModel` (snake_case serde).
+export interface BuiltinCatalogModel {
+  id: string;
+  display_name: string;
+  supported_reasoning_efforts: string[];
+}
+
+// The built-in posture menu's catalog payload: the merged first-hand list.
+// Endpoint-domain only. An empty list renders the fallback menu (the pinned
+// model's synthetic row when one is pinned; the built-in model dimension has
+// no clearing row, ADR-0154) -- the honest shape both
+// before the probe answers and after it fails (the probe is silent by
+// contract). Mirrors the Rust `BuiltinPostureCatalog`.
+export type BuiltinPostureCatalog = BuiltinCatalogModel[];
 
 // --- Adapter catalog cache (ADR-0096 D5, issue #536) ------------------------
 //

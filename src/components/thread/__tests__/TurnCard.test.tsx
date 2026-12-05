@@ -106,6 +106,7 @@ const previewDataset: DatasetDescriptor = {
   row_count: 1,
   fingerprint: "abc123def4560000000000000000000000000000000000000000000000000999",
   size_bytes: 0,
+  source_kind: "file",
   columns: [
     { name: "平均HP", canonical_type: "DOUBLE" },
     { name: "平均攻击", canonical_type: "DOUBLE" },

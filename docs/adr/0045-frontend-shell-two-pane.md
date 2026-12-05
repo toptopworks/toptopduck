@@ -2,15 +2,17 @@
 
 > 部分被 [ADR-0083](./0083-conversation-stream-workspace-panel.md) 取代：Decision「左 = thread rail：承载轮次卡片（逐字提问截断 + outcome 图标 + active chip）」卡片形态演进为对话流轮次卡片（提问 + 可折叠执行轨迹 + 答复 + 结果预览卡），内联预览仅承载窗口化采样；rail / workspace 分离、「工作集不做常驻第三栏」「中间结果不内联进 thread（否决 notebook 式）」保留。详见 ADR-0083。
 
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：workspace tab 序 `[结果, 工作集]` 演进为内容驱动 `[开始, 结果?, 工作集?]`（开始为恒在首格的内容索引；内容 tab 仅在有内容时渲染）。「工作集不做常驻第三栏、作为 tab 存在」保留。详见 ADR-0155。
+
 ## Decision
 
 前端 shell 从当前单列 1100px dev 默认（`App.tsx`）改为**两栏**：
 
 - **左 = thread rail**：承载**轮次卡片**（逐字提问截断 + outcome 图标 + 「作用于 X」active chip + assumption 一行）与**源生命周期事件标记条**（非轮次，ADR-0040）。
 - **右 = workspace**：大块舞台，用 tabs 切换「结果 / Schema / 工作集」。当前或重选的中间结果在「结果」tab 全尺寸渲染（表 + Vega-Lite + assumption 旁注 + 退化披露，ADR-0016/0033/0010）。
-- **底 = QuestionBar**（跨全宽），带「作用于 result_N（隐式）」active 指示器，可下拉显式点名覆盖（CONTEXT.md「用户可显式点名覆盖」）。
+- **底 = QuestionBar**（跨全宽），只承载提问输入、不带 active 指示器——全 shell 不设恒亮 active 面；下一个提问的默认目标表由 LLM payload 的默认目标 hint 承载（`resolve_active` 解析，hint 非 lock），用户在提问内显式点名即改道（CONTEXT.md「用户可显式点名覆盖」）。
 
-**工作集不做常驻第三栏**——它是 workspace 里的一个 tab。「当前表」的可见性靠 rail 卡片 active chip + QuestionBar 指示器两处轻量呈现。**中间结果不内联进 thread**（否决 notebook 式）。参照系：Chat 风格 codex agent（如 ChatGPT）的「对话 rail + canvas」双栏。
+**工作集不做常驻第三栏**——它是 workspace 里的一个 tab。「当前表」通常隐式（CONTEXT.md「用户通常无需感知」），其可见性由 payload 的默认目标 hint 与工作集行的行内 active 标示轻量承载，rail 卡片 active chip 仅显式点名时亮（ADR-0047）。**中间结果不内联进 thread**（否决 notebook 式）。参照系：Chat 风格 codex agent（如 ChatGPT）的「对话 rail + canvas」双栏。
 
 ## Context
 
@@ -37,7 +39,7 @@ ADR-0008（Tauri）与 0016（React + Vega-Lite）定了框架与渲染管线，
 
 - **前端 shell 重构**：`App.tsx` 由单列改为 two-pane grid（rail + workspace），workspace 内 tabs；`styles.css` 的 `.layout` 280px/1fr 双栏与新 shell 不兼容，须重写。
 - **工作集管理降级为 tab**：`WorkingSetList` / `DatasetDetail` 从常驻面板移入 workspace tab；rename/replace/privacy 多一次点击。
-- **「当前表」可见性**：靠 rail 卡片 active chip + QuestionBar 指示器两处呈现，不靠常驻栏；QuestionBar 下拉给轻量工作集速览。
+- **「当前表」可见性**：不设恒亮指示面——由 payload 的默认目标 hint 与工作集行的行内 active 标示轻量呈现，rail 卡片 active chip 仅显式点名时亮（ADR-0047），不靠常驻栏。
 - **轮次卡片标签**：逐字提问有界截断（ADR-0039），禁用 LLM 摘要——即便视觉上 Codex 用摘要。
 - **thread rail 双物种**：轮次卡片（4 种 outcome 图标，ADR-0028）+ 源事件标记条（非轮次、无 outcome，ADR-0040）。
 - **未决（留后续 ADR）**：视觉系统（字体/色彩/明暗/密度）；多会话切换 UI（ADR-0027，tabs vs sidebar vs 多窗口）；workspace tab 在会话切换时的重置策略。

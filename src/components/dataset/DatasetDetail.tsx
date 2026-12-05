@@ -111,6 +111,12 @@ export function DatasetDetail({
           id: "workingSet.detail.provenance.materialized",
           defaultMessage: "SQL query result materialized in this session",
         });
+      case "directory_view":
+        return intl.formatMessage({
+          id: "workingSet.detail.provenance.directory",
+          defaultMessage:
+            "References an external directory; queries always read the directory's current files",
+        });
       case "uploaded":
       case undefined:
         // An uploaded row is the session default -- no origin line; the
@@ -173,7 +179,8 @@ export function DatasetDetail({
           values={{ rows: dataset.row_count }}
         />
         {dataset.size_bytes > 0 && (
-          // 0 = unknown (an old manifest row / a stat failure): render no
+          // 0 = unknown (an old manifest row / a stat failure / a
+          // reference-form dataset with no snapshot to size): render no
           // size line at all rather than a fake figure (issue #1485).
           <>
             {" · "}
@@ -305,31 +312,44 @@ export function DatasetDetail({
           fingerprint sits directly under the path so a troubleshooting check
           needs no hover. Both lines break-all: a long path / the long
           fingerprint (up to ~81 chars on the private face) wrap instead of
-          stretching the panel. */}
+          stretching the panel. A reference-form directory dataset (ADR-0156)
+          shows the directory path with its own label and NO fingerprint line
+          -- a live source tracks no content identity, so an empty fingerprint
+          would render a blank mono code span. */}
       {dataset.source_path !== "" && (
         <>
           <p className="source text-muted-foreground text-[0.85rem] break-all">
-            <FormattedMessage
-              id="workingSet.detail.sourceFile"
-              defaultMessage="Source file: {path}"
-              values={{ path: dataset.source_path }}
-            />
+            {dataset.source_kind === "directory_view" ? (
+              <FormattedMessage
+                id="workingSet.detail.sourceDirectory"
+                defaultMessage="Source directory: {path}"
+                values={{ path: dataset.source_path }}
+              />
+            ) : (
+              <FormattedMessage
+                id="workingSet.detail.sourceFile"
+                defaultMessage="Source file: {path}"
+                values={{ path: dataset.source_path }}
+              />
+            )}
           </p>
-          <p className="fingerprint text-muted-foreground text-[0.85rem] break-all">
-            <FormattedMessage
-              id="workingSet.detail.fingerprint"
-              defaultMessage="Fingerprint: {fingerprint}"
-              values={{
-                // The hex value rides the {typography.code} mono token (the
-                // schema-type <code> form): a long data identifier (bare hex
-                // on the shared face, v2-prefixed on the private face) reads
-                // best monospaced, the prose prefix stays in the body font.
-                fingerprint: (
-                  <code className="font-mono text-[13px]">{dataset.fingerprint}</code>
-                ),
-              }}
-            />
-          </p>
+          {dataset.source_kind !== "directory_view" && (
+            <p className="fingerprint text-muted-foreground text-[0.85rem] break-all">
+              <FormattedMessage
+                id="workingSet.detail.fingerprint"
+                defaultMessage="Fingerprint: {fingerprint}"
+                values={{
+                  // The hex value rides the {typography.code} mono token (the
+                  // schema-type <code> form): a long data identifier (bare hex
+                  // on the shared face, v2-prefixed on the private face) reads
+                  // best monospaced, the prose prefix stays in the body font.
+                  fingerprint: (
+                    <code className="font-mono text-[13px]">{dataset.fingerprint}</code>
+                  ),
+                }}
+              />
+            </p>
+          )}
         </>
       )}
     </section>

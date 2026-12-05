@@ -1,10 +1,10 @@
-import { vi, beforeEach, describe, expect, it } from "vitest";
+import { vi, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DatasetDescriptor } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry, TurnOutcome } from "../types/thread";
-import { activeDataset, askQuestion, conversation, createSession, getAppConfig, ingestFile, listSessions, listWorkingSet, readRows, setAppConfig } from "../api";
+import { activeDataset, askQuestion, conversation, createSession, getAppConfig, ingestDirectory, ingestFile, listSessions, listWorkingSet, readRows, setAppConfig } from "../api";
 import { recordedTurn } from "../session/__tests__/fixtures";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
 import { baseAppConfig, materializedTurn, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
@@ -87,6 +87,14 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // sets a long-question turn after beforeEach runs).
     vi.mocked(conversation).mockImplementation(async () => state.thread);
     vi.stubGlobal("navigator", { language: "zh-CN" });
+  });
+
+  // The commit tests leave a deferred ingest mock holding a promise open;
+  // `vi.clearAllMocks` in beforeEach clears call history but not
+  // implementations, so a later test would inherit a hung IPC stub.
+  afterEach(() => {
+    vi.mocked(ingestFile).mockReset();
+    vi.mocked(ingestDirectory).mockReset();
   });
 
   it("starts a session with the right sidebar collapsed (ADR-0083 cold start, issue #298)", async () => {
@@ -295,7 +303,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     const { unmount } = render(<App />);
     // The observed element is the slot itself: the card, its margins,
     // and the centered greeting all contribute to its height. Other
-    // observers exist (useRailResize), so filter by target.
+    // observers exist (useRightSidebarResize), so filter by target.
     const slot = document.querySelector<HTMLElement>(".shell-bar-slot")!;
     const observers = instances.filter((i) => i.targets.includes(slot));
     expect(observers).toHaveLength(1);
@@ -369,6 +377,10 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     await waitFor(() =>
       expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(false),
     );
+    // The landing also opens the produced dataset's result tab pane-side
+    // (#1689: the tab jump rides every production; the fold expansion is the
+    // one-shot this test owns).
+    await screen.findByRole("tab", { name: "result_1" });
     // The user folds it back; the one-shot is spent.
     fireEvent.click(screen.getByRole("button", { name: "收起右侧栏" }));
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
@@ -384,13 +396,11 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
   });
 
   it("on resume onto a materialized session, a new promotion never auto-expands (one-shot is session-scoped, issue #771)", async () => {
-    // Resume lands viewedResult on the prior Materialized primary via the R5
-    // init effect in useViewedResult -- NOT via markProduced. Issue #771
-    // scopes the auto-expand one-shot to the session: a mount onto a thread
-    // that already materialized a result treats the guidance as consumed, so
-    // the fold remains for the user to open -- the first NEW promotion after
-    // resume must not steal it (the view itself still follows the result;
-    // markProduced is untouched by the fold).
+    // Issue #771 scopes the auto-expand one-shot to the session: a mount onto
+    // a thread that already materialized a result treats the guidance as
+    // consumed, so the fold remains for the user to open -- the first NEW
+    // promotion after resume must not steal it (the tab still opens pane-side
+    // and the view follows the result; the fold is untouched).
     state.thread = [materializedTurn("result_1")];
     render(<App />);
     await openSession();
@@ -406,31 +416,74 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
       },
     } satisfies TurnOutcome;
     vi.mocked(askQuestion).mockResolvedValueOnce(outcome771);
-    // The recorded row the turn-end refresh returns (mock parity, #1088) --
-    // appended AFTER the R5 landing assertions above ran against the resumed
-    // thread, so the refetch sees both rows like the backend would.
-    // Resume cold-start: folded, with the R5 landing visible on the rail
-    // (result_1 is the viewed result) -- the landing moved no fold.
+    // Resume cold-start: folded, and the resume opens NO tab (#1689: the R5
+    // landing retired) -- the strip is start-only, no preview card is lit.
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
-    expect(await screen.findByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /result_1 的预览/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /result_1 的预览/ })).not.toHaveAttribute(
       "aria-current",
-      "true",
     );
     // The recorded row the turn-end refresh returns (mock parity, #1088),
-    // appended AFTER the R5 landing assertions above -- the first NEW
-    // promotion after resume: the view follows result_2 but the panel
-    // stays folded (this session already showed results).
+    // appended after the resume assertions -- the first NEW promotion after
+    // resume: its tab opens + takes the mirror, but the panel stays folded
+    // (this session already showed results).
     state.thread = [...state.thread, recordedTurn("新问", outcome771)];
     fireEvent.change(screen.getByLabelText("提问"), { target: { value: "新问" } });
     fireEvent.click(screen.getByRole("button", { name: "提问" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /结果：result_2/ })).toBeInTheDocument(),
     );
-    expect(await screen.findByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
+    // The tab names the node (#1719) -- no display-named descriptor here,
+    // so the label is the reference-name fallback.
+    expect(await screen.findByRole("tab", { name: "result_2" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
       "aria-current",
       "true",
     );
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
+  });
+
+  it("on resume onto a datasets-only session, the first promotion expands (ingest does not consume the guard)", async () => {
+    // #1724: a resumed session whose content is all ingested data has
+    // materialized NO result -- the first-result guard is still armed. The
+    // datasets land silently (the panel stays folded); the promotion that
+    // follows expands the fold onto its tab.
+    const people = { ...src("people"), row_count: 9 };
+    vi.mocked(listWorkingSet).mockResolvedValue([people]);
+    render(<App />);
+    await openSession();
+    expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(true);
+    // The datasets landed: the start index lists the row while the panel
+    // stays folded.
+    expect(await screen.findByRole("button", { name: /^people/ })).toBeInTheDocument();
+    const outcome = {
+      kind: "Materialized",
+      data: {
+        promotions: [{ dataset: { ...src("result_1"), row_count: 1 }, sql: "SELECT 1" }],
+        viz: null,
+        body: null,
+        assumption: null,
+      },
+    } satisfies TurnOutcome;
+    vi.mocked(askQuestion).mockResolvedValueOnce(outcome);
+    state.thread = [recordedTurn("新问", outcome)];
+    fireEvent.change(screen.getByLabelText("提问"), { target: { value: "新问" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /结果：result_1/ })).toBeInTheDocument(),
+    );
+    // The view followed the produced result (its tab opened, named for the
+    // node -- the reference-name fallback, no display-named descriptor
+    // here), and the first result expanded the fold: the resumed datasets
+    // alone had not contented the session.
+    expect(await screen.findByRole("tab", { name: "result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(false);
   });
 
   it("a rail preview-card click opens the right sidebar on the same dataset (dual view, issue #298)", async () => {
@@ -446,7 +499,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // selection landed -- the card reads back as active).
     expect(document.querySelector(".session-pane")?.classList.contains("right-sidebar-collapsed")).toBe(false);
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",
@@ -465,7 +518,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // Open the right sidebar onto result_1.
     fireEvent.click(await screen.findByRole("button", { name: /result_1 的预览/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /result_1 的预览/ })).toHaveAttribute(
       "aria-current",
@@ -474,7 +527,7 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     // Click result_2's card: the right sidebar swaps + the active marker moves.
     fireEvent.click(screen.getByRole("button", { name: /result_2 的预览/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /result_2 的预览/ })).toHaveAttribute(
       "aria-current",
@@ -586,24 +639,161 @@ describe("App shell window collapse + drag-drop bisection (issue #84)", () => {
     ).toBe(false);
   });
 
-  it("drops a file onto an active session as an added source (ADR-0062 R3)", async () => {
-    // The bisection's ACTIVE-session branch: with a session open, a drop adds
-    // the file to that session's working set (ADR-0022 source event) -- it does
-    // NOT mint a new session. createSession is called once (for openSession),
-    // never again for the drop.
+  it("drops a file onto an active session as staged chips (ADR-0157's single route)", async () => {
+    // ADR-0157 collapsed the bisection into ONE route: with a session open, a
+    // drop STAGES -- the file appears as a named chip on the composer bar
+    // (basename), no ingest, no mint. createSession is called once (for
+    // openSession), never again for the drop; ingestFile waits for the
+    // commit boundary.
     vi.mocked(createSession).mockResolvedValueOnce({ session_id: "sess-1", recipe_path: "/sessions/sess-1/recipe.json" });
     vi.mocked(ingestFile).mockResolvedValue({ kind: "Loaded", data: src("dropped") });
     render(<App />);
     await openSession();
-    // Simulate a webview drop while sess-1 is active. The position rides the
-    // payload as Tauri always sends it (#501); the active-session route
-    // ignores it (the bar-inert guard is cold-start only).
+    // Simulate a webview drop while sess-1 is active.
     dropEvent.handler!({ payload: { type: "drop", paths: ["/x/new.csv"], position: { x: 5, y: 5 } } });
+    // The drop stages: the chip lands on the active bar (basename display),
+    // ingest waits for the commit boundary, no mint.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "移除文件：new.csv" })).toBeInTheDocument(),
+    );
+    expect(ingestFile).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the release-to-add hint while a drag hovers and clears it on drop (#1707)", async () => {
+    render(<App />);
+    await waitFor(() => expect(dropEvent.handler).not.toBeNull());
+    const hint = () => screen.queryByText("松开即添加到输入框");
+    // No drag: no hint.
+    expect(hint()).toBeNull();
+
+    act(() => {
+      dropEvent.handler!({ payload: { type: "enter", paths: [] } });
+    });
+    // Anchored on the hint copy INSIDE the role=status region, so a dropped
+    // live-region wrapper goes red too.
+    const shown = hint();
+    expect(shown).toBeInTheDocument();
+    expect(shown?.closest("[role='status']")).not.toBeNull();
+
+    // The drop retires the hint in the same tick it stages.
+    act(() => {
+      dropEvent.handler!({
+        payload: { type: "drop", paths: ["/x/new.csv"], position: { x: 5, y: 5 } },
+      });
+    });
+    expect(hint()).toBeNull();
+  });
+
+  it("commits staged data through the pane chain before asking and clears the staging (#1707)", async () => {
+    // ADR-0157's in-session submit: the shell snapshots the staging, clears
+    // it at the boundary, and routes through the pane's handleDataCommit. The
+    // question must wait for the ingest chain -- a bare ask here would strand
+    // the staged data. The drop carries both kind slots so the guard's
+    // directory half and the first handleDataCommit argument are exercised.
+    render(<App />);
+    await openSession();
+    await waitFor(() => expect(dropEvent.handler).not.toBeNull());
+
+    vi.mocked(ingestDirectory).mockResolvedValue({ kind: "Loaded", data: src("ds") });
+    let resolveIngest!: (outcome: { kind: "Loaded"; data: DatasetDescriptor }) => void;
+    vi.mocked(ingestFile).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveIngest = resolve;
+        }),
+    );
+    act(() => {
+      dropEvent.handler!({
+        payload: { type: "drop", paths: ["/x/new.csv", "/x/ds"], position: { x: 5, y: 5 } },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "移除文件：new.csv" })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "移除目录：ds" })).toBeInTheDocument();
+
+    const asksBefore = vi.mocked(askQuestion).mock.calls.length;
+    fireEvent.change(screen.getByLabelText("提问"), { target: { value: "commit q" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+
     await waitFor(() =>
       expect(ingestFile).toHaveBeenCalledWith("sess-1", "/x/new.csv"),
     );
-    // The drop did NOT mint a new session (only the openSession create fired).
-    expect(createSession).toHaveBeenCalledTimes(1);
+    // Directories ingest FIRST; the file batch waits on the verdict.
+    expect(ingestDirectory).toHaveBeenCalledWith("sess-1", "/x/ds");
+    expect(vi.mocked(ingestDirectory).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(ingestFile).mock.invocationCallOrder[0],
+    );
+    // The staging left the composer at the submit boundary.
+    expect(screen.queryByRole("button", { name: "移除文件：new.csv" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "移除目录：ds" })).toBeNull();
+    // Not a bare ask: the question is held until the chain settles.
+    expect(vi.mocked(askQuestion).mock.calls.length).toBe(asksBefore);
+
+    await act(async () => {
+      resolveIngest({ kind: "Loaded", data: src("dropped") });
+    });
+    await waitFor(() =>
+      expect(askQuestion).toHaveBeenCalledWith("sess-1", "commit q", []),
+    );
+  });
+
+  it("routes a directory-only in-session submit through the commit chain (#1707)", async () => {
+    // The submit guard must fire on the directory slot alone; a guard that
+    // checks only the file list falls through to a bare ask and strands the
+    // staged directory.
+    vi.mocked(ingestDirectory).mockResolvedValue({ kind: "Loaded", data: src("ds") });
+    render(<App />);
+    await openSession();
+    await waitFor(() => expect(dropEvent.handler).not.toBeNull());
+    act(() => {
+      dropEvent.handler!({
+        payload: { type: "drop", paths: ["/x/ds"], position: { x: 5, y: 5 } },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "移除目录：ds" })).toBeInTheDocument(),
+    );
+
+    fireEvent.change(screen.getByLabelText("提问"), { target: { value: "dir q" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+
+    await waitFor(() =>
+      expect(ingestDirectory).toHaveBeenCalledWith("sess-1", "/x/ds"),
+    );
+    expect(screen.queryByRole("button", { name: "移除目录：ds" })).toBeNull();
+    await waitFor(() =>
+      expect(askQuestion).toHaveBeenCalledWith("sess-1", "dir q", []),
+    );
+  });
+
+  it("carries a cold-start staged directory into the mint and ingests it on mount (#1707)", async () => {
+    // The App submit branch is the only place that reads the cold-start
+    // staging and hands it to createSessionWithQuestion; the mount
+    // consumption test feeds pendingDirectories directly, so this leg is the
+    // end-to-end proof that a staged directory rides the mint.
+    vi.mocked(ingestDirectory).mockResolvedValue({ kind: "Loaded", data: src("ds") });
+    render(<App />);
+    await waitFor(() => expect(dropEvent.handler).not.toBeNull());
+    act(() => {
+      dropEvent.handler!({
+        payload: { type: "drop", paths: ["/x/ds"], position: { x: 5, y: 5 } },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "移除目录：ds" })).toBeInTheDocument(),
+    );
+
+    fireEvent.change(screen.getByLabelText("提问"), { target: { value: "cold dir q" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(ingestDirectory).toHaveBeenCalledWith("sess-1", "/x/ds"),
+    );
+    // The mint consumed the staging: the chip clears after the hand-off.
+    expect(screen.queryByRole("button", { name: "移除目录：ds" })).toBeNull();
   });
 
   it("renders the verbatim question in full inside the user bubble (ADR-0103, #609)", async () => {

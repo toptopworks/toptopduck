@@ -7,9 +7,8 @@ import { log } from "../lib/log";
 import { sessionKeys } from "./queryKeys";
 import { invalidateSessionData } from "./useWorkingSet";
 import type { ApprovalEntry } from "./useApprovalEvents";
-import type { UseViewedResult } from "./useViewedResult";
 import type { AppError } from "../types/error";
-import type { ApprovalResponse, FileAttachment, OperationKind } from "../types/approval";
+import type { ApprovalResponse, ParamValue, OperationKind } from "../types/approval";
 import type { TurnPhase } from "../types/session";
 import type { SessionRuntimeChoice } from "../types/runtime";
 import type {
@@ -62,6 +61,10 @@ export interface LiveCall {
   name: string;
   operationKind: OperationKind;
   summary: string;
+  /** The full text behind a cut summary (issue #1636), mirrored from the
+   *  wire events; undefined for an uncut argument and every arm the wire
+   *  omits it on (the fold falls back to the summary head). */
+  summaryDetail?: string;
   running: boolean;
   /** null until the completion event lands (a running dispatch). */
   success: boolean | null;
@@ -102,17 +105,20 @@ export interface LiveTraceRow {
   server: string | null;
   operationKind: OperationKind;
   summary: string;
+  /** The full text behind a cut summary (issue #1636), carried through the
+   *  merge; undefined for the same arms the wire entry omits it on. */
+  summaryDetail?: string;
   /** The approval card's state when this call went through the gate:
    *  `response` null while PENDING (three live buttons), the user's answer
    *  once resolved (badge), or `"abandoned"` when the external caller
    *  dropped the call with no answer (issue #1267 -- abandoned badge). null
-   *  for ungated built-in calls. The fileAttachments snapshot (issue #672)
+   *  for ungated built-in calls. The paramValues snapshot (issue #672)
    *  rides the pending card; the card is its only surface (the settled
    *  trace keeps the argv summary). */
   approval: {
     requestId: string;
     response: ApprovalResponse | "abandoned" | null;
-    fileAttachments?: FileAttachment[];
+    paramValues?: ParamValue[];
     /** The delegating sub-agent's name (issue #934): the card renders it as
      *  "sub-agent X wants to call Y". undefined for a main-loop call. */
     originAgent?: string;
@@ -182,6 +188,13 @@ export type LiveRoundRow = Omit<LiveTraceRow, "step">;
  *  settled calls, so the settle projection is a pure per-row mapping. */
 export interface LiveRound {
   thinking?: ThinkingTrace;
+  /** The round's live thinking stream (issue #1658): undefined until the
+   *  round's first ThinkingDelta lands, then defined and append-only until
+   *  the freeze -- `thinking` (the ThinkingCompleted block) supersedes it
+   *  at the seal, so every reader prefers the frozen block and falls back
+   *  to the stream. Never enters the settle projection (the frozen block
+   *  is the trace's thinking fact). */
+  thinkingText?: string;
   /** The round's connective prose: undefined until the round's first
    *  TextDelta lands, then defined and append-only for the round's
    *  remaining life (ADR-0126) -- the trailing status gate reads undefined
@@ -268,6 +281,23 @@ export function isRoundTripWait(turn: Pick<LiveTurn, "rounds" | "step">): boolea
   return !rowInProgress && !proseStreaming;
 }
 
+/** The thinking head's excerpt (issue #1658): the LAST COMPLETE line's
+ *  text -- paragraph-level progression, so the head repaints only when a
+ *  line closes, never per delta (the #1619 flicker doctrine). The final
+ *  stretch (no closing newline yet) is still growing and never surfaces;
+ *  empty lines skip. "" while nothing has closed -- the honest degrade a
+ *  whole-block or source-less runtime keeps (the head words alone).
+ *  Lives here beside the LiveRound shape it reads from, exported for the
+ *  activity line (the react-refresh rule keeps components alone in their
+ *  file). */
+export function thinkingHeadExcerpt(text: string): string {
+  const complete = text.split("\n").slice(0, -1);
+  for (let i = complete.length - 1; i >= 0; i--) {
+    if (complete[i].trim() !== "") return complete[i];
+  }
+  return "";
+}
+
 /** Merge the two live channels into one ordered row list (pure -- unit-tested
  *  without the hook). Calls keep dispatch order; each call absorbs the
  *  matching approval entry (same tool name + summary: both channels source
@@ -300,13 +330,14 @@ export function mergeLiveTrace(
         approval: {
           requestId: match.requestId,
           response: liveApprovalResponse(match.status),
-          fileAttachments: match.fileAttachments,
+          paramValues: match.paramValues,
           originAgent: match.originAgent,
         },
         running: call.running,
         success: call.success,
         resultExcerpt: call.resultExcerpt,
         failureDetail: call.failureDetail,
+        summaryDetail: call.summaryDetail,
         linesAdded: call.linesAdded,
         linesRemoved: call.linesRemoved,
         replacements: call.replacements,
@@ -326,6 +357,7 @@ export function mergeLiveTrace(
         success: call.success,
         resultExcerpt: call.resultExcerpt,
         failureDetail: call.failureDetail,
+        summaryDetail: call.summaryDetail,
         linesAdded: call.linesAdded,
         linesRemoved: call.linesRemoved,
         replacements: call.replacements,
@@ -351,7 +383,7 @@ export function mergeLiveTrace(
       approval: {
         requestId: a.requestId,
         response: liveApprovalResponse(a.status),
-        fileAttachments: a.fileAttachments,
+        paramValues: a.paramValues,
         originAgent: a.originAgent,
       },
       running: false,
@@ -382,7 +414,12 @@ function liveApprovalResponse(
 export function buildLiveRounds(
   live: Pick<
     LiveState,
-    "calls" | "step" | "roundTexts" | "roundThinkings" | "delegations"
+    | "calls"
+    | "step"
+    | "roundTexts"
+    | "roundThinkingTexts"
+    | "roundThinkings"
+    | "delegations"
   >,
   approvals: ReadonlyArray<ApprovalEntry>,
 ): LiveRound[] {
@@ -419,10 +456,12 @@ export function buildLiveRounds(
   const lastStep = Math.max(
     rows.reduce((m, r) => Math.max(m, r.step), 0),
     live.roundTexts.length,
+    live.roundThinkingTexts.length,
     live.roundThinkings.length,
   );
   return Array.from({ length: lastStep }, (_, i) => ({
     thinking: live.roundThinkings[i] ?? undefined,
+    thinkingText: live.roundThinkingTexts[i] ?? undefined,
     text: live.roundTexts[i] ?? undefined,
     // The step is deliberately NOT carried onto the row: once grouped, the
     // array position is the round, and a stray step on the row would be a
@@ -440,6 +479,7 @@ export function buildLiveRounds(
         success: r.success,
         resultExcerpt: r.resultExcerpt,
         failureDetail: r.failureDetail,
+        summaryDetail: r.summaryDetail,
         linesAdded: r.linesAdded,
         linesRemoved: r.linesRemoved,
         replacements: r.replacements,
@@ -476,6 +516,7 @@ function foldRounds(fold: RoundFold): LiveRound[] {
         success: c.success,
         resultExcerpt: c.resultExcerpt,
         failureDetail: c.failureDetail,
+        summaryDetail: c.summaryDetail,
         linesAdded: c.linesAdded,
         linesRemoved: c.linesRemoved,
         replacements: c.replacements,
@@ -508,6 +549,7 @@ export function traceEntryFromRow(row: SettledLiveRow): TraceEntry {
     success: row.success,
     result_excerpt: row.resultExcerpt,
     failure_detail: row.failureDetail,
+    summary_detail: row.summaryDetail,
     lines_added: row.linesAdded,
     lines_removed: row.linesRemoved,
     replacements: row.replacements,
@@ -540,7 +582,7 @@ function outcomeCarriesBody(outcome: TurnOutcome | undefined): boolean {
  *  with the ToolCallCompleted payload, so the optimistic trace equals the
  *  backend's recorded rounds. */
 export function liveRoundsToTrace(
-  rounds: ReadonlyArray<LiveRound>,
+  rounds: ReadonlyArray<Pick<LiveRound, "rows" | "text" | "thinking">>,
   outcome?: TurnOutcome,
 ): TraceRound[] {
   const trace: TraceRound[] = [];
@@ -605,12 +647,11 @@ export interface UseTurnFlowDeps {
   setTurnLoading: (loading: boolean) => void;
   setError: (error: AppError | null) => void;
   pollPersistError: () => Promise<void>;
-  /** The two viewed methods a turn touches (issue #229). markProduced on a
-   *  Materialized outcome (auto-select: the view follows the produced
-   *  result); suppressInit after the optimistic append (any outcome, R5
-   *  moot). The hook never touches raw viewed state -- only these two
-   *  semantic methods. */
-  viewed: Pick<UseViewedResult, "markProduced" | "suppressInit">;
+  /** The one viewed method a turn touches (#1689: the produced result opens
+   *  its instance tab; the old single-slot markProduced + suppressInit pair
+   *  retired with the slot). The hook never touches raw tab state -- only
+   *  this semantic method. */
+  viewed: { markProduced: (referenceName: string) => void };
   /** This session's approval entries (the app-level useApprovalEvents slice,
    *  ADR-0083). Merged into the live trace rows so a gated external call
    *  renders its card inside the turn. Optional for call sites that don't
@@ -691,6 +732,12 @@ interface LiveState extends RoundFold {
   /** Per-round connective prose (index = step-1, null when none), from the
    *  TextDelta stream (ADR-0126; fragments appended in arrival order). */
   roundTexts: Array<string | null>;
+  /** Per-round live thinking text (index = step-1, null when none), from
+   *  the ThinkingDelta stream (issue #1658; fragments appended in arrival
+   *  order, superseded per round by the ThinkingCompleted set-semantics
+   *  slot in the fold). Main-fold only -- the Rust sink filters the
+   *  thinking deltas out of delegation sub-events. */
+  roundThinkingTexts: Array<string | null>;
   /** The turn's live delegation buffers (ADR-0135), keyed by the
    *  delegation's call id. Survives phase evolution (applyPhase spreads
    *  the previous state); dies with the live turn at settle -- the
@@ -720,6 +767,7 @@ function callRow(
   subRounds?: TraceRound[],
   callId?: string,
   failureDetail?: string,
+  summaryDetail?: string,
 ): LiveCall {
   return {
     key: `call-${seq}`,
@@ -733,6 +781,7 @@ function callRow(
     success,
     resultExcerpt,
     failureDetail,
+    summaryDetail,
   };
 }
 
@@ -771,6 +820,9 @@ function completeCallAt(calls: LiveCall[], idx: number, entry: TraceEntry): Live
           running: false,
           success: entry.success,
           resultExcerpt: entry.result_excerpt,
+          // The full text behind a cut summary rides the completion beside
+          // its bounded head (issue #1636); undefined for an uncut argument.
+          summaryDetail: entry.summary_detail,
           // The model-visible failure text rides the completion beside its
           // bounded head (issue #1610); undefined for a success / no-text arm.
           failureDetail: entry.failure_detail,
@@ -814,7 +866,7 @@ function applyRoundFold(fold: RoundFold, phase: TurnPhase): RoundFold {
     };
   }
   if ("ToolCallStarted" in phase) {
-    const { id, name, operation_kind, summary } = phase.ToolCallStarted;
+    const { id, name, operation_kind, summary, summary_detail } = phase.ToolCallStarted;
     const step = fold.step ?? 1;
     return {
       ...fold,
@@ -831,15 +883,18 @@ function applyRoundFold(fold: RoundFold, phase: TurnPhase): RoundFold {
           "",
           undefined,
           id,
+          undefined,
+          summary_detail,
         ),
       ],
     };
   }
-  if ("TextDelta" in phase || "DelegationSubEvent" in phase) {
-    // Router-owned variants (applyPhase owns both): a delta never enters a
-    // fold -- main prose or nothing, per ADR-0135's sink-side filter -- and
-    // the wrapper unwraps before routing. Unreachable here by contract;
-    // the pass-through keeps the type honest.
+  if ("TextDelta" in phase || "ThinkingDelta" in phase || "DelegationSubEvent" in phase) {
+    // Router-owned variants (applyPhase owns all three): a delta never
+    // enters a fold -- main prose/thinking or nothing, per ADR-0135's
+    // sink-side filter -- and the wrapper unwraps before routing.
+    // Unreachable here by contract; the pass-through keeps the type
+    // honest.
     return fold;
   }
   // A variant this fold does not know (a future one) folds nowhere --
@@ -874,6 +929,7 @@ function applyRoundFold(fold: RoundFold, phase: TurnPhase): RoundFold {
         entry.sub_rounds,
         undefined,
         entry.failure_detail,
+        entry.summary_detail,
       ),
     ],
   };
@@ -920,6 +976,20 @@ function applyPhase(live: LiveState | null, phase: TurnPhase): LiveState | null 
     const step = live.step ?? 1;
     const roundTexts = appendRoundText(live.roundTexts, step, phase.TextDelta.delta);
     return { ...live, roundTexts };
+  }
+  if ("ThinkingDelta" in phase) {
+    // Issue #1658: one streamed thinking fragment, APPENDED to the current
+    // round's live thinking stream -- the TextDelta arm's thinking twin
+    // (same ordering premise, same sink-side delegation filter). The
+    // freeze's ThinkingCompleted later overwrites the per-round slot the
+    // fold keeps, so the append-only stream is display-only.
+    const step = live.step ?? 1;
+    const roundThinkingTexts = appendRoundText(
+      live.roundThinkingTexts,
+      step,
+      phase.ThinkingDelta.delta,
+    );
+    return { ...live, roundThinkingTexts };
   }
   if ("ToolCallStarted" in phase) {
     // ADR-0135 Decisions 2/3: a started phase carrying the task's full
@@ -993,12 +1063,12 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
     approvals = NO_APPROVALS,
     onApprovalsSettled,
   } = deps;
-  // Pull the two stable viewed methods out of the injected `viewed` object so
+  // Pull the stable viewed method out of the injected `viewed` object so
   // the handleAsk dep array stays identity-stable: the parent rebuilds the
-  // `viewed` object every render, but the methods inside are useCallback-stable
+  // `viewed` object every render, but the method inside is useCallback-stable
   // (issue #229), so destructuring here lets handleAsk keep its prior identity
   // across renders instead of rebuilding on every parent render.
-  const { markProduced, suppressInit } = viewed;
+  const { markProduced } = viewed;
   // The in-flight turn's question + Thinking step + tool-call rows. null = no
   // turn running. The approval cards merge in at the liveTurn derivation below
   // (single source of truth: this state owns ONLY the turn-progress channel).
@@ -1132,6 +1202,7 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         step: null,
         calls: [],
         roundTexts: [],
+        roundThinkingTexts: [],
         roundThinkings: [],
         delegations: {},
       });
@@ -1269,12 +1340,11 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         queryClient.setQueryData<ThreadEntry[]>(sessionKeys.thread(sessionId), (old) =>
           old ? [...old, newEntry] : [newEntry],
         );
-        suppressInit(); // the user has acted; the R5 init is moot.
         if (outcome.kind === "Materialized") {
           // ADR-0084: the just-produced primary is the promotion chain's tail --
           // the result the answer references. Auto-selects it (ADR-0062 R2
-          // "new-turn produce -> selected", calibrated by ADR-0114); the view
-          // rule is encapsulated in useViewedResult (issue #229).
+          // "new-turn produce -> selected", calibrated by ADR-0114; #1689:
+          // the selection IS the instance tab open + jump).
           const { promotions } = outcome.data;
           const referenceName = promotions[promotions.length - 1]?.dataset.reference_name;
           if (referenceName !== undefined) {
@@ -1321,7 +1391,6 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
       setTurnLoading,
       setError,
       markProduced,
-      suppressInit,
       onApprovalsSettled,
       commitLive,
     ],

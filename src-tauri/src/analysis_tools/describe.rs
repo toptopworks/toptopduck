@@ -43,8 +43,8 @@ mod tests {
     use super::*;
     use crate::analysis_tools::test_support::inert_deps;
     use crate::model::{
-        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, StaleAnchor,
-        StaleReason,
+        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind,
+        StaleAnchor, StaleReason,
     };
     use crate::session::engine::AdminEngine;
     use crate::workingset::WorkingSet;
@@ -63,6 +63,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
     }
 
@@ -144,6 +145,7 @@ mod tests {
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
             }),
+            source_kind: SourceKind::File,
         });
         let mut deps = inert_deps(&engine, &mut ws, &mut sources, &mut refs);
         let err = dispatch(&json!({"reference_name": "result_1"}), &mut deps).unwrap_err();

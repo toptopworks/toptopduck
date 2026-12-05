@@ -1,160 +1,128 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { useRightSidebarCollapse } from "../useRightSidebarCollapse";
-import { materialized, textual } from "./fixtures";
-import type { ThreadEntry } from "../../types/thread";
 
-// Tests for useRightSidebarCollapse (issue #298) -- the ADR-0083 right-sidebar
-// fold state machine: cold-start collapsed, the first result_N promotion
-// auto-expands ONCE, everything after is manual. Issue #771 scopes the
-// one-shot to the session, not the mount: its consumption derives from the
-// thread, so a remount onto an already-materialized session finds it spent.
-// The hook is plain React state (no query / intl deps; the thread is a plain
-// argument), so renderHook drives it directly.
-
+// The hook owns the panel posture (fold / fullwidth) and the FIRST-CONTENT
+// guard (a mount pin for the resume truth + a forward-only tracked ref for
+// the async query landing, issue #771); the App-level pins (Shell.windowDnd
+// issue #771 + the promotion/ingest flows) ride the full composition.
+// #1689: the requested-tab state retired with the single viewed slot -- the
+// open tabs + active pointer live in the pane, so this hook is posture-only
+// (expandRightSidebar surfaces the panel; the landing tab is the pane's
+// concern, opened before noteResultLanded runs).
 describe("useRightSidebarCollapse", () => {
   describe("cold start (ADR-0083 default fold)", () => {
     it("starts collapsed on mount (app / session start)", () => {
-      // Every mount is a cold start: a fresh SessionPane (new session, app
-      // launch, resume) always begins folded -- the last expand state is
-      // never remembered. [] = the thread query has not resolved yet.
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
 
     it("starts collapsed again on remount (no persistence across sessions)", () => {
-      const { result, unmount } = renderHook(() => useRightSidebarCollapse([]));
-      act(() => result.current.expandRightSidebar());
-      expect(result.current.rightSidebarCollapsed).toBe(false);
-      unmount();
-      const remounted = renderHook(() => useRightSidebarCollapse([]));
-      expect(remounted.result.current.rightSidebarCollapsed).toBe(true);
+      const first = renderHook(() => useRightSidebarCollapse(false));
+      act(() => first.result.current.toggleRightSidebar());
+      expect(first.result.current.rightSidebarCollapsed).toBe(false);
+      const second = renderHook(() => useRightSidebarCollapse(false));
+      expect(second.result.current.rightSidebarCollapsed).toBe(true);
     });
   });
 
   describe("manual fold (session-ephemeral)", () => {
     it("toggleRightSidebar flips the current state", () => {
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
       act(() => result.current.toggleRightSidebar());
       expect(result.current.rightSidebarCollapsed).toBe(false);
       act(() => result.current.toggleRightSidebar());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
 
-    it("expandRightSidebar is idempotent when already expanded", () => {
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
-      act(() => result.current.expandRightSidebar());
+    it("expandRightSidebar surfaces the panel without touching anything else", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
       act(() => result.current.expandRightSidebar());
       expect(result.current.rightSidebarCollapsed).toBe(false);
     });
   });
 
-  describe("first-promotion auto-expand once (ADR-0083)", () => {
-    it("the first notePromotion expands the collapsed right sidebar", () => {
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
-      act(() => result.current.notePromotion());
+  describe("fullwidth posture (issue #1685)", () => {
+    it("starts not-fullwidth", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      expect(result.current.rightSidebarFullwidth).toBe(false);
+    });
+
+    it("toggleRightSidebarFullwidth flips the state while expanded", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.toggleRightSidebar());
+      act(() => result.current.toggleRightSidebarFullwidth());
+      expect(result.current.rightSidebarFullwidth).toBe(true);
+      act(() => result.current.toggleRightSidebarFullwidth());
+      expect(result.current.rightSidebarFullwidth).toBe(false);
+    });
+
+    it("collapsing the panel resets the fullwidth posture (fold owns the reset)", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.toggleRightSidebar());
+      act(() => result.current.toggleRightSidebarFullwidth());
+      expect(result.current.rightSidebarFullwidth).toBe(true);
+      act(() => result.current.toggleRightSidebar());
+      expect(result.current.rightSidebarFullwidth).toBe(false);
+    });
+  });
+
+  describe("content landing (ADR-0155's single rule)", () => {
+    it("the first landing expands the collapsed panel (the landing tab is pane-side)", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(false);
     });
 
-    it("a second notePromotion does NOT re-expand after a manual collapse", () => {
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
-      act(() => result.current.notePromotion());
+    it("a landing on an OPEN panel keeps its posture (no focus steal)", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.toggleRightSidebar()); // open
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(false);
-      // The user folds it back via the header toggle; the one-shot is spent.
-      act(() => result.current.toggleRightSidebar());
-      act(() => result.current.notePromotion());
+    });
+
+    it("a later landing is a no-op even after a manual collapse", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.noteResultLanded());
+      act(() => result.current.toggleRightSidebar()); // fold again
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
 
-    it("later promotions stay manual even without an intervening collapse", () => {
-      // The one-shot is consumed by the FIRST promotion regardless of the
-      // fold state it found -- a second promotion never moves the fold.
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
-      act(() => result.current.notePromotion());
-      act(() => result.current.toggleRightSidebar());
-      act(() => result.current.notePromotion());
-      act(() => result.current.notePromotion());
-      expect(result.current.rightSidebarCollapsed).toBe(true);
-    });
-
-    it("a manual expand before any promotion still spends the one-shot", () => {
-      // The user opened the right sidebar themselves first; the first promotion
-      // then has nothing to teach ("the full picture lives here" was already
-      // discovered), so a later collapse stays collapsed.
-      const { result } = renderHook(() => useRightSidebarCollapse([]));
-      act(() => result.current.expandRightSidebar());
-      act(() => result.current.notePromotion());
-      act(() => result.current.toggleRightSidebar());
-      act(() => result.current.notePromotion());
+    it("a manual expand before any landing still spends the guard", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.toggleRightSidebar()); // open manually
+      act(() => result.current.noteResultLanded());
+      act(() => result.current.toggleRightSidebar()); // fold again
+      // The landing was consumed while open; no retro-fire.
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
   });
 
-  describe("session-scoped one-shot (issue #771)", () => {
-    it("treats the one-shot as consumed when the mount lands on a materialized thread", () => {
-      // Session switch / resume / app restart onto a session that already
-      // materialized results: "the full picture lives here" has nothing left
-      // to teach, so the next promotion must not steal the fold.
-      const { result } = renderHook(() => useRightSidebarCollapse([materialized("result_1")]));
-      act(() => result.current.notePromotion());
+  describe("the first-result truth tracks the async landing (issue #771)", () => {
+    it("a session that opened with a result starts spent -- no auto-expand", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(true));
+      expect(result.current.rightSidebarCollapsed).toBe(true);
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
 
-    it("consumes via the empty -> content resolve (the resume query landing)", () => {
-      // The thread arrives async: mount sees [], the query then resolves
-      // with the materialized history -- the scan fires on first content,
-      // not on the mount itself.
-      const { result, rerender } = renderHook(({ thread }) => useRightSidebarCollapse(thread), {
-        initialProps: { thread: [] as ThreadEntry[] },
-      });
-      rerender({ thread: [materialized("result_1"), textual("again?")] });
-      act(() => result.current.notePromotion());
-      expect(result.current.rightSidebarCollapsed).toBe(true);
-    });
-
-    it("keeps the one-shot armed when the thread has no Materialized turn", () => {
-      // A resumed session that never materialized (text-only turns) still
-      // gets the guide: the first promotion in this session is the first
-      // result the user will have seen.
-      const { result } = renderHook(() => useRightSidebarCollapse([textual("which?")]));
-      act(() => result.current.notePromotion());
-      expect(result.current.rightSidebarCollapsed).toBe(false);
-      // ...and it stays spent afterwards (purely manual from here).
-      act(() => result.current.toggleRightSidebar());
-      act(() => result.current.notePromotion());
-      expect(result.current.rightSidebarCollapsed).toBe(true);
-    });
-
-    it("scans at most once -- a Materialized turn landing after the first content does not retro-consume", () => {
-      // The scan runs at most once per mount: only the FIRST non-empty
-      // thread triggers it, later updates never re-run it. Modeled with
-      // the two-ask shape -- the first ask settles non-materialized
-      // (first content; the scan runs, finds nothing), then a later
-      // update carries a Materialized turn. No retro-consume: the
-      // auto-expand of the live promotion depends on the one-shot
-      // staying armed. The single-ask fresh session is an ordering
-      // guarantee instead -- the settle block appends the final entry
-      // synchronously with notePromotion, so the promotion always
-      // precedes the scan -- and is locked by the Shell auto-expand
-      // integration test, not here.
-      const { result, rerender } = renderHook(({ thread }) => useRightSidebarCollapse(thread), {
-        initialProps: { thread: [] as ThreadEntry[] },
-      });
-      rerender({ thread: [textual("q")] });
-      rerender({ thread: [materialized("result_1")] });
-      act(() => result.current.notePromotion());
+    it("a fresh session's first landing still fires (the resume query lands empty)", () => {
+      const { result } = renderHook(() => useRightSidebarCollapse(false));
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(false);
     });
 
-    it("the manual fold paths are untouched by the consumption scan", () => {
-      // A consumed one-shot silences promotions only; the header toggle and
-      // the rail-selection expand keep full manual control.
-      const { result } = renderHook(() => useRightSidebarCollapse([materialized("result_1")]));
-      act(() => result.current.expandRightSidebar());
-      expect(result.current.rightSidebarCollapsed).toBe(false);
-      act(() => result.current.toggleRightSidebar());
-      expect(result.current.rightSidebarCollapsed).toBe(true);
-      act(() => result.current.notePromotion());
+    it("a mount onto empty queries arms the guard when the resume content lands", () => {
+      // The resume race: the mount renders on empty caches, then the thread
+      // query resolves WITH content -- the forward-only tracking spends the
+      // guard, so a later promotion never auto-expands.
+      const { result, rerender } = renderHook(
+        ({ hasMaterializedResult }) => useRightSidebarCollapse(hasMaterializedResult),
+        { initialProps: { hasMaterializedResult: false } },
+      );
+      rerender({ hasMaterializedResult: true });
+      act(() => result.current.noteResultLanded());
       expect(result.current.rightSidebarCollapsed).toBe(true);
     });
   });

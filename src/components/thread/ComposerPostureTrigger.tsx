@@ -1,12 +1,13 @@
-import type { ReactNode } from "react";
+import { useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { ChevronDown, Info } from "lucide-react";
 
 import { fmtError } from "../../lib/error-presentation";
 import { usePointerCloseIntent } from "../../lib/usePointerCloseIntent";
 import type { SaveError } from "../../types/session";
-import type { CatalogModel } from "../../types/runtime";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { Input } from "../ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,27 +20,39 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { LABEL_HIDE_NARROW } from "./composer-visual";
+import {
+  deriveDimensionRows,
+  derivePostureDirectory,
+  type CatalogNote,
+  type PostureCatalog,
+} from "./posture-directory";
 
-// The next-turn posture text button (ADR-0099 Decision 3, issue #574/#573): a
-// resident text control seated BEFORE the runtime trigger on the QuestionBar
-// row. Its label is the posture readout computed by the picker (built-in:
-// active profile model / "Not configured"; external: "{model} · {strength}",
-// either dimension alone, or "Default (recommended)"). The turn-end live
-// currents never touch the label (issue #586): while nothing is selected,
-// the label keeps its default copy and the tooltip carries what the last
-// turn actually ran. Without a catalog
-// (built-in,
-// or an external CLI never probed/discovered) it renders as a static
-// label with no arrow -- never a button pretending to be clickable; with a
-// catalog it opens the cascade menu (dropdown-menu Sub primitive): two
-// first-level rows (Model / Thinking) showing the current value inline, each
-// opening a second-level menuitemradio list (aria-checked carries the
-// current selection, issue #584) with a leading "Default (recommended)"
+// The next-turn posture text button (ADR-0099 Decision 3, issue #574/#573):
+// a resident text control seated BEFORE the runtime trigger on the
+// QuestionBar row. Its label is the posture readout computed by the picker
+// (built-in: held pair / active profile model / "Not configured"; external:
+// "{model} · {strength}", either dimension alone, or "Default
+// (recommended)"). The turn-end live currents never touch the label (issue
+// #586): while nothing is selected, the label keeps its default copy and the
+// tooltip carries what the last turn actually ran. Without a catalog (zero
+// profiles, or an external CLI never probed/discovered) it renders as a
+// static label with no arrow -- never a button pretending to be clickable;
+// with a catalog it opens the cascade menu (dropdown-menu Sub primitive):
+// two first-level rows (Model / Thinking) showing the held value inline,
+// each opening a second-level menuitemradio list (aria-checked carries the
+// held value -- the next turn's actual model/strength -- issue #584 as
+// re-anchored by #1648) with a leading "Default (recommended)"
 // clearing row and the honest synthetic row for a held value the catalog
-// does not offer (issue #529). Item selection keeps the menu open
-// (preventDefault) so the checked state updates and the fault lines below
-// stay visible -- the fault surfaces that rode the old popover's selector
-// body.
+// does not offer (issue #529). All rows render bare ids -- the one name
+// form across the menu, the button, and the settings page (issue #1648).
+// The built-in catalog (issue #1639) rides the same form with three honest
+// deltas: the strength seat's availability is a directory ruling owned by
+// posture-directory.ts, while the placeholder row and the no-model-clearing-
+// row gate are component rulings over the same family flag the directory
+// exports (isBuiltin).
+// Item selection keeps the menu open (preventDefault) so the checked state
+// updates and the fault lines below stay visible -- the fault surfaces that
+// rode the old popover's selector body.
 export type ComposerPostureTriggerProps = {
   // The posture display label, already formatted by the picker.
   label: string;
@@ -76,27 +89,12 @@ export type ComposerPostureTriggerProps = {
   // info-icon tooltip on the bar row before the trigger button; null
   // renders nothing.
   catalogNote: CatalogNote;
+  // Fires once per menu OPEN (not per render): the picker's lazy-probe arm
+  // (issue #1639) -- the only event that may trigger the built-in catalog's
+  // first-hand list fetch. Every other path stays zero-egress.
+  onMenuOpen?: () => void;
   disabled: boolean;
 };
-
-// The catalog the cascade menu offers, discriminated by source (ADR-0096 D6):
-// "acp" is the flat handshake catalog (independent model / thought-level
-// lists + the CLI-reported currents); "perModel" is the probe cache's
-// per-model catalog, whose thought-level list is the SELECTED model's
-// supported efforts in the CLI's declared order.
-export type PostureCatalog =
-  | {
-    kind: "acp";
-    models: string[];
-    thoughtLevels: string[];
-    currentModel: string | null;
-    currentThoughtLevel: string | null;
-  }
-  | { kind: "perModel"; models: CatalogModel[] };
-
-// The catalog provenance note kind (see ComposerPostureTriggerProps):
-// which of the two honest-source explanations, if any, applies.
-export type CatalogNote = "stale-runtime" | "from-probe" | null;
 
 export function ComposerPostureTrigger({
   label,
@@ -111,6 +109,7 @@ export function ComposerPostureTrigger({
   persistFault,
   persistSuspended,
   catalogNote,
+  onMenuOpen,
   disabled,
 }: ComposerPostureTriggerProps) {
   const intl = useIntl();
@@ -150,40 +149,20 @@ export function ComposerPostureTrigger({
     defaultMessage: "Default (recommended)",
   });
 
-  // Normalize the catalog into one directory shape (the acp / perModel
-  // dispatch happens once, not per consumer below): the model ids, the
-  // CLI-reported current per dimension, and -- perModel only -- the SELECTED
-  // model's supported efforts (null/unknown model = none; the flagged
-  // default model is the model dimension's effective current).
-  let modelIds: string[];
-  let currentModel: string | null;
-  let levelIds: string[];
-  let currentLevel: string | null;
-  // perModel without a model pick has no honest level list (issue #537):
-  // the row disables with the pick-a-model hint instead of a union list.
-  let levelUnavailable = false;
-  if (catalog.kind === "acp") {
-    modelIds = catalog.models;
-    currentModel = catalog.currentModel;
-    levelIds = catalog.thoughtLevels;
-    currentLevel = catalog.currentThoughtLevel;
-  } else {
-    modelIds = catalog.models.map((m) => m.id);
-    currentModel = catalog.models.find((m) => m.is_default)?.id ?? null;
-    const selected =
-      model != null ? (catalog.models.find((m) => m.id === model) ?? null) : null;
-    levelIds = selected?.supported_reasoning_efforts ?? [];
-    currentLevel = selected?.default_reasoning_effort ?? null;
-    levelUnavailable = model == null;
-  }
-
-  // The held value per dimension: the explicit selection, else the
-  // CLI-reported current the next turn would actually run (the retired
-  // select's held chain). Feeds the first-level rows' inline values and the
-  // clearing rows' annotations; the second-level synthetic row is derived
-  // inside DimensionSub from the same value.
-  const heldModel = model ?? currentModel;
-  const heldLevel = thoughtLevel ?? currentLevel;
+  // The directory projection (posture-directory.ts) owns the family
+  // dispatch and the held chain; the clearing-row labels stay here -- they
+  // compose the localized default label.
+  const {
+    isBuiltin,
+    modelIds,
+    currentModel,
+    levelIds,
+    currentLevel,
+    levelUnavailable,
+    heldModel,
+    heldLevel,
+    builtinLoading,
+  } = derivePostureDirectory({ catalog, model, thoughtLevel });
 
   // The clearing row at the top of each second-level list: "Default
   // (recommended)" -- annotated with the CLI's reported current so the user
@@ -219,7 +198,13 @@ export function ComposerPostureTrigger({
   return (
     <>
       {catalogNote === "from-probe" && <ProbeCatalogInfoIcon />}
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(o) => {
+          // The lazy-probe arm (issue #1639): the menu's open is the one
+          // event that may fire the built-in catalog fetch.
+          if (o) onMenuOpen?.();
+        }}
+      >
         {liveValue != null ? (
           // The live readout's only surface (issue #586): the label keeps
           // its default copy, so the tooltip carries what the last turn
@@ -263,10 +248,18 @@ export function ComposerPostureTrigger({
             )}
             displayValue={heldModel}
             clearLabel={modelClearLabel}
+            // The gateway-length lists (issue #1645) ride the filter row;
+            // the discrete, short strength list does not.
+            searchable
             ids={modelIds}
-            selectedId={model}
+            loading={builtinLoading}
             onSelect={onSelectModel}
+            isBuiltinModelDimension={isBuiltin}
           />
+          {/* The strength row is a permanent seat (issue #1648 feedback):
+              unavailable (a held model with no discrete tiers, nothing
+              held) renders the disabled hint instead of the row vanishing
+              -- the probe placeholder seating it then hiding it flickered. */}
           <DimensionSub
             label={(
               <FormattedMessage
@@ -277,8 +270,16 @@ export function ComposerPostureTrigger({
             displayValue={heldLevel}
             clearLabel={levelClearLabel}
             ids={levelIds}
-            selectedId={thoughtLevel}
             unavailable={levelUnavailable}
+            unavailableMessage={
+              isBuiltin ? (
+                <FormattedMessage
+                  id="composer.runtimePicker.noLevelsForModel"
+                  defaultMessage="No thinking levels"
+                />
+              ) : undefined
+            }
+            loading={builtinLoading}
             onSelect={onSelectThoughtLevel}
           />
           <SelectorFaultLines
@@ -340,8 +341,9 @@ function InlineValue({ value }: { value: string | null }) {
 }
 
 // One cascade dimension (ADR-0099 Decision 3): a first-level row (label +
-// the inline current value) opening the second-level radio list -- the
-// leading "Default (recommended)" clearing row, the honest synthetic row
+// the inline held value) opening the second-level radio list -- the leading
+// "Default (recommended)" clearing row (absent on the builtin model
+// dimension), the honest synthetic row
 // for a held value the directory does not offer (#529), and the directory
 // itself as menuitemradio rows whose checked state the group value carries
 // (readable to screen readers, unlike the retired aria-hidden check icon,
@@ -351,58 +353,176 @@ function DimensionSub({
   displayValue,
   clearLabel,
   ids,
-  selectedId,
   onSelect,
   unavailable = false,
+  unavailableMessage,
+  loading = false,
+  isBuiltinModelDimension,
+  searchable = false,
 }: {
   label: ReactNode;
   displayValue: string | null;
   clearLabel: string;
-  ids: string[];
-  selectedId: string | null;
+  ids: readonly string[];
   onSelect: (id: string | null) => void;
   unavailable?: boolean;
+  // The hint text when unavailable, right-aligned in the trigger row: the
+  // built-in no-tiers case says "no levels for this model" where the
+  // external empty-directory case says "pick a model first" (issue #1648
+  // feedback).
+  unavailableMessage?: ReactNode;
+  // The built-in probe's in-flight window (issue #1648): the list seats a
+  // disabled placeholder row and the strength row stays seated instead of
+  // hiding -- an honest wait replaces the settle-and-pop. External catalogs
+  // never load (cache-fed), absent = false.
+  loading?: boolean;
+  // True on the built-in model dimension, absent on the external ones
+  // (ADR-0154). The flag is what drops the leading clearing row and keeps a
+  // held id outside the list on the bare-name synthetic row instead of the
+  // runtime-omission warning -- the built-in runtime has no CLI to "not
+  // offer" anything. Only the model dimension rides it: the built-in
+  // strength dimension stays external-shaped, so a held level the tier list
+  // no longer carries still earns the "(not offered by this runtime)"
+  // warning (intentional, test-pinned).
+  isBuiltinModelDimension?: boolean;
+  // Seats the filter row above the list (issue #1645, the model dimension
+  // only): typing filters the directory rows by id. The clearing +
+  // synthetic rows stay unfiltered -- they are state readouts, not catalog
+  // entries. The query resets on submenu close.
+  searchable?: boolean;
 }) {
-  // The synthetic row's id, derived from this row's own inputs: it exists
-  // if and only if the displayed value is a non-empty id outside `ids`.
-  // Selectable, so the menu stays honest about an active posture it cannot
-  // otherwise show and the user can adopt it explicitly.
-  const unrepresentedId =
-    displayValue != null && displayValue !== "" && !ids.includes(displayValue)
-      ? displayValue
-      : null;
+  const intl = useIntl();
+  const [query, setQuery] = useState("");
+  // The row-set projection (posture-directory.ts) owns the filter view, the
+  // no-match gate, and the synthetic row; this component keeps the query
+  // state, the filter input's key handling, and the radio group's fallback
+  // chain.
+  const { filteredIds, showNoMatch, unrepresentedId, note: syntheticNote } =
+    deriveDimensionRows({
+      ids,
+      displayValue,
+      query,
+      loading,
+      searchable,
+      isBuiltinModel: isBuiltinModelDimension,
+    });
+
+  // The filter input's key handling (issue #1645): character keys never
+  // bubble into the content's typeahead (each keystroke would otherwise
+  // yank focus to a matching row mid-word), while ArrowDown moves focus to
+  // the first focusable menu row -- the same Tab order Radix's own roving
+  // focus would enter, so the rest of the keyboard path is native.
+  const handleFilterKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const rows = e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+        "[role='menuitem']:not([aria-disabled='true']), [role='menuitemradio']:not([aria-disabled='true'])",
+      );
+      rows?.[0]?.focus();
+      return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.stopPropagation();
+    }
+  };
+
   return (
-    <DropdownMenuSub>
+    <DropdownMenuSub
+      onOpenChange={(open) => {
+        // Every open starts unfiltered: the previous query never survives a
+        // close. Load-bearing -- the query state lives on this wrapper and
+        // survives the content unmount for as long as the root menu stays
+        // open, so this reset is the only mechanism, not a backstop for one.
+        if (!open) setQuery("");
+      }}
+    >
       <DropdownMenuSubTrigger disabled={unavailable}>
         {label}
         {unavailable ? (
           <span className="text-muted-foreground min-w-0 flex-1 truncate text-right text-xs">
-            <FormattedMessage
-              id="composer.runtimePicker.pickModelFirst"
-              defaultMessage="Pick a model first."
-            />
+            {unavailableMessage ?? (
+              <FormattedMessage
+                id="composer.runtimePicker.pickModelFirst"
+                defaultMessage="Pick a model first."
+              />
+            )}
           </span>
         ) : (
           <InlineValue value={displayValue} />
         )}
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
+      {/* Width pinned on both dimensions (issue #1648): a content-sized
+          submenu lets long ids stretch it wide enough for the popper's
+          collision avoidance to flip it to the trigger's far side -- a
+          constant width holds the cascade geometry stable instead. */}
+      <DropdownMenuSubContent className="w-72">
         {!unavailable && (
-          // Permanently controlled ("" = nothing selected): the radio value
-          // must never fall back to an uncontrolled internal state.
-          <DropdownMenuRadioGroup value={selectedId ?? ""}>
-            <ClearingItem label={clearLabel} onClear={() => onSelect(null)} />
-            {unrepresentedId != null && (
-              <OptionItem
-                id={unrepresentedId}
-                onSelect={() => onSelect(unrepresentedId)}
-                unrepresented
+          <>
+            {searchable && (
+              // The text-input copy-in riding the compact variant recorded in
+              // DESIGN.md Inputs: h-7 + px-2 over the standard token set.
+              <Input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleFilterKeyDown}
+                placeholder={intl.formatMessage({
+                  id: "composer.runtimePicker.filterModels",
+                  defaultMessage: "Filter models…",
+                })}
+                aria-label={intl.formatMessage({
+                  id: "composer.runtimePicker.filterModelsAria",
+                  defaultMessage: "Filter models",
+                })}
+                className="mb-1 h-7 px-2"
               />
             )}
-            {ids.map((id) => (
-              <OptionItem key={id} id={id} onSelect={() => onSelect(id)} />
-            ))}
-          </DropdownMenuRadioGroup>
+            {/* Permanently controlled ("" = nothing selected): the radio value
+                must never fall back to an uncontrolled internal state. The
+                held value is the fallback (issue #1648): the checkmark names
+                the row the NEXT turn would actually run -- the same source
+                the button and the first-level annotation read -- instead of
+                vanishing whenever nothing was explicitly picked. */}
+            <DropdownMenuRadioGroup value={displayValue ?? ""}>
+              {!isBuiltinModelDimension && (
+                <ClearingItem label={clearLabel} onClear={() => onSelect(null)} />
+              )}
+              {loading && (
+                // The probe's in-flight placeholder (issue #1648): a disabled
+                // row that says the wait out loud, INSTEAD of the rows --
+                // a background re-probe (empty-answer re-ask, endpoint
+                // switch) must not seat stale rows beside "fetching".
+                // Failure keeps the settled silence (#1639).
+                <DropdownMenuItem disabled>
+                  <span className="min-w-0 truncate">
+                    <FormattedMessage
+                      id="composer.runtimePicker.catalogLoading"
+                      defaultMessage="Fetching model list…"
+                    />
+                  </span>
+                </DropdownMenuItem>
+              )}
+              {unrepresentedId != null && (
+                <OptionItem
+                  id={unrepresentedId}
+                  onSelect={() => onSelect(unrepresentedId)}
+                  note={syntheticNote}
+                />
+              )}
+              {!loading &&
+                filteredIds.map((id) => (
+                  <OptionItem key={id} id={id} onSelect={() => onSelect(id)} />
+                ))}
+            </DropdownMenuRadioGroup>
+            {showNoMatch && (
+              <p className="text-muted-foreground px-2 py-1.5 text-xs">
+                <FormattedMessage
+                  id="composer.runtimePicker.noModelMatch"
+                  defaultMessage="No matching models"
+                />
+              </p>
+            )}
+          </>
         )}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
@@ -411,33 +531,42 @@ function DimensionSub({
 
 // One second-level option row: a menuitemradio whose checked state rides
 // the group value. Selecting keeps the menu open (preventDefault) so the
-// checked mark updates and the fault lines below stay in view.
+// checked mark updates and the fault lines below stay in view. The note,
+// when present, is the runtime-omission warning (issue #529): absent on an
+// ordinary catalog row, and a built-in held id outside the list rides the
+// bare name too -- the pinned-default note retired (issue #1648 feedback).
 function OptionItem({
   id,
   onSelect,
-  unrepresented = false,
+  note,
 }: {
   id: string;
   onSelect: () => void;
-  unrepresented?: boolean;
+  note?: "runtime";
 }) {
+  // Rows render the bare id (issue #1648): the one name form across the
+  // menu, the button readout, and the settings field. The only annotation
+  // left is the runtime-omission warning.
+  const content: ReactNode =
+    note === "runtime" ? (
+      <FormattedMessage
+        id="composer.runtimePicker.unrepresentedModel"
+        defaultMessage="{id} (not offered by this runtime)"
+        values={{ id }}
+      />
+    ) : (
+      id
+    );
   return (
     <DropdownMenuRadioItem
       value={id}
+      title={id}
       onSelect={(e) => {
         e.preventDefault();
         onSelect();
       }}
     >
-      {unrepresented ? (
-        <FormattedMessage
-          id="composer.runtimePicker.unrepresentedModel"
-          defaultMessage="{id} (not offered by this runtime)"
-          values={{ id }}
-        />
-      ) : (
-        id
-      )}
+      <span className="min-w-0 truncate">{content}</span>
     </DropdownMenuRadioItem>
   );
 }
@@ -454,12 +583,13 @@ function ClearingItem({
 }) {
   return (
     <DropdownMenuItem
+      title={label}
       onSelect={(e) => {
         e.preventDefault();
         onClear();
       }}
     >
-      {label}
+      <span className="min-w-0 truncate">{label}</span>
     </DropdownMenuItem>
   );
 }

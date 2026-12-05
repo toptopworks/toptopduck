@@ -44,7 +44,7 @@ describe("buildSidebarModel", () => {
   it("merges an open binding into its persisted row (sid set) and marks active", () => {
     const persisted = [meta("/a.json", "alpha", 0)];
     const open: OpenSession[] = [
-      { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
 
     const { recent } = buildSidebarModel(persisted, open, "uuid-a", NOW);
@@ -82,7 +82,7 @@ describe("buildSidebarModel", () => {
     // in the list_sessions result (async refetch). It becomes a standalone
     // entry stamped to `now` until the persisted list catches up.
     const open: OpenSession[] = [
-      { sid: "uuid-new", name: "", path: "/sessions/uuid-new/recipe.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-new", name: "", path: "/sessions/uuid-new/recipe.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
 
     const { recent } = buildSidebarModel([], open, "uuid-new", NOW);
@@ -103,7 +103,7 @@ describe("buildSidebarModel", () => {
       meta("/b.json", "beta", 0),
     ];
     const open: OpenSession[] = [
-      { sid: "uuid-b", name: "beta", path: "/b.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-b", name: "beta", path: "/b.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
 
     const { recent } = buildSidebarModel(persisted, open, "uuid-b", NOW);
@@ -144,7 +144,7 @@ describe("buildSidebarModel", () => {
   it("still flags the active open row and merges the open binding", () => {
     const persisted = [meta("/a.json", "alpha", 0), meta("/b.json", "beta", 5)];
     const open: OpenSession[] = [
-      { sid: "uuid-b", name: "beta", path: "/b.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-b", name: "beta", path: "/b.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
 
     const { recent } = buildSidebarModel(persisted, open, "uuid-b", NOW);
@@ -277,7 +277,7 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
       return meta(`/s${n}.recipe.json`, `session-${String(n).padStart(2, "0")}`, n);
     });
     const open: OpenSession[] = [
-      { sid: "uuid-active", name: "session-10", path: "/s10.recipe.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-active", name: "session-10", path: "/s10.recipe.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     // The binding is live: queried alone, the stale row carries the active flag.
     const solo = buildSearchEntries(eleven, [], open, "uuid-active", "session-10").main;
@@ -319,7 +319,7 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
     // activate-by-sid instead of re-resuming) and reflects the in-memory name
     // (a rename mid-flight lands without waiting for list_sessions to refresh).
     const open: OpenSession[] = [
-      { sid: "uuid-b", name: "beta renamed", path: "/b.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-b", name: "beta renamed", path: "/b.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     const { main } = buildSearchEntries(twoPersisted(), [], open, "uuid-b", "");
     const beta = main.find((e) => e.path === "/b.json");
@@ -338,7 +338,7 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
     // appears here even when it is the active session. The sidebar still lists
     // it; the modal is a persisted-session jump surface.
     const open: OpenSession[] = [
-      { sid: "uuid-new", name: "unsaved", path: "/sessions/uuid-new/recipe.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-new", name: "unsaved", path: "/sessions/uuid-new/recipe.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     const { main } = buildSearchEntries(twoPersisted(), [], open, "uuid-new", "");
     expect(main.map((e) => e.name)).toEqual(["alpha", "beta"]);
@@ -381,7 +381,7 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
     // set, the row stays metadata-only (no sid, never active).
     const archived = [arch("/c.json", "gamma", 5), arch("/a.json", "alpha-old", 9)];
     const open: OpenSession[] = [
-      { sid: "uuid-c", name: "gamma", path: "/c.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-c", name: "gamma", path: "/c.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     // A non-empty query arms the archived partition ("a" hits every row here).
     const { main, archived: archivedEntries } =
@@ -469,7 +469,7 @@ describe("buildSidebarModel pinned section (ADR-0127, issue #1175)", () => {
     // The just-created entry is synthesized with pinned: false -- only the
     // server's organization join can pin a row.
     const open: OpenSession[] = [
-      { sid: "uuid-new", name: "new", path: "/sessions/uuid-new/recipe.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+      { sid: "uuid-new", name: "new", path: "/sessions/uuid-new/recipe.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
     ];
     const model = buildSidebarModel([], open, null, NOW);
     expect(model.pinned).toEqual([]);
@@ -501,7 +501,7 @@ describe("buildArchivedEntries (ADR-0127, issue #1175)", () => {
 
 describe("buildWorkspaceGroups", () => {
   const OPEN: OpenSession[] = [
-    { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingQuestion: null, pendingSkillInvocations: [] },
+    { sid: "uuid-a", name: "alpha", path: "/a.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
   ];
   const ws = (
     path: string,

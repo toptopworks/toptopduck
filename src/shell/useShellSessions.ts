@@ -1,13 +1,12 @@
 // Runtime open-session state (issue #195). Owns the in-memory OPEN session set
 // + active id (ADR-0060 multi-session) + every action that mutates them:
-// register / createSessionWithQuestion / openPersisted /
-// dropFile / onWebviewDrop / clearPendingIngest / clearPendingQuestion /
-// activateSession / goToEmptyState / closeOpen. The persisted file-ops species
-// (deletePersisted / renameEntry / syncSessionName) composes in via
-// useSessionFileOps (#1155). The resume
-// indicator lives here, and together with the species' persistenceBusy it
-// drives the shell `busy` flag that gates the webview drop listener + the
-// sidebar / topbar / hero disabled states.
+// register / createSessionWithQuestion / openPersisted / clearPendingIngest /
+// clearPendingQuestion / activateSession / goToEmptyState / closeOpen. The
+// persisted file-ops species (deletePersisted / renameEntry / syncSessionName)
+// composes in via useSessionFileOps (#1155). The resume indicator lives here,
+// and together with the species' persistenceBusy it drives the shell `busy`
+// flag that gates the webview drop listener + the sidebar / topbar disabled
+// states.
 //
 // ADR-0068: this is advisory state held in React (NOT TanStack Query) -- the
 // open set is the shell's in-memory bookkeeping, and resumeStatus (here) and
@@ -17,14 +16,17 @@
 // cache slice (ADR-0058 retry / ADR-0055 close / ADR-0063 delete), and
 // openPersisted invalidates after a resume replay.
 //
-// Single webview-level drop router (#81): Tauri's onDragDropEvent is a
-// window-level signal with no hit-test, so exactly one listener (here, in the
-// shell) routes each drop -- cold start mints a new session UNLESS the drop
-// lands on the centered composer bar itself (ADR-0092 Decision 2, #501),
-// otherwise the file lands on the ACTIVE session's ingest via the
-// pendingIngestPaths pipe (#81 A1). This replaces the per-SessionPane
-// FileDropzone listeners, which stacked 1:1 with keep-alive panes and fired N
-// ingests per single drop.
+// Single webview-level drop listener (#81), ADR-0157: Tauri's
+// onDragDropEvent is a window-level signal with no hit-test, so exactly one
+// listener (here, in the shell) forwards every drop to the shell's staging
+// router -- the retired three-branch router (cold-start drop-to-create /
+// in-session immediate ingest / composer-bar inertia, #501) collapsed into
+// ONE route: every drop lands on the composer staging (cold list or the
+// active session's), ingested at the commit boundary. The listener also
+// drives the drag-over hint (enter/leave) and hands over ALL dropped paths
+// (the former first-path-only shape is gone). This replaces the
+// per-SessionPane FileDropzone listeners, which stacked 1:1 with keep-alive
+// panes and fired N ingests per single drop.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { IntlShape } from "react-intl";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -50,7 +52,6 @@ import type { AuthMode } from "../types/approval";
 import { AUTH_MODE_DEFAULT } from "../types/approval";
 import type { SessionRuntimeChoice } from "../types/runtime";
 import type { OpenSession } from "../session/sidebarModel";
-import { isPointOverComposerBar, type DropPoint } from "./dropTarget";
 import { useSessionFileOps } from "./useSessionFileOps";
 
 /** Composer posture the user picked on the cold-start bar before a session
@@ -105,6 +106,12 @@ export interface UseShellSessionsDeps {
   /** From useShellError: surfaces a shell-layer AppError (kind "shell") for a
    *  createSession / openRecipe / save / delete / rename reject. */
   setShellError: (error: AppError | null) => void;
+  /** The staging router (ADR-0157): every webview drop lands here with ALL
+   *  dropped paths. The listener in this hook re-binds when the callback's
+   *  identity moves; App hands the always-stable ref dispatcher (the
+   *  late-bound seam declared beside useShellSessions), so the binding only
+   *  follows the busy gate. */
+  onDropPaths: (paths: string[]) => void;
 }
 
 /** Merged open-set state (issue #205): the session list + the active id move as
@@ -152,6 +159,7 @@ export function useShellSessions({
   queryClient,
   refreshSessions,
   setShellError,
+  onDropPaths,
 }: UseShellSessionsDeps): {
   openSessions: OpenSession[];
   activeSessionId: string | null;
@@ -180,15 +188,20 @@ export function useShellSessions({
     skillInvocations: string[],
     posture: PendingComposerPosture,
     pendingFiles: string[],
+    pendingDirectories: string[],
     workspace?: string | null,
   ) => Promise<boolean>;
   openPersisted: (path: string, name: string) => Promise<void>;
-  dropFile: (path: string) => Promise<void>;
-  /** Route one webview file drop (#81). `position` is the Tauri drop-event
-   *  physical position; on cold start the router hit-tests it against the
-   *  centered composer bar, which is inert to drops (#501). Absent position
-   *  (legacy / test payloads) skips the guard and keeps the pre-#501 route. */
-  onWebviewDrop: (path: string, position?: DropPoint) => void;
+  /** Issue #1715 review: reopen a path the caller JUST closed (the conflict
+   *  Reload leg) -- skips openPersisted's already-open shortcut, whose
+   *  closure state is stale by construction across an awaited close. */
+  reopenPersisted: (path: string, name: string) => Promise<void>;
+  /** True while a file drag hovers the window (the Tauri enter/leave pair):
+   *  the shell renders the one-line "release to add" hint. Cleared on drop
+   *  and on leave; torn down with the listener while `busy` (a drop during a
+   *  resume / persistence wait is swallowed -- the retired listener's gate,
+   *  unchanged). */
+  dragOver: boolean;
   clearPendingIngest: (sid: string) => void;
   /** ADR-0092: clear a consumed pending question after SessionPane fires it. */
   clearPendingQuestion: (sid: string) => void;
@@ -207,6 +220,11 @@ export function useShellSessions({
     path: string,
     newName: string,
   ) => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3): after a conflict "Save As New" resolution the
+   *  open session's backing file moved -- update the open-set entry's path
+   *  (the sidebar's already-open lookup keys on it) and refresh the
+   *  persisted list so the new recipe file appears. */
+  rebindEntryPath: (sid: string, newPath: string) => void;
   /** Sync an open session's display name after the backend auto-names it
    *  (ADR-0089 Decision 4: first terminal turn). Reads the live name from the
    *  backend, updates the in-memory open-session entry, and refreshes the
@@ -404,6 +422,7 @@ export function useShellSessions({
           name: entry.session_name ?? "",
           path: entry.recipe_path,
           pendingIngestPaths: [],
+          pendingDirectories: [],
           pendingQuestion: null,
           pendingSkillInvocations: [],
         });
@@ -440,11 +459,14 @@ export function useShellSessions({
   // Reentry guard: mintingRef blocks a second creation while the
   // createSession IPC is in flight — a fast double-submit on the cold-start
   // bar would otherwise mint two sessions before activeSessionId flips.
-  // Mirrors the droppingRef pattern in dropFile below.
+  // The resumingRef guard in openPersisted below mirrors the pattern.
   const mintingRef = useRef(false);
   const mintAndRegister = useCallback(
     async (opts: {
       pendingIngestPaths?: string[];
+      /** The staged directories riding the same pending channel (ADR-0157):
+       *  consumed by the pane's commit chain BEFORE the file batch. */
+      pendingDirectories?: string[];
       pendingQuestion?: string | null;
       pendingSkillInvocations?: string[];
       posture?: PendingComposerPosture;
@@ -549,6 +571,7 @@ export function useShellSessions({
           name: "",
           path,
           pendingIngestPaths: opts.pendingIngestPaths ?? [],
+          pendingDirectories: opts.pendingDirectories ?? [],
           pendingQuestion: opts.pendingQuestion ?? null,
           pendingSkillInvocations: opts.pendingSkillInvocations ?? [],
         });
@@ -574,6 +597,7 @@ export function useShellSessions({
       skillInvocations: string[],
       posture: PendingComposerPosture,
       pendingFiles: string[],
+      pendingDirectories: string[],
       workspace: string | null = null,
     ): Promise<boolean> => {
       try {
@@ -581,6 +605,7 @@ export function useShellSessions({
           pendingQuestion: question,
           pendingSkillInvocations: skillInvocations,
           pendingIngestPaths: pendingFiles,
+          pendingDirectories,
           posture,
           workspace,
         });
@@ -593,79 +618,18 @@ export function useShellSessions({
     [intl, mintAndRegister, setShellError],
   );
 
-  // Drop-to-create on the empty-state main area (ADR-0061/0089/0092, #81 A1):
-  // mint a persisted session and hand the dropped path to the new SessionPane
-  // as a one-element pendingIngestPaths list. The pane consumes it via
-  // handleIngestMany (the only path that can surface an xlsx NeedsGuidance
-  // dialog); the shell never ingests directly. droppingRef guards a second
-  // drop landing while the first createSession is still in flight. The
-  // window-drop path carries no composer posture (a drop never touches the
-  // bar's pending state).
-  const droppingRef = useRef(false);
-  const dropFile = useCallback(
-    async (path: string) => {
-      if (droppingRef.current) return;
-      droppingRef.current = true;
-      try {
-        await mintAndRegister({ pendingIngestPaths: [path] });
-      } catch (e) {
-        setShellError(toAppError(e, intl, "shell"));
-      } finally {
-        droppingRef.current = false;
-      }
-    },
-    [intl, mintAndRegister, setShellError],
-  );
-
-  // Single webview-level drop router (#81): Tauri's onDragDropEvent is a
-  // window-level signal with no hit-test, so exactly one listener (here) routes
-  // each drop -- cold start mints a new session, otherwise the file lands on
-  // the ACTIVE session's ingest via the pendingIngestPaths pipe (#81 A1).
-  const onWebviewDrop = useCallback(
-    (path: string, position?: DropPoint) => {
-      if (activeSessionId === null) {
-        // ADR-0092 Decision 2 (#501): the centered composer bar itself is
-        // inert to file drops -- a drop ON the bar must not mint a session by
-        // accident. The surrounding empty-state main area keeps the ADR-0061
-        // drop-to-create. The guard is cold-start only: an active-session drop
-        // routes to that session's ingest wherever it lands (AC: the
-        // per-session drop path is unchanged).
-        if (position !== undefined && isPointOverComposerBar(position)) {
-          log.debug(
-            "useShellSessions",
-            "drop swallowed: landed on composer bar",
-          );
-          return;
-        }
-        void dropFile(path);
-        return;
-      }
-      // Route onto the active session's ingest. The guard above and this body
-      // both key off the same closure activeSessionId -- a single source of
-      // truth for "which session is active right now". If a close races the drop
-      // and the target sid is no longer in the set, the map matches nothing and
-      // the drop is a no-op rather than landing on a different session
-      // (issue #205).
-      mapSessions((sessions) =>
-        sessions.map((o) =>
-          o.sid === activeSessionId ? { ...o, pendingIngestPaths: [path] } : o,
-        ),
-      );
-    },
-    [activeSessionId, mapSessions, dropFile],
-  );
-
-  // Clear consumed pending ingest paths (#81 A1, #500): once the SessionPane
-  // has kicked off ingest, OpenSession.pendingIngestPaths is emptied so a
-  // remount cannot re-ingest.
+  // Clear consumed pending ingest payloads (#81 A1, #500, ADR-0157): once
+  // the SessionPane has kicked off the commit chain, the session's pending
+  // file AND directory lists are emptied so a remount cannot re-ingest.
   const clearPendingIngest = useCallback(
     (sid: string) => {
       mapSessions((sessions) =>
         sessions.map((o) =>
           // The length guard keeps the entry identity-stable when nothing is
           // pending (a stale clear cannot churn the pane's consumption effect).
-          o.sid === sid && o.pendingIngestPaths.length > 0
-            ? { ...o, pendingIngestPaths: [] }
+          o.sid === sid &&
+          (o.pendingIngestPaths.length > 0 || o.pendingDirectories.length > 0)
+            ? { ...o, pendingIngestPaths: [], pendingDirectories: [] }
             : o,
         ),
       );
@@ -706,13 +670,17 @@ export function useShellSessions({
   // the mintingRef pattern above; this is what the "Resume blocks the
   // open action" note at the resumeStatus declaration means.
   const resumingRef = useRef(false);
-  const openPersisted = useCallback(
+  // Issue #1715 review (reload-leg fix): the post-close reopen channel --
+  // openPersisted's resume body WITHOUT the already-open shortcut. That
+  // shortcut reads `openSessions` from the CLOSURE, and the conflict Reload
+  // leg calls this right after `closeOpenAndWait` resolves, from inside an
+  // async IIFE whose captured open-set still lists the just-closed session:
+  // the stale check would eat the reopen as an already-open no-op (the pane
+  // just closes, nothing reopens). The resume body below is closure-safe to
+  // call stale -- every open-set write rides apply/registerOpen functional
+  // updates -- so this variant never observes a stale open-set at all.
+  const reopenPersisted = useCallback(
     async (path: string, name: string) => {
-      const existing = openSessions.find((s) => s.path === path);
-      if (existing) {
-        apply((prev) => ({ sessions: prev.sessions, activeId: existing.sid }));
-        return;
-      }
       if (resumingRef.current) return;
       resumingRef.current = true;
       try {
@@ -770,6 +738,7 @@ export function useShellSessions({
             name,
             path,
             pendingIngestPaths: [],
+            pendingDirectories: [],
             pendingQuestion: null,
             pendingSkillInvocations: [],
           });
@@ -799,15 +768,23 @@ export function useShellSessions({
         resumingRef.current = false;
       }
     },
-    [
-      openSessions,
-      apply,
-      intl,
-      queryClient,
-      registerOpen,
-      setShellError,
-      refreshSessions,
-    ],
+    [intl, queryClient, registerOpen, setShellError, refreshSessions],
+  );
+
+  // The sidebar-facing open: idempotent -- an already-open path just
+  // activates. Callers that JUST closed the path (the conflict Reload leg)
+  // must use `reopenPersisted` instead: this shortcut's closure state is
+  // stale by construction across an awaited close.
+  const openPersisted = useCallback(
+    async (path: string, name: string) => {
+      const existing = openSessions.find((s) => s.path === path);
+      if (existing) {
+        apply((prev) => ({ sessions: prev.sessions, activeId: existing.sid }));
+        return;
+      }
+      return reopenPersisted(path, name);
+    },
+    [openSessions, apply, reopenPersisted],
   );
 
   // Synchronous UI teardown for an open session: drop the cache + open-set
@@ -920,6 +897,20 @@ export function useShellSessions({
     [mapSessions],
   );
 
+  // Issue #1715: the conflict "Save As New" resolution moved the open
+  // session's backing file. In-memory the open-set row re-points at the new
+  // path (the already-open lookup + reload addressing key on it); on disk the
+  // persisted list re-scans so the new recipe.json shows up in the sidebar.
+  const rebindEntryPath = useCallback(
+    (sid: string, newPath: string) => {
+      mapSessions((sessions) =>
+        sessions.map((s) => (s.sid === sid ? { ...s, path: newPath } : s)),
+      );
+      refreshSessions();
+    },
+    [mapSessions, refreshSessions],
+  );
+
   // Issue #1353 (ADR-0089 Decision 4 calibrated): mount-once listener for
   // the backend's turn-start auto-name push (the same long-lived posture as
   // the pane's turn-progress listener, ADR-0059 C-4 -- mount listen once,
@@ -970,24 +961,40 @@ export function useShellSessions({
 
   const busy = persistenceBusy || resumeStatus.kind !== "idle";
 
+  // Drag-over hint state (ADR-0157): enter/leave drive the one-line
+  // "release to add" hint; drop and leave clear it. Plain boolean -- no
+  // counting of concurrent drags (the OS delivers one hover stream at a
+  // time).
+  const [dragOver, setDragOver] = useState(false);
+
   // Busy-gated webview drop listener (#204): torn down while a resume or a
   // persistence wait holds `busy`, re-bound once it clears. Declared after
   // the file-ops composition because `busy` reads the species'
-  // persistenceBusy.
+  // persistenceBusy. ADR-0157: every drop forwards ALL paths to the shell's
+  // staging router (onDropPaths) -- no hit-test, no direct mint (the
+  // retired drop-to-create route), no first-path-only truncation.
   useEffect(() => {
     if (busy) return;
     const app = getCurrentWebviewWindow();
     const unlisten = app.onDragDropEvent((event) => {
-      if (event.payload.type === "drop" && event.payload.paths.length > 0) {
-        // The drop position rides along so the cold-start router can hit-test
-        // the centered composer bar (#501).
-        onWebviewDrop(event.payload.paths[0], event.payload.position);
+      if (event.payload.type === "enter") {
+        setDragOver(true);
+      } else if (event.payload.type === "leave") {
+        setDragOver(false);
+      } else if (event.payload.type === "drop" && event.payload.paths.length > 0) {
+        setDragOver(false);
+        onDropPaths(event.payload.paths);
       }
     });
     return () => {
+      // Clear the hint on teardown: the leave event that would end a drag
+      // can be lost when busy tears the listener down mid-drag (a resume or
+      // a persistence wait starting while files hover) -- without this the
+      // hint pill would stick until the next drag.
+      setDragOver(false);
       void unlisten.then((u) => u());
     };
-  }, [busy, onWebviewDrop]);
+  }, [busy, onDropPaths]);
 
   return {
     openSessions,
@@ -998,8 +1005,8 @@ export function useShellSessions({
     resumeStatus,
     createSessionWithQuestion,
     openPersisted,
-    dropFile,
-    onWebviewDrop,
+    reopenPersisted,
+    dragOver,
     clearPendingIngest,
     clearPendingQuestion,
     closeOpen,
@@ -1008,6 +1015,7 @@ export function useShellSessions({
     setPinned,
     setArchived,
     renameEntry,
+    rebindEntryPath,
     syncSessionName,
   };
 }

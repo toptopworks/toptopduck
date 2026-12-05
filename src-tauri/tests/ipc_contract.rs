@@ -12,7 +12,7 @@ use toptopduck_lib::commands::LiveSessionEntry;
 use toptopduck_lib::{
     DatasetDescriptor, DatasetPrivacy, GuidanceReason, GuidanceRequest, GuidanceSheet,
     GuidanceSheetState, LoadError, LoadOutcome, RectifyProvenance, SessionId, SheetRectify,
-    Tunables,
+    SourceKind, Tunables,
 };
 
 /// Serialize `value`, assert the JSON equals `expected` (the pinned wire
@@ -114,6 +114,7 @@ fn sample_descriptor() -> DatasetDescriptor {
         privacy: DatasetPrivacy::default(),
         size_bytes: 0,
         stale: None,
+        source_kind: SourceKind::File,
     }
 }
 
@@ -125,7 +126,33 @@ fn load_outcome_loaded_carries_descriptor_in_data() {
     // so the cross-PRD contract (issue #9) is pinned here for the frontend mirror.
     assert_wire(
         &LoadOutcome::Loaded(sample_descriptor()),
-        r#"{"kind":"Loaded","data":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]}}}"#,
+        r#"{"kind":"Loaded","data":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"file"}}"#,
+    );
+}
+
+#[test]
+fn directory_view_serializes_with_the_snake_case_source_kind() {
+    // ADR-0156 D1: the frontend mirrors SourceKind through hand-written
+    // string literals, and the two-word variant is exactly where a
+    // snake_case rename is easiest to mistype -- pin the "directory_view"
+    // wire value the four TS equality checks branch on, the same way the
+    // sibling rename_all enums carry their pins.
+    let mut directory = sample_descriptor();
+    directory.source_kind = SourceKind::DirectoryView;
+    assert_wire(
+        &LoadOutcome::Loaded(directory),
+        r#"{"kind":"Loaded","data":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"directory_view"}}"#,
+    );
+}
+
+#[test]
+fn directory_glob_escape_serializes_as_a_bare_kind() {
+    // The glob-metacharacter refusal (ADR-0156 D2) rides the same envelope
+    // as its sibling directory kinds -- a bare kind tag, no data payload,
+    // mirroring DirectoryNoParquet.
+    assert_wire(
+        &LoadError::DirectoryGlobEscape,
+        r#"{"kind":"DirectoryGlobEscape"}"#,
     );
 }
 
@@ -245,7 +272,7 @@ fn turn_outcome_materialized_carries_the_promotion_chain_and_assumption() {
             body: None,
             assumption: None,
         },
-        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]}},"sql":"SELECT 1"}],"viz":null,"body":null,"assumption":null}}"#,
+        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"file"},"sql":"SELECT 1"}],"viz":null,"body":null,"assumption":null}}"#,
     );
 }
 
@@ -272,7 +299,7 @@ fn turn_outcome_materialized_carries_a_viz_spec() {
             body: None,
             assumption: None,
         },
-        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]}},"sql":"SELECT 1"}],"viz":{"kind":"bar","spec":"{\"mark\":\"bar\"}"},"body":null,"assumption":null}}"#,
+        r#"{"kind":"Materialized","data":{"promotions":[{"dataset":{"reference_name":"people","display_name":"people","source_path":"/x/m.csv","columns":[],"row_count":0,"sample":[],"fingerprint":"abcd","size_bytes":0,"rectify":{"kind":"NotApplicable"},"privacy":{"send_samples":true,"type_only_columns":[]},"source_kind":"file"},"sql":"SELECT 1"}],"viz":{"kind":"bar","spec":"{\"mark\":\"bar\"}"},"body":null,"assumption":null}}"#,
     );
 }
 
@@ -323,27 +350,32 @@ fn row_read_error_serializes_adjacently_tagged() {
 #[test]
 fn remove_source_error_serializes_adjacently_tagged() {
     // RemoveSourceError crosses IPC wrapped in SessionError::RemoveSource (issue
-    // #121). NotFound / NotActive / InvalidContinueWith are newtype variants
-    // (string under data); IsActive is a struct variant.
+    // #121). NotFound is the unknown-name refusal; Materialized routes a result
+    // to discard instead (issue #1712). Both are newtype variants (string under
+    // data).
     use toptopduck_lib::RemoveSourceError;
     assert_wire(
         &RemoveSourceError::NotFound("people".into()),
         r#"{"kind":"NotFound","data":"people"}"#,
     );
     assert_wire(
-        &RemoveSourceError::IsActive {
-            reference_name: "people".into(),
-            display_name: "员工表".into(),
-        },
-        r#"{"kind":"IsActive","data":{"reference_name":"people","display_name":"员工表"}}"#,
+        &RemoveSourceError::Materialized("result_1".into()),
+        r#"{"kind":"Materialized","data":"result_1"}"#,
+    );
+}
+
+#[test]
+fn discard_result_error_serializes_adjacently_tagged() {
+    // DiscardResultError crosses IPC wrapped in SessionError::DiscardResult
+    // (issue #1712). Both variants are newtype (string under data).
+    use toptopduck_lib::DiscardResultError;
+    assert_wire(
+        &DiscardResultError::NotFound("ghost".into()),
+        r#"{"kind":"NotFound","data":"ghost"}"#,
     );
     assert_wire(
-        &RemoveSourceError::NotActive("people".into()),
-        r#"{"kind":"NotActive","data":"people"}"#,
-    );
-    assert_wire(
-        &RemoveSourceError::InvalidContinueWith("ghost".into()),
-        r#"{"kind":"InvalidContinueWith","data":"ghost"}"#,
+        &DiscardResultError::NotMaterialized("people".into()),
+        r#"{"kind":"NotMaterialized","data":"people"}"#,
     );
 }
 
@@ -357,8 +389,36 @@ fn delete_impact_entry_serializes_flat() {
         &DeleteImpactEntry {
             reference_name: "result_1".into(),
             display_name: "员工表".into(),
+            conservative: false,
         },
-        r#"{"reference_name":"result_1","display_name":"员工表"}"#,
+        r#"{"reference_name":"result_1","display_name":"员工表","conservative":false}"#,
+    );
+}
+
+#[test]
+fn lineage_view_serializes_with_snake_case_enums() {
+    // LineageView (ADR-0159 D6) crosses IPC as a plain struct carrying only
+    // the root precision and the upstream closure. Both enums serialize
+    // snake_case, which the TS side compares as bare string literals -- the
+    // casing and the two-field shape are load-bearing on the wire.
+    use toptopduck_lib::model::{LineageKind, LineageNode, LineagePrecision, LineageView};
+    assert_wire(
+        &LineageView {
+            precision: LineagePrecision::Conservative,
+            upstream: vec![LineageNode {
+                reference_name: String::new(),
+                display_name: String::new(),
+                precision: LineagePrecision::Conservative,
+                kind: LineageKind::ConservativeSentinel,
+                upstream: Vec::new(),
+                invalidated_by: None,
+            }],
+        },
+        concat!(
+            r#"{"precision":"conservative","upstream":[{"reference_name":"","#,
+            r#""display_name":"","precision":"conservative","#,
+            r#""kind":"conservative_sentinel","upstream":[]}]}"#
+        ),
     );
 }
 
@@ -791,6 +851,7 @@ fn trace_entry_view_is_a_flat_snake_case_object() {
     use toptopduck_lib::{OperationKind, TraceEntryView, TraceRound};
     assert_wire(
         &TraceEntryView {
+            summary_detail: None,
             id: None,
             name: "explore".into(),
             operation_kind: OperationKind::Read,
@@ -814,6 +875,7 @@ fn trace_entry_view_is_a_flat_snake_case_object() {
     // own flat shape).
     assert_wire(
         &TraceEntryView {
+            summary_detail: None,
             id: None,
             name: "analyst".into(),
             operation_kind: OperationKind::Execute,
@@ -829,6 +891,7 @@ fn trace_entry_view_is_a_flat_snake_case_object() {
                 thinking: None,
                 text: Some("child prose".into()),
                 calls: vec![TraceEntryView {
+                    summary_detail: None,
                     id: None,
                     name: "explore".into(),
                     operation_kind: OperationKind::Read,
@@ -852,6 +915,7 @@ fn trace_entry_view_is_a_flat_snake_case_object() {
     // absence every field above pins.
     assert_wire(
         &TraceEntryView {
+            summary_detail: None,
             id: None,
             name: "edit".into(),
             operation_kind: OperationKind::Write,
@@ -1051,10 +1115,16 @@ fn session_error_serializes_as_adjacently_tagged_kind_data() {
     // Issue #121: source-management domain errors wrap their typed sub-enums the
     // same way Resume wraps ResumeError -- the frontend recurses `<variant>.
     // data.kind` uniformly. Each inner enum keeps its own kind/data shape.
-    use toptopduck_lib::{RemoveSourceError, RenameError, RenameSessionError, RowReadError};
+    use toptopduck_lib::{
+        DiscardResultError, RemoveSourceError, RenameError, RenameSessionError, RowReadError,
+    };
     assert_wire(
         &SessionError::RemoveSource(RemoveSourceError::NotFound("people".into())),
         r#"{"kind":"RemoveSource","data":{"kind":"NotFound","data":"people"}}"#,
+    );
+    assert_wire(
+        &SessionError::DiscardResult(DiscardResultError::NotMaterialized("people".into())),
+        r#"{"kind":"DiscardResult","data":{"kind":"NotMaterialized","data":"people"}}"#,
     );
     assert_wire(
         &SessionError::RenameDataset(RenameError::DisplayTaken("员工表".into())),
@@ -1180,10 +1250,6 @@ fn resume_error_serializes_adjacently_tagged() {
         },
         r#"{"kind":"Replay","data":{"reference_name":"result_1","detail":"d"}}"#,
     );
-    assert_wire(
-        &ResumeError::ActiveMissing("ghost".into()),
-        r#"{"kind":"ActiveMissing","data":"ghost"}"#,
-    );
     // Unit variants omit data.
     assert_wire(&ResumeError::Cancelled, r#"{"kind":"Cancelled"}"#);
     assert_wire(&ResumeError::Aborted, r#"{"kind":"Aborted"}"#);
@@ -1227,6 +1293,7 @@ fn turn_phase_serializes_externally_tagged() {
     );
     assert_wire(
         &TurnPhase::ToolCallStarted {
+            summary_detail: None,
             id: None,
             name: "materialize".into(),
             operation_kind: OperationKind::Write,
@@ -1237,6 +1304,7 @@ fn turn_phase_serializes_externally_tagged() {
     );
     assert_wire(
         &TurnPhase::ToolCallCompleted(TraceEntryView {
+            summary_detail: None,
             id: None,
             name: "materialize".into(),
             operation_kind: OperationKind::Write,
@@ -1285,6 +1353,7 @@ fn delegation_live_phases_carry_identity_and_full_text() {
     use toptopduck_lib::{OperationKind, TraceEntryView, TurnPhase};
     assert_wire(
         &TurnPhase::ToolCallStarted {
+            summary_detail: None,
             id: Some("gateway-1".into()),
             name: "analyst".into(),
             operation_kind: OperationKind::Execute,
@@ -1295,6 +1364,7 @@ fn delegation_live_phases_carry_identity_and_full_text() {
     );
     assert_wire(
         &TurnPhase::ToolCallCompleted(TraceEntryView {
+            summary_detail: None,
             id: Some("gateway-1".into()),
             name: "analyst".into(),
             operation_kind: OperationKind::Execute,
@@ -1336,6 +1406,7 @@ fn turn_record_carries_round_grouped_trace_and_timestamps() {
         }),
         text: Some("先看一眼数据。".into()),
         calls: vec![TraceEntryView {
+            summary_detail: None,
             id: None,
             name: "explore".into(),
             operation_kind: OperationKind::Read,
@@ -1644,12 +1715,21 @@ fn provider_config_serializes_the_nullable_active_pointer() {
         active_profile: None,
     };
     assert_wire(&zero, r#"{"profiles":[],"active_profile":null}"#);
+    // ADR-0154: a profile's model is nullable -- the unpinned state (the
+    // seeded skeleton pins none) crosses as an explicit null, matching the
+    // `string | null` mirror; a pinned profile crosses its id verbatim.
     let seeded = ProviderConfig {
         profiles: vec![ProviderProfile::default_anthropic()],
         active_profile: Some(ProfileId("default".into())),
     };
     assert_wire(
         &seeded,
+        r#"{"profiles":[{"id":"default","display_name":"Anthropic","protocol":"anthropic","base_url":"https://api.anthropic.com","model":null}],"active_profile":"default"}"#,
+    );
+    let mut pinned = seeded.clone();
+    pinned.profiles[0].model = Some("claude-sonnet-4-6".into());
+    assert_wire(
+        &pinned,
         r#"{"profiles":[{"id":"default","display_name":"Anthropic","protocol":"anthropic","base_url":"https://api.anthropic.com","model":"claude-sonnet-4-6"}],"active_profile":"default"}"#,
     );
 }
@@ -1868,7 +1948,8 @@ fn user_adapter_row_wire_shape() {
 /// struct -- the shape `src/types/runtime.ts` mirrors. The None forms pin the
 /// "no selection / no discovery yet" honest defaults; the Some form pins the
 /// nested DiscoveredRuntime shape (snake_case fields, also the persisted
-/// recipe header shape).
+/// recipe header shape). `in_scope` (ADR-0154) rides last: whether the held
+/// pair injects on the next turn as displayed.
 #[test]
 fn session_model_config_wire_shape() {
     use toptopduck_lib::commands::SessionModelConfig;
@@ -1878,8 +1959,9 @@ fn session_model_config_wire_shape() {
             model: None,
             thought_level: None,
             cached_discovered: None,
+            in_scope: false,
         },
-        r#"{"model":null,"thought_level":null,"cached_discovered":null}"#,
+        r#"{"model":null,"thought_level":null,"cached_discovered":null,"in_scope":false}"#,
     );
     assert_wire(
         &SessionModelConfig {
@@ -1894,8 +1976,9 @@ fn session_model_config_wire_shape() {
                 thought_level_config_id: Some("reasoning_effort".into()),
                 adapter_id: Some("gemini-cli".into()),
             }),
+            in_scope: true,
         },
-        r#"{"model":"fake-opus","thought_level":"high","cached_discovered":{"models":["fake-opus","fake-sonnet"],"current_model":"fake-opus","thought_levels":["low"],"current_thought_level":null,"model_config_id":"model","thought_level_config_id":"reasoning_effort","adapter_id":"gemini-cli"}}"#,
+        r#"{"model":"fake-opus","thought_level":"high","cached_discovered":{"models":["fake-opus","fake-sonnet"],"current_model":"fake-opus","thought_levels":["low"],"current_thought_level":null,"model_config_id":"model","thought_level_config_id":"reasoning_effort","adapter_id":"gemini-cli"},"in_scope":true}"#,
     );
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { DatasetDetail } from "../DatasetDetail";
-import type { DatasetDescriptor } from "../../../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../../../types/dataset";
 import { mockDataset, mockSamplePage, staleDataset } from "./helpers";
 import { IntlProvider } from "react-intl";
 import { renderI18n } from "../../common/__tests__/helpers";
@@ -18,6 +18,29 @@ const LOADED_PREVIEW = {
 } as const;
 
 describe("DatasetDetail", () => {
+  it("renders the directory origin, source-directory label, and no fingerprint line (ADR-0156)", () => {
+    // A reference-form dataset shows the directory path under its own label
+    // with NO fingerprint line -- a live source tracks no content identity,
+    // and a flipped kind ternary would ship "Fingerprint: " with an empty
+    // mono code span (the provenance origin names the live-source shape).
+    const directoryDataset: WorkingSetRow = {
+      ...mockDataset,
+      source_path: "C:/data/logs",
+      source_kind: "directory_view",
+      size_bytes: 0,
+      fingerprint: "",
+      provenance: "directory_view",
+    };
+    renderI18n(<DatasetDetail dataset={directoryDataset} {...LOADED_PREVIEW} />);
+    expect(screen.getByText(/来源目录：C:\/data\/logs/)).toBeInTheDocument();
+    expect(screen.queryByText(/指纹/)).toBeNull();
+    expect(
+      screen.getByText(/引用外部目录/),
+    ).toBeInTheDocument();
+    // size 0 is by design for a snapshot-less source: no Size line either.
+    expect(screen.queryByText(/大小/)).toBeNull();
+  });
+
   it("renders canonical column types and the live sample page", () => {
     renderI18n(<DatasetDetail dataset={mockDataset} {...LOADED_PREVIEW} />);
     expect(screen.getByText("BIGINT")).toBeInTheDocument();

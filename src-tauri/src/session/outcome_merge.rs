@@ -131,6 +131,7 @@ pub(super) fn turn_outcome_from_loop(
             TurnOutcome::Cancelled(Some(CancelledReason::NoProgress))
         }
         Termination::NotWired => TurnOutcome::Failed(TurnFailure::NotWired),
+        Termination::NoModel => TurnOutcome::Failed(TurnFailure::NoModel),
         Termination::InvalidConfig(detail) => {
             TurnOutcome::Failed(TurnFailure::InvalidConfig { detail })
         }
@@ -314,7 +315,7 @@ mod tests {
     use super::{merge_outcomes, no_progress_kill_summary, turn_outcome_from_loop, GatewayOutcome};
     use crate::approval::OperationKind;
     use crate::model::{
-        CancelledReason, DatasetDescriptor, ThinkingTrace, TurnFailure, TurnOutcome,
+        CancelledReason, DatasetDescriptor, SourceKind, ThinkingTrace, TurnFailure, TurnOutcome,
     };
     use crate::session::loop_contract::{
         LoopOutcome, LoopRound, NoProgressDetail, Termination, TraceEntry,
@@ -338,6 +339,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -347,6 +349,7 @@ mod tests {
     /// replacement, issue #817).
     fn trace_entry(id: &str, name: &str, success: bool) -> TraceEntry {
         TraceEntry {
+            summary_detail: None,
             tool_use_id: id.into(),
             name: name.into(),
             operation_kind: OperationKind::Read,

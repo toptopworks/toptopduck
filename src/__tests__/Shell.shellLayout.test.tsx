@@ -1,6 +1,6 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry, TurnOutcome } from "../types/thread";
@@ -117,13 +117,16 @@ describe("App three-column shell (issue #79 ACs)", () => {
     expect(sidebar?.hasAttribute("inert")).toBe(false);
   });
 
-  it("shows the hero empty state when no result is viewed (ADR-0062 R2 hero)", async () => {
+  it("shows the start tab all-empty face when nothing is viewable (ADR-0155)", async () => {
     render(<App />);
     await openSession();
-    // The hero's drop hint is visible in the default 结果 tab. The
-    // standalone pick button retired into the composer "+" file section
-    // (issue #351); the hero keeps the drag-and-drop shortcut copy.
-    expect(screen.getByText(/把数据文件拖到窗口/)).toBeInTheDocument();
+    // The instance strip: no result / dataset content means no instance tab
+    // -- the strip is empty and the start face IS the add-data card (issue
+    // #792's card, re-homed under the start keys), held open by the "+" pin.
+    expect(screen.getByText(/这里还什么都没有/)).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "开始" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 
   it("derives result content after a Materialized ask (R2 result state)", async () => {
@@ -141,11 +144,21 @@ describe("App three-column shell (issue #79 ACs)", () => {
     state.thread = [recordedTurn("总共几行", outcome)];
     render(<App />);
     await openSession();
+    // The thread already carries a Materialized turn, so the resume truth
+    // spends the first-result guard (ADR-0155) -- the ask's promotion opens
+    // its instance tab pane-side without moving the fold the user opened.
+    fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
     fireEvent.change(screen.getByLabelText("提问"), { target: { value: "总共几行" } });
     fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    // The settled promotion opens + focuses its result tab (the tab names
+    // the node, #1719; no display-named descriptor in this fixture, so the
+    // label is the reference-name fallback).
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "result_1" })).toHaveAttribute("aria-selected", "true"),
+    );
     // The right-sidebar ResultView heading appears (chart+table pane).
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /总共几行/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
   });
 
@@ -153,15 +166,21 @@ describe("App three-column shell (issue #79 ACs)", () => {
     // Two results in the thread; R5 init views the last (result_2). Clicking
     // result_1 in the rail moves viewedResult to result_1 with no backend
     // mutation -- active is server truth, untouched by the click.
-    const r1 = src("result_1");
-    const r2 = src("result_2");
+    const r1: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    const r2: WorkingSetRow = { ...src("result_2"), provenance: "materialized" };
     state.workingSet = [r1, r2];
     state.thread = [materializedTurn("result_1"), materializedTurn("result_2")];
     render(<App />);
     await openSession();
-    // R5 init: viewedResult <- last Materialized (result_2).
+    // The resume lands no view (#1689: the strip starts at start-only), so
+    // the user opens the last Materialized from the start index first.
+    fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    {
+      const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+      fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
+    }
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument(),
     );
     // Baseline: openSession's creation turn already fired one (rejected) ask.
     const asksBeforeClick = vi.mocked(askQuestion).mock.calls.length;
@@ -169,7 +188,7 @@ describe("App three-column shell (issue #79 ACs)", () => {
     fireEvent.click(screen.getByRole("button", { name: /结果：result_1/ }));
     // viewedResult moved to result_1; the right sidebar now shows result_1.
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
     // No NEW ask / mutation IPC fired by the click -- active is untouched.
     expect(vi.mocked(askQuestion).mock.calls.length).toBe(asksBeforeClick);
@@ -220,16 +239,17 @@ describe("App three-column shell (issue #79 ACs)", () => {
   });
 
   it("keeps the right sidebar inert to a textual last turn; a rail click moves viewedResult (ADR-0114)", async () => {
-    // End-to-end chain: R5 resume lands viewedResult on the LAST Materialized
-    // (result_2). The last turn is a Clarify -- the rail is its read surface,
+    // End-to-end chain: the resume lands no view (#1689), so the test opens
+    // result_2 by hand first. The last turn is a Clarify -- the rail is its
+    // read surface,
     // and the right sidebar reacts not at all (still showing result_2, the exact
     // "keep showing what was being viewed" AC). Clicking an EARLIER
     // Materialized result in the rail moves ONLY viewedResult (no pin flag)
     // -> the right sidebar shows result_1's table. This is the full
     // handleSelectResult -> deriveRightSidebarContent path the pure-function
     // unit test alone cannot cover.
-    const r1 = src("result_1");
-    const r2 = src("result_2");
+    const r1: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    const r2: WorkingSetRow = { ...src("result_2"), provenance: "materialized" };
     state.workingSet = [r1, r2];
     state.thread = [
       materializedTurn("result_1"),
@@ -249,13 +269,18 @@ describe("App three-column shell (issue #79 ACs)", () => {
     render(<App />);
     await openSession();
     // The rail renders the Clarify turn; the right sidebar still shows result_2
-    // (resume landing) -- the textual last turn changed nothing.
+    // (opened from the start index) -- the textual last turn changed nothing.
     await waitFor(() => expect(document.querySelector(".turn-outcome.textual")).toBeInTheDocument());
-    expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    {
+      const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+      fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
+    }
+    expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument();
     // Click result_1 in the rail -> only viewedResult moves -> right sidebar shows result_1's table.
     fireEvent.click(screen.getByRole("button", { name: /结果：result_1/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_1/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_1/ })).toBeInTheDocument(),
     );
   });
 
@@ -289,28 +314,35 @@ describe("App three-column shell (issue #79 ACs)", () => {
     const card = document.querySelector(".turn-outcome.failed") as HTMLElement;
     expect(within(card).getByText("执行失败")).toBeInTheDocument(); // error.turn.execution
     expect(within(card).getByText("no_such_col")).toBeInTheDocument(); // fold detail
-    // The right sidebar shows no outcome card for the failed turn.
-    expect(document.querySelector(".right-sidebar-hero")).toBeInTheDocument();
+    // The right sidebar shows no outcome card for the failed turn -- a failed
+    // turn resolves no result content, so no instance tab ever opens (the
+    // kind chips retired with #1689): the strip holds the "+" pin alone.
+    expect(screen.queryByRole("tab", { name: "开始" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 
-  it("elevates working-set panels with shadow-sm (issue #222)", async () => {
+  it("elevates the start tab's all-empty card with shadow-sm (issue #222)", async () => {
     // ADR-0067 (2) + issue #222: in-content cards share one elevation language
     // with the floating dialog (shadow-lg) / popover (shadow-md) layer above
-    // them. The working-set master/detail panels carry the Tailwind shadow-sm
-    // utility -- no new --shadow-* token (ADR-0067 (2) rules one out). The
-    // rail turn-card (ADR-0047) stays flat (rail density should not lift) and
-    // the degrade-card stays shadow-none (its left border is the emphasis),
-    // so neither is pinned here. jsdom cannot paint a box-shadow, but it CAN
-    // assert the className, so a regression that drops shadow-sm while
-    // leaving the bg-card/border chrome stays caught (same pin shape as the
-    // SessionSidebar session-menu shadow-md tests).
-    state.workingSet = [src("result_1")];
+    // them. The working-set master/detail panels retired with #1689; the
+    // right sidebar's surviving .panel consumer is the start tab's all-empty
+    // card, which carries the Tailwind shadow-sm utility -- no new --shadow-*
+    // token (ADR-0067 (2) rules one out). The rail turn-card (ADR-0047) stays
+    // flat (rail density should not lift) and the degrade-card stays
+    // shadow-none (its left border is the emphasis), so neither is pinned
+    // here. jsdom cannot paint a box-shadow, but it CAN assert the className,
+    // so a regression that drops shadow-sm while leaving the bg-card/border
+    // chrome stays caught (same pin shape as the SessionSidebar session-menu
+    // shadow-md tests).
     render(<App />);
     await openSession();
-    // Working set tab: both master/detail .panel sections carry shadow-sm.
-    fireEvent.click(screen.getByRole("tab", { name: /工作集/ }));
-    await waitFor(() => expect(document.querySelectorAll(".panel")).toHaveLength(2));
-    document.querySelectorAll(".panel").forEach((panel) => {
+    // The all-empty face lives on the start tab once the working-set read
+    // lands empty.
+    await screen.findByText(/这里还什么都没有/);
+    const panels = document.querySelectorAll(".right-sidebar-body .panel");
+    expect(panels).toHaveLength(1);
+    panels.forEach((panel) => {
       expect(panel.className.split(/\s+/)).toContain("shadow-sm");
     });
   });

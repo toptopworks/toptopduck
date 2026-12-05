@@ -697,3 +697,62 @@ describe("QuestionBar quote materialization (#1573)", () => {
     expect(children[1]).toHaveAttribute("data-testid", "skill-slot");
   });
 });
+
+describe("QuestionBar data chips (ADR-0157)", () => {
+  it("seats the data chips FIRST in the input row (data -> quotes -> skills)", () => {
+    const { container } = renderQuestionBar(
+      <QuestionBar
+        onSubmit={() => {}}
+        onCancel={() => {}}
+        loading={false}
+        skillPicker={{
+          onPick: () => {},
+          chips: {
+            node: <div data-testid="skill-slot" />,
+            onBackspace: () => {},
+          },
+        }}
+        quoteChips={{
+          node: <div data-testid="quote-slot" />,
+          quotes: ["q"],
+        }}
+        dataChips={{ node: <div data-testid="data-slot" /> }}
+      />,
+    );
+    const row = container.querySelector(".flex.flex-wrap.items-start") as HTMLElement;
+    const children = Array.from(row.children);
+    expect(children[0]).toHaveAttribute("data-testid", "data-slot");
+    expect(children[1]).toHaveAttribute("data-testid", "quote-slot");
+    expect(children[2]).toHaveAttribute("data-testid", "skill-slot");
+  });
+
+  it("an empty draft stays disabled with data chips staged (data never releases a bare submit)", () => {
+    renderQuestionBar(
+      <QuestionBar
+        onSubmit={() => {}}
+        onCancel={() => {}}
+        loading={false}
+        draft=""
+        setDraft={() => {}}
+        dataChips={{ node: <div data-testid="data-slot" /> }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "提问" })).toBeDisabled();
+  });
+
+  it("a non-empty draft submits normally with data chips staged (the bar carries no data)", () => {
+    const onSubmit = vi.fn();
+    renderQuestionBar(
+      <QuestionBar
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+        loading={false}
+        draft="分析这批数据"
+        setDraft={() => {}}
+        dataChips={{ node: <div data-testid="data-slot" /> }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    expect(onSubmit).toHaveBeenCalledWith("分析这批数据");
+  });
+});

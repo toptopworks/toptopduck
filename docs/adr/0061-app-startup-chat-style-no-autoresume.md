@@ -1,5 +1,8 @@
 # 启动语义：Chat 风格（不自动 resume + 左栏全列表 + 新会话空态合并 + 不预创建实例）
 
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：Decision「右侧 workspace 新会话空态（hero 拖放区）」的 hero 空态退役——空会话点开右栏渲染开始 tab 的全空脸（复用工作集空态卡、文案迁开始命名空间键），窗口级拖放入口保留。「不自动 resume + 不预创建实例 + 空态合并」等启动语义保留。详见 ADR-0155。
+> 部分被 [ADR-0157](./0157-composer-unified-staging.md) 取代：Decision「拖入 / 选择文件（到欢迎屏 hero 拖放区）…→ `createSession` + 加源（一步到位）」的拖拽直接铸会话路径**退役**——拖拽一律挂 composer 暂存、随提交接入；窗口级单一拖放监听**保留**。详见 ADR-0157。
+
 ## Decision
 
 app 冷启动看到什么，定为 **Chat 风格**（如 ChatGPT）——**不自动 resume 上次会话、不预创建会话实例**，让用户主动选：
@@ -59,3 +62,4 @@ ADR-0034（recipe 持久化 + eager resume）+ 0035（resume 完整性校验）+
 - **被 ADR-0062 补（resume 后 viewedResult 初始化）**：本 ADR resume 路径补「重放完成后前端 setViewedResult ← thread 末个 Materialized」。见 ADR-0062 R5。
 - **被 ADR-0089 精确化**：本 ADR session 列表来源（`list_sessions` 扫描 .duck）的扫描根变为 `sessions/` 管理子目录；每个会话是一个 per-session 目录（`{uuid}/session.duck`）。启动行为（Chat 风格、不自动 resume、不预创建实例）不变。
 - **被 ADR-0092 校准**：本 ADR「QuestionBar: disabled（无源）」过时（ADR-0087 使 DuckDB 非必须，无源可提问）；「不预创建实例」保留不变；启动空态从 hero 拖放区改为居中 `QuestionBar`（bar 上提 shell 级，取代 `ColdStartHero`）；hero 拖放路径保留，载体从 hero 换成空态主区域。会话创建时机从「点 hero CTA / sidebar +」改为「居中 bar 首次提交」。见 ADR-0092。
+- **被 ADR-0157 校准**：Decision 2 的拖入即 `createSession` 路径退役——窗口级单一拖放监听保留，路由收敛为一支：拖拽一律挂 composer 暂存、随提交接入，不再铸会话；`createSession` 触发点收敛为居中 bar 首次提交。见 ADR-0157。

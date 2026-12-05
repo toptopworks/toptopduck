@@ -1,7 +1,6 @@
 import { useIntl } from "react-intl";
 import { Puzzle, X } from "lucide-react";
-import { bareButtonReset } from "../../lib/buttonReset";
-import { CHIP_FACE } from "./chip-face";
+import { CHIP_FACE, CHIP_REMOVE_BUTTON } from "./chip-face";
 
 // Skill chips (ADR-0112 trigger-then-stage, calibrated by ADR-0119
 // Decision 5): the composer's display of THIS turn's staged invocations,
@@ -40,7 +39,7 @@ export function ComposerSkillChips({ names, onRemove }: ComposerSkillChipsProps)
           {onRemove && (
             <button
               type="button"
-              className={`${bareButtonReset} hover:bg-transit -m-0.5 shrink-0 rounded-sm p-0.5 text-muted-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
+              className={CHIP_REMOVE_BUTTON}
               aria-label={intl.formatMessage(
                 {
                   id: "composer.skillChips.removeLabel",

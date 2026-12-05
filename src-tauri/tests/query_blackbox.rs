@@ -20,13 +20,13 @@ use serde_json::json;
 use toptopduck_lib::provider::tool_calling::{
     ToolTurnMessage, ToolTurnReply, ToolTurnRequest, ToolUse,
 };
-use toptopduck_lib::session::PosturePair;
+use toptopduck_lib::session::{PosturePair, StampedPosture};
 use toptopduck_lib::{
-    ActiveResolution, ApprovalRequestBody, ApprovalResponse, ApprovalSink, ApprovalState,
-    CancelToken, DatasetPrivacy, ExportRowsError, FakeProvider, LoadOutcome, OperationKind,
-    ProviderError, ResumeEvent, ResumeProgress, RowReadError, Session, SessionId, SourceResolution,
-    TextKind, ThreadEntry, TraceEntryView, TurnFailure, TurnInputs, TurnOutcome, TurnPhase,
-    TurnProgress, TurnRecord,
+    ApprovalRequestBody, ApprovalResponse, ApprovalSink, ApprovalState, CancelToken,
+    DatasetPrivacy, ExportRowsError, FakeProvider, LoadOutcome, OperationKind, ProviderError,
+    ResumeEvent, ResumeProgress, RowReadError, Session, SessionId, SourceResolution, TextKind,
+    ThreadEntry, TraceEntryView, TurnFailure, TurnInputs, TurnOutcome, TurnPhase, TurnProgress,
+    TurnRecord,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -729,10 +729,10 @@ fn posture_thought_level_stamps_every_built_in_round_trip_request() {
     let captured = provider.captured_tool_turns();
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &fixture("people.csv"));
-    session.set_external_model_config(PosturePair {
+    session.set_external_model_config(StampedPosture::unscoped(PosturePair {
         model: Some("claude-opus-4-8".into()),
         thought_level: Some("high".into()),
-    });
+    }));
 
     let (name, _, _) = materialized(session.ask("带级别"));
     assert_eq!(name, "result_1");
@@ -1170,19 +1170,20 @@ fn a_read_function_into_arbitrary_disk_snapshots_and_promotes() {
 
 // --- Active dataset resolution + natural-language redirect (issue #27) -----
 //
-// ADR-0010/0022: the dataset a question targets is resolved implicitly. The
-// default is the previous step's intermediate result (or the most-recent
-// source at session start); the user can redirect by natural language
+// ADR-0010/0158: the dataset a question targets is resolved implicitly. The
+// default is the previous step's intermediate result; before any result there
+// is no default and the agent resolves from the question. The user can
+// redirect by natural language
 // ("在原始数据上"). The resolved default rides the system prompt's schema
 // context (`active = <name>`); the model may target any dataset by name in
 // its tool calls. Observed at the ask -> outcome seam via the captured
 // tool-turn request + the materialized outcome's target.
 
 #[test]
-fn active_defaults_to_the_most_recent_source_at_session_start() {
-    // AC1/AC6: with no turns yet, the schema context's `active` is the
-    // most-recently-uploaded source (ADR-0022 active default). Two sources
-    // loaded -> the second is active; both sit in the shared namespace.
+fn there_is_no_default_active_source_at_session_start() {
+    // ADR-0158: with no turns yet there is no resolved default target. Both
+    // sources sit in the shared namespace and the agent resolves from the
+    // question; loading a source never sets a "current" one.
     let provider = FakeProvider::new().scripted_tool_turn_seq("探针", productive("SELECT 1 AS n"));
     let captured = provider.captured_tool_turns();
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
@@ -1192,7 +1193,7 @@ fn active_defaults_to_the_most_recent_source_at_session_start() {
     session.ask("探针");
     let buf = captured.lock().expect("lock");
     let system = &request_for(&buf, "探针").system;
-    assert!(system.contains("active = orders"), "active pointer missing");
+    assert!(!system.contains("active = "), "no default target at start");
     // Multi-dataset working set: both sources coexist + referenceable.
     assert!(system.contains("引用名 = people"));
     assert!(system.contains("引用名 = orders"));
@@ -1219,9 +1220,9 @@ fn active_defaults_to_the_previous_result_after_a_turn() {
     session.ask("第二步"); // assembled request for this turn
 
     let buf = captured.lock().expect("lock");
-    assert!(request_for(&buf, "第一步")
-        .system
-        .contains("active = people"));
+    // ADR-0158: the first question has no default target (no result yet).
+    assert!(!request_for(&buf, "第一步").system.contains("active = "));
+    // After the first result, the next question defaults to it.
     assert!(request_for(&buf, "第二步")
         .system
         .contains("active = result_1"));
@@ -1353,8 +1354,8 @@ fn the_active_dataset_command_reflects_the_resolved_active() {
     );
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &fixture("people.csv"));
-    // Before any turn: active = the source.
-    assert_eq!(session.active().expect("active").reference_name, "people");
+    // ADR-0158: before any turn there is no resolved current table.
+    assert!(session.active().is_none());
     session.ask("源计数"); // result_1
                            // After a turn: active = the most recent result, matching the context.
     assert_eq!(session.active().expect("active").reference_name, "result_1");
@@ -1634,6 +1635,7 @@ fn ask_with_phase_records_the_tool_call_event_stream_on_a_result_turn() {
         vec![
             TurnPhase::Thinking { attempt: 1 },
             TurnPhase::ToolCallStarted {
+                summary_detail: None,
                 id: None,
                 name: "materialize".into(),
                 operation_kind: OperationKind::Write,
@@ -1641,6 +1643,7 @@ fn ask_with_phase_records_the_tool_call_event_stream_on_a_result_turn() {
                 task: None,
             },
             TurnPhase::ToolCallCompleted(TraceEntryView {
+                summary_detail: None,
                 id: None,
                 name: "materialize".into(),
                 operation_kind: OperationKind::Write,
@@ -1802,7 +1805,6 @@ fn resume_progress_events_carry_one_session_id_and_cover_the_resume_sequence() {
             })
         },
         |_| SourceResolution::Abort,
-        |_| ActiveResolution::Abort,
     )
     .expect("resume");
 

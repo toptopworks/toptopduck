@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, type ReactElement } from "react";
 import { IntlProvider } from "react-intl";
 import {
@@ -16,6 +16,8 @@ import {
 import {
   clearLastModelPosture,
   getAdapterCatalogs,
+  getBuiltinPostureCatalog,
+  getBuiltinLastModelPosture,
   getLastModelPosture,
   getSessionModelConfig,
   getSessionRuntime,
@@ -26,11 +28,13 @@ import {
   type SetPosturePersistOutcome,
 } from "../../../api";
 import { TooltipProvider } from "../../ui/tooltip";
+import { openChangeCapture } from "./dropdownMenuMock";
 import type { ModelPosture } from "../../../types/app-config";
 import type { ProviderConfig, ProfileKeyStatus } from "../../../types/provider";
 import type {
   AdapterEntry,
   AdapterCatalogs,
+  BuiltinCatalogModel,
   CatalogModel,
   DiscoveredRuntime,
   SessionModelConfig,
@@ -63,11 +67,22 @@ vi.mock("../../../api", async (importOriginal) => {
     getSessionRuntime: vi.fn(),
     setSessionRuntime: vi.fn(async () => {}),
     listAdapters: vi.fn(),
-    getSessionModelConfig: vi.fn(),
+    // Resolves the empty pair by default: the model-config read feeds the
+    // built-in trigger too since #1639 (its read fault renders inline), so
+    // a bare undefined-returning mock would error the query and surface a
+    // fault line in every built-in test that does not override this.
+    getSessionModelConfig: vi.fn(async () => ({
+      model: null,
+      thought_level: null,
+      cached_discovered: null,
+      in_scope: true,
+    })),
     setSessionPosture: vi.fn(async () => PERSIST_OK),
     getAdapterCatalogs: vi.fn(async () => ({})),
+    getBuiltinPostureCatalog: vi.fn(async () => BUILTIN_FALLBACK),
     getLastModelPosture: vi.fn(async () => EMPTY_POSTURE),
     clearLastModelPosture: vi.fn(async () => ({})),
+    getBuiltinLastModelPosture: vi.fn(async () => EMPTY_POSTURE),
   };
 });
 
@@ -78,6 +93,12 @@ const PERSIST_OK: SetPosturePersistOutcome = {
 };
 
 const EMPTY_POSTURE = { model: null, thought_level: null };
+
+// The built-in catalog's fallback answer (issue #1639): no first-hand list
+// (probe pending or failed -- silent either way). The default mock return so
+// every pre-existing test renders the honest fallback shape (the effective
+// current is the profile's model, read live from app-config).
+const BUILTIN_FALLBACK: BuiltinCatalogModel[] = [];
 
 // The shared ACP handshake catalog fixture (issue #527), typed against the
 // wire shape so a new required field breaks the fixture at compile time.
@@ -266,8 +287,10 @@ beforeEach(() => {
     model: null,
     thought_level: null,
     cached_discovered: null,
+    in_scope: true,
   });
   vi.mocked(getAdapterCatalogs).mockResolvedValue({});
+  vi.mocked(getBuiltinPostureCatalog).mockResolvedValue(BUILTIN_FALLBACK);
   vi.mocked(getLastModelPosture).mockResolvedValue(EMPTY_POSTURE);
 });
 
@@ -492,11 +515,13 @@ describe("ComposerProviderPicker runtime popover (ADR-0099)", () => {
         model: "old-namespace-model",
         thought_level: "high",
         cached_discovered: null,
+        in_scope: true,
       })
       .mockResolvedValue({
         model: "qwen-seeded-model",
         thought_level: null,
         cached_discovered: null,
+        in_scope: true,
       });
     renderPicker(pickerJsx());
     // Let the first model-config load settle before switching (a switch
@@ -661,6 +686,9 @@ async function renderExternalPicker(
     model?: string | null;
     thought_level?: string | null;
     cached_discovered?: DiscoveredRuntime | null;
+    // The backend always sends the scope verdict (ADR-0154); the fixture
+    // defaults to in scope unless a test pins the out-of-scope state.
+    in_scope?: boolean;
   } = {},
 ) {
   vi.mocked(getSessionRuntime).mockResolvedValue({
@@ -672,26 +700,410 @@ async function renderExternalPicker(
     model: modelConfig.model ?? null,
     thought_level: modelConfig.thought_level ?? null,
     cached_discovered: modelConfig.cached_discovered ?? null,
+    in_scope: modelConfig.in_scope ?? true,
   });
   renderPicker(pickerJsx(overrides));
   // The posture trigger renders once the runtime query lands.
   await screen.findByRole("combobox", { name: /Runtime: qwen-code/ });
 }
 
-describe("ComposerProviderPicker posture button label (ADR-0099 D3, issue #573)", () => {
-  it("shows the active profile's model as a static label on the built-in runtime", () => {
+describe("ComposerProviderPicker built-in posture menu (issue #1639)", () => {
+  it("renders the fallback menu before any probe: the pinned model's synthetic row, no clearing row, no error", () => {
     renderPicker(pickerJsx());
-    // Static: the posture label renders, but NOT as a button (no arrow,
-    // no menu -- profile.model is configured in Settings, ADR-0099).
-    expect(screen.getByText("claude-sonnet-4-6")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Model:/ })).toBeNull();
+    // The probe never ran (only the menu-open event arms it): the fallback
+    // shape is the honest catalog -- the pinned model's synthetic row. No
+    // clearing row rides the built-in MODEL list (ADR-0154). Silent by
+    // contract: no fault line anywhere, and zero catalog IPC.
+    expect(
+      screen.getByRole("menuitemradio", {
+        name: "claude-sonnet-4-6",
+      }),
+    ).toBeTruthy();
+    expect(screen.getAllByTestId("sub-content")[0].textContent).not.toContain(
+      "Default (recommended)",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(getBuiltinPostureCatalog).not.toHaveBeenCalled();
   });
 
+  it("writes the pinned default as the explicit selection when its row is picked (ADR-0154)", async () => {
+    renderPicker(pickerJsx());
+    // The posture read must settle first: an unsettled read drops the
+    // gesture (the trigger stays disabled until then).
+    const trigger = await screen.findByRole("button", { name: "Model: claude-sonnet-4-6" });
+    await waitFor(() =>
+      expect((trigger as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(
+      screen.getByRole("menuitemradio", {
+        name: "claude-sonnet-4-6",
+      }),
+    );
+    // The way back to the pinned default: an explicit selection of it (the
+    // backend stamps the scope and records the endpoint's startup entry).
+    await waitFor(() =>
+      expect(setSessionPosture).toHaveBeenCalledWith("sess-1", {
+        model: "claude-sonnet-4-6",
+        thought_level: null,
+      }),
+    );
+  });
+
+  it("shows the honest no-model state for an unpinned profile with nothing held (ADR-0154)", async () => {
+    renderPicker(pickerJsx({ provider: pickerProvider("glm") }));
+    expect(
+      await screen.findByRole("button", { name: "Model: No model selected" }),
+    ).toBeTruthy();
+    expect(screen.getByText("No model selected")).toBeTruthy();
+    // Still a menu (a profile row exists): a pick is the way out. Nothing is
+    // pinned, so no synthetic row rides the (probe-less) empty list.
+    expect(screen.queryByRole("menuitemradio")).toBeNull();
+  });
+
+  it("reads an out-of-scope built-in pair as unselected -- never a model the next turn would not inject (ADR-0154)", async () => {
+    // A pair picked on another endpoint (a session whose composer was
+    // unmounted across a profile switch, or a resumed session) stays stored
+    // but injects nothing; the backend's scope verdict drives the display.
+    vi.mocked(getSessionModelConfig).mockResolvedValue({
+      model: "foreign-model",
+      thought_level: "high",
+      cached_discovered: null,
+      in_scope: false,
+    });
+    renderPicker(pickerJsx());
+    expect(
+      await screen.findByRole("button", { name: "Model: claude-sonnet-4-6" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /foreign-model/ })).toBeNull();
+    // No reset write for a pair already out of scope at mount (the
+    // composer-mounted drift reset only fires on a change observed while
+    // mounted): the stored pair is the session's and merely sleeps.
+    expect(setSessionRuntime).not.toHaveBeenCalled();
+    expect(setSessionPosture).not.toHaveBeenCalled();
+  });
+
+  it("seeds the cold-start built-in posture from the endpoint entry through the argument-less read (ADR-0154)", async () => {
+    vi.mocked(getBuiltinLastModelPosture).mockResolvedValueOnce({
+      model: "gateway-model",
+      thought_level: "high",
+    });
+    const channel = staticColdStartChannel(null, { kind: "built_in" });
+    renderPicker(pickerJsx({ sessionId: null, coldStart: channel }));
+    expect(
+      await screen.findByRole("button", { name: "Model: gateway-model · high" }),
+    ).toBeTruthy();
+    // No arguments: the backend derives the entry from the active
+    // profile's endpoint, so the frontend carries no key knowledge.
+    expect(getBuiltinLastModelPosture).toHaveBeenCalledTimes(1);
+    expect(getLastModelPosture).not.toHaveBeenCalled();
+  });
+
+  it("reads the new endpoint's entry after an endpoint edit on the cold-start bar (ADR-0154)", async () => {
+    // The entry is an endpoint fact: the cache key carries the endpoint
+    // spelling, so an edited profile reads its own entry instead of
+    // lingering on the old endpoint's cached one.
+    vi.mocked(getBuiltinLastModelPosture).mockResolvedValueOnce({
+      model: "old-endpoint-model",
+      thought_level: null,
+    });
+    const channel = staticColdStartChannel(null, { kind: "built_in" });
+    const { rerender, queryClient } = renderPicker(
+      pickerJsx({ sessionId: null, coldStart: channel }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Model: old-endpoint-model" }),
+    ).toBeTruthy();
+    const edited = pickerProvider();
+    edited.profiles[0].base_url = "https://proxy.example.com";
+    vi.mocked(getBuiltinLastModelPosture).mockResolvedValueOnce({
+      model: "new-endpoint-model",
+      thought_level: null,
+    });
+    rerender(
+      wrap(
+        pickerJsx({ sessionId: null, coldStart: channel, provider: edited }),
+        queryClient,
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Model: new-endpoint-model" }),
+    ).toBeTruthy();
+    expect(getBuiltinLastModelPosture).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the built-in entry only on the built-in cold-start bar", async () => {
+    // In-session the model-config query is the truth (scope verdict
+    // included); an external cold start reads the adapter's entry instead.
+    renderPicker(pickerJsx());
+    await screen.findByRole("button", { name: "Model: claude-sonnet-4-6" });
+    expect(getBuiltinLastModelPosture).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a failed built-in entry read on the cold-start bar as an inline status line", async () => {
+    vi.mocked(getBuiltinLastModelPosture).mockRejectedValueOnce(
+      new Error("ipc down"),
+    );
+    renderPicker(
+      pickerJsx({
+        sessionId: null,
+        coldStart: staticColdStartChannel(null, { kind: "built_in" }),
+      }),
+    );
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Model: / })).toBeNull();
+  });
+
+  it("probes lazily: zero calls before the menu opens, one on the first open, none on a re-open while the answer is non-empty", async () => {
+    vi.mocked(getBuiltinPostureCatalog).mockResolvedValue([
+      {
+        id: "claude-sonnet-4-5",
+        display_name: "Claude Sonnet 4.5",
+        supported_reasoning_efforts: [],
+      },
+    ]);
+    renderPicker(pickerJsx());
+    expect(getBuiltinPostureCatalog).not.toHaveBeenCalled();
+    // The menu-open event (the mock's captured handler) is the one arm.
+    act(() => openChangeCapture.handler?.(true));
+    await screen.findByRole("menuitemradio", { name: "claude-sonnet-4-5" });
+    // A re-open arms nothing new: the arm already matches this endpoint and
+    // the query's staleTime is Infinity -- one fetch per endpoint.
+    act(() => openChangeCapture.handler?.(true));
+    expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it("seats the disabled placeholder rows while the probe is in flight (issue #1648)", async () => {
+    // A never-settling probe: the in-flight window renders the placeholder
+    // in both dimension lists instead of the settle-and-pop; the strength
+    // row stays seated too. The settle-and-replace face is pinned by the
+    // lazily-probing test above; this test pins only the in-flight face.
+    vi.mocked(getBuiltinPostureCatalog).mockImplementation(
+      () => new Promise(() => {}),
+    );
+    renderPicker(pickerJsx());
+    act(() => openChangeCapture.handler?.(true));
+    expect(await screen.findAllByText("Fetching model list…")).toHaveLength(2);
+    expect(screen.getAllByTestId("sub-trigger")).toHaveLength(2);
+  });
+
+  it("re-asks on every open that follows an empty answer: a failed probe stays retryable (ADR-0153)", async () => {
+    const { queryClient } = renderPicker(pickerJsx());
+    act(() => openChangeCapture.handler?.(true));
+    // The default mock answers the empty list -- a failed probe's shape on
+    // the wire, indistinguishable from an honest empty. Only the backend
+    // knows whether a failure is over (it caches successes, never
+    // failures), so the next open must reach it again.
+    // find() is exact by default; the prefix form needs the flag.
+    const catalogQuery = () =>
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: ["adapters", "builtinPostureCatalog"], exact: false });
+    await waitFor(() =>
+      expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(catalogQuery()?.state.status).toBe("success"));
+    // The second answer hangs: a re-open while a probe is in flight must
+    // not start another one.
+    vi.mocked(getBuiltinPostureCatalog).mockImplementationOnce(
+      () => new Promise<BuiltinCatalogModel[]>(() => {}),
+    );
+    act(() => openChangeCapture.handler?.(true));
+    await waitFor(() =>
+      expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(2),
+    );
+    act(() => openChangeCapture.handler?.(true));
+    expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays zero-egress after a profile endpoint edit until the menu opens again", async () => {
+    const { rerender, queryClient } = renderPicker(pickerJsx());
+    act(() => openChangeCapture.handler?.(true));
+    await waitFor(() =>
+      expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(1),
+    );
+    // A settings edit lands as a new provider prop with a different
+    // endpoint: the stale arm (scoped to the OLD endpoint) no longer
+    // matches, so the new key must NOT fetch on a mere re-render -- same
+    // QueryClient, the new key simply has no entry and enabled stays
+    // false.
+    const edited = pickerProvider();
+    edited.profiles[0].base_url = "https://proxy.example.com";
+    rerender(
+      wrap(
+        <ComposerProviderPicker
+          sessionId="sess-1"
+          provider={edited}
+          onSwitchActive={vi.fn()}
+          onOpenSettings={vi.fn()}
+          coldStart={null}
+        />,
+        queryClient,
+      ),
+    );
+    expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(1);
+    // The next open on the NEW endpoint arms and fetches it.
+    act(() => openChangeCapture.handler?.(true));
+    await waitFor(() =>
+      expect(getBuiltinPostureCatalog).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it("lists the probe's models under bare ids and writes the selection through the set IPC", async () => {
+    vi.mocked(getBuiltinPostureCatalog).mockResolvedValue([
+      {
+        id: "claude-sonnet-4-5",
+        display_name: "Claude Sonnet 4.5",
+        supported_reasoning_efforts: ["low", "high"],
+      },
+      {
+        id: "custom-deploy-7",
+        display_name: "custom-deploy-7",
+        supported_reasoning_efforts: [],
+      },
+    ]);
+    renderPicker(pickerJsx());
+    act(() => openChangeCapture.handler?.(true));
+    // The probed rows render once the query lands, under bare ids
+    // (issue #1648): both the cataloged and the uncataloged model list the
+    // id verbatim.
+    const row = await screen.findByRole("menuitemradio", {
+      name: "claude-sonnet-4-5",
+    });
+    fireEvent.click(row);
+    // The full pair lands through the one write port (issue #603): the
+    // picked model with the untouched (null) level.
+    await waitFor(() =>
+      expect(setSessionPosture).toHaveBeenCalledWith("sess-1", {
+        model: "claude-sonnet-4-5",
+        thought_level: null,
+      }),
+    );
+    // The selected-state readout: the write's cache seed flips the button
+    // to the held pair's model (the external runtime's readout form).
+    expect(
+      await screen.findByRole("button", { name: /^Model: claude-sonnet-4-5/ }),
+    ).toBeTruthy();
+  });
+
+  it("resets a held built-in posture when the endpoint identity changes (issue #1639 namespace reset)", async () => {
+    // A model picked under one endpoint is that endpoint's fact. When the
+    // active profile moves to another endpoint -- a prop change here, the
+    // same way the top-bar switcher and a Settings save land it -- the held
+    // pair must not ride into the new endpoint: the reset is the runtime
+    // write a runtime switch already makes (the server re-seeds the empty
+    // pair).
+    vi.mocked(getSessionModelConfig).mockResolvedValue({
+      model: "claude-sonnet-4-5",
+      thought_level: "high",
+      cached_discovered: null,
+      in_scope: true,
+    });
+    const { rerender, queryClient } = renderPicker(pickerJsx());
+    await screen.findByRole("button", { name: /^Model: claude-sonnet-4-5/ });
+    expect(setSessionRuntime).not.toHaveBeenCalled();
+    rerender(wrap(pickerJsx({ provider: pickerProvider("glm") }), queryClient));
+    await waitFor(() =>
+      expect(setSessionRuntime).toHaveBeenCalledWith("sess-1", {
+        kind: "built_in",
+      }),
+    );
+  });
+
+  it("drops a pending cold-start posture when the endpoint identity changes (issue #1639)", () => {
+    // The cold-start bar's half of the same reset: the channel's runtime
+    // write is the pending pair's single reset point (ADR-0100 D2).
+    const channel = staticColdStartChannel(
+      { model: "claude-sonnet-4-5", thought_level: null },
+      { kind: "built_in" },
+    );
+    const { rerender, queryClient } = renderPicker(
+      pickerJsx({ sessionId: null, coldStart: channel }),
+    );
+    expect(channel.port.writeRuntime).not.toHaveBeenCalled();
+    rerender(
+      wrap(
+        pickerJsx({
+          sessionId: null,
+          coldStart: channel,
+          provider: pickerProvider("glm"),
+        }),
+        queryClient,
+      ),
+    );
+    expect(channel.port.writeRuntime).toHaveBeenCalledWith({
+      kind: "built_in",
+    });
+  });
+
+  it("clears a held level the newly picked built-in model does not support in the same submit (issue #537 linkage)", async () => {
+    vi.mocked(getSessionModelConfig).mockResolvedValue({
+      model: "claude-sonnet-4-6",
+      thought_level: "high",
+      cached_discovered: null,
+      in_scope: true,
+    });
+    vi.mocked(getBuiltinPostureCatalog).mockResolvedValue([
+      {
+        id: "claude-sonnet-4-5",
+        display_name: "Claude Sonnet 4.5",
+        supported_reasoning_efforts: ["low"],
+      },
+    ]);
+    renderPicker(pickerJsx());
+    act(() => openChangeCapture.handler?.(true));
+    const row = await screen.findByRole("menuitemradio", {
+      name: "claude-sonnet-4-5",
+    });
+    fireEvent.click(row);
+    // The held "high" is outside the picked model's set, so the linkage
+    // clear rides the SAME wire submit: one call carries the pick and the
+    // level null.
+    await waitFor(() =>
+      expect(setSessionPosture).toHaveBeenCalledWith("sess-1", {
+        model: "claude-sonnet-4-5",
+        thought_level: null,
+      }),
+    );
+  });
+
+  it("renders the built-in read failure as an inline status line instead of the menu (issue #529)", async () => {
+    // The read guards are runtime-agnostic since #1639: on a built-in
+    // session too, a rejected read must not masquerade as the unselected
+    // default -- the fault replaces the control, so no fallback row can be
+    // clicked into an explicit clear of the server-held pair.
+    vi.mocked(getSessionModelConfig).mockRejectedValue(new Error("ipc down"));
+    renderPicker(pickerJsx());
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio")).toBeNull();
+  });
+
+  it("never submits a built-in selection while the model-config read is unsettled (issue #603)", async () => {
+    vi.mocked(getSessionModelConfig).mockImplementation(
+      () => new Promise<SessionModelConfig>(() => {}),
+    );
+    renderPicker(pickerJsx());
+    const trigger = await screen.findByRole("button", { name: /^Model: / });
+    expect((trigger as HTMLButtonElement).disabled).toBe(true);
+    // Radix items ignore the trigger's disabled state, so the handler drops
+    // the gesture too.
+    fireEvent.click(
+      screen.getByRole("menuitemradio", {
+        name: "claude-sonnet-4-6",
+      }),
+    );
+    expect(setSessionPosture).not.toHaveBeenCalled();
+  });
+});
+
+describe("ComposerProviderPicker posture button label (ADR-0099 D3, issue #573)", () => {
   it("switches the label with the runtime within one dropdown visit", async () => {
     vi.mocked(listAdapters).mockResolvedValue([adapter("qwen-code")]);
     renderPicker(pickerJsx());
-    // Built-in: the label is the active profile's model.
-    expect(screen.getByText("claude-sonnet-4-6")).toBeTruthy();
+    // Built-in: the label is the active profile's model (the button-name
+    // query -- the always-open menu's inline value repeats the same text).
+    expect(
+      screen.getByRole("button", { name: "Model: claude-sonnet-4-6" }),
+    ).toBeTruthy();
     await openRuntimeSelect();
     pickOption("qwen-code");
     // External with no catalog: the label switches to the CLI default and
@@ -700,34 +1112,14 @@ describe("ComposerProviderPicker posture button label (ADR-0099 D3, issue #573)"
     expect(screen.queryByText("claude-sonnet-4-6")).toBeNull();
     // Back to built-in via the profile option (a profile pick IS the
     // built-in pick): the label returns to the profile model and the CLI
-    // default readout is gone.
+    // default readout is gone (the button-name query -- the always-open
+    // menu's inline value repeats the same text).
     await openRuntimeSelect(/Runtime: qwen-code/);
     pickOption(/Anthropic/);
-    expect(await screen.findByText("claude-sonnet-4-6")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Model: claude-sonnet-4-6" }),
+    ).toBeTruthy();
     expect(screen.queryByText("Default (recommended)")).toBeNull();
-  });
-
-  it("shows an em dash when the active profile has no model", () => {
-    renderPicker(pickerJsx({ provider: pickerProvider("glm") }));
-    expect(screen.getByText("—")).toBeTruthy();
-  });
-
-  it("shows Not configured on the built-in runtime with zero profiles (issue #570)", () => {
-    renderPicker(
-      pickerJsx({ provider: { profiles: [], active_profile: null } }),
-    );
-    // Icon-only face: the posture label is the only "Not configured" text
-    // (the select trigger's accessible name is not a text node).
-    expect(screen.getAllByText("Not configured").length).toBe(1);
-    // "Default (recommended)" is the CLI unselected state's copy: the
-    // built-in zero-profile state must never borrow it (ADR-0100 anchor).
-    expect(screen.queryByText("Default (recommended)")).toBeNull();
-  });
-
-  it("shows Default (recommended) as a static label on a catalog-less external runtime", async () => {
-    await renderExternalPicker();
-    expect(screen.getByText("Default (recommended)")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Model:/ })).toBeNull();
   });
 
   it("shows Default (recommended) when the discovery cache predates the provenance stamp (unattributable currents)", async () => {
@@ -748,51 +1140,38 @@ describe("ComposerProviderPicker posture button label (ADR-0099 D3, issue #573)"
     expect(screen.queryByText(/\(last turn\)/)).toBeNull();
   });
 
-  it("places no check on any catalog item while nothing is selected", async () => {
+  it("checks the CLI current's rows while nothing is selected (issue #1648)", async () => {
     await renderExternalPicker({}, { cached_discovered: CATALOG });
-    // Neither dimension auto-selects its CLI-reported current: no radio row
-    // carries aria-checked (the clearing rows are plain menuitems with no
-    // checked state at all).
+    // The checkmark names the HELD value -- the CLI current the next turn
+    // would actually run -- per dimension (the clearing rows stay plain
+    // menuitems with no checked state at all).
     const items = screen.getAllByRole("menuitemradio");
     expect(items.length).toBeGreaterThan(0);
-    for (const item of items) {
-      expect(item.getAttribute("aria-checked")).not.toBe("true");
-    }
+    const checked = items.filter((item) => item.getAttribute("aria-checked") === "true");
+    expect(checked.map((item) => item.textContent)).toEqual([
+      "fake-opus",
+      "medium",
+    ]);
   });
 
-  it("shows the held pair when a posture is selected", async () => {
-    await renderExternalPicker(
-      {},
-      {
-        model: "fake-opus",
-        thought_level: "medium",
-        cached_discovered: CATALOG,
-      },
-    );
-    expect(screen.getByText("fake-opus · medium")).toBeTruthy();
-  });
-
-  it("shows the model alone when the strength is unset", async () => {
-    await renderExternalPicker(
-      {},
-      { model: "fake-opus", cached_discovered: CATALOG },
-    );
+  it("reads a hand-edited blank model as unselected on the menu, matching the button", async () => {
+    // The blank-is-unset convention normalized once at the posture
+    // assembly (issue #1648 review): an in-scope "" in the session file
+    // must give the menu the same held reading the button's label guards
+    // already reach -- the CLI current, checkmarked, not an empty inline
+    // value with no mark.
+    await renderExternalPicker({}, { model: "", cached_discovered: CATALOG });
+    // The button: the blank counts as unset, so the label stays the CLI
+    // unselected copy.
     expect(
-      screen.getByRole("button", { name: "Model: fake-opus" }),
+      screen.getByRole("button", { name: "Model: Default (recommended)" }),
     ).toBeTruthy();
-  });
-
-  it("shows the held thought level alone when no model is held (fifth state, issue #584)", async () => {
-    // The two dimensions are independently reachable on ACP adapters: a
-    // lone held level must NOT collapse to "Default (recommended)" -- the
-    // label and the Thinking submenu's checked row agree.
-    await renderExternalPicker(
-      {},
-      { thought_level: "medium", cached_discovered: CATALOG },
+    // The menu: the held value is the CLI current with its checkmark lit.
+    const modelRow = screen.getByRole("menuitemradio", { name: "fake-opus" });
+    expect(modelRow.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getAllByTestId("sub-trigger")[0].textContent).toContain(
+      "fake-opus",
     );
-    expect(screen.getByRole("button", { name: "Model: medium" })).toBeTruthy();
-    const level = screen.getByRole("menuitemradio", { name: /^medium$/ });
-    expect(level.getAttribute("aria-checked")).toBe("true");
   });
 
   it("checks the held model's radio row in the menu", async () => {
@@ -890,16 +1269,18 @@ describe("ComposerProviderPicker posture label live rendering (issue #586)", () 
     expect(screen.queryByText(LIVE_TOOLTIP)).toBeNull();
   });
 
-  it("keeps the menu unselected in the live state (no auto-check)", async () => {
+  it("keeps the menu's held checkmarks in the live state (label-only fact)", async () => {
     // The live rendering is a label-only fact: the cascade menu's check
-    // positions stay untouched (nothing is selected), same as the
-    // Default (recommended) state.
+    // positions stay on the HELD rows (the CLI currents -- issue #1648),
+    // same as the Default (recommended) state.
     await renderExternalPicker({}, { cached_discovered: STAMPED_CATALOG });
     const items = screen.getAllByRole("menuitemradio");
     expect(items.length).toBeGreaterThan(0);
-    for (const item of items) {
-      expect(item.getAttribute("aria-checked")).not.toBe("true");
-    }
+    const checked = items.filter((item) => item.getAttribute("aria-checked") === "true");
+    expect(checked.map((item) => item.textContent)).toEqual([
+      "fake-opus",
+      "medium",
+    ]);
   });
 
   it("cold start keeps Default (recommended) even when the probe cache carries currents", async () => {
@@ -1025,6 +1406,7 @@ describe("ComposerProviderPicker posture menu writes (ADR-0095 in-session)", () 
       model: "gpt-5",
       thought_level: "medium",
       cached_discovered: null,
+      in_scope: true,
     });
     vi.mocked(getAdapterCatalogs).mockResolvedValue(codexProbeEntry(CODEX_MODELS));
     renderPicker(pickerJsx());
@@ -1052,6 +1434,7 @@ describe("ComposerProviderPicker posture menu writes (ADR-0095 in-session)", () 
       model: null,
       thought_level: "medium",
       cached_discovered: null,
+      in_scope: true,
     });
     vi.mocked(getAdapterCatalogs).mockResolvedValue(codexProbeEntry(CODEX_MODELS));
     renderPicker(pickerJsx());
@@ -1101,6 +1484,7 @@ describe("ComposerProviderPicker posture menu writes (ADR-0095 in-session)", () 
       model: "gpt-5",
       thought_level: "medium",
       cached_discovered: null,
+      in_scope: true,
     });
     vi.mocked(getAdapterCatalogs).mockResolvedValue(codexProbeEntry(CODEX_MODELS));
     vi.mocked(setSessionPosture).mockRejectedValueOnce(new Error("write refused"));

@@ -301,6 +301,13 @@ impl super::Session {
                 // registry toggle gate + the tolerant file read live in the
                 // helper (a memory problem never blocks the turn).
                 let memory_rows = self.memory_index_rows();
+                // The provider's per-turn construction facts, resolved
+                // ONCE up front (ADR-0154): the posture scope gate below
+                // reads the endpoint off the same facts the loop constructs
+                // from, so the comparison can never run against a different
+                // endpoint than the one serving this turn. `None` = a
+                // facts-less provider (the scripted test fakes).
+                let facts = self.provider.turn_model_facts();
                 let mut request = turn_window::assemble_tool_turn(
                     question,
                     &self.working_set,
@@ -329,7 +336,15 @@ impl super::Session {
                 // cannot flip thinking on/off between the turn's rounds (an
                 // API-invalid interleaving). `None` leaves the request
                 // thinking-disabled, byte-identical to the status quo.
-                request.thought_level = self.runtime_facts.thought_level.clone();
+                // ADR-0154: the pair injects only while its stamped scope IS
+                // this turn's endpoint -- an out-of-scope pair (picked on
+                // another endpoint, or never stamped) injects NEITHER half,
+                // so the model and its strength always travel together.
+                let turn_posture = self
+                    .runtime_facts
+                    .stamped_posture()
+                    .scoped_to(facts.as_ref());
+                request.thought_level = turn_posture.thought_level.clone();
                 // Disjoint field borrows: `DispatchDeps` borrows
                 // `&self.admin_engine` / `&mut self.source_files` /
                 // `&mut self.working_set` / `&self.temp_path` and the loop
@@ -528,34 +543,51 @@ impl super::Session {
                     // couple the dispatch server to the driver's fold cadence
                     // -- a cross-thread round-trip per phase that buys spinner
                     // stability at real deadlock surface.
-                    let mut loop_outcome =
-                        match loop_runtime::turn_loop_for(Arc::clone(&self.provider)) {
-                            Err(termination) => LoopOutcome {
-                                termination,
-                                promotions: Vec::new(),
-                                trace: Vec::new(),
-                                usage: None,
-                                discovered_runtime: None,
-                                occupancy: None,
-                            },
-                            Ok(runner) => runner.run(
-                                &request,
-                                &mut deps,
-                                &mut *self.materializer,
-                                &mut mcp,
-                                inputs.cli_tools,
-                                inputs.delegations,
-                                inputs.skills,
-                                &mut invocation_channel,
-                                &mut presented_files,
-                                &read_gate,
-                                &create_gate,
-                                approval,
-                                sink,
-                                Arc::clone(&self.cancel),
-                                on_phase,
-                            ),
-                        };
+                    let mut loop_outcome = match loop_runtime::turn_loop_for(
+                        Arc::clone(&self.provider),
+                        facts,
+                        // The posture pair's model half (#1639): the
+                        // session-level selection overrides the profile's
+                        // model for this turn -- read from the same
+                        // `runtime_facts` storage the thought-level stamp
+                        // above injects from, so both halves of the pair
+                        // land the next turn together. Scoped to this
+                        // endpoint (ADR-0154): an out-of-scope pair
+                        // contributes nothing and the pinned profile model
+                        // (or the NoModel refusal) takes over.
+                        turn_posture.model.as_deref(),
+                        // The turn's cancel token (#1653): the transport-
+                        // liveness wrapper resolves the armed no-progress
+                        // clock off it per request, so streaming bytes
+                        // re-arm the cap the same token's watchdog enforces.
+                        Some(&self.cancel),
+                    ) {
+                        Err(termination) => LoopOutcome {
+                            termination,
+                            promotions: Vec::new(),
+                            trace: Vec::new(),
+                            usage: None,
+                            discovered_runtime: None,
+                            occupancy: None,
+                        },
+                        Ok(runner) => runner.run(
+                            &request,
+                            &mut deps,
+                            &mut *self.materializer,
+                            &mut mcp,
+                            inputs.cli_tools,
+                            inputs.delegations,
+                            inputs.skills,
+                            &mut invocation_channel,
+                            &mut presented_files,
+                            &read_gate,
+                            &create_gate,
+                            approval,
+                            sink,
+                            Arc::clone(&self.cancel),
+                            on_phase,
+                        ),
+                    };
                     // The MCP cancel-teardown watcher stands down through
                     // `mcp_turn_done`'s Drop at block end (issue #889) --
                     // no manual store to skip on an unwinding path.
@@ -716,8 +748,9 @@ impl super::Session {
             (ENV_TOKEN.to_string(), handle.token.clone()),
         ]);
         let mcp_server = McpServer::stdio_bridge(GATEWAY_SERVER_NAME, bin_path, Vec::new(), env);
-        // 4. Assemble the prompt blocks (leading context: locale + schema;
-        //    skill block before question; M-contract via gateway tool table).
+        // 4. Assemble the prompt blocks (leading context: locale + narration
+        //    directive + schema; skill block before question; M-contract via
+        //    gateway tool table).
         let shared_cards = self.shared_cards();
         let prompt_blocks = turn_window::assemble_acp_turn(
             question,

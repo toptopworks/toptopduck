@@ -29,16 +29,16 @@ use tauri::{Emitter, Manager, State};
 
 use crate::app_config::{AppConfig, DefaultRuntime, ModelPosture};
 use crate::approval::{
-    ApprovalRequestBody, ApprovalResponse, ApprovalSink, AuthMode, FileAttachment, ToolKey,
+    ApprovalRequestBody, ApprovalResponse, ApprovalSink, AuthMode, ParamValue, ToolKey,
 };
 use crate::cancel::CancelToken;
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use crate::mcp::McpClient;
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, GuidanceRequest, LoadOutcome, ProfileId,
-    ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig, ProviderConfigView,
-    RemoveSourceError, RowPage, SessionNamedPayload, SheetGuidance, ThreadEntry, TurnOutcome,
-    TurnProgress, WorkingSetRow,
+    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, GuidanceRequest,
+    LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
+    ProviderConfigView, RemoveSourceError, RowPage, SessionNamedPayload, SheetGuidance,
+    ThreadEntry, TurnOutcome, TurnProgress, WorkingSetRow,
 };
 use crate::persistence::recipe::LastRuntime;
 use crate::persistence::{
@@ -59,7 +59,7 @@ use crate::session::loop_contract::DiscoveredRuntime;
 use crate::session::store::{SessionError, SessionHandle, SessionId, SessionStore};
 use crate::session::{
     PosturePair, RenameSessionError, ResumeEvent, ResumeProgress, Session, SessionRuntimeFacts,
-    TurnDeps, TurnPorts,
+    StampedPosture, TurnDeps, TurnPorts,
 };
 use crate::skills::{
     discover_skill_sources, import_skills as import_skills_impl, ImportItem, ImportMode,
@@ -312,10 +312,12 @@ pub fn create_session(
     // recipe persists) BEFORE the initial bind -- see
     // [`apply_startup_posture`] -- so the first recipe already carries it
     // and a restart before the first turn resumes selected (ADR-0095
-    // Decision 6). No entry (never chosen / cleared) or a degraded built-in
-    // start stays unselected. Resume never lands here: it restores the
-    // session's own posture and never consults the backfill map.
-    let posture = session_posture(segment_start_posture(startup.as_ref(), live.inner()));
+    // Decision 6). No entry (never chosen / cleared) stays unselected. A
+    // degraded built-in start reads the ACTIVE endpoint's entry instead
+    // (ADR-0154), scoped to that endpoint. Resume never lands here: it
+    // restores the session's own posture and never consults the backfill
+    // map.
+    let posture = segment_start_posture(startup.as_ref(), live.inner());
     handle.set_runtime_choice(startup);
     // ADR-0089: per-session directory `{sessions_root}/{uuid}/`. The UUID
     // directory name is the stable identity; the fixed recipe filename is
@@ -1251,6 +1253,31 @@ pub async fn ingest_file(
     Ok(outcome)
 }
 
+/// Ingest an external directory as a reference-form dataset (ADR-0156) into
+/// the named session: the user-exclusive creation face (directory picker +
+/// dedicated command -- the agent's DDL-banned SQL face never routes here).
+/// Footer-level validation + metadata compute may walk thousands of files,
+/// so it runs off the async/UI thread like `ingest_file`. Returns the
+/// outcome descriptor or a self-correcting error (zero match / schema
+/// mismatch, D2).
+#[tauri::command]
+pub async fn ingest_directory(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    path: String,
+) -> Result<LoadOutcome, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    let handle = Arc::clone(&handle);
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let mut s = handle.session_lock()?;
+        Ok::<LoadOutcome, SessionError>(s.ingest_directory(Path::new(&path)))
+    })
+    .await
+    .map_err(|e| SessionError::Engine(e.to_string()))??;
+    Ok(outcome)
+}
+
 /// Re-ingest an Excel workbook with the user's guided rectify choices
 /// (ADR-0015/0042) into the named session. Called after a `NeedsGuidance`
 /// outcome once the UI has gathered header/skip choices per sheet. Runs off the
@@ -1428,15 +1455,14 @@ pub async fn set_dataset_privacy(
     .await
 }
 
-/// Remove a source Dataset from the working set (issue #38/#39, ADR-0040).
+/// Remove a source Dataset from the working set (issue #38, ADR-0040).
 /// Detaches the snapshot, deletes its file, drops the reference name from the
 /// shared namespace, and appends a `Deleted` source lifecycle event to the
-/// thread. Refuses removal while materialized results exist (-> #40 cascade),
-/// and refuses the ACTIVE source when OTHER sources remain (ADR-0035 -> issue
-/// #39: no silent focus jump -- the caller must use `remove_active_source` to
-/// name an explicit continuation). The LAST active source is allowed through
-/// here to an empty working set (AC4, issue #39). The session Mutex still
-/// serializes this against an in-flight turn (correctness), but since issue
+/// thread. Removal is a plain management action (ADR-0158): any source can be
+/// removed, including the most recently uploaded one; dependent results are
+/// marked stale by the #40 cascade rather than blocking the delete. The session
+/// Mutex still serializes this against an in-flight turn (correctness), but
+/// since issue
 /// #1486 the gate wait runs off the IPC thread; the frontend additionally
 /// disables source management via its shared `loading` flag during the
 /// ADR-0040 execution window (UX) -- the two layers are independent. The
@@ -1456,28 +1482,63 @@ pub async fn remove_source(
     .await
 }
 
-/// Remove the ACTIVE source and repoint focus at an explicit continuation
-/// source (issue #39, ADR-0035): the user-facing answer to `remove_source`'s
-/// `IsActive` refusal. The frontend's confirm dialog picks `continue_with` from
-/// the remaining sources; this command atomically switches the active pointer
-/// to it, drops the removed source, and appends a `Deleted` event. Same
-/// `HasDerivatives` guard as `remove_source` (-> #40). Refuses with
-/// `NotActive`/`InvalidContinueWith` when the view raced a concurrent mutation
-/// (the working set is left untouched in those cases). Refusals cross IPC as the
-/// typed `SessionError::RemoveSource(RemoveSourceError)` (issue #121), so the
-/// frontend narrows on `kind` and renders a locale message.
+/// Discard a materialized result (issue #1712): soft-invalidate the result
+/// and its transitive downstream results. The descriptor, visible row, and
+/// physical table stay; tool references and the LLM window drop it, and GC
+/// may reclaim it later (ADR-0013). No source lifecycle event is appended --
+/// discard is not a source event. Typed refusals mirror `remove_source`:
+/// unknown name / non-result name ride [`SessionError::DiscardResult`].
 #[tauri::command]
-pub async fn remove_active_source(
+pub async fn discard_result(
     store: State<'_, Arc<SessionStore>>,
     session_id: String,
     reference_name: String,
-    continue_with: String,
 ) -> Result<(), SessionError> {
     let handle = resolve_session(&store, &session_id)?;
     reject_if_resuming(&handle)?;
     with_session_lock_off_thread(&handle, move |s| {
-        s.remove_active_source(&reference_name, &continue_with)
-            .map_err(SessionError::RemoveSource)
+        s.discard_result(&reference_name)
+            .map_err(SessionError::DiscardResult)
+    })
+    .await
+}
+
+/// Preview the discard impact of one result (issue #1712): the live
+/// downstream results a discard would mark stale, plus the table that would
+/// become the next question's default. Read-only and lenient like
+/// `preview_delete_impact`, so a failed preview never blocks the discard
+/// (the commit path reports the typed refusal).
+#[tauri::command]
+pub async fn preview_discard_impact(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    reference_name: String,
+) -> Result<DiscardImpactPreview, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, move |s| {
+        Ok(s.discard_impact_preview(&reference_name))
+    })
+    .await
+}
+
+/// The read-only upstream lineage view for one result (ADR-0159 D6): direct
+/// and transitive dependencies with their precision, conservative nodes
+/// terminating with a sentinel, and the invalidating event for a stale node.
+/// Derived from the runtime graph -- no persistence, no mutation. Usable
+/// while resuming, like the other read-only working-set commands.
+#[tauri::command]
+pub async fn result_lineage(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    reference_name: String,
+) -> Result<crate::model::LineageView, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, move |s| {
+        s.result_lineage(&reference_name).ok_or_else(|| {
+            SessionError::Engine(format!(
+                "unknown dataset: `{reference_name}` is not in the working set"
+            ))
+        })
     })
     .await
 }
@@ -2380,8 +2441,9 @@ pub fn discover_mcp_servers(
 /// (ADR-0029 -- the stored key never crosses IPC back to the frontend) and
 /// probes the caller-supplied endpoint (`protocol` + `base_url` + `model` =
 /// the frontend's current edit values, so a user who edits base_url and
-/// re-tests does not have to save first) via `GET /models` with a
-/// minimal-turn ping fallback. A failed keychain read short-circuits to
+/// re-tests does not have to save first; `model` is the pinned model or
+/// None for an unpinned profile, ADR-0154) via `GET /models` with a
+/// minimal-turn ping fallback (skipped when there is no model to ping with). A failed keychain read short-circuits to
 /// `KeychainUnavailable` before any HTTP (issue #243 -- previously swallowed
 /// into `None` and misclassified as `KeyRejected`). `key` is the optional
 /// one-shot add-mode override (issue #735, ADR-0070 calibration): the add
@@ -2402,7 +2464,7 @@ pub async fn test_profile(
     profile_id: String,
     protocol: Protocol,
     base_url: String,
-    model: String,
+    model: Option<String>,
     key: Option<String>,
 ) -> Result<ProfileTestOutcome, String> {
     let live = live.inner().clone();
@@ -2414,7 +2476,14 @@ pub async fn test_profile(
         let key_read = crate::provider::preflight::resolve_probe_key(key.as_deref(), || {
             live.key_for_profile(&id)
         });
-        crate::provider::preflight::run(key_read, protocol, &base_url, &model)
+        // An unpinned profile probes with no model (ADR-0154): the list
+        // path runs as usual; the turn check it cannot ping is skipped.
+        crate::provider::preflight::run(
+            key_read,
+            protocol,
+            &base_url,
+            model.as_deref().unwrap_or(""),
+        )
     })
     .await
     .map_err(|e| format!("test_profile task failed: {e}"))
@@ -2781,7 +2850,7 @@ pub async fn rename_persisted_session(
 // replaces the session's contents, it does NOT mint a new id -- that is
 // create_session's job): each source is re-read + fingerprint-verified, the
 // productive SQL chain is eagerly re-executed LLM-free, and the conversation
-// thread + active pointer are restored. Resume progress is emitted as a
+// thread is restored. Resume progress is emitted as a
 // `resume-progress` Tauri event the frontend renders.
 
 /// Set the managed sessions directory (issue #452, ADR-0089 Decision 2).
@@ -3057,16 +3126,15 @@ pub async fn open_recipe(
                     },
                 );
             },
-            // Issue #49 honest-degrade callbacks: the engine surfaces Missing
-            // / Unreadable / Drift / ActiveAbandoned decisions to the caller.
-            // The re-link / continuation UI is deferred to a follow-up of
-            // #49 (not yet scheduled -- the engine + test seam land in this
-            // slice, the frontend dialogs do not) -- until then any issue
-            // aborts resume (matching the prior all-or-nothing behavior). The
-            // engine never silently picks, so the typed ResumeError::Aborted
-            // surfaces to the user as "resume stopped" rather than a guess.
+            // Issue #49 honest-degrade callback: the engine surfaces Missing /
+            // Unreadable / Drift decisions to the caller. The re-link UI is
+            // deferred to a follow-up of #49 (not yet scheduled -- the engine +
+            // test seam land in this slice, the frontend dialogs do not) --
+            // until then any issue aborts resume (matching the prior
+            // all-or-nothing behavior). The engine never silently picks, so
+            // the typed ResumeError::Aborted surfaces to the user as "resume
+            // stopped" rather than a guess.
             |_| crate::SourceResolution::Abort,
-            |_| crate::ActiveResolution::Abort,
         )
         .map_err(SessionError::Resume)?;
         // Re-attach the handle's closing flag so a close_session after resume
@@ -3206,13 +3274,15 @@ pub async fn take_source_notices(
 }
 
 /// Read + clear the named session's pending external-change conflict, if any
-/// (ADR-0035 Decision 3 / issue #50). The frontend polls this after each turn /
-/// source event / resume: a non-`None` value means the auto-write was
-/// suspended because the `recipe.json` file's on-disk hash diverged from the
-/// session's baseline (another window, a text editor, or a sync tool edited
-/// the file). The frontend surfaces a three-option conflict UI (reload / keep
-/// mine / save as new); the engine NEVER silently clobbers the externally-edited
-/// file. Returns `None` when no conflict is pending or after a prior read
+/// (ADR-0035 Decision 3 / issue #50): a non-`None` value means the auto-write
+/// was suspended because the `recipe.json` file's on-disk hash diverged from
+/// the session's baseline (another window, a text editor, or a sync tool
+/// edited the file). RESERVED for decision actions -- the frontend's poll
+/// channel is the non-consuming `peek_pending_conflict` below (issue #1715);
+/// polling THIS consuming read would drop the signal between polls. The
+/// frontend surfaces a three-option conflict UI (reload / keep mine / save as
+/// new); the engine NEVER silently clobbers the externally-edited file.
+/// Returns `None` when no conflict is pending or after a prior read
 /// cleared it.
 #[tauri::command]
 pub async fn take_pending_conflict(
@@ -3221,6 +3291,69 @@ pub async fn take_pending_conflict(
 ) -> Result<Option<crate::PendingConflict>, SessionError> {
     let handle = resolve_session(&store, &session_id)?;
     with_session_lock_off_thread(&handle, |s| Ok(s.take_pending_conflict())).await
+}
+
+/// NON-consuming snapshot of the named session's pending external-change
+/// conflict (issue #1715): the frontend's poll channel. Unlike
+/// [`take_pending_conflict`] (read + clear, reserved for decision actions)
+/// this keeps the poll idempotent: while the slot is occupied the suspended
+/// write never even runs the external-change check, so a taken-and-lost
+/// value leaves the UI reading auto-saved until the NEXT settle's auto-write
+/// re-arms the conflict (the clobber itself stays unreachable -- the
+/// re-armed write withholds again). Returns `None` while no conflict is
+/// pending.
+#[tauri::command]
+pub async fn peek_pending_conflict(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+) -> Result<Option<crate::PendingConflict>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, |s| Ok(s.peek_pending_conflict())).await
+}
+
+/// Resolve a pending external-change conflict with "Keep Mine"
+/// (ADR-0035 Decision 3 / issue #1715): force-write the in-memory recipe
+/// over the externally-edited file, refresh the baseline hash, and clear the
+/// conflict so auto-writes resume. The write outcome rides the payload, not
+/// a reject, mirroring [`take_persist_error`]: `None` = resolved (including
+/// the nothing-pending no-op -- a stale second decision must not force-write
+/// past the ADR-0035 hash gate), `Some(SaveError)` = the resolution write
+/// itself failed (the conflict stays pending).
+#[tauri::command]
+pub async fn conflict_keep_mine(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+) -> Result<Option<SaveError>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    with_session_lock_off_thread(&handle, |s| {
+        Ok(match s.conflict_keep_mine_if_pending() {
+            None => None,
+            Some(result) => result.err(),
+        })
+    })
+    .await
+}
+
+/// Resolve a pending external-change conflict with "Save As New"
+/// (ADR-0035 Decision 3 / issue #1715): write the in-memory recipe to
+/// `new_path`, re-bind the session to it, and release the old single-writer
+/// key. The frontend runs the native save dialog first, so a cancel never
+/// reaches this call. Payload semantics mirror [`conflict_keep_mine`]:
+/// `None` = resolved (re-bound), `Some(SaveError)` = failed -- a failed
+/// write releases the just-acquired new-path key (the `AlreadyOpen`
+/// rejections happen before any key is held), and the conflict stays
+/// pending on the old binding.
+#[tauri::command]
+pub async fn conflict_save_as_new(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+    new_path: String,
+) -> Result<Option<SaveError>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    reject_if_resuming(&handle)?;
+    let new_path = std::path::PathBuf::from(new_path);
+    with_session_lock_off_thread(&handle, move |s| Ok(s.conflict_save_as_new(new_path).err())).await
 }
 
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------
@@ -3270,7 +3403,7 @@ impl ApprovalSink for TauriApprovalSink {
                 tool: body.tool.clone(),
                 operation_kind: body.operation_kind,
                 summary: body.summary.clone(),
-                file_attachments: body.file_attachments.clone(),
+                param_values: body.param_values.clone(),
                 origin_agent: body.origin_agent.clone(),
             },
         ) {
@@ -3354,10 +3487,10 @@ pub fn respond_tool_approval(
     Ok(())
 }
 
-/// Fetch the full (pre-truncation) file-delivery values for the session's
+/// Fetch the full (pre-truncation) delivered param values for the session's
 /// in-flight approval request (issue #1009, ADR-0109 Decision 8): the
-/// `approval-request` broadcast caps each attachment at
-/// `FILE_ATTACHMENT_MAX_CHARS` as a budget (the ADR-0056 cross-pane surface),
+/// `approval-request` broadcast caps each param value at
+/// `PARAM_VALUE_MAX_CHARS` as a budget (the ADR-0056 cross-pane surface),
 /// so the card's expand view pulls the uncut originals through this command
 /// while the turn is suspended on the gate. The full snapshot lives exactly
 /// as long as the pending slot: once answered or cancelled this rejects (a
@@ -3365,17 +3498,17 @@ pub fn respond_tool_approval(
 /// `respond_tool_approval`), and the card falls back to the capped broadcast
 /// copy. Read-only -- no resuming guard (mirrors `get_authorization_mode`).
 #[tauri::command]
-pub fn get_approval_attachments(
+pub fn get_approval_param_values(
     store: State<'_, Arc<SessionStore>>,
     session_id: String,
     request_id: String,
-) -> Result<Vec<FileAttachment>, SessionError> {
+) -> Result<Vec<ParamValue>, SessionError> {
     let handle = resolve_session(&store, &session_id)?;
     let request_uuid = uuid::Uuid::parse_str(&request_id)
         .map_err(|_| SessionError::Engine("approval request id malformed".into()))?;
     handle
         .approval_state()
-        .pending_attachments(request_uuid)
+        .pending_param_values(request_uuid)
         .map_err(|e| SessionError::Engine(format!("{e:?}")))
 }
 
@@ -3955,7 +4088,9 @@ pub fn set_session_runtime(
 /// handle-only step. A switch opens a new segment whose posture slot starts
 /// from the TARGET adapter's backfill entry ([`segment_start_posture`] --
 /// external := the adapter's `last_model_postures` entry, absent =
-/// unselected; built-in := empty, the built-in loop consumes no posture), so
+/// unselected; built-in := the active endpoint's entry under its endpoint
+/// identity, scoped to that endpoint, ADR-0154 -- model ids are
+/// runtime-namespaced AND endpoint facts), so
 /// a stale model id held under the OLD adapter's namespace never injects
 /// into the new CLI, and a switch back to a previously used adapter
 /// recovers its held selection. The runtime choice + the seeded posture land
@@ -3973,7 +4108,7 @@ fn apply_runtime_switch(
     spec: Option<AdapterSpec>,
     live: &LiveProviderConfig,
 ) {
-    let posture = session_posture(segment_start_posture(spec.as_ref(), live));
+    let posture = segment_start_posture(spec.as_ref(), live);
     handle.set_runtime_and_posture(spec, posture);
 }
 
@@ -4139,11 +4274,12 @@ fn apply_resumed_postures(
     ));
     // ADR-0095 Decision 6: restore the model config AFTER the reset batch
     // (the restored values win over any stale pre-resume state).
+    // ADR-0154: the restored pair keeps its persisted endpoint scope -- a
+    // built-in turn injects it only while that scope is the active endpoint
+    // (a pair restored onto a degraded built-in start carries no scope and
+    // stays dormant).
     handle.restore_runtime_model_config(
-        PosturePair {
-            model: runtime_facts.model,
-            thought_level: runtime_facts.thought_level,
-        },
+        runtime_facts.stamped_posture(),
         runtime_facts.cached_discovered,
     );
 }
@@ -4182,17 +4318,27 @@ pub fn set_default_runtime(
 // --- Startup model posture backfill (ADR-0100, issue #581) ------------------
 
 /// The segment-start model posture (ADR-0100 Decision 1, extended to
-/// in-session switches by ADR-0102 Decision 3, issues #581/#590): the
-/// adapter's backfill entry, or the empty posture when the start is
-/// built-in (or degraded to it) -- unselected, the CLI's own
-/// defaults. Serves both segment starts: a fresh session's creation
-/// (`create_session`) and an in-session runtime switch
-/// ([`apply_runtime_switch`]); resume restores the session's own pair and
-/// never reads this. Lock-light: one honest-degrade config read.
-fn segment_start_posture(target: Option<&AdapterSpec>, live: &LiveProviderConfig) -> ModelPosture {
+/// in-session switches by ADR-0102 Decision 3, and to the built-in runtime
+/// by ADR-0154), carrying the scope it belongs to: an external target :=
+/// the adapter's backfill entry, unscoped (the runtime choice already
+/// namespaces it); the built-in runtime (or a start degraded to it) := the
+/// ACTIVE endpoint's backfill entry, scoped to that endpoint's identity.
+/// No entry reads as the empty posture -- unselected. Serves both segment
+/// starts: a fresh session's creation (`create_session`) and an in-session
+/// runtime switch ([`apply_runtime_switch`]); resume restores the session's
+/// own pair and never reads this. Lock-light: honest-degrade config reads.
+fn segment_start_posture(
+    target: Option<&AdapterSpec>,
+    live: &LiveProviderConfig,
+) -> StampedPosture {
     match target {
-        None => ModelPosture::default(),
-        Some(spec) => live.last_model_posture(spec.id.as_str()),
+        None => match live.builtin_backfill() {
+            Some((key, entry)) => StampedPosture::scoped(session_posture(entry), key),
+            None => StampedPosture::default(),
+        },
+        Some(spec) => {
+            StampedPosture::unscoped(session_posture(live.last_model_posture(spec.id.as_str())))
+        }
     }
 }
 
@@ -4221,7 +4367,7 @@ fn session_posture(p: ModelPosture) -> PosturePair {
 /// unselected without a guard.
 fn apply_startup_posture(
     handle: &SessionHandle,
-    posture: &PosturePair,
+    posture: &StampedPosture,
 ) -> Result<(), SessionError> {
     handle.set_external_model_config(posture.clone());
     with_session_lock(handle, |s| {
@@ -4265,17 +4411,76 @@ pub fn clear_last_model_posture(
         .map_err(|e| StoreCommandError::ConfigWriteFailure(e.to_string()))
 }
 
+/// Read the built-in runtime's startup posture (ADR-0154): the model /
+/// thought-level a NEW built-in session on the active endpoint starts with.
+/// The cold-start composer bar seeds its pending posture from this entry.
+/// No arguments on purpose: the backend derives the entry's key from the
+/// active profile's endpoint, so the frontend carries no key knowledge and
+/// the read can never target another endpoint's entry. Lock-light
+/// honest-degrade read; no entry, or no active profile, reads as the empty
+/// posture -- this command never refuses.
+#[tauri::command]
+pub fn get_builtin_last_model_posture(live: State<'_, LiveProviderConfig>) -> ModelPosture {
+    live.builtin_last_model_posture()
+}
+
+/// The built-in posture menu's catalog (#1639, ADR-0153): the active
+/// profile's first-hand model list merged with the model catalog's
+/// metadata (display names, effort tiers). The posture menu's ONLY
+/// egress point -- the frontend arms it on menu open, the in-process
+/// cache absorbs every later call, and a keyless / zero-profile state
+/// answers the empty catalog without any probe. No probe outcome refuses
+/// -- a failed probe degrades to the empty list (the menu's fallback
+/// shape), never an error surface; only a panicking blocking task
+/// surfaces, as the join failure the Result carries.
+#[tauri::command]
+pub async fn get_builtin_posture_catalog(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<crate::provider::profile_models::BuiltinPostureCatalog, SessionError> {
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::provider::profile_models::builtin_posture_catalog(&live)
+    })
+    .await
+    .map_err(|e| SessionError::Engine(e.to_string()))
+}
+
 // --- External-runtime model + thought level (ADR-0095, issue #527) ---------
 
 /// The wire read shape for the session's external-runtime model config: the
-/// two selections plus the cached discovered catalog. Mirrors the
-/// handle-held trio; serialized camelCase-free (plain snake_case field names
-/// via serde default) so the frontend type is a direct mirror.
+/// two selections plus the cached discovered catalog, and whether the held
+/// pair is in scope for the next turn. Mirrors the handle-held trio plus
+/// the scope verdict; serialized camelCase-free (plain snake_case field
+/// names via serde default) so the frontend type is a direct mirror.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionModelConfig {
     pub model: Option<String>,
     pub thought_level: Option<String>,
     pub cached_discovered: Option<DiscoveredRuntime>,
+    /// Whether the held pair injects on the next turn as displayed
+    /// (ADR-0154) -- the picker's display predicate, the same verdict the
+    /// turn's scope gate reaches: always true on an external runtime (its
+    /// pair is adapter-namespaced, not endpoint-scoped); on the built-in
+    /// runtime true only while the pair's stamped endpoint identity equals
+    /// the active profile's endpoint. False means the button must render
+    /// the unselected state, never a model the next turn would not inject.
+    pub in_scope: bool,
+}
+
+/// The scope verdict behind [`SessionModelConfig::in_scope`] (ADR-0154):
+/// [`StampedPosture::matches_endpoint`] -- the turn gate's own predicate --
+/// read against the active profile's endpoint. `active_endpoint` is read
+/// lazily: an external runtime's pair needs no endpoint at all.
+fn posture_in_scope(
+    runtime: Option<&AdapterSpec>,
+    posture: &StampedPosture,
+    active_endpoint: impl FnOnce() -> Option<String>,
+) -> bool {
+    if runtime.is_some() {
+        return true;
+    }
+    // An unstamped pair has no known provenance: never in scope.
+    posture.matches_endpoint(active_endpoint().as_deref())
 }
 
 /// The persist-now verdict a successful set command carries back (issue
@@ -4323,17 +4528,30 @@ fn persist_outcome(s: &crate::session::Session) -> SetPosturePersistOutcome {
 #[tauri::command]
 pub fn get_session_model_config(
     store: State<'_, Arc<SessionStore>>,
+    live: State<'_, LiveProviderConfig>,
     session_id: String,
 ) -> Result<SessionModelConfig, SessionError> {
     let handle = resolve_session(&store, &session_id)?;
-    // The pair read takes the slot lock once: a concurrent set lands entirely
-    // before or after this read, never as a torn (old, new) mix.
-    let posture = handle.external_model_config();
-    Ok(SessionModelConfig {
-        model: posture.model,
-        thought_level: posture.thought_level,
+    Ok(read_session_model_config(&handle, &live))
+}
+
+/// The read command's body (ADR-0154), split out for the execution seam:
+/// the pair read takes the slot lock once -- a concurrent set lands
+/// entirely before or after this read, never as a torn (old, new) mix --
+/// and the runtime comes off the same read, feeding the scope verdict's
+/// lazy endpoint derivation off the live config.
+fn read_session_model_config(
+    handle: &SessionHandle,
+    live: &LiveProviderConfig,
+) -> SessionModelConfig {
+    let (runtime, posture) = handle.runtime_and_posture();
+    let in_scope = posture_in_scope(runtime.as_ref(), &posture, || live.builtin_posture_key());
+    SessionModelConfig {
+        model: posture.pair.model,
+        thought_level: posture.pair.thought_level,
         cached_discovered: handle.cached_discovered(),
-    })
+        in_scope,
+    }
 }
 
 /// Set the session's model + thought-level selections for the next
@@ -4421,8 +4639,19 @@ fn apply_posture_set(
     // write: the pair comes whole off the wire (issue #603), unmixed with
     // the slot's held value.
     let (runtime, _) = handle.runtime_and_posture();
+    // ADR-0154: the backend stamps the scope -- never the wire. A built-in
+    // pair is scoped to the active endpoint's identity; an external
+    // runtime's pair carries none (the runtime choice namespaces it).
+    let stamped = StampedPosture {
+        pair: posture,
+        endpoint: if runtime.is_none() {
+            live.builtin_posture_key()
+        } else {
+            None
+        },
+    };
     with_session_lock(handle, |s| {
-        s.set_external_model_config(posture.clone());
+        s.set_external_model_config(stamped.clone());
         // Segment-header stamp (ADR-0102 Decision 1): same batch as the pair +
         // the persist below.
         s.stamp_last_runtime(runtime.clone());
@@ -4437,44 +4666,55 @@ fn apply_posture_set(
         // atomic read above and this write has already re-seeded the slot with
         // the target adapter's posture -- dropping the stale-namespace write
         // keeps the slot on the switch's segment (the #590 seeding semantics).
-        handle.set_posture_if_runtime(&runtime, posture.clone());
+        handle.set_posture_if_runtime(&runtime, stamped.clone());
         // ADR-0100 Decision 3 (issue #581): record the post-set pair as the
-        // adapter's startup backfill entry (the single write point shared with
-        // the cold-start pre-selection) -- best-effort, never fails the set.
-        record_last_model_posture(live, runtime, posture);
+        // runtime's startup backfill entry (the single write point shared
+        // with the cold-start pre-selection) -- best-effort, never fails the
+        // set.
+        record_last_model_posture(live, runtime.as_ref(), &stamped);
         Ok(outcome)
     })
 }
 
-/// The single backfill write point (ADR-0100 Decision 3, issue #581): every
-/// successful posture set lands the new pair on the session's runtime
-/// adapter's app-config entry, so a session-level selection and the
-/// cold-start pre-selection (which reaches the set IPC right after session
-/// creation) share one writer. A built-in session has no adapter namespace
-/// to record under -- the posture is a no-op there (ADR-0095) -- so the write
-/// is skipped, not refused. Best-effort: the session posture itself already
-/// landed and was persisted per its own verdict, so a config-write failure
-/// only costs the NEXT startup's convenience injection -- warn, never fail
-/// the set.
+/// The single backfill write point (ADR-0100 Decision 3, issue #581;
+/// extended to the built-in runtime by ADR-0154): every successful posture
+/// set lands the new pair on the session's runtime's app-config entry, so a
+/// session-level selection and the cold-start pre-selection (which reaches
+/// the set IPC right after session creation) share one writer. An external
+/// runtime records under its adapter id; the built-in runtime under the
+/// active endpoint's identity -- the same key its segment start reads back,
+/// so a selection made on one endpoint starts the next session on that
+/// endpoint and no other. With no active profile a built-in pair has no
+/// endpoint to record under: skipped, not refused. Best-effort: the session
+/// posture itself already landed and was persisted per its own verdict, so
+/// a config-write failure only costs the NEXT startup's convenience
+/// injection -- warn, never fail the set.
 fn record_last_model_posture(
     live: &LiveProviderConfig,
-    runtime: Option<AdapterSpec>,
-    posture: PosturePair,
+    runtime: Option<&AdapterSpec>,
+    posture: &StampedPosture,
 ) {
-    let Some(spec) = runtime else {
-        return;
+    let key = match runtime {
+        Some(spec) => spec.id.as_str().to_string(),
+        // The built-in pair carries the endpoint it was stamped with: that
+        // scope IS the entry's key, read off the same stamp -- never a
+        // second config read that could name another endpoint. Unstamped
+        // (no active profile): no endpoint to record under.
+        None => match posture.endpoint.clone() {
+            Some(key) => key,
+            None => return,
+        },
     };
     if let Err(e) = live.set_last_model_posture(
-        spec.id.as_str(),
+        &key,
         ModelPosture {
-            model: posture.model,
-            thought_level: posture.thought_level,
+            model: posture.pair.model.clone(),
+            thought_level: posture.pair.thought_level.clone(),
         },
     ) {
         log::warn!(
             target: "toptopduck::session",
-            "failed to persist the {} model-posture backfill entry: {e}",
-            spec.id
+            "failed to persist the {key} model-posture backfill entry: {e}"
         );
     }
 }
@@ -5492,10 +5732,10 @@ mod tests {
         // A stale pre-resume external choice + model -- the batch overwrites
         // both, never merges.
         handle.set_runtime_choice(Some(crate::runtime::acp::adapter::codex()));
-        handle.set_external_model_config(PosturePair {
+        handle.set_external_model_config(StampedPosture::unscoped(PosturePair {
             model: Some("stale-model".into()),
             thought_level: None,
-        });
+        }));
 
         // Continuation (D1): the recorded detected runtime replaces the
         // stale choice; the startup default is never consulted; the restored
@@ -5565,6 +5805,52 @@ mod tests {
     }
 
     #[test]
+    fn apply_resumed_postures_restores_the_built_in_pair_without_reading_the_backfill() {
+        // ADR-0154 / ADR-0100: resume restores the session's OWN pair with
+        // its endpoint scope and never consults the backfill map -- the
+        // active endpoint's entry here names another model, and the restored
+        // pair is still the recipe's.
+        let (_dir, live) = posture_live_with_profile();
+        live.set_last_model_posture(
+            TEST_ENDPOINT,
+            ModelPosture {
+                model: Some("entry-model".into()),
+                thought_level: Some("low".into()),
+            },
+        )
+        .expect("seed the endpoint entry");
+        let (_store, handle) = posture_handle();
+        apply_resumed_postures(
+            &handle,
+            SessionRuntimeFacts {
+                last_runtime: Some(LastRuntime::BuiltIn),
+                model: Some("resumed-model".into()),
+                thought_level: Some("high".into()),
+                posture_endpoint: Some(TEST_ENDPOINT.into()),
+                ..Default::default()
+            },
+            None,
+            v1_adapters(),
+            detected_ids(&[]),
+        );
+        assert!(
+            handle.runtime_choice().is_none(),
+            "a built-in segment continues built-in"
+        );
+        assert_eq!(
+            handle.stamped_posture(),
+            StampedPosture::scoped(
+                PosturePair {
+                    model: Some("resumed-model".into()),
+                    thought_level: Some("high".into()),
+                },
+                TEST_ENDPOINT,
+            ),
+            "the session's own pair + scope come back; the endpoint entry is never read"
+        );
+    }
+
+    #[test]
     fn startup_runtime_choice_reads_the_real_config_and_degrades_unknown_ids() {
         // The command-path helper through a real config file (the two cases
         // that are PATH-independent, so the test is deterministic on any
@@ -5615,14 +5901,128 @@ mod tests {
         (dir, live)
     }
 
+    /// `posture_live()` plus one ACTIVE profile -- the endpoint the built-in
+    /// backfill keys on (ADR-0154): anthropic protocol on a fixed test base
+    /// URL, unpinned.
+    fn posture_live_with_profile() -> (tempfile::TempDir, LiveProviderConfig) {
+        let (dir, live) = posture_live();
+        let profile = crate::model::ProviderProfile {
+            id: crate::model::ProfileId("__test_builtin_endpoint".into()),
+            display_name: "Gateway".into(),
+            protocol: Protocol::Anthropic,
+            base_url: "https://gateway.example.test".into(),
+            model: None,
+        };
+        let mut cfg = AppConfig::defaults();
+        cfg.provider.active_profile = Some(profile.id.clone());
+        cfg.provider.profiles.push(profile);
+        live.store(cfg).expect("seed the active profile");
+        (dir, live)
+    }
+
+    /// The active profile's endpoint identity on the
+    /// `posture_live_with_profile` fixture: the backfill key AND the scope
+    /// of a built-in pair (ADR-0154).
+    const TEST_ENDPOINT: &str = "builtin:anthropic|https://gateway.example.test";
+
     #[test]
-    fn segment_start_posture_built_in_start_stays_unselected() {
+    fn segment_start_posture_built_in_start_reads_the_active_endpoints_entry() {
         // A built-in start (fresh install, or an external default degraded
-        // for this start) has no adapter namespace, so the segment-start
-        // posture is the empty one -- the session begins unselected (issue
-        // #581 AC3's degrade clause).
+        // for this start) reads the ACTIVE endpoint's backfill entry and
+        // carries that endpoint's identity as its scope (ADR-0154). With no
+        // active profile there is no endpoint to read: the empty posture,
+        // unscoped (issue #581 AC3's degrade clause).
         let (_dir, live) = posture_live();
-        assert_eq!(segment_start_posture(None, &live), ModelPosture::default());
+        assert_eq!(
+            segment_start_posture(None, &live),
+            StampedPosture::default(),
+            "no active profile: no endpoint, no entry, no scope"
+        );
+
+        let (_dir, live) = posture_live_with_profile();
+        // No entry yet: the empty posture, already scoped to the endpoint.
+        assert_eq!(
+            segment_start_posture(None, &live),
+            StampedPosture {
+                pair: PosturePair::default(),
+                endpoint: Some(TEST_ENDPOINT.into()),
+            }
+        );
+        // An entry on ANOTHER endpoint never leaks (per-endpoint
+        // namespacing); the active endpoint's entry injects.
+        live.set_last_model_posture(
+            "builtin:openai|https://other.example.test",
+            ModelPosture {
+                model: Some("gpt-other".into()),
+                thought_level: None,
+            },
+        )
+        .expect("seed the other endpoint");
+        live.set_last_model_posture(
+            TEST_ENDPOINT,
+            ModelPosture {
+                model: Some("gateway-model".into()),
+                thought_level: Some("high".into()),
+            },
+        )
+        .expect("seed the active endpoint");
+        assert_eq!(
+            segment_start_posture(None, &live),
+            StampedPosture {
+                pair: PosturePair {
+                    model: Some("gateway-model".into()),
+                    thought_level: Some("high".into()),
+                },
+                endpoint: Some(TEST_ENDPOINT.into()),
+            },
+            "the active endpoint's entry injects, scoped to that endpoint"
+        );
+    }
+
+    #[test]
+    fn a_same_endpoint_profile_switch_shares_the_entry_and_an_endpoint_edit_leaves_it_dangling() {
+        // The entry is keyed by ENDPOINT, not profile (ADR-0154): switching
+        // to another profile on the same endpoint reads the same entry back,
+        // and editing the endpoint leaves the old entry dangling -- kept,
+        // not cleared (the ADR-0100 Decision 4 posture) -- while the new
+        // endpoint starts unselected.
+        let (_dir, live) = posture_live_with_profile();
+        live.set_last_model_posture(
+            TEST_ENDPOINT,
+            ModelPosture {
+                model: Some("gateway-model".into()),
+                thought_level: None,
+            },
+        )
+        .expect("seed the endpoint entry");
+        {
+            let mut cfg = live.load();
+            let second = crate::model::ProfileId("__test_same_endpoint".into());
+            cfg.provider.profiles[0].id = second.clone();
+            cfg.provider.profiles[0].display_name = "Same endpoint".into();
+            cfg.provider.active_profile = Some(second);
+            live.store(cfg).expect("switch to a same-endpoint profile");
+        }
+        assert_eq!(
+            live.builtin_last_model_posture().model.as_deref(),
+            Some("gateway-model"),
+            "a same-endpoint profile switch shares the entry"
+        );
+        {
+            let mut cfg = live.load();
+            cfg.provider.profiles[0].base_url = "https://moved.example.test".into();
+            live.store(cfg).expect("edit the endpoint");
+        }
+        assert_eq!(
+            live.builtin_last_model_posture(),
+            ModelPosture::default(),
+            "the new endpoint starts unselected"
+        );
+        assert_eq!(
+            live.last_model_posture(TEST_ENDPOINT).model.as_deref(),
+            Some("gateway-model"),
+            "the old endpoint's entry is kept (dangling)"
+        );
     }
 
     #[test]
@@ -5643,16 +6043,16 @@ mod tests {
         let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
         assert_eq!(
             segment_start_posture(Some(&gemini), &live),
-            ModelPosture {
+            StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
-            },
-            "the segment-start adapter's entry injects"
+            }),
+            "the segment-start adapter's entry injects, unscoped"
         );
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
         assert_eq!(
             segment_start_posture(Some(&codex), &live),
-            ModelPosture::default(),
+            StampedPosture::default(),
             "a sibling adapter's entry does not leak"
         );
     }
@@ -5682,10 +6082,13 @@ mod tests {
         let (_store, handle) = posture_handle();
         apply_startup_posture(
             &handle,
-            &PosturePair {
-                model: Some("gemini-2.5-pro".into()),
-                thought_level: Some("high".into()),
-            },
+            &StampedPosture::scoped(
+                PosturePair {
+                    model: Some("gemini-2.5-pro".into()),
+                    thought_level: Some("high".into()),
+                },
+                TEST_ENDPOINT,
+            ),
         )
         .expect("apply the startup posture");
         assert_eq!(
@@ -5707,6 +6110,11 @@ mod tests {
             Some("high"),
             "the Session storage feeds the recipe"
         );
+        assert_eq!(
+            s.runtime_facts().posture_endpoint.as_deref(),
+            Some(TEST_ENDPOINT),
+            "the scope lands beside the pair (ADR-0154)"
+        );
     }
 
     #[test]
@@ -5716,7 +6124,8 @@ mod tests {
         // starts unselected without a guard (the "default (recommended)"
         // start).
         let (_store, handle) = posture_handle();
-        apply_startup_posture(&handle, &PosturePair::default()).expect("apply the empty posture");
+        apply_startup_posture(&handle, &StampedPosture::default())
+            .expect("apply the empty posture");
         assert_eq!(handle.external_model_config(), PosturePair::default());
         let s = handle.session_lock().expect("session lock");
         assert!(s.runtime_facts().model.is_none());
@@ -5741,10 +6150,10 @@ mod tests {
         )
         .expect("seed gemini-cli posture");
         let (_store, handle) = posture_handle();
-        handle.set_external_model_config(PosturePair {
+        handle.set_external_model_config(StampedPosture::unscoped(PosturePair {
             model: Some("claude-opus-4-5".into()),
             thought_level: Some("max".into()),
-        });
+        }));
         let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
         apply_runtime_switch(&handle, Some(gemini.clone()), &live);
         assert_eq!(handle.runtime_choice(), Some(gemini));
@@ -5776,13 +6185,15 @@ mod tests {
         // Issue #590 AC1 (no entry) + AC2 (built-in): both seed the empty
         // posture -- unselected, the CLI's own defaults. A target adapter
         // with no entry (never chosen / cleared) clears whatever was held,
-        // and the built-in runtime (which consumes no posture) does too.
+        // and the built-in runtime does too (the namespace reset: model ids
+        // are runtime-namespaced; the built-in start reads the active
+        // endpoint's entry -- empty here, no active profile, ADR-0154).
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        handle.set_external_model_config(PosturePair {
+        handle.set_external_model_config(StampedPosture::unscoped(PosturePair {
             model: Some("gemini-2.5-pro".into()),
             thought_level: Some("high".into()),
-        });
+        }));
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
         apply_runtime_switch(&handle, Some(codex), &live);
         assert_eq!(
@@ -5791,10 +6202,10 @@ mod tests {
             "an entry-less external target starts the segment unselected"
         );
         // Re-hold a pair, then switch to the built-in runtime: cleared again.
-        handle.set_external_model_config(PosturePair {
+        handle.set_external_model_config(StampedPosture::unscoped(PosturePair {
             model: Some("gpt-5.1-codex".into()),
             thought_level: None,
-        });
+        }));
         apply_runtime_switch(&handle, None, &live);
         assert_eq!(handle.runtime_choice(), None);
         assert_eq!(handle.external_model_config(), PosturePair::default());
@@ -5816,11 +6227,11 @@ mod tests {
         // same helper the set command calls -- the write point stays ONE).
         record_last_model_posture(
             &live,
-            Some(gemini.clone()),
-            PosturePair {
+            Some(&gemini),
+            &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
-            },
+            }),
         );
         // Switch away (codex has no entry -> the slot clears) and back.
         apply_runtime_switch(&handle, Some(codex), &live);
@@ -5847,10 +6258,10 @@ mod tests {
         let (_store, handle) = posture_handle();
         {
             let mut s = handle.session_lock().expect("session lock");
-            s.set_external_model_config(PosturePair {
+            s.set_external_model_config(StampedPosture::unscoped(PosturePair {
                 model: Some("old-namespace-model".into()),
                 thought_level: Some("old-level".into()),
-            });
+            }));
         }
         let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
         apply_runtime_switch(&handle, Some(gemini), &live);
@@ -5875,11 +6286,11 @@ mod tests {
         let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
         record_last_model_posture(
             &live,
-            Some(gemini),
-            PosturePair {
+            Some(&gemini),
+            &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
-            },
+            }),
         );
         assert_eq!(
             live.last_model_posture("gemini-cli"),
@@ -5891,19 +6302,50 @@ mod tests {
     }
 
     #[test]
-    fn record_last_model_posture_skips_the_built_in_runtime() {
-        // A built-in session has no adapter to key the entry under (the
-        // posture is a no-op there, ADR-0095) -- nothing is written at all.
+    fn record_last_model_posture_lands_the_built_in_pair_under_its_stamped_endpoint() {
+        // The built-in half of the single write point (ADR-0154): a built-in
+        // pair records under the endpoint it was STAMPED with -- its scope
+        // IS the entry's key, read off the same stamp, never a second config
+        // read that could name another endpoint. An unstamped built-in pair
+        // has no endpoint to record under: nothing is written. The stamp
+        // itself comes from the active profile (the set command's test).
         let (_dir, live) = posture_live();
         record_last_model_posture(
             &live,
             None,
-            PosturePair {
+            &StampedPosture::unscoped(PosturePair {
                 model: Some("some-model".into()),
                 thought_level: None,
-            },
+            }),
         );
-        assert!(live.load().last_model_postures.is_empty());
+        assert!(
+            live.load().last_model_postures.is_empty(),
+            "unstamped: no endpoint to record under"
+        );
+
+        record_last_model_posture(
+            &live,
+            None,
+            &StampedPosture::scoped(
+                PosturePair {
+                    model: Some("some-model".into()),
+                    thought_level: Some("high".into()),
+                },
+                TEST_ENDPOINT,
+            ),
+        );
+        assert_eq!(
+            live.last_model_posture(TEST_ENDPOINT),
+            ModelPosture {
+                model: Some("some-model".into()),
+                thought_level: Some("high".into()),
+            }
+        );
+        assert_eq!(
+            live.load().last_model_postures.len(),
+            1,
+            "exactly one entry: the stamped endpoint's"
+        );
     }
 
     #[test]
@@ -5924,11 +6366,11 @@ mod tests {
         let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
         record_last_model_posture(
             &live,
-            Some(gemini),
-            PosturePair {
+            Some(&gemini),
+            &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
-            },
+            }),
         );
         // The failed write landed nothing: the honest-degrade read sees no
         // map at all.
@@ -5953,10 +6395,10 @@ mod tests {
         let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
         handle.set_runtime_and_posture(
             Some(gemini),
-            PosturePair {
+            StampedPosture::unscoped(PosturePair {
                 model: Some("old-model".into()),
                 thought_level: Some("low".into()),
-            },
+            }),
         );
 
         apply_posture_set(
@@ -5987,6 +6429,11 @@ mod tests {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
             }
+        );
+        assert_eq!(
+            handle.stamped_posture().endpoint,
+            None,
+            "an external runtime's pair carries no endpoint scope (ADR-0154)"
         );
         // The backfill entry lands under the READ runtime's namespace
         // (ADR-0100 Decision 3).
@@ -6029,13 +6476,15 @@ mod tests {
     }
 
     #[test]
-    fn apply_posture_set_stamps_built_in_and_records_no_backfill() {
-        // The built-in half of the stamp: `None` is the built-in runtime and
-        // stamps `BuiltIn` unconditionally; a built-in session has no adapter
-        // namespace, so no backfill entry is written at all.
-        let (_dir, live) = posture_live();
+    fn apply_posture_set_stamps_built_in_scope_and_records_the_endpoint_entry() {
+        // The built-in half of the stamp (ADR-0154): `None` is the built-in
+        // runtime and stamps `BuiltIn`; the backend stamps the pair's scope
+        // from the active endpoint (never the wire) onto both the session
+        // facts and the handle slot, and the backfill entry lands under that
+        // endpoint's identity. With no active profile there is no endpoint:
+        // no scope, no entry.
+        let (_dir, live) = posture_live_with_profile();
         let (_store, handle) = posture_handle();
-
         apply_posture_set(
             &handle,
             &live,
@@ -6045,11 +6494,113 @@ mod tests {
             },
         )
         .expect("set the posture");
-
         let s = handle.session_lock().expect("session lock");
         assert_eq!(s.runtime_facts().last_runtime, Some(LastRuntime::BuiltIn));
+        assert_eq!(
+            s.runtime_facts().posture_endpoint.as_deref(),
+            Some(TEST_ENDPOINT),
+            "the session facts carry the stamped scope"
+        );
         drop(s);
+        assert_eq!(
+            handle.stamped_posture().endpoint.as_deref(),
+            Some(TEST_ENDPOINT),
+            "the handle slot carries the same scope"
+        );
+        assert_eq!(
+            live.builtin_last_model_posture(),
+            ModelPosture {
+                model: Some("some-model".into()),
+                thought_level: None,
+            }
+        );
+
+        let (_dir, live) = posture_live();
+        let (_store, handle) = posture_handle();
+        apply_posture_set(
+            &handle,
+            &live,
+            PosturePair {
+                model: Some("some-model".into()),
+                thought_level: None,
+            },
+        )
+        .expect("set the posture");
+        assert_eq!(handle.stamped_posture().endpoint, None);
         assert!(live.load().last_model_postures.is_empty());
+    }
+
+    #[test]
+    fn posture_in_scope_follows_the_runtime_and_the_stamped_endpoint() {
+        // The IPC read's verdict (ADR-0154), the picker's display predicate:
+        // an external runtime's pair is never endpoint-scoped; a built-in
+        // pair is in scope only while its stamped endpoint IS the active
+        // one; an unstamped pair (a recipe persisted before the scope, or an
+        // external pair restored onto a degraded built-in start) is never
+        // in scope.
+        let scoped = StampedPosture::scoped(PosturePair::default(), TEST_ENDPOINT);
+        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        assert!(
+            posture_in_scope(Some(&gemini), &scoped, || None),
+            "an external runtime's pair needs no endpoint"
+        );
+        assert!(posture_in_scope(None, &scoped, || Some(
+            TEST_ENDPOINT.into()
+        )));
+        assert!(!posture_in_scope(None, &scoped, || {
+            Some("builtin:anthropic|https://other.example.test".into())
+        }));
+        assert!(
+            !posture_in_scope(None, &scoped, || None),
+            "no active endpoint: nothing to match"
+        );
+        let unstamped = StampedPosture::unscoped(PosturePair {
+            model: Some("legacy-model".into()),
+            thought_level: None,
+        });
+        assert!(!posture_in_scope(None, &unstamped, || Some(
+            TEST_ENDPOINT.into()
+        )));
+    }
+
+    #[test]
+    fn read_session_model_config_derives_the_scope_from_the_live_config() {
+        // The read command's own body (ADR-0154): the lazy endpoint read
+        // rides the live config, not a hand-fed closure -- the wiring the
+        // picker's display verdict depends on. A pair stamped for the
+        // ACTIVE endpoint reads back in scope with its model; a pair
+        // stamped elsewhere is held but reads out of scope, so the bar
+        // renders the unselected state while the stored pair survives.
+        let (_dir, live) = posture_live_with_profile();
+        let (_store, handle) = posture_handle();
+        handle.set_external_model_config(StampedPosture::scoped(
+            PosturePair {
+                model: Some("gateway-model".into()),
+                thought_level: Some("high".into()),
+            },
+            TEST_ENDPOINT,
+        ));
+        let read = read_session_model_config(&handle, &live);
+        assert_eq!(read.model.as_deref(), Some("gateway-model"));
+        assert!(
+            read.in_scope,
+            "the active endpoint's own pair reads in scope"
+        );
+
+        handle.set_external_model_config(StampedPosture::scoped(
+            PosturePair {
+                model: Some("other-model".into()),
+                thought_level: None,
+            },
+            "builtin:anthropic|https://other.example.test",
+        ));
+        let read = read_session_model_config(&handle, &live);
+        assert_eq!(
+            read.model.as_deref(),
+            Some("other-model"),
+            "the pair is held"
+        );
+        assert!(!read.in_scope, "another endpoint's pair reads out of scope");
     }
 
     #[test]
@@ -6067,10 +6618,10 @@ mod tests {
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
         handle.set_runtime_and_posture(
             Some(gemini),
-            PosturePair {
+            StampedPosture::unscoped(PosturePair {
                 model: Some("old-model".into()),
                 thought_level: None,
-            },
+            }),
         );
         let (read_runtime, _) = handle.runtime_and_posture();
 
@@ -6079,10 +6630,10 @@ mod tests {
         apply_runtime_switch(&handle, Some(codex.clone()), &live);
         assert!(!handle.set_posture_if_runtime(
             &read_runtime,
-            PosturePair {
+            StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
-            }
+            })
         ));
         assert_eq!(handle.runtime_choice(), Some(codex));
         assert_eq!(
@@ -6095,10 +6646,10 @@ mod tests {
         let (current, _) = handle.runtime_and_posture();
         assert!(handle.set_posture_if_runtime(
             &current,
-            PosturePair {
+            StampedPosture::unscoped(PosturePair {
                 model: Some("codex-model".into()),
                 thought_level: Some("high".into()),
-            }
+            })
         ));
         assert_eq!(
             handle.external_model_config(),

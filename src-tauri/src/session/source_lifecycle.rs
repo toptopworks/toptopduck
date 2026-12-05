@@ -1,9 +1,9 @@
 //! Source lifecycle I/O orchestration on [`Session`] (ADR-0053 Decision 5, issue #67).
 //!
 //! These are the methods that change the set of loaded sources:
-//! replace_source (re-upload onto an existing name), remove_source /
-//! remove_active_source (delete), and the two private commit/event helpers they
-//! share (commit_removal, append_source_event). They are a physical move out of
+//! replace_source (re-upload onto an existing name), remove_source (delete),
+//! and the private commit/event helpers (commit_removal, append_source_event).
+//! They are a physical move out of
 //! `session/mod.rs` for locality -- NOT a deep module: ADR-0053 Decision 5 evaluated
 //! extracting them as an independent object and found it moves complexity
 //! rather than concentrating it (the removal tests do not pass without the
@@ -21,32 +21,32 @@
 //! `pub(super)` so the add-path helpers (`ingest_structured`, `commit_excel`)
 //! now in `session::ingest` can record `Added` events.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ingest;
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::model::{
-    DatasetDescriptor, LoadError, LoadOutcome, RectifyProvenance, RemoveSourceError,
-    SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason,
+    DatasetDescriptor, DeleteImpactEntry, DiscardImpactPreview, DiscardResultError, LoadError,
+    LoadOutcome, RectifyProvenance, RemoveSourceError, SourceKind, SourceLifecycleEvent,
+    SourceLifecycleKind, StaleAnchor, StaleReason,
 };
+use crate::turn_window;
 
 impl super::Session {
     /// Remove a source Dataset from the working set (issue #38, ADR-0040). The
-    /// first source-removal path: detaches the read-only snapshot, deletes its
-    /// file, drops the dataset from the shared namespace, and appends a
-    /// `Deleted` source lifecycle event to the thread. The event is first-class
-    /// (always visible, occupies a timeline slot) but NOT a turn -- it never
-    /// enters the LLM window or advances result_N.
+    /// source-removal path: detaches the read-only snapshot, deletes its file,
+    /// drops the dataset from the shared namespace, and appends a `Deleted`
+    /// source lifecycle event to the thread. The event is first-class (always
+    /// visible, occupies a timeline slot) but NOT a turn -- it never enters the
+    /// LLM window or advances result_N.
     ///
-    /// This slice handles only **non-active sources with no derived results**:
-    /// - Removing the active source would silently change the user's analysis
-    ///   focus; ADR-0035 forbids a silent jump, so explicit re-selection lands
-    ///   in #39 and removal of the active source is refused here.
-    /// - Removing a source while any `result_N` exists needs the stale-cascade
-    ///   engine (#40) to mark dependent derivations stale honestly; without it,
-    ///   removal is refused. The conservative "any result exists" guard is the
-    ///   only provenance-free way to guarantee "no derived dependency" today.
+    /// Removal is a plain management action (ADR-0158): there is no stored
+    /// "current source" to protect, so any source -- including the one just
+    /// uploaded -- can be removed. Dependent results no longer block removal
+    /// either: the stale-cascade engine (#40) transitively marks every
+    /// downstream `result_N` stale on commit.
     ///
     /// DETACH and snapshot-file removal are best-effort + logged (never silently
     /// swallowed): a failure leaves a ghost attachment or a stray temp file, but
@@ -58,124 +58,104 @@ impl super::Session {
     pub fn remove_source(&mut self, reference_name: &str) -> Result<(), RemoveSourceError> {
         // Snapshot the descriptor before any mutation: its display label rides
         // the Deleted event (the thread must still name what was removed after
-        // the dataset is gone), and the active/unknown checks need it up front.
+        // the dataset is gone).
         let descriptor = self
             .working_set
             .get(reference_name)
             .ok_or_else(|| RemoveSourceError::NotFound(reference_name.to_string()))?
             .clone();
 
-        // Dependent results no longer block removal (#40 stale-cascade engine):
-        // commit_removal transitively marks every downstream result_N stale
-        // (ADR-0013/0040), so a delete always cascades instead of refusing.
-
-        // Refuse the active source WHEN other sources remain: removing it would
-        // silently move the user's focus (ADR-0035) -- the caller must go
-        // through `remove_active_source` (issue #39) to name an explicit
-        // continuation. AC4 exception: when this is the LAST source, fall
-        // through to `commit_removal` -- the working set goes empty and the UI
-        // prompts upload, which IS the user's explicit end state (no silent
-        // jump happens because there is nothing left to jump to).
-        // NOTE: `working_set.active()` (the active-SOURCE pointer = most-recent
-        // source) is the right check here, not `Session::active`/resolve_active
-        // (user focus = latest result, else active source). Removing a source
-        // concerns only the source pointer: a result may exist and the cascade
-        // marks its downstream stale, but that does not move the source pointer
-        // -- the focus pointer is handled by remove_active_source's explicit
-        // continuation path.
-        let is_active = self
-            .working_set
-            .active()
-            .map(|a| a.reference_name == reference_name)
-            .unwrap_or(false);
-        if is_active && self.working_set.list().len() > 1 {
-            return Err(RemoveSourceError::IsActive {
-                reference_name: reference_name.to_string(),
-                display_name: descriptor.display_name,
-            });
+        // Class guard (issue #1712): a materialized result is discarded, never
+        // removed. Removing its descriptor would drop the `results` membership
+        // (so GC could no longer see the physical table) while leaving the
+        // table behind -- an orphan beyond ADR-0013's reclaim path.
+        if self.working_set.is_result(reference_name) {
+            return Err(RemoveSourceError::Materialized(reference_name.to_string()));
         }
 
         self.commit_removal(reference_name, &descriptor.display_name);
         Ok(())
     }
 
-    /// Delete the current ACTIVE source and repoint the focus pointer at an
-    /// explicit continuation source the user chose from the remaining set
-    /// (issue #39, ADR-0035 -- no silent fallback). Atomic w.r.t. the working
-    /// set: the focus moves to `continue_with` AND the removed source is
-    /// dropped + a `Deleted` event appended in one call.
-    ///
-    /// Guards (each surfaces a distinct `RemoveSourceError` so a stale view /
-    /// direct IPC cannot smuggle an inconsistent state):
-    /// - `reference_name` must be the active source (else `NotActive`);
-    /// - `continue_with` must be a remaining source -- registered, not the
-    ///   removed name, not a `result_N` (else `InvalidContinueWith`).
-    ///
-    /// Dependent results no longer block removal (#40 cascade marks them stale
-    /// on commit), so there is no `HasDerivatives` refusal on this path.
-    ///
-    /// The frontend's confirm dialog already excludes every
-    /// `InvalidContinueWith` / `NotActive` case, so reaching those branches
-    /// means the view raced a concurrent mutation; the working set is left
-    /// untouched and the caller refreshes and retries.
-    pub fn remove_active_source(
-        &mut self,
-        reference_name: &str,
-        continue_with: &str,
-    ) -> Result<(), RemoveSourceError> {
-        // Snapshot the descriptor before any mutation: its display label rides
-        // the Deleted event once the source is gone.
-        let descriptor = self
-            .working_set
-            .get(reference_name)
-            .ok_or_else(|| RemoveSourceError::NotFound(reference_name.to_string()))?
-            .clone();
-
-        // The dialog only fires for the active source; a non-active `ref` here
-        // is a stale view or a direct IPC. Refuse before touching anything --
-        // the caller should refresh and pick the right path (`remove_source`).
-        let is_active = self
-            .working_set
-            .active()
-            .map(|a| a.reference_name == reference_name)
-            .unwrap_or(false);
-        if !is_active {
-            return Err(RemoveSourceError::NotActive(reference_name.to_string()));
-        }
-
-        // The continuation must differ from the removed name (the dialog lists
-        // only the OTHER sources; an equal name is a logic bug / stale view).
-        if continue_with == reference_name {
-            return Err(RemoveSourceError::InvalidContinueWith(
-                continue_with.to_string(),
+    /// Discard a materialized result (issue #1712, ADR-0158): soft-invalidate
+    /// the result and its transitive downstream results. The descriptor stays
+    /// registered (the history row and the detail face remain), the physical
+    /// table is not dropped, and no source lifecycle event is appended --
+    /// discard is not a source event. Because the result is still in the
+    /// `results` set and now stale, ADR-0013's GC may reclaim it later;
+    /// meanwhile `resolve_readable` refuses it as a tool target and
+    /// `stale_results` keeps it out of the LLM window.
+    pub fn discard_result(&mut self, reference_name: &str) -> Result<(), DiscardResultError> {
+        let Some(descriptor) = self.working_set.get(reference_name).cloned() else {
+            return Err(DiscardResultError::NotFound(reference_name.to_string()));
+        };
+        if !self.working_set.is_result(reference_name) {
+            return Err(DiscardResultError::NotMaterialized(
+                reference_name.to_string(),
             ));
         }
 
-        // No derived-dependency guard: #40's cascade marks downstream results
-        // stale on commit, so removal proceeds regardless of results.
-
-        // Repoint the focus at the chosen continuation BEFORE the removal.
-        // `set_active` gates on registered + non-result, so a `false` here =
-        // `continue_with` is not a remaining source (missing or a `result_N`);
-        // nothing was mutated yet (active stays on the original focus).
-        if !self.working_set.set_active(continue_with) {
-            return Err(RemoveSourceError::InvalidContinueWith(
-                continue_with.to_string(),
-            ));
+        let newly_stale = self.working_set.discard_result(
+            reference_name,
+            StaleAnchor {
+                reference_name: reference_name.to_string(),
+                display_name: descriptor.display_name.clone(),
+                reason: StaleReason::Discarded,
+            },
+        );
+        if newly_stale.is_empty() {
+            return Ok(());
         }
-
-        // Active now names `continue_with`, so `commit_removal`'s
-        // `working_set.remove(reference_name)` will NOT clear active (the
-        // matched-name branch only fires when active == the removed name) --
-        // the focus stays on the user's explicit choice.
-        self.commit_removal(reference_name, &descriptor.display_name);
+        log::info!(
+            target: "toptopduck::session",
+            "弃用结果「{reference_name}」级联失效：{}",
+            newly_stale.join(", ")
+        );
+        // Persist the stale anchors now (ADR-0034 atomic recipe write): a
+        // discard is a working-set mutation even though it is not a source
+        // event, and the recipe's promotion records read `stale` from the live
+        // descriptor. Without this write, a discard followed by a close would
+        // come back live on resume.
+        self.persist_if_bound();
         Ok(())
+    }
+
+    /// The discard-confirm dialog's preview (issue #1712): the live downstream
+    /// results a discard would invalidate, plus the result that would become
+    /// the next question's default. Read-only and lenient -- an unknown name
+    /// yields an empty downstream list and the current default -- because the
+    /// commit path reports the typed refusal itself (`NotFound` /
+    /// `NotMaterialized`). The next-active exclusion is exactly the set the
+    /// discard would mark stale (self + live downstream), so the preview and
+    /// the committed `resolve_active` cannot disagree.
+    pub fn discard_impact_preview(&self, reference_name: &str) -> DiscardImpactPreview {
+        // A discard is a result event, not a source event: `dependents_of`
+        // scopes the conservative fallback to source subjects (ADR-0159 D3),
+        // so no conservative result enters this reach.
+        let downstream = self.working_set.stale_impact_preview(reference_name);
+        let mut excluded: HashSet<String> = downstream
+            .iter()
+            .map(|entry| entry.reference_name.clone())
+            .collect();
+        excluded.insert(reference_name.to_string());
+        let next_active =
+            turn_window::resolve_active_excluding(&self.working_set, &self.turns(), &excluded)
+                .and_then(|name| {
+                    self.working_set.get(&name).map(|d| DeleteImpactEntry {
+                        conservative: self.working_set.is_conservative(&name),
+                        reference_name: name,
+                        display_name: d.display_name.clone(),
+                    })
+                });
+        DiscardImpactPreview {
+            downstream,
+            next_active,
+        }
     }
 
     /// Commit a source removal: DETACH the read-only snapshot catalog, delete
     /// its snapshot file, drop the working-set entry, and append a `Deleted`
-    /// lifecycle event. Extracted from `remove_source` so `remove_active_source`
-    /// shares the exact same commit steps (KISS / DRY -- one place that owns
+    /// lifecycle event. One place that owns
     /// the best-effort I/O + event append). All I/O here is best-effort +
     /// logged: a failure leaves a ghost attachment or a stray temp file, but
     /// the working set (source of truth) still reflects the removal and the
@@ -251,6 +231,17 @@ impl super::Session {
                 })
             }
         };
+
+        // Class guard (issue #1712): replace is a source-only action, and only
+        // for a session-private upload. A materialized result lives in the
+        // main database (DETACH would fail); a directory dataset is a VIEW
+        // (DETACH would fail); a shared alias is a read-only ATTACH owned by
+        // the workspace (DETACH would silently succeed, then copy-in would
+        // overwrite the alias with a private snapshot). Refuse all three
+        // before any copy-in, so the working set and the engine stay untouched.
+        if let Some(detail) = self.replace_class_refusal(reference_name) {
+            return LoadOutcome::Error(LoadError::Other { detail });
+        }
 
         // Dispatch the new file. Same front door as ingest: .xls rejected up
         // front; structured formats go to copy-in; .xlsx is refused here (its
@@ -455,6 +446,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: existing.privacy,
             stale: None,
+            source_kind: SourceKind::File,
         };
         // `replace` returns `false` only on an unregistered name -- a logic bug,
         // not a user error (the `existing` lookup at the top confirmed
@@ -473,6 +465,36 @@ impl super::Session {
         self.append_source_event(SourceLifecycleKind::Replaced, reference_name, &display_name);
 
         LoadOutcome::Loaded(updated)
+    }
+
+    /// The replace class guard's refusal detail (issue #1712), or `None` when
+    /// the name is a session-private upload (the only replaceable class). Kept
+    /// as a small seam so the three refusals share one place and the reason is
+    /// spelled once.
+    fn replace_class_refusal(&self, reference_name: &str) -> Option<String> {
+        if self.working_set.is_result(reference_name) {
+            return Some(
+                "replace is not supported for materialized results; discard the result and re-ask instead"
+                    .into(),
+            );
+        }
+        if self
+            .working_set
+            .get(reference_name)
+            .is_some_and(|d| d.source_kind == SourceKind::DirectoryView)
+        {
+            return Some(
+                "replace is not supported for directory datasets; remove the reference and add the directory again"
+                    .into(),
+            );
+        }
+        if self.shared_attaches.record(reference_name).is_some() {
+            return Some(
+                "replace is not supported for shared datasets; the workspace owns their data"
+                    .into(),
+            );
+        }
+        None
     }
 
     /// Append a source lifecycle event (Added / Deleted / Replaced / Renamed) to
@@ -500,5 +522,58 @@ impl super::Session {
         // terminal state to the recipe atomically (changing the current
         // source set is a recipe mutation, not just a thread entry).
         self.persist_if_bound();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ColumnSchema, DatasetPrivacy};
+
+    fn descriptor(reference_name: &str) -> DatasetDescriptor {
+        DatasetDescriptor {
+            reference_name: reference_name.to_string(),
+            display_name: reference_name.to_string(),
+            source_path: format!("/{reference_name}.csv"),
+            columns: vec![ColumnSchema {
+                name: "c".into(),
+                canonical_type: "INTEGER".into(),
+            }],
+            row_count: 1,
+            sample: vec![vec!["1".into()]],
+            fingerprint: reference_name.into(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: DatasetPrivacy::default(),
+            size_bytes: 0,
+            stale: None,
+            source_kind: SourceKind::File,
+        }
+    }
+
+    #[test]
+    fn replace_refuses_a_shared_alias_before_copy_in() {
+        // The shared branch of the class guard (issue #1712): a workspace
+        // alias is a read-only ATTACH owned by the workspace. Replacing it
+        // would DETACH the link and copy a private snapshot over the same
+        // name -- the guard must refuse before any copy-in.
+        let mut session = super::super::Session::new().expect("session");
+        let alias = session
+            .shared_attaches
+            .resolve_or_assign("shared_people", &session.working_set);
+        session.working_set.register(descriptor(&alias));
+
+        match session.replace_source(&alias, Path::new("/nonexistent.csv")) {
+            LoadOutcome::Error(LoadError::Other { detail }) => {
+                assert!(
+                    detail.contains("shared"),
+                    "the refusal names the class: {detail}"
+                );
+            }
+            other => panic!("expected a typed refusal, got {other:?}"),
+        }
+        assert!(
+            session.get(&alias).is_some(),
+            "the shared alias descriptor is untouched"
+        );
     }
 }

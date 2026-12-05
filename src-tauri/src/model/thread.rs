@@ -13,7 +13,11 @@ use super::turn::TurnRecord;
 /// Mirrors the Rust enum as a bare variant string across IPC (like
 /// [`TextKind`]). `Added` lands on every ingest; `Deleted` on a remove (issue
 /// #38); `Replaced` on a re-upload under an existing reference name (issue
-/// #41, ADR-0025 -- the name stays but the snapshot is swapped).
+/// #41, ADR-0025 -- the name stays but the snapshot is swapped). A future
+/// kind that invalidates results must also gain its arm on
+/// [`StaleReason`](crate::model::StaleReason) by hand -- the two enums are
+/// independent since issue #1712 (a discard is not a source event), so no
+/// derivation joins them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceLifecycleKind {
     /// A source Dataset entered the working set (ADR-0022). Appended by every
@@ -159,12 +163,13 @@ pub struct SharedAttachEvent {
     pub fingerprint: String,
 }
 
-/// Why a source removal was rejected (issues #38/#39/#40). Two honest refusals
-/// remain after #40 landed the stale-cascade engine: `NotFound` (no such
-/// reference name) and `IsActive` (silent-jump ban, ADR-0035; explicit re-
-/// selection lands in #39). Dependent results no longer block removal -- #40
-/// transitively marks them stale (ADR-0013/0040), so a delete always cascades
-/// instead of refusing.
+/// Why a source removal was rejected (issue #38/#1712). `NotFound` is the
+/// unknown-name refusal; `Materialized` refuses the source-removal path for a
+/// result (issue #1712): a result is discarded, not removed, and removing its
+/// descriptor would orphan the physical table beyond GC's reach. Removal is
+/// otherwise a plain management action (ADR-0158) -- dependent results never
+/// block it (the stale cascade marks them stale, ADR-0013/0040), and no stored
+/// current-source pointer exists to protect.
 /// Crosses IPC as this serde struct, wrapped in
 /// [`SessionError::RemoveSource`](crate::session::store::SessionError) (issue
 /// #121); the frontend narrows on `kind` and renders a locale message, so the
@@ -174,27 +179,9 @@ pub struct SharedAttachEvent {
 pub enum RemoveSourceError {
     /// No dataset carries the given reference name.
     NotFound(String),
-    /// The dataset is the current focus (active source) AND other sources
-    /// remain. Removing the active source would silently change the user's
-    /// analysis focus -- ADR-0035 forbids a silent jump, so the caller must go
-    /// through `remove_active_source` (issue #39) to name an explicit
-    /// continuation. When this is the LAST source the remove path falls through
-    /// to an empty working set instead (AC4, issue #39).
-    IsActive {
-        reference_name: String,
-        display_name: String,
-    },
-    /// `remove_active_source` only: the named reference is not the current
-    /// active source. The frontend's confirm-dialog path only fires for the
-    /// active source, so reaching this branch means a stale view raced a
-    /// concurrent mutation (or a direct IPC); the working set is untouched.
-    NotActive(String),
-    /// `remove_active_source` only: the chosen continuation reference is not a
-    /// remaining source -- it is missing, equals the source being removed, or
-    /// is a materialized result. The frontend's candidate list excludes all
-    /// three, so this signals a stale view / direct IPC; the working set is
-    /// untouched.
-    InvalidContinueWith(String),
+    /// The name is a materialized result; results are discarded, not removed
+    /// (issue #1712).
+    Materialized(String),
 }
 
 impl std::fmt::Display for RemoveSourceError {
@@ -204,17 +191,39 @@ impl std::fmt::Display for RemoveSourceError {
         // English identifiers never reach the UI.
         match self {
             Self::NotFound(name) => write!(f, "dataset not found: {name}"),
-            Self::IsActive { display_name, .. } => {
+            Self::Materialized(name) => {
                 write!(
                     f,
-                    "source is the active focus: {display_name}; pick a continuation first"
+                    "dataset is a materialized result, discard it instead: {name}"
                 )
-            }
-            Self::NotActive(name) => write!(f, "source not the active focus: {name}"),
-            Self::InvalidContinueWith(name) => {
-                write!(f, "invalid continuation: {name} is not a remaining source")
             }
         }
     }
 }
 impl std::error::Error for RemoveSourceError {}
+
+/// Why a result discard was rejected (issue #1712). Mirrors the IPC shape of
+/// [`RemoveSourceError`]: `NotFound` for an unknown name, `NotMaterialized`
+/// for a source name (sources are removed, not discarded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum DiscardResultError {
+    /// No dataset carries the given reference name.
+    NotFound(String),
+    /// The name is a source, not a materialized result; sources are removed.
+    NotMaterialized(String),
+}
+
+impl std::fmt::Display for DiscardResultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Rust-log-only, like RemoveSourceError: the serde shape above is the
+        // IPC contract; user wording lives in the frontend locale catalog.
+        match self {
+            Self::NotFound(name) => write!(f, "dataset not found: {name}"),
+            Self::NotMaterialized(name) => {
+                write!(f, "dataset is not a materialized result: {name}")
+            }
+        }
+    }
+}
+impl std::error::Error for DiscardResultError {}

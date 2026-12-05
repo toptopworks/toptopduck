@@ -3,8 +3,6 @@
 // IPC). Covers column schemas, ingest guidance + outcomes, dataset descriptors
 // with privacy controls and stale anchors, and windowed row pages.
 
-import type { SourceLifecycleKind } from "./lifecycle";
-
 export interface ColumnSchema {
   name: string;
   canonical_type: string;
@@ -71,7 +69,19 @@ export interface DatasetDescriptor {
   // Rust `Option<StaleAnchor>` -- `skip_serializing_if` omits it on the wire
   // when active, so it is optional and never `null`.
   stale?: StaleAnchor;
+  // The static source-form axis (ADR-0156 D1, mirrors the Rust SourceKind):
+  // a copy-in file source vs a reference-form directory dataset. Known at
+  // ingest time and never drifts; the runtime provenance derivation carries
+  // its own reference-form arm off this axis. Required on the wire (the
+  // backend always serializes it; `#[serde(default)]` only heals older
+  // persisted recipes backend-side).
+  source_kind: SourceKind;
 }
+
+// The dataset's source form (ADR-0156 D1, mirrors the Rust SourceKind): how
+// the data body relates to its origin -- a frozen copy-in snapshot vs a live
+// reference to an external parquet directory.
+export type SourceKind = "file" | "directory_view";
 
 // Where a working-set entry came from (issue #1597, mirrors the Rust
 // DatasetProvenance): derived at the read face over the runtime truth (the
@@ -79,8 +89,10 @@ export interface DatasetDescriptor {
 // assignment faces keep the three apart (the attach resolver de-conflicts
 // against every held name and private registration yields to the shared
 // vocabulary); the one mint-side corner -- a manifest entry literally named
-// result_N -- derives as a materialized result.
-export type DatasetProvenance = "uploaded" | "shared" | "materialized";
+// result_N -- derives as a materialized result. The reference-form arm
+// (ADR-0156) derives off the descriptor's static source-kind axis, ahead of
+// the shared lookup.
+export type DatasetProvenance = "uploaded" | "shared" | "materialized" | "directory_view";
 
 // One row of the session working-set list face (issue #1597): the descriptor
 // plus the derived origin. The two extra fields are optional so a plain
@@ -93,31 +105,30 @@ export type WorkingSetRow = DatasetDescriptor & {
   shared_entry_name?: string;
 };
 
-// Which kind of source event invalidated a result_N (issue #40/#41, mirrors the
-// Rust StaleReason). This is the invalidating subset of SourceLifecycleKind --
-// every lifecycle kind except Added (adding a source never invalidates a result,
-// ADR-0040) -- so the type is derived rather than re-listed: a future lifecycle
-// kind that can invalidate joins automatically, and only one that never
-// invalidates needs a fresh Exclude term. The UI renders each variant distinctly
-// in the stale badge (issue #41 AC4): "Deleted" -> "已删除"; "Replaced" -> "已更新".
-export type StaleReason = Exclude<SourceLifecycleKind, "Added">;
+// Why a result_N went stale (issue #40/#41/#1712, mirrors the Rust
+// StaleReason). Independent of SourceLifecycleKind: a result can also be
+// invalidated by its own discard, which is not a source event and appends no
+// lifecycle event. The UI renders each variant distinctly: "Deleted" ->
+// "已删除"; "Replaced" -> "已更新"; "Discarded" -> "已弃用" on the discarded
+// result itself and "因「X」已弃用而失效" downstream.
+export type StaleReason = "Deleted" | "Replaced" | "Discarded";
 
-// Why a result_N is stale and which source lifecycle event invalidated it
-// (issue #40/#41): a snapshot of the invalidating source event's identity -- the
-// ADR-0040 traceability anchor (the soft-invalidate mechanism itself is
-// ADR-0013), captured when the cascade marked this result stale. Mirrors the
-// Rust StaleAnchor. `reason` says which kind of event (Deleted vs Replaced); the
-// display label lets the UI render "因「Orders」已删除/已更新而失效" after the
-// source itself is gone or swapped.
+// Why a result_N is stale (issue #40/#41/#1712): a snapshot of the
+// invalidating event's identity -- the ADR-0040 traceability anchor (the
+// soft-invalidate mechanism itself is ADR-0013), captured when the cascade
+// marked this result stale. Mirrors the Rust StaleAnchor. For a source event
+// the reference name is the source's; for a discard it is the discarded
+// result itself, so the discarded row reads "已弃用" while its downstream rows
+// read "因「result_N」已弃用而失效".
 export interface StaleAnchor {
-  // Reference name of the source whose removal/replacement invalidated this
-  // result.
+  // Reference name of the invalidating event's subject (the source for a
+  // delete/replace; the discarded result itself for a discard).
   reference_name: string;
-  // Display label of that source at event time (rendered in the stale badge).
+  // Display label of that subject at event time (rendered in the stale badge).
   display_name: string;
-  // Which kind of source event invalidated this result (issue #41). Mirrors the
-  // Rust #[serde(default)] -> Deleted, but the field is required on the wire:
-  // the backend always serializes it, and older payloads predate #40 entirely
+  // Which kind of event invalidated this result (issue #41). Mirrors the Rust
+  // #[serde(default)] -> Deleted, but the field is required on the wire: the
+  // backend always serializes it, and older payloads predate #40 entirely
   // (stale was absent), so there is no "missing reason" shape to deserialize.
   reason: StaleReason;
 }
@@ -130,6 +141,9 @@ export type LoadError =
   | { kind: "Parse"; data: { detail: string } }
   | { kind: "Io"; data: { detail: string } }
   | { kind: "UnknownDataset"; data: { reference_name: string } }
+  | { kind: "DirectoryGlobEscape" }
+  | { kind: "DirectoryNoParquet" }
+  | { kind: "DirectorySchemaMismatch"; data: { detail: string } }
   | { kind: "Other"; data: { detail: string } };
 
 // Why auto-tidy couldn't confidently rectify a sheet (issue #750): mirrors
@@ -198,4 +212,47 @@ export interface RowPage {
 export interface DeleteImpactEntry {
   reference_name: string;
   display_name: string;
+  // ADR-0159 D3: a conservative result has no named dependencies and is
+  // invalidated by any source event, so the impact list labels it as an
+  // inference instead of a certain dependency.
+  conservative: boolean;
+}
+
+// How a result's lineage edge was determined (ADR-0159 D1/D3). Mirrors the
+// Rust LineagePrecision (snake_case on the wire, same as LineageKind).
+export type LineagePrecision = "precise" | "conservative";
+
+// The role of one node in the read-only upstream view (ADR-0159 D6). Mirrors
+// the Rust LineageKind (snake_case on the wire).
+export type LineageKind = "result" | "source" | "ghost" | "conservative_sentinel";
+
+// One node of the upstream lineage closure. Read-only data: the view renders
+// sources and ghosts as plain text, while live result nodes are navigation
+// targets (the lineage face opens their result tab).
+export interface LineageNode {
+  reference_name: string;
+  display_name: string;
+  precision: LineagePrecision;
+  kind: LineageKind;
+  upstream: LineageNode[];
+  // The invalidating event that made this node stale; rendered as a ghost.
+  invalidated_by?: StaleAnchor;
+}
+
+// The read-only upstream lineage view for one result (ADR-0159 D6). Derived
+// at read time; no persisted fact. The root is identified by the caller's
+// request; its stale anchor renders in the result view's stale disclosure.
+export interface LineageView {
+  precision: LineagePrecision;
+  upstream: LineageNode[];
+}
+
+// The discard-confirm dialog's preview (issue #1712): the downstream results a
+// discard would invalidate plus the table that would become the next
+// question's default. Mirrors the Rust DiscardImpactPreview. Read-only and
+// lenient like the delete-impact preview -- the commit path reports the typed
+// refusal itself.
+export interface DiscardImpactPreview {
+  downstream: DeleteImpactEntry[];
+  next_active: DeleteImpactEntry | null;
 }

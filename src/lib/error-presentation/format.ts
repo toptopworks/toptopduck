@@ -10,6 +10,7 @@
 import type { IntlShape } from "react-intl";
 import type {
   RecipeLoadError,
+  DiscardResultError,
   ExportRowsError,
   MigrationError,
   RemoveSourceError,
@@ -67,8 +68,8 @@ function formatRecipeLoadError(e: RecipeLoadError, intl: IntlShape): string {
 }
 
 // Format a ResumeError through the locale catalog (issue #120). Load recurses
-// into formatRecipeLoadError; SourceMissing / Replay / Restore / ActiveMissing
-// interpolate the reference name; AlreadyOpen shares the merged
+// into formatRecipeLoadError; SourceMissing / Replay / Restore interpolate the
+// reference name; AlreadyOpen shares the merged
 // `error.recipe.alreadyOpen` id with SaveError::AlreadyOpen (DRY -- the
 // single-writer invariant is one message, not two). Restore's message names
 // the SNAPSHOT mount, deliberately not the recipe.json read -- that succeeded.
@@ -90,14 +91,6 @@ function formatResumeError(e: ResumeError, intl: IntlShape): string {
       return intl.formatMessage(
         { id: "error.resume.restore", defaultMessage: "Failed to restore the snapshot \"{name}\"" },
         { name: e.data.reference_name },
-      );
-    case "ActiveMissing":
-      return intl.formatMessage(
-        {
-          id: "error.resume.activeMissing",
-          defaultMessage: "The dataset \"{name}\" used by this session isn't loaded",
-        },
-        { name: e.data },
       );
     case "Cancelled":
       return intl.formatMessage({
@@ -359,50 +352,52 @@ function formatSkillError(e: SkillError, intl: IntlShape): string {
 // Format a RemoveSourceError through the locale catalog (issue #121). NotFound
 // shares the merged `error.dataset.notFound` id with RenameError::NotFound and
 // RowReadError::UnknownDataset (DRY -- one "dataset not found" message, not three
-// copies of the backend string). IsActive interpolates the display name; the
-// other variants name the reference.
+// copies of the backend string).
+const REMOVE_SOURCE_ERROR_FORMATTERS: Record<
+  RemoveSourceError["kind"],
+  (e: RemoveSourceError, intl: IntlShape) => string
+> = {
+  NotFound: (e, intl) =>
+    intl.formatMessage(
+      {
+        id: "error.dataset.notFound",
+        defaultMessage: "No dataset found with reference name \"{name}\"",
+      },
+      { name: e.data },
+    ),
+  Materialized: (_e, intl) =>
+    intl.formatMessage({
+      id: "error.dataset.materialized",
+      defaultMessage: "This is a result; discard it instead of removing it",
+    }),
+};
+
 function formatRemoveSourceError(e: RemoveSourceError, intl: IntlShape): string {
-  switch (e.kind) {
-    case "NotFound":
-      return intl.formatMessage(
-        {
-          id: "error.dataset.notFound",
-          defaultMessage: "No dataset found with reference name \"{name}\"",
-        },
-        { name: e.data },
-      );
-    case "IsActive":
-      return intl.formatMessage(
-        {
-          id: "error.dataset.removeActive",
-          defaultMessage:
-            "\"{name}\" is the dataset currently in use. Pick one of the remaining datasets to continue (or cancel)",
-        },
-        { name: e.data.display_name },
-      );
-    case "NotActive":
-      return intl.formatMessage(
-        {
-          id: "error.dataset.notActive",
-          defaultMessage:
-            "\"{name}\" is not the dataset currently in use; refresh the data list and retry",
-        },
-        { name: e.data },
-      );
-    case "InvalidContinueWith":
-      return intl.formatMessage(
-        {
-          id: "error.dataset.invalidContinueWith",
-          defaultMessage:
-            "\"{name}\" is not among the remaining datasets; refresh the data list and pick again",
-        },
-        { name: e.data },
-      );
-    default: {
-      const unhandled: never = e;
-      throw new Error(`unhandled RemoveSourceError kind: ${JSON.stringify(unhandled)}`);
-    }
-  }
+  return REMOVE_SOURCE_ERROR_FORMATTERS[e.kind](e, intl);
+}
+
+// Format a DiscardResultError through the locale catalog (issue #1712).
+const DISCARD_RESULT_ERROR_FORMATTERS: Record<
+  DiscardResultError["kind"],
+  (e: DiscardResultError, intl: IntlShape) => string
+> = {
+  NotFound: (e, intl) =>
+    intl.formatMessage(
+      {
+        id: "error.dataset.notFound",
+        defaultMessage: "No dataset found with reference name \"{name}\"",
+      },
+      { name: e.data },
+    ),
+  NotMaterialized: (_e, intl) =>
+    intl.formatMessage({
+      id: "error.dataset.notMaterialized",
+      defaultMessage: "Only materialized results can be discarded",
+    }),
+};
+
+function formatDiscardResultError(e: DiscardResultError, intl: IntlShape): string {
+  return DISCARD_RESULT_ERROR_FORMATTERS[e.kind](e, intl);
 }
 
 // Format a RenameError (dataset display-label rename) through the locale
@@ -544,6 +539,8 @@ export function fmtError(e: unknown, intl: IntlShape): string {
         return formatResumeError(e.data, intl);
       case "RemoveSource":
         return formatRemoveSourceError(e.data, intl);
+      case "DiscardResult":
+        return formatDiscardResultError(e.data, intl);
       case "RenameDataset":
         return formatRenameDatasetError(e.data, intl);
       case "RenameSession":
@@ -668,7 +665,6 @@ function resumeErrorDetail(e: ResumeError): string | null {
       return e.data.detail;
     case "AlreadyOpen":
       return e.data;
-    case "ActiveMissing":
     case "Cancelled":
     case "Aborted":
       return null;

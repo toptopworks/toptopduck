@@ -3,17 +3,18 @@ import { FormattedMessage, useIntl, type IntlShape } from "react-intl";
 import { ShieldQuestion } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { FoldToggle } from "./FoldToggle";
 import { OperationBadge } from "./TraceRow";
 import { TraceSummaryFold } from "./TraceSummaryFold";
 import type { LiveRoundRow } from "../../session/useTurnFlow";
 import { log } from "../../lib/log";
-import type { ApprovalResponse, FileAttachment } from "../../types/approval";
+import type { ApprovalResponse, ParamValue } from "../../types/approval";
 
 // The approval-card species (ADR-0083): the presentation vocabulary a gated
 // call contributes to the live trace, split from the trace renderer
 // (TraceView) so each species reads as one file. Three pieces: the in-flow
 // pending card (the decision moment -- the gateway suspends the turn until
-// the user answers, ADR-0080/0083), its file-delivery expand-on-demand view
+// the user answers, ADR-0080/0083), its param-value expand-on-demand view
 // (issues #672 / #1009), and the resolved marker that flips the card in
 // place once answered. LiveRow (TraceView) stays the three-arm dispatcher;
 // the pending precondition (`response === null`) is pinned in the card's
@@ -23,16 +24,19 @@ import type { ApprovalResponse, FileAttachment } from "../../types/approval";
 // routes through react-intl with a static literal id; the layer-4 content
 // (tool names, summaries, excerpts) passes through untranslated.
 
-// The in-flow approval card (ADR-0083): tool name + operation badge +
-// parameter summary + the three answers. The gateway suspends the turn on
-// this request; answering wakes it (respond_tool_approval).
+// The in-flow approval card (ADR-0083): the decision surface a gated call
+// mounts on the stream tail while the gateway suspends the turn -- tool
+// name + operation badge as the head row, the parameter summary as the
+// card's body block (the approver reads the call here, not beside it),
+// then the three answers. Answering wakes the turn (respond_tool_approval).
 export function ApprovalCard({
   approval,
   name,
   summary,
+  summaryDetail,
   operationKind,
   onRespond,
-  onLoadAttachments,
+  onLoadParamValues,
 }: {
   /** The pending request's snapshot -- the card renders the three answers,
    *  never a resolved state; the `response: null` intersection pins that
@@ -40,22 +44,70 @@ export function ApprovalCard({
   approval: NonNullable<LiveRoundRow["approval"]> & { response: null };
   name: LiveRoundRow["name"];
   summary: LiveRoundRow["summary"];
+  /** The full text behind a cut summary (issue #1636), threaded from the
+   *  merged row: the body block's expand recovers it. Optional -- the
+   *  same absent arms as the wire entry. */
+  summaryDetail?: LiveRoundRow["summaryDetail"];
   operationKind: LiveRoundRow["operationKind"];
   onRespond: (requestId: string, response: ApprovalResponse) => void;
-  /** Pulls the FULL pre-truncation file values for a pending request
+  /** Pulls the FULL pre-truncation param values for a pending request
    *  (issue #1009): the snapshot the row already holds is the capped
    *  broadcast copy; this fetches the uncut originals while the turn is
    *  suspended on the gate. Optional -- absent loaders keep the #672
    *  capped-snapshot behavior. */
-  onLoadAttachments?: (requestId: string) => Promise<FileAttachment[]>;
+  onLoadParamValues?: (requestId: string) => Promise<ParamValue[]>;
 }) {
   const { requestId } = approval;
-  const fileValues = approval.fileAttachments ?? [];
+  const paramValues = approval.paramValues ?? [];
+  // The full-param-values pull (issue #1009), fired from the summary
+  // expand (the handler, never an effect -- one shot, no StrictMode
+  // double-fetch): the value delivery rides the same disclosure as the
+  // call's full text, so the first expand is when the uncut originals
+  // are worth pulling. One fetch per card -- the pending-window snapshot
+  // is immutable while the card is up, so re-expanding reuses the
+  // settled state; the load gap and a rejected pull both show the capped
+  // preview (the broadcast snapshot), only a landed fetch replaces it.
+  const [fullView, setFullView] = useState<
+    | { kind: "idle" }
+    | { kind: "loading" }
+    | { kind: "full"; values: ParamValue[] }
+    | { kind: "failed" }
+  >({ kind: "idle" });
+  // The delivery renders only while the summary expand is open -- the
+  // posture lives inside TraceSummaryFold, so the mirror rides the same
+  // callback that fires the pull.
+  const [detailOpen, setDetailOpen] = useState(false);
+  const handleDetailExpand = (expanded: boolean) => {
+    setDetailOpen(expanded);
+    if (
+      !expanded ||
+      fullView.kind !== "idle" ||
+      paramValues.length === 0 ||
+      !onLoadParamValues
+    ) {
+      return;
+    }
+    setFullView({ kind: "loading" });
+    void onLoadParamValues(requestId).then(
+      (values) => setFullView({ kind: "full", values }),
+      (err) => {
+        // The durable trace the respond-command catch keeps too (ADR-0029):
+        // an expected lifecycle rejection and a real IPC failure are
+        // indistinguishable in the UI, so the log carries the difference.
+        log.warn(
+          "approval",
+          "full-param-values pull rejected; falling back to the capped preview",
+          { requestId, err },
+        );
+        setFullView({ kind: "failed" });
+      },
+    );
+  };
   // The originator annotation (issue #934): a sub-agent's call names its
   // delegator above the card head, so the approver knows WHO is asking
   // before reading what. Absent (no row) for a main-loop call.
   const originNote = approval.originAgent ? (
-    <p className="approval-origin m-0 mb-1 text-xs text-muted-foreground">
+    <p className="approval-origin m-0 mb-2 text-xs text-muted-foreground">
       <FormattedMessage
         id="thread.approval.originAgent"
         defaultMessage="Sub-agent {name} wants to call:"
@@ -64,11 +116,24 @@ export function ApprovalCard({
     </p>
   ) : null;
   return (
-    <li className="approval-card rounded-md border border-border bg-accent/40 p-1.5 my-0.5 text-xs">
+    // The shell rides the in-content card tier (hairline border + the
+    // shadow-sm lift, DESIGN.md's card posture) -- the decision moment is
+    // a card, not a tinted trace wrapper; the brightness step + shadow
+    // give it the gravity the tint-foil wrap read as unfinished.
+    <li className="approval-card mt-2 mb-1 rounded-lg border border-border bg-card p-3 shadow-sm">
       {originNote}
+      {/* The summary is the card's body (TraceSummaryFold's block
+          posture): head row above, the call's text in a rest-state
+          clamped mono block that unclamps in place on expand (#1636's
+          detail when the row carries it). The param-value view (#672,
+          #1009) rides the same disclosure -- one expand = the call's
+          full inputs, argument text and delivered values together. */}
       <TraceSummaryFold
+        variant="block"
         summary={summary}
+        summaryDetail={summaryDetail}
         summaryClassName="approval-summary"
+        onExpandedChange={handleDetailExpand}
         head={(
           <>
             <ShieldQuestion
@@ -77,26 +142,54 @@ export function ApprovalCard({
             />
             {/* min-w-0 + truncate: an external tool rides a server prefix
                 + tool name that can outrun the narrow column; shrink-0
-                refused to shrink and pushed the summary and badge out of
-                the card, whose border carries no overflow strategy
-                (issue #872) -- this joins the same row's summary family
-                (#826): single line, tail ellipsis. */}
-            <span className="approval-tool font-medium min-w-0 truncate">{name}</span>
+                refused to shrink and pushed the badge out of the card,
+                whose border carries no overflow strategy (issue #872) --
+                single line, tail ellipsis. */}
+            <span className="approval-tool text-[13px] font-medium min-w-0 truncate">
+              {name}
+            </span>
             <OperationBadge kind={operationKind} />
+            {/* role="status": while the gate suspends the turn the
+                round-trip wait line is gone (isRoundTripWait judges false
+                on the undecided row), so this hint is the only
+                announcement to assistive technology that a decision is
+                being asked for -- polite, the SessionPane alert convention
+                (issue #1368). The head row is the card's status slot: the
+                tool name is min-w-0 truncate, so the hint can never be
+                pushed out of the row. The "only" rides two facts outside
+                this card's tree -- the isRoundTripWait predicate and the
+                wait line it gates away; if the gate ever keeps a live
+                region up during suspension, this comment and the LiveRow
+                pin move together. */}
+            <span
+              role="status"
+              className="approval-pending-hint ml-auto shrink-0 text-xs text-warning"
+            >
+              <FormattedMessage
+                id="thread.approval.pending"
+                defaultMessage="Awaiting approval"
+              />
+            </span>
           </>
         )}
       />
+      {detailOpen && paramValues.length > 0 && (
+        <ApprovalParamValues
+          shown={fullView.kind === "full" ? fullView.values : paramValues}
+          failed={fullView.kind === "failed"}
+        />
+      )}
       {/* flex-wrap: the Button base class carries whitespace-nowrap, so
-          each button's min-content is its full label; three buttons plus
-          the ml-auto awaiting hint outrun the narrow rail's content box
-          and the overflow-x crop eats the tail -- the hint drops to a
-          second line, button pairs wrap if the labels alone still
-          outrun the column (issue #862). */}
-      <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          each button's min-content is its full label; if the three labels
+          alone outrun the narrow rail's content box the overflow-x crop
+          eats the tail -- the pairs wrap instead (issue #862; the
+          awaiting hint moved to the head row's status slot, off this
+          row's width budget). */}
+      <span className="mt-3 flex flex-wrap items-center gap-1.5">
         <Button
           type="button"
           size="sm"
-          className="approval-allow-once h-6 px-2 text-xs"
+          className="approval-allow-once h-7 px-3 text-[13px]"
           onClick={() => onRespond(requestId, "allow_once")}
         >
           <FormattedMessage id="thread.approval.allowOnce" defaultMessage="Allow once" />
@@ -105,7 +198,7 @@ export function ApprovalCard({
           type="button"
           size="sm"
           variant="secondary"
-          className="approval-always-allow h-6 px-2 text-xs"
+          className="approval-always-allow h-7 px-3 text-[13px]"
           onClick={() => onRespond(requestId, "always_allow")}
         >
           <FormattedMessage id="thread.approval.alwaysAllow" defaultMessage="Always allow" />
@@ -121,151 +214,96 @@ export function ApprovalCard({
           type="button"
           size="sm"
           variant="outline"
-          className="approval-deny ml-3 h-6 px-2 text-xs"
+          className="approval-deny ml-3 h-7 px-3 text-[13px]"
           onClick={() => onRespond(requestId, "deny")}
         >
           <FormattedMessage id="thread.approval.deny" defaultMessage="Deny" />
         </Button>
-        {/* role="status": while the gate suspends the turn the round-trip
-            wait line is gone (isRoundTripWait judges false on the undecided
-            row), so this hint is the only announcement to assistive
-            technology that a decision is being asked for -- polite, the
-            SessionPane alert convention (issue #1368). The "only" rides two
-            facts outside this card's tree -- the isRoundTripWait predicate
-            and the wait line it gates away; if the gate ever keeps a live
-            region up during suspension, this comment and the LiveRow pin
-            move together. */}
-        <span
-          role="status"
-          className="approval-pending-hint ml-auto text-xs text-muted-foreground"
-        >
-          <FormattedMessage
-            id="thread.approval.pending"
-            defaultMessage="Awaiting approval"
-          />
-        </span>
       </span>
       {/* The always-allow trust-scope disclosure (issue #1368): a resident
           line under the answers, not a hover disclosure -- "Always allow"
           lifts this one tool to session-wide trust (ADR-0080 Decision 3),
           and that consequence must be readable at the decision moment with
           zero interaction. Same caption family as the originator note. */}
-      <p className="approval-scope-note m-0 mt-1 text-xs text-muted-foreground">
+      <p className="approval-scope-note m-0 mt-2 text-xs text-muted-foreground">
         <FormattedMessage
           id="thread.approval.alwaysAllowScope"
           defaultMessage="After Always allow, calls to this tool no longer ask for the rest of the session."
         />
       </p>
-      {fileValues.length > 0 && (
-        <ApprovalFileValues
-          preview={fileValues}
-          requestId={requestId}
-          onLoad={onLoadAttachments}
-        />
-      )}
     </li>
   );
 }
 
-// The file-delivery expand-on-demand view (issue #672, ADR-0109 Decision 8;
-// full view issue #1009): collapsed by default, a deliberate low-frequency
-// action. Expanding pulls the FULL pre-truncation contents through the
-// `get_approval_attachments` command (the broadcast snapshot is capped at
-// the 4 KiB budget, not the content boundary); the capped preview renders
-// during the load gap and stays as the fallback when the pull rejects (slot
-// released, IPC failure) with a one-line error note. Without a loader the
-// expand keeps the capped snapshot (the #672 behavior -- tests without the
-// session id).
-function ApprovalFileValues({
-  preview,
-  requestId,
-  onLoad,
+// The param-value view (issue #672, ADR-0109 Decision 8; full view issue
+// #1009): the VALUES only -- it renders while the summary expand is open
+// and unmounts with it. The pull state machine lives in the card (the
+// expand is the trigger there); the load gap and a rejected pull both show
+// the capped broadcast snapshot, only a landed fetch replaces it, and the
+// rejection carries a one-line live note.
+//
+// The stack posture (issue #1681): one fold head per param, the name
+// always on the row; single-open -- opening a block collapses the
+// incumbent, at most one expanded block at any moment, so the answer row
+// below stays reachable no matter how many values a call carries. The
+// first block opens by default (the common single-value case reads open
+// outright). The expanded block keeps its own height cap + scroll -- the
+// only scroll context the stack itself grows; the summary block above
+// carries its own #1363 scroll region, and single-open keeps at most one
+// param block scrolling at a time.
+function ApprovalParamValues({
+  shown,
+  failed,
 }: {
-  preview: FileAttachment[];
-  requestId: string;
-  onLoad?: (requestId: string) => Promise<FileAttachment[]>;
+  shown: ParamValue[];
+  failed: boolean;
 }) {
-  const [filesOpen, setFilesOpen] = useState(false);
-  // One fetch per card: idle until the first expand, then the uncut contents
-  // or the fallback posture. The pending-window snapshot is immutable while
-  // the card is up, so re-expanding reuses the settled state.
-  const [fullView, setFullView] = useState<
-    | { kind: "idle" }
-    | { kind: "loading" }
-    | { kind: "full"; files: FileAttachment[] }
-    | { kind: "failed" }
-  >({ kind: "idle" });
-
-  const toggleFiles = () => {
-    const next = !filesOpen;
-    setFilesOpen(next);
-    // Fired from the handler (not an effect): one shot, no StrictMode
-    // double-fetch, no refetch on re-expand.
-    if (next && fullView.kind === "idle" && onLoad) {
-      setFullView({ kind: "loading" });
-      void onLoad(requestId).then(
-        (files) => setFullView({ kind: "full", files }),
-        (err) => {
-          // The durable trace the respond-command catch keeps too (ADR-0029):
-          // an expected lifecycle rejection and a real IPC failure are
-          // indistinguishable in the UI, so the log carries the difference.
-          log.warn(
-            "approval",
-            "full-attachments pull rejected; falling back to the capped preview",
-            { requestId, err },
-          );
-          setFullView({ kind: "failed" });
-        },
-      );
-    }
-  };
-
-  // The load gap and the failure both show the capped preview; only a landed
-  // full fetch replaces it.
-  const shown = fullView.kind === "full" ? fullView.files : preview;
+  // `param | null`: null = every block collapsed. Seeded from the first
+  // snapshot entry at mount; the later full-view swap keeps the same
+  // params (per-value truncation, not a capped list), so the open block
+  // stays open and its content upgrades in place.
+  const [openParam, setOpenParam] = useState<string | null>(
+    () => shown[0]?.param ?? null,
+  );
+  // The flip (single-open per the posture above): re-clicking the open
+  // param collapses it too (null = all closed).
+  const toggleParam = (param: string) =>
+    setOpenParam((cur) => (cur === param ? null : param));
   return (
     <>
-      <button
-        type="button"
-        className="approval-files-toggle mt-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-        aria-expanded={filesOpen}
-        onClick={toggleFiles}
-      >
-        {filesOpen ? (
-          <FormattedMessage id="thread.approval.hideFiles" defaultMessage="Hide file values" />
-        ) : (
+      {failed && (
+        // role="status": the note appears asynchronously after the fetch
+        // rejects -- the same live-note semantics the thread's other
+        // async error notes carry.
+        <p role="status" className="approval-param-error m-0 mt-1 text-xs text-destructive">
           <FormattedMessage
-            id="thread.approval.viewFiles"
-            defaultMessage="View file values ({count})"
-            values={{ count: preview.length }}
+            id="thread.approval.paramValuesLoadFailed"
+            defaultMessage="Full contents unavailable — showing the capped preview."
           />
-        )}
-      </button>
-      {filesOpen && (
-        <>
-          {fullView.kind === "failed" && (
-            // role="status": the note appears asynchronously after the fetch
-            // rejects -- the same live-note semantics the thread's other
-            // async error notes carry.
-            <p role="status" className="approval-file-error m-0 mt-1 text-xs text-destructive">
-              <FormattedMessage
-                id="thread.approval.fileValuesLoadFailed"
-                defaultMessage="Full contents unavailable — showing the capped preview."
-              />
-            </p>
-          )}
-          {shown.map((file) => (
-            <span key={file.param} className="approval-file mt-1 block">
-              <span className="approval-file-param font-mono text-xs text-muted-foreground">
-                {file.param}
-              </span>
-              <pre className="approval-file-content mt-0.5 max-h-40 overflow-auto rounded-sm bg-background p-1.5 font-mono text-xs whitespace-pre-wrap break-all">
-                {file.content}
-              </pre>
-            </span>
-          ))}
-        </>
+        </p>
       )}
+      {shown.map((value) => (
+        // pl-2: heads and content indent to the summary block's text
+        // column (the block carries px-2) -- the bare fold rows otherwise
+        // hang 8px proud of the only surface above them.
+        <span key={value.param} className="approval-param mt-2 block pl-2">
+          <FoldToggle
+            hookClass="approval-param-toggle"
+            expanded={openParam === value.param}
+            onToggle={() => toggleParam(value.param)}
+            className="text-[13px]"
+          >
+            <span className="approval-param-name min-w-0 truncate font-mono">
+              {value.param}
+            </span>
+          </FoldToggle>
+          {openParam === value.param && (
+            <pre className="approval-param-content mt-0.5 max-h-40 overflow-auto rounded-sm bg-background p-1.5 font-mono text-xs whitespace-pre-wrap break-all">
+              {value.content}
+            </pre>
+          )}
+        </span>
+      ))}
     </>
   );
 }

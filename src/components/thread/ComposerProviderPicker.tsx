@@ -7,6 +7,8 @@ import { fmtError } from "../../lib/error-presentation";
 import { findActiveProfile } from "../../lib/findActiveProfile";
 import {
   getAdapterCatalogs,
+  getBuiltinLastModelPosture,
+  getBuiltinPostureCatalog,
   getLastModelPosture,
   getSessionModelConfig,
   getSessionRuntime,
@@ -19,11 +21,13 @@ import type { ProfileKeyStatus, ProviderConfig } from "../../types/provider";
 import type { SaveError } from "../../types/session";
 import type {
   AdapterEntry,
+  BuiltinPostureCatalog,
   SessionModelConfig,
   SessionRuntimeChoice,
 } from "../../types/runtime";
 import { RUNTIME_CHOICE_DEFAULT } from "../../types/runtime";
 import { ComposerPostureTrigger } from "./ComposerPostureTrigger";
+import type { PostureCatalog } from "./posture-directory";
 import {
   createSessionSelectionPort,
   type ColdStartSelectionChannel,
@@ -31,9 +35,9 @@ import {
 import {
   derivePostureCatalog,
   EMPTY_POSTURE,
-  heldPostureParts,
   MODEL_CONFIG_DEFAULT,
 } from "./posture-catalog";
+import { derivePostureReadout } from "./posture-readout";
 import { MANAGE_RUNTIMES_VALUE, ComposerRuntimeMenu } from "./ComposerRuntimeMenu";
 import {
   PRESET_CUSTOM,
@@ -43,6 +47,7 @@ import {
 import { Select, SelectTrigger } from "../ui/select";
 import { MENU_REENTRY_GRACE_MS } from "../../session/sidebarHoverCard";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { useTooltipPointerLeg } from "./useTooltipPointerLeg";
 
 // Composer runtime entry (ADR-0099, issues #353/#574; ADR-0071/0081/0085/
 // 0091 lineage). TWO resident controls at the QuestionBar edge, each with one
@@ -89,12 +94,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 // adapter's app-config backfill entry server-side -- the single write
 // point). On the cold-start bar (null sessionId) the displayed posture is
 // the caller-held pendingModelPosture seeded from the adapter's backfill
-// entry (`getLastModelPosture`); an explicit pick replaces the pending pair
-// and the first submit applies it to the minted session, the same
-// pending-runtime wiring as #572. The clear row additionally wipes the
-// backfill entry via `clearLastModelPosture` (ADR-0100 Decision 3: without
-// it, an unsubmitted clear would be re-seeded from the entry on the next
-// cold-start visit).
+// entry (`getLastModelPosture`), and on the built-in runtime from the
+// active endpoint's entry (ADR-0154, `getBuiltinLastModelPosture` -- no
+// arguments: the backend derives the entry from the active profile); an
+// explicit pick replaces the pending pair and the first submit applies it
+// to the minted session, the same pending-runtime wiring as #572. The
+// external clear row additionally wipes the adapter's backfill entry via
+// `clearLastModelPosture` (ADR-0100 Decision 3: without it, an unsubmitted
+// clear would be re-seeded from the entry on the next cold-start visit); the
+// built-in model dimension has no clear row, so its entry is never wiped
+// from here (ADR-0154).
 
 export type ComposerProviderPickerProps = {
   // The session whose runtime this picker reads / switches. Runtime selection
@@ -144,7 +153,16 @@ export function ComposerProviderPicker({
   const [selectOpen, setSelectOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const selectClosedAtRef = useRef(0);
-  const pointerOnTriggerRef = useRef(false);
+  // The shared pointer leg (useTooltipPointerLeg, issue #1438): marks whether
+  // the pointer is genuinely on the trigger so the select-close focus restore
+  // cannot phantom-open the runtime hint; the hook's callback ref rebinds the
+  // native pointerleave backstop when the trigger remounts across a
+  // runtimeError transition.
+  const {
+    attachTrigger: attachRuntimeTrigger,
+    onPointerEnter: onRuntimePointerEnter,
+    isPointerOnTrigger: isPointerOnRuntimeTrigger,
+  } = useTooltipPointerLeg();
 
   // Per-profile has_key overlay (issue #154 / ADR-0029). Fetched on mount AND
   // on a profileKeyEpoch bump -- App bumps the epoch on settings-close so a
@@ -204,6 +222,24 @@ export function ComposerProviderPicker({
     runtimeData ?? effectiveRuntime ?? RUNTIME_CHOICE_DEFAULT;
   const isExternal = runtime.kind === "external";
   const activeAdapterId = isExternal ? runtime.data : null;
+  // The active profile row (the built-in runtime's face): resolved once
+  // here, ahead of both the catalog reads and the render-time labels
+  // below, so the early query blocks can key off it too. The pinned model
+  // field (null = unpinned, ADR-0154) and the zero-profile predicate ride
+  // along -- both the catalog and the label consume them.
+  const activeProfile = findActiveProfile(provider);
+  // A blank string counts as unpinned (the menu guards' convention, so a
+  // hand-edited empty value cannot blank the button).
+  const builtInModel = activeProfile?.model?.trim() || null;
+  const noProfiles = provider.profiles.length === 0;
+  // The built-in endpoint's raw spelling (protocol + base_url as app-config
+  // carries them): the cache key of the endpoint-scoped reads below -- never
+  // the backend's entry key, which the backend derives alone (ADR-0154).
+  const activeProfileForList = isExternal ? null : activeProfile;
+  const builtinEndpoint =
+    activeProfileForList != null
+      ? `${activeProfileForList.protocol}:${activeProfileForList.base_url}`
+      : "";
 
   // Per-session external-runtime model config (ADR-0095, issue #527): the
   // model + thought-level selections + the cached discovery catalog. Same
@@ -252,7 +288,7 @@ export function ComposerProviderPicker({
   // truth is the model-config query above). Enabled flips true whenever the
   // bar returns to cold start / the adapter changes, so the entry refetches
   // after any in-session set updated it server-side.
-  const { data: backfillData, error: backfillError } = useQuery({
+  const { data: adapterBackfillData, error: adapterBackfillError } = useQuery({
     // Disabled-state key placeholder: with no external adapter active the
     // query never runs (enabled below), so the inert "" segment carries the
     // key -- the same always-disabled convention as the __cold_start__
@@ -262,6 +298,22 @@ export function ComposerProviderPicker({
     queryFn: () => getLastModelPosture(activeAdapterId as string),
     enabled: sessionId === null && activeAdapterId !== null,
   });
+  // The built-in runtime's startup entry (ADR-0154): the pair a NEW built-in
+  // session on the active endpoint starts with -- the cold-start bar's seed
+  // while no external adapter is active, the role the adapter entry plays
+  // above. One argument-less read: the backend derives the entry from the
+  // active profile's endpoint; the cache key carries the endpoint spelling
+  // only so an edited endpoint reads its own entry, not the old one's.
+  const { data: builtinBackfillData, error: builtinBackfillError } = useQuery({
+    queryKey: adapterKeys.builtinPosture(builtinEndpoint),
+    queryFn: getBuiltinLastModelPosture,
+    enabled: sessionId === null && !isExternal,
+  });
+  // The cold-start seed for the runtime the bar sits on: the external
+  // adapter's entry, or the built-in endpoint's. Mutually exclusive by their
+  // enabled guards.
+  const backfillData = isExternal ? adapterBackfillData : builtinBackfillData;
+  const backfillError = isExternal ? adapterBackfillError : builtinBackfillError;
 
   // Catalog priority chain (ADR-0096 D6, issue #537, ADR-0097): where the
   // posture catalog comes from, per the active runtime's stream format.
@@ -281,6 +333,32 @@ export function ComposerProviderPicker({
     isExternal && activeAdapterId !== null
       ? (cachedCatalogs[activeAdapterId] ?? null)
       : null;
+
+  // The built-in catalog's lazy probe (issue #1639, ADR-0153): armed by the
+  // posture menu's open (the trigger's onMenuOpen below) FOR THE CURRENT
+  // ENDPOINT -- the ONLY event that may fetch, so every path before an
+  // open stays zero-egress. The arm is endpoint-scoped, not a one-shot
+  // boolean: a settings edit on the profile mints a new endpoint identity,
+  // the stale arm no longer matches, and the query stays disabled until the
+  // menu opens AGAIN on the new endpoint (an armed-for-A fetch must never
+  // fire for B on a mere re-render). staleTime Infinity keeps one fetch per
+  // endpoint while the answer is non-empty; an EMPTY answer re-asks on every
+  // later open (onMenuOpen below), because it may be a failed probe -- the
+  // backend caches successes only, an honest empty included, so the re-ask
+  // re-probes a failure (ADR-0153: the next open retries) and costs zero
+  // egress for an endpoint that honestly lists nothing. The backend's
+  // in-process cache is the second, server-side dedupe. Zero profiles:
+  // never enabled, no IPC.
+  const [armedEndpoint, setArmedEndpoint] = useState("");
+  const {
+    data: builtinCatalogData,
+    isFetching: builtinCatalogLoading,
+  } = useQuery({
+    queryKey: adapterKeys.builtinPostureCatalog(builtinEndpoint),
+    queryFn: getBuiltinPostureCatalog,
+    enabled: builtinEndpoint !== "" && armedEndpoint === builtinEndpoint,
+    staleTime: Infinity,
+  });
 
   // Guards the posture set IPC (the menu is disabled while a write is in
   // flight). In-session only -- the cold-start channel is a synchronous
@@ -303,17 +381,36 @@ export function ComposerProviderPicker({
   // The posture the bar displays: the session's model config in-session, or
   // the cold-start pending pair seeded from the backfill entry (pending
   // first -- an explicit pick overrides the backfill, ADR-0100 Decision 1).
+  // In-session the pair counts as held only while it is IN SCOPE
+  // (ADR-0154): a built-in pair picked on another endpoint (or never
+  // stamped) is not what the next turn injects, so the bar reads it as
+  // unselected -- the same verdict the backend's turn gate reaches, never a
+  // model the next turn would not run. The cold-start seed needs no such
+  // gate: the pending pair lives under the endpoint it was picked on, and
+  // the built-in entry is read for the active endpoint by construction.
   const posture: ModelPosture =
     sessionId !== null
-      ? { model: modelConfig.model, thought_level: modelConfig.thought_level }
+      ? modelConfig.in_scope
+        ? // The blank-is-unset convention normalized once at the boundary
+          // (issue #1648 review): a hand-edited "" in the session file must
+          // read as unselected on the menu -- the same verdict the button's
+          // label-side guards already reach.
+          {
+            model: modelConfig.model || null,
+            thought_level: modelConfig.thought_level || null,
+          }
+        : EMPTY_POSTURE
       : (pendingModelPosture ?? backfillData ?? EMPTY_POSTURE);
 
   // The posture-catalog projection (ADR-0096 D6 priority chain, issues
-  // #529/#586, in posture-catalog.ts): the cascade menu's catalog, its one
-  // provenance note, and the tooltip's live payload -- derived pure from
-  // the query reads assembled above.
+  // #529/#586, in posture-catalog.ts): the cascade menu's EXTERNAL catalog,
+  // its one provenance note, and the tooltip's live payload -- derived pure
+  // from the query reads assembled above. Every projection inside is gated
+  // on isExternal, so the built-in runtime reads all-null here: its catalog
+  // comes from the first-hand probe query above (no discovery chain, no
+  // note, no live currents -- nothing to derive).
   const {
-    catalog: postureCatalog,
+    catalog: externalCatalog,
     note: catalogNote,
     liveValue,
   } = derivePostureCatalog({
@@ -325,18 +422,42 @@ export function ComposerProviderPicker({
     posture,
   });
 
+  // The built-in segment's catalog (issue #1639, ADR-0153): a profile row
+  // exists -> the menu always seats (the fallback shape before the probe
+  // answers and after it fails -- the held model's bare-name synthetic
+  // row, silent; the way back to the pinned model is its own selectable
+  // row, ADR-0154); zero profiles -> no catalog (the static "Not
+  // configured" label). The payload is endpoint-domain only: the effective
+  // current is the active profile's model, read live from app-config (a
+  // probe-time copy would go stale beside it after a model edit or a
+  // same-endpoint profile switch).
+  const postureCatalog: PostureCatalog | null = isExternal
+    ? externalCatalog
+    : noProfiles
+      ? null
+      : {
+          kind: "builtin",
+          models: builtinCatalogData ?? [],
+          profileModel: builtInModel || null,
+          // The probe's in-flight window (issue #1648): the menu seats
+          // placeholder rows instead of the settle-and-pop. The disabled
+          // query (never armed / zero profiles) reads as not-loading.
+          loading: builtinCatalogLoading,
+        };
+
   // The posture read's settle gate (issue #603 review): the full-pair wire
-  // makes this cache the authority for the UNTOUCHED field of every submit,
-  // so an unsettled read must never feed one. Two windows: the first fetch
-  // (data undefined -> the DEFAULT fallback would coerce the server-held
-  // value into an explicit clear) and any refetch in flight (selectRuntime
-  // invalidates this key -> the stale pair would overwrite the freshly
-  // seeded slot). The error state is excluded: configFault replaces the
-  // control outright. Gates the trigger (the menu cannot open) AND the
-  // handlers -- a menu already open when a refetch starts still drops the
-  // gesture, since Radix items ignore the trigger's disabled.
-  const postureReadUnsettled =
-    isExternal && sessionId !== null && modelConfigFetching;
+  // makes this cache the authority for the UNTOUCHED field of every
+  // submit, so an unsettled read must never feed one. Two windows: the
+  // first fetch (data undefined -> the DEFAULT fallback would coerce the
+  // server-held value into an explicit clear) and any refetch in flight
+  // (selectRuntime invalidates this key -> the stale pair would overwrite
+  // the freshly seeded slot). The error state is excluded: configFault
+  // replaces the control outright. Gates the trigger (the menu cannot
+  // open) AND the handlers -- a menu already open when a refetch starts
+  // still drops the gesture, since Radix items ignore the trigger's
+  // disabled. Runtime-agnostic since #1639: the built-in pair rides the
+  // same query and the same full-pair wire.
+  const postureReadUnsettled = sessionId !== null && modelConfigFetching;
 
   // The write face (composer-selection-write.ts): the session adapter over
   // the set IPCs, or the App-owned cold-start channel on the bar -- one
@@ -352,6 +473,33 @@ export function ComposerProviderPicker({
         })
       : null;
   const writePort = sessionPort ?? coldStart?.port ?? null;
+
+  // A built-in posture pair belongs to the endpoint it was selected under
+  // (issue #1639): model ids are endpoint facts, so a change of endpoint
+  // identity -- another profile, or this profile's base edited in Settings,
+  // arriving here as a prop change from any entry point -- is the
+  // namespace reset a runtime switch already is. The same runtime write the
+  // dropdown's switch makes reseeds both channels (the session port
+  // re-seeds the posture slot from the new endpoint's backfill entry
+  // server-side, the cold-start port drops the pending pair); a
+  // same-endpoint profile switch keeps the held pair. This path
+  // covers only changes the mounted picker can observe; the effective-
+  // runtime moves that bypass it reset in composer-selection-write.ts.
+  const builtInNamespace =
+    isExternal || builtinEndpoint === "" ? null : builtinEndpoint;
+  const prevNamespaceRef = useRef(builtInNamespace);
+  useEffect(() => {
+    const prev = prevNamespaceRef.current;
+    prevNamespaceRef.current = builtInNamespace;
+    if (
+      prev !== null &&
+      builtInNamespace !== null &&
+      prev !== builtInNamespace &&
+      writePort !== null
+    ) {
+      void writePort.writeRuntime({ kind: "built_in" });
+    }
+  }, [builtInNamespace, writePort]);
 
   // The selectors' shared write sequence: delegates to the port (the
   // session adapter seeds the caches and lands the persist verdict, the
@@ -393,19 +541,22 @@ export function ComposerProviderPicker({
   }
 
   const selectModel = (model: string | null) => {
-    // Per-model linkage (issue #537, shared by codex + claude-code): the
-    // thought level must sit in the newly selected model's supported set. A
-    // held level outside that set (including every held level once the
-    // model pick is cleared -- no model means no supported set at all) is
-    // cleared in the SAME user gesture -- since issue #603 the same wire
-    // submit, so a rejected write leaves the held level against the
-    // still-held model untouched.
-    const perModelModels =
-      postureCatalog?.kind === "perModel" ? postureCatalog.models : null;
+    // Per-model linkage (issue #537, shared by codex + claude-code; the
+    // built-in catalog since #1639): the thought level must sit in the
+    // newly selected model's supported set. A held level outside that set
+    // (including every held level once the model pick is cleared -- no
+    // model means no supported set at all) is cleared in the SAME user
+    // gesture -- since issue #603 the same wire submit, so a rejected
+    // write leaves the held level against the still-held model untouched.
+    const tieredModels =
+      postureCatalog != null &&
+      (postureCatalog.kind === "perModel" || postureCatalog.kind === "builtin")
+        ? postureCatalog.models
+        : null;
     const mustClearLevel =
-      perModelModels &&
+      tieredModels &&
       posture.thought_level != null &&
-      !supportedEffortsFor(perModelModels, model).includes(
+      !supportedEffortsFor(tieredModels, model).includes(
         posture.thought_level,
       );
     const thoughtLevel = mustClearLevel ? null : posture.thought_level;
@@ -482,13 +633,10 @@ export function ComposerProviderPicker({
     if (isExternal) void selectRuntime({ kind: "built_in" });
   }
 
-  const activeProfile = findActiveProfile(provider);
   const unnamed = intl.formatMessage({
     id: "common.profileUnnamed",
     defaultMessage: "Unnamed profile",
   });
-  const builtInModel = activeProfile?.model ?? "";
-  const noProfiles = provider.profiles.length === 0;
   const notConfigured = intl.formatMessage({
     id: "composer.providerPicker.notConfigured",
     defaultMessage: "Not configured",
@@ -497,27 +645,42 @@ export function ComposerProviderPicker({
     id: "composer.postureTrigger.default",
     defaultMessage: "Default (recommended)",
   });
+  const noModelSelected = intl.formatMessage({
+    id: "composer.postureTrigger.noModel",
+    defaultMessage: "No model selected",
+  });
 
-  // The posture label (ADR-0099 Decision 3 / #573): built-in shows the
-  // active profile's model (empty -> em dash; zero profiles -> "Not
-  // configured", never a fake default); external shows the held pair
-  // (either side omitted when unset -- the two dimensions are
-  // independently reachable on ACP adapters, so a lone thought level has
-  // its own held form) or "Default (recommended)" when nothing is held --
-  // anchored to never-selected-or-cleared per dimension (ADR-0100
-  // Decision 1). The turn-end live currents never touch the label (issue
-  // #586, user-supplied form): they ride the trigger's tooltip instead,
-  // so the unselected label keeps its default copy verbatim. An
-  // empty-string field counts as unset, matching the menu guards'
-  // convention, so a hand-edited blank cannot blank the button.
-  const heldParts = heldPostureParts(posture);
-  const postureLabel = !isExternal
-    ? noProfiles
-      ? notConfigured
-      : builtInModel || "—"
-    : heldParts.length > 0
-      ? heldParts.join(" · ")
-      : defaultRecommended;
+  // The posture readout verdict lives in posture-readout.ts -- the label
+  // priority chain's full narrative is that module's header (ADR-0099 D3 /
+  // #573 / #1639 / #1648 / ADR-0154 / ADR-0100 D1 / #586). One call feeds
+  // both faces, the button label and the tooltip's model half; the
+  // component keeps the i18n copies and the " · " join.
+  const { labelKind, tooltipModel } = derivePostureReadout({
+    posture,
+    isExternal,
+    noProfiles,
+    builtInModel,
+  });
+  const verdict = labelKind.kind;
+  let postureLabel: string;
+  switch (verdict) {
+    case "held":
+      postureLabel = labelKind.parts.join(" · ");
+      break;
+    case "notConfigured":
+      postureLabel = notConfigured;
+      break;
+    case "noModel":
+      postureLabel = noModelSelected;
+      break;
+    case "defaultRecommended":
+      postureLabel = defaultRecommended;
+      break;
+    default: {
+      const unhandled: never = verdict;
+      throw new Error(`unhandled posture label kind: ${JSON.stringify(unhandled)}`);
+    }
+  }
 
   // The provider readout = the preset the active profile sits on (e.g.
   // "Anthropic"); falls back to the profile's own display name when the
@@ -541,7 +704,10 @@ export function ComposerProviderPicker({
       id: "composer.providerPicker.tooltip",
       defaultMessage: "{provider} · {model}",
     },
-    { provider: providerName, model: builtInModel || "—" },
+    {
+      provider: providerName,
+      model: tooltipModel ?? noModelSelected,
+    },
   );
   const noKeyMark = intl.formatMessage({
     id: "composer.providerPicker.noKeyMark",
@@ -579,16 +745,13 @@ export function ComposerProviderPicker({
 
   // Honest read failure (issue #529): a rejected posture read must NOT
   // masquerade as an unselected default -- the posture trigger renders the
-  // fault inline instead of the control. Scoped to external runtimes: the
-  // built-in posture reads app-config, not these queries. In-session the
-  // source is the model-config query; on the cold-start bar it is the
-  // backfill read (the model-config query is disabled there) -- the two
-  // are mutually exclusive by their enabled guards.
-  const modelConfigFault = isExternal
-    ? sessionId === null
-      ? backfillError
-      : modelConfigError
-    : null;
+  // fault inline instead of the control. In-session BOTH runtimes read the
+  // same model-config query (the built-in pair rides it too since #1639);
+  // on the cold-start bar each runtime has its own backfill read (the
+  // adapter's entry, or the built-in endpoint's since ADR-0154) -- mutually
+  // exclusive by their enabled guards.
+  const modelConfigFault =
+    sessionId === null ? backfillError : modelConfigError;
 
   return (
     <>
@@ -599,10 +762,28 @@ export function ComposerProviderPicker({
         label={postureLabel}
         catalog={postureCatalog}
         liveValue={liveValue}
-        model={isExternal ? posture.model : null}
-        thoughtLevel={isExternal ? posture.thought_level : null}
+        model={posture.model}
+        thoughtLevel={posture.thought_level}
         onSelectModel={(m) => void selectModel(m)}
         onSelectThoughtLevel={(l) => void selectThoughtLevel(l)}
+        onMenuOpen={() => {
+          setArmedEndpoint(builtinEndpoint);
+          // The re-ask on an empty answer (the lazy-probe comment above):
+          // only a settled empty answer of the endpoint already armed -- the
+          // first open arms and fetches by itself, and an in-flight probe is
+          // left alone.
+          const key = adapterKeys.builtinPostureCatalog(builtinEndpoint);
+          const state = queryClient.getQueryState(key);
+          const cached = queryClient.getQueryData<BuiltinPostureCatalog>(key);
+          if (
+            armedEndpoint === builtinEndpoint &&
+            state?.status === "success" &&
+            state.fetchStatus !== "fetching" &&
+            (cached?.length ?? 0) === 0
+          ) {
+            void queryClient.refetchQueries({ queryKey: key });
+          }
+        }}
         configFault={modelConfigFault}
         setFault={postureSetError}
         persistFault={posturePersistFault}
@@ -642,7 +823,7 @@ export function ComposerProviderPicker({
               if (
                 next &&
                 (selectOpen ||
-                  !pointerOnTriggerRef.current ||
+                  !isPointerOnRuntimeTrigger() ||
                   Date.now() - selectClosedAtRef.current <
                     MENU_REENTRY_GRACE_MS)
               )
@@ -652,26 +833,7 @@ export function ComposerProviderPicker({
           >
             <TooltipTrigger asChild>
               <SelectTrigger
-                ref={(el) => {
-                  if (!el) return;
-                  // Native pointerleave backstop: when the pointer leaves
-                  // the trigger INTO the select's portal, the layer's
-                  // pointer-events suppression can keep React from deriving
-                  // the synthetic onPointerLeave -- the marker would strand
-                  // "on" and the pointer leg would wave a phantom open
-                  // through. The native event is authoritative; a double
-                  // run is idempotent. A ref callback (not a mount effect)
-                  // because the trigger unmounts and remounts across a
-                  // runtimeError transition -- the listener must rebind to
-                  // the new node, where a mount effect would stay attached
-                  // to the detached one.
-                  const onNativeLeave = () => {
-                    pointerOnTriggerRef.current = false;
-                  };
-                  el.addEventListener("pointerleave", onNativeLeave);
-                  return () =>
-                    el.removeEventListener("pointerleave", onNativeLeave);
-                }}
+                ref={attachRuntimeTrigger}
                 aria-label={intl.formatMessage(
                   {
                     id: "composer.providerPicker.triggerAria",
@@ -684,12 +846,7 @@ export function ComposerProviderPicker({
                   },
                 )}
                 className="size-9 justify-center border-border bg-card px-0 text-foreground shadow-none transition-colors hover:bg-transit dark:border-border dark:bg-card [&>svg:last-child]:hidden"
-                onPointerEnter={() => {
-                  pointerOnTriggerRef.current = true;
-                }}
-                onPointerLeave={() => {
-                  pointerOnTriggerRef.current = false;
-                }}
+                onPointerEnter={onRuntimePointerEnter}
               >
                 {/* The unified entry glyph alone (the Settings runtime
                     section's Box icon, NOT a provider logo; ADR-0071) -- the

@@ -71,10 +71,6 @@ describe("fmtError — SessionError::Resume (open_recipe reject)", () => {
         { kind: "Restore", data: { reference_name: "orders", detail: "attach failed" } },
         "Failed to restore the snapshot \"orders\"",
       ],
-      [
-        { kind: "ActiveMissing", data: "ghost" },
-        "The dataset \"ghost\" used by this session isn't loaded",
-      ],
     ];
     for (const [err, expected] of cases) {
       expect(fmtError(resume(err), intl)).toBe(expected);
@@ -122,28 +118,13 @@ describe("fmtError — SessionError::Resume (open_recipe reject)", () => {
 
 describe("fmtError — SessionError source-management kinds (issue #121)", () => {
   it("renders RemoveSource kinds via the locale catalog", () => {
-    // remove_source / remove_active_source wrap RemoveSourceError in
-    // SessionError::RemoveSource. NotFound shares the merged notFound id with
-    // RenameError::NotFound and RowReadError::UnknownDataset.
+    // remove_source wraps RemoveSourceError in SessionError::RemoveSource.
+    // NotFound shares the merged notFound id with RenameError::NotFound and
+    // RowReadError::UnknownDataset.
     const cases: Array<[SessionError, string]> = [
       [
         { kind: "RemoveSource", data: { kind: "NotFound", data: "people" } },
         "No dataset found with reference name \"people\"",
-      ],
-      [
-        {
-          kind: "RemoveSource",
-          data: { kind: "IsActive", data: { reference_name: "people", display_name: "员工表" } },
-        },
-        "\"员工表\" is the dataset currently in use. Pick one of the remaining datasets to continue (or cancel)",
-      ],
-      [
-        { kind: "RemoveSource", data: { kind: "NotActive", data: "people" } },
-        "\"people\" is not the dataset currently in use; refresh the data list and retry",
-      ],
-      [
-        { kind: "RemoveSource", data: { kind: "InvalidContinueWith", data: "ghost" } },
-        "\"ghost\" is not among the remaining datasets; refresh the data list and pick again",
       ],
     ];
     for (const [err, expected] of cases) {
@@ -319,7 +300,6 @@ describe("errorDetail", () => {
   it("returns null for self-contained ResumeError kinds (via SessionError::Resume)", () => {
     expect(errorDetail(resume({ kind: "Cancelled" }))).toBeNull();
     expect(errorDetail(resume({ kind: "Aborted" }))).toBeNull();
-    expect(errorDetail(resume({ kind: "ActiveMissing", data: "ghost" }))).toBeNull();
   });
 
   it("extracts SaveError detail for the fold (issue #120)", () => {

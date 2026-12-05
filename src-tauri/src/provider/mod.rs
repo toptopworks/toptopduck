@@ -12,10 +12,22 @@ pub mod fake;
 pub(crate) mod http;
 pub mod keychain;
 pub mod live_config;
+// `pub` (not `pub(crate)`): the release-flow generator bin rides the same
+// fetch->trim->encode pipeline from outside the crate (ADR-0152).
+pub mod model_catalog;
 pub(crate) mod output_cap;
 pub mod preflight;
+pub(crate) mod profile_models;
 pub mod prompt;
 pub mod tool_calling;
+
+/// The thought-level ids the built-in wire carries as an effort tier
+/// (issue #1639): `minimal`, `low`, `medium`, `high`. The one definition
+/// shared by the request translation and the posture menu's catalog join,
+/// so the menu never offers a tier the wire would drop.
+pub(crate) fn is_wire_effort(level: &str) -> bool {
+    matches!(level, "minimal" | "low" | "medium" | "high")
+}
 
 use crate::model::TextKind;
 use crate::provider::keychain::ProviderConfigSource;
@@ -239,7 +251,11 @@ pub enum ProviderError {
 pub struct TurnModelFacts {
     pub protocol: crate::model::Protocol,
     pub base_url: String,
-    pub model: String,
+    /// The model the turn requests: the session's posture selection, else
+    /// the active profile's pinned default. `None` = neither (ADR-0154) --
+    /// the wiring seam refuses the turn as `NoModel` before any client is
+    /// built; no id is ever invented for an endpoint the app cannot know.
+    pub model: Option<String>,
     pub api_key: Option<String>,
 }
 
@@ -379,7 +395,7 @@ mod tests {
         let facts = TurnModelFacts {
             protocol: Protocol::Anthropic,
             base_url: "https://api.anthropic.com".into(),
-            model: "m".into(),
+            model: Some("m".into()),
             api_key: Some("sk-secret".into()),
         };
         let rendered = format!("{facts:?}");
@@ -393,7 +409,9 @@ mod tests {
     /// point 1 says a recent turn ships the provider's prior response).
     #[test]
     fn response_payload_projection_carries_the_materialized_body() {
-        use crate::model::{DatasetDescriptor, Promotion, RectifyProvenance, TurnOutcome};
+        use crate::model::{
+            DatasetDescriptor, Promotion, RectifyProvenance, SourceKind, TurnOutcome,
+        };
         let dataset = DatasetDescriptor {
             reference_name: "result_1".into(),
             display_name: "result_1".into(),
@@ -406,6 +424,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         };
         let outcome = TurnOutcome::Materialized {
             promotions: vec![Promotion {

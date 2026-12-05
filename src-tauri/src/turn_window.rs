@@ -65,8 +65,9 @@ pub fn assemble(
 
 /// Assemble the tool-calling request for one agent turn (ADR-0081, issue #318;
 /// ADR-0086, issue #364): the tool-use system prompt (capability boundary +
-/// the skill metadata index + locale directive + the windowed schema
-/// context), the windowed conversation as user/assistant message turns
+/// the inter-round narration directive + the skill metadata index + locale
+/// directive + the windowed schema context), the windowed conversation as
+/// user/assistant message turns
 /// closed by the asking question, and the built-in tool table. Pure over
 /// the same state as [`assemble`] -- the single-SQL payload is built first
 /// and reused as the schema-context source, so the two paths can never
@@ -133,7 +134,8 @@ pub fn assemble_tool_turn(
 ///
 /// Mirrors [`assemble_tool_turn`]'s windowing -- the SAME history rendering --
 /// but emits ACP content blocks instead of a [`ToolTurnRequest`], and the
-/// leading block carries ONLY locale directive + schema context (no capability
+/// leading block carries ONLY locale directive + inter-round narration
+/// directive (issue #1667) + schema context (no capability
 /// boundary prompt: ADR-0086 Consequence -- the external CLI brings its own
 /// persona and our boundary is enforced at the tool / gateway surface). The
 /// M-contract (`result_N` naming) rides the gateway tool descriptions, not
@@ -165,7 +167,8 @@ pub fn assemble_acp_turn(
         shared,
     );
     let mut blocks = Vec::with_capacity(request.history.len() * 2 + 3);
-    // Leading context block (locale + schema only, ADR-0086).
+    // Leading context block (locale + narration directive + schema, the
+    // narration per issue #1667).
     blocks.push(ContentBlock::text(build_acp_context_block(
         &request, locale,
     )));
@@ -225,12 +228,12 @@ fn tool_turn_messages(request: &ProviderRequest) -> Vec<ToolTurnMessage> {
 }
 
 /// Resolve the dataset a question targets by default when the user names none
-/// (ADR-0010/0022, issue #27): the most recent **prior** materialized result
-/// ("上一步的中间结果"), or -- when no result exists yet -- the most-recently-
-/// uploaded source ("会话开始 = 最近上传源"). `history` is the thread *before*
-/// the asking turn, so this is the previous step's result. Textual/failed turns
-/// produce no result, so a trailing clarify block does not move the default off
-/// the last result.
+/// (ADR-0010/0158, issue #27): the most recent **prior** materialized result
+/// ("上一步的中间结果"); with no live result there is no default target -- the
+/// agent resolves from the question and the full source schema. `history` is
+/// the thread *before* the asking turn, so this is the previous step's result.
+/// Textual/failed turns produce no result, so a trailing clarify block does
+/// not move the default off the last result.
 ///
 /// The resolved name rides the payload's `active` as a **default hint**, not a
 /// lock: the provider may still redirect by natural language ("在原始数据上").
@@ -241,11 +244,25 @@ fn tool_turn_messages(request: &ProviderRequest) -> Vec<ToolTurnMessage> {
 /// This reads the **full** thread, not the `window_turns`-windowed slice
 /// [`assemble_history`] ships: the default must track the truly most-recent
 /// result even after its producing turn has collapsed to a far-window summary
-/// (ADR-0023), so a long thread's default never silently drifts back to the
-/// source. `active` is a top-level payload pointer, independent of which turns
-/// the window happened to keep -- do not "fix" this to read the windowed slice.
+/// (ADR-0023), so a long thread's default never regresses to an older result.
+/// `active` is a top-level payload pointer, independent of which turns the
+/// window happened to keep -- do not "fix" this to read the windowed slice.
 pub fn resolve_active(working_set: &WorkingSet, history: &[TurnRecord]) -> Option<String> {
-    let last_result = history.iter().rev().find_map(|t| {
+    resolve_active_excluding(working_set, history, &HashSet::new())
+}
+
+/// The same resolution as [`resolve_active`], additionally skipping every name
+/// in `excluded`. The discard-confirm preview (issue #1712) passes the result
+/// being discarded plus its live downstream results, so it can name the table
+/// that would become the default without mutating the working set. Callers
+/// must derive `excluded` by the same closure the discard will mark -- the
+/// preview and the committed discard cannot drift apart.
+pub fn resolve_active_excluding(
+    working_set: &WorkingSet,
+    history: &[TurnRecord],
+    excluded: &HashSet<String>,
+) -> Option<String> {
+    history.iter().rev().find_map(|t| {
         // The active default is the turn's primary result (ADR-0084): the
         // chain tail of a multi-promotion turn -- the final answer the user's
         // question produced. Skip stale results (issue #40, ADR-0013): the
@@ -254,14 +271,19 @@ pub fn resolve_active(working_set: &WorkingSet, history: &[TurnRecord]) -> Optio
         // at-materialization state), so check the live working set by name --
         // a stale result keeps producing turns visible in the thread, this
         // only stops it from being the next question's default target.
+        //
+        // ADR-0158: no source fallback. The resolved current table is the most
+        // recent live result and nothing else -- loading or replacing a source
+        // never moves it, and with no live result there is no default target
+        // (the agent resolves from the question and the full source schema).
         let primary = t.outcome.primary_promotion()?;
-        if working_set.is_stale(&primary.dataset.reference_name) {
+        let name = &primary.dataset.reference_name;
+        if working_set.is_stale(name) || excluded.contains(name) {
             None
         } else {
-            Some(primary.dataset.reference_name.clone())
+            Some(name.clone())
         }
-    });
-    last_result.or_else(|| working_set.active().map(|d| d.reference_name.clone()))
+    })
 }
 
 /// Build the windowed conversation payload (ADR-0023/0039). The last
@@ -323,9 +345,11 @@ fn assemble_datasets(
     working_set
         .list()
         .iter()
-        // Exclude stale results (issue #40, ADR-0013 invariant 3): a stale
-        // result_N must not enter the LLM-visible working set. Sources are
-        // never stale (removed outright, not soft-invalidated).
+        // Exclude stale rows (issue #40, ADR-0013 invariant 3): a stale
+        // result_N must not enter the LLM-visible working set, and a
+        // resume-degraded directory source (ADR-0156 D3) is excluded the
+        // same way; other sources are removed outright, never
+        // soft-invalidated.
         .filter(|d| d.stale.is_none())
         .map(|d| dataset_ref(d, working_set, &in_window_results))
         // ADR-0141 D3: the bound workspace's un-attached shared datasets
@@ -497,8 +521,8 @@ mod tests {
     use super::*;
     use crate::approval::OperationKind;
     use crate::model::{
-        DatasetPrivacy, Promotion, RectifyProvenance, TextKind, TraceEntryView, TraceRound,
-        TurnFailure, TurnOutcome, TurnProvenance,
+        DatasetPrivacy, Promotion, RectifyProvenance, SourceKind, TextKind, TraceEntryView,
+        TraceRound, TurnFailure, TurnOutcome, TurnProvenance,
     };
 
     /// Build column schemas from (name, type) pairs.
@@ -526,6 +550,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -543,6 +568,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -757,6 +783,7 @@ mod tests {
         let trace_failure_excerpt = "SENTINEL_TRACE_FAILURE";
         let trace_failure_detail = "SENTINEL_TRACE_FAILURE_DETAIL";
         let trace_summary = "SENTINEL_TRACE_SUMMARY";
+        let trace_summary_detail = "SENTINEL_ARG_FULLTEXT";
         // The delegation entry's nested sub-trace (ADR-0117 Decision 6, issue
         // #934) rides the same exclusion: the sub-agent's rounds live under
         // the delegation entry in the persisted trace, and NONE of it -- prose
@@ -771,6 +798,7 @@ mod tests {
             text: None,
             calls: vec![
                 TraceEntryView {
+                    summary_detail: Some(trace_summary_detail.into()),
                     id: None,
                     name: "explore".into(),
                     operation_kind: OperationKind::Read,
@@ -785,6 +813,7 @@ mod tests {
                     sub_rounds: None,
                 },
                 TraceEntryView {
+                    summary_detail: Some(trace_summary_detail.into()),
                     id: None,
                     name: "materialize".into(),
                     operation_kind: OperationKind::Write,
@@ -799,6 +828,7 @@ mod tests {
                     sub_rounds: None,
                 },
                 TraceEntryView {
+                    summary_detail: None,
                     id: None,
                     name: "analyst".into(),
                     operation_kind: OperationKind::Execute,
@@ -814,6 +844,7 @@ mod tests {
                         thinking: None,
                         text: Some(sub_prose.into()),
                         calls: vec![TraceEntryView {
+                            summary_detail: None,
                             id: None,
                             name: "explore".into(),
                             operation_kind: OperationKind::Read,
@@ -867,8 +898,8 @@ mod tests {
             "ADR-0078: a failure trace text (excerpt or #1610 detail) leaked into an in-window Full TurnPayload:\n{full}"
         );
         assert!(
-            !full.contains(trace_summary),
-            "ADR-0078: a trace summary leaked into an in-window Full TurnPayload:\n{full}"
+            !full.contains(trace_summary) && !full.contains(trace_summary_detail),
+            "ADR-0078: a trace summary or its cut-argument full text (issue #1636) leaked into an in-window Full TurnPayload:\n{full}"
         );
         assert!(
             !full.contains(sub_prose)
@@ -889,8 +920,8 @@ mod tests {
             "ADR-0078: a failure trace text (excerpt or #1610 detail) leaked into a far-window Summary TurnPayload:\n{summary}"
         );
         assert!(
-            !summary.contains(trace_summary),
-            "ADR-0078: a trace summary leaked into a far-window Summary TurnPayload:\n{summary}"
+            !summary.contains(trace_summary) && !summary.contains(trace_summary_detail),
+            "ADR-0078: a trace summary or its cut-argument full text (issue #1636) leaked into a far-window Summary TurnPayload:\n{summary}"
         );
         assert!(
             !summary.contains(sub_prose)
@@ -1083,13 +1114,13 @@ mod tests {
         }
     }
 
-    // --- Active dataset resolution (issue #27) -- ADR-0010/0022 -------------
+    // --- Active dataset resolution (issue #27) -- ADR-0010/0158 -------------
     //
     // The resolved active is the dataset a question targets by default -- the
-    // most recent prior result ("上一步的中间结果"), falling back to the most-
-    // recently-uploaded source at session start. The real LLM may still redirect
-    // by natural language (ADR-0010); `active` is the default hint carried in the
-    // payload, not a lock.
+    // most recent prior result ("上一步的中间结果"); with no live result there
+    // is no default (ADR-0158). The real LLM may still redirect by natural
+    // language (ADR-0010); `active` is the default hint carried in the payload,
+    // not a lock.
 
     /// A textual turn that produces no result -- used to prove the resolved
     /// active skips non-materialized turns.
@@ -1133,17 +1164,17 @@ mod tests {
     }
 
     #[test]
-    fn resolve_active_is_the_most_recent_source_when_no_result_exists() {
-        // AC1 (issue #27): before any turn, the resolved active is the most-
-        // recently-uploaded source (ADR-0022 active default). A second upload
-        // moves the source-level active pointer to it.
+    fn resolve_active_is_none_when_no_result_exists() {
+        // ADR-0158: a loaded source is not a default target. With no live
+        // result there is no resolved current table, regardless of how many
+        // sources were uploaded or which one was uploaded last.
         let (mut ws, _) = source_plus_turns(0);
         ws.register(source(
             "orders",
             &[("order_id", "BIGINT")],
             vec![vec!["1".to_string()]],
         ));
-        assert_eq!(resolve_active(&ws, &[]).as_deref(), Some("orders"));
+        assert_eq!(resolve_active(&ws, &[]), None);
     }
 
     #[test]
@@ -1167,12 +1198,12 @@ mod tests {
     }
 
     #[test]
-    fn resolve_active_falls_back_to_source_when_no_turn_materialized() {
-        // Every prior turn is textual/failed (no result) -> fall back to the
-        // source-level active (most recent upload). people is the only source.
+    fn resolve_active_is_none_when_no_turn_materialized() {
+        // Every prior turn is textual/failed (no result) -> no default target.
+        // ADR-0158 retired the source fallback.
         let (ws, _) = source_plus_turns(0);
         let history = vec![textual_turn("哪个名字")];
-        assert_eq!(resolve_active(&ws, &history).as_deref(), Some("people"));
+        assert_eq!(resolve_active(&ws, &history), None);
     }
 
     #[test]
@@ -1194,9 +1225,9 @@ mod tests {
     }
 
     #[test]
-    fn assemble_active_is_the_source_before_any_result() {
-        // AC1 wiring: with no results, the payload's `active` is the source-level
-        // active (most recent upload), so the provider's default points at it.
+    fn assemble_active_is_none_before_any_result() {
+        // ADR-0158 wiring: with no results, the payload's `active` is None --
+        // a source is never a default target.
         let (mut ws, _) = source_plus_turns(0);
         ws.register(source(
             "orders",
@@ -1204,7 +1235,7 @@ mod tests {
             vec![vec!["1".to_string()]],
         ));
         let payload = assemble("probe", &[], &ws, &[], WINDOW_TURNS, &[]);
-        assert_eq!(payload.active.as_deref(), Some("orders"));
+        assert_eq!(payload.active, None);
     }
 
     #[test]
@@ -1225,7 +1256,7 @@ mod tests {
         // WINDOW_TURNS window `assemble_history` ships. When the most recent
         // result's producing turn has collapsed to a far-window summary (and
         // its sample is withheld), the resolved default is STILL that result --
-        // a long thread's default never silently drifts back to the source.
+        // a long thread's default never regresses to an older result.
         //
         // Layout: 1 materialized turn (result_1) + 20 textual turns = 21 turns.
         // The oldest (result_1's turn) falls out of the N=20 window: it becomes
@@ -1275,7 +1306,8 @@ mod tests {
 
     #[test]
     fn assemble_acp_turn_leading_block_has_no_capability_boundary() {
-        // ADR-0086: the leading context block carries locale + schema ONLY.
+        // ADR-0086: the leading context block carries locale + narration
+        // directive (issue #1667) + schema ONLY.
         // The capability boundary landmarks (IN-SCOPE / OUT-SCOPE / refuse)
         // must be absent so they do not compete with the CLI's own persona.
         let (ws, history) = source_plus_turns(1);

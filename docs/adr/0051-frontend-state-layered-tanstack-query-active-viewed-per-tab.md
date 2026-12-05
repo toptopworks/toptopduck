@@ -1,5 +1,8 @@
 # 前端状态管理：分层（TanStack Query 服务端态 + React 原生 UI 态）+ active/Viewed Result 分离 + per-tab 会话分片
 
+> 部分被 [ADR-0155](./0155-content-driven-right-sidebar-tabs.md) 取代：第 2 条「Viewed Result」的单槽形态退役——`viewedResult` 单选覆写演变为右栏实例 tab 组（打开列表 + 活动指针，pane 侧状态，见 ADR-0155），每个实例 tab 持自己的瘦引用、各自从 thread / 工作集派生载荷；「Viewed 是纯 UI 选择、绝不触碰后端 active 指针」「瘦引用 + thread 反查派生」「产出时乐观追加 thread」「不进 cache」等分离语义原样保留。详见 ADR-0155。
+
+
 ## Decision
 
 前端状态管理定为**分层架构**，并显式分离两个长期被混用的"当前"概念：
@@ -13,7 +16,7 @@
    - **active**（CONTEXT.md 领域概念：LLM 隐式"作用于"的 Dataset）→ 走 Query（`activeDataset` IPC，服务端真相）。
    - **Viewed Result**（用户在 workspace 大舞台**正在查看**哪个 result pane，纯 UI 选择）→ 走 React 原生，**不进 cache**。
    - 二者语义不同：active 是分析语义（LLM 默认作用对象，ADR-0010 对用户基本不可见），Viewed Result 是 view 选择（用户点了哪个）。产出新结果时 Viewed Result 默认跟随（沿用"产出即选中"体感），但**重选历史结果只动 Viewed Result，绝不碰后端 active**。
-   - 校准：viewed 泛化为 dataset | file（ADR-0124，产物文件为第二可选中类）；active 语义不动——仍只指 Dataset，产物文件不是分析作用对象。
+   - 校准：viewed 泛化为 result | file（ADR-0124，产物文件为第二可选中类）；active 语义不动——仍只指 Dataset，产物文件不是分析作用对象。
 
 3. **Viewed Result 持瘦引用 + 产出时乐观追加 thread**：
    - `viewedResult: { referenceName: string } | null`（仅一个字符串）。

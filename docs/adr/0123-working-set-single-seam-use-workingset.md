@@ -1,5 +1,7 @@
 # 工作集存取收敛：useWorkingSet 单一接缝
 
+> 部分被 [ADR-0158](./0158-source-selection-ownership.md) 取代：Decision 1 的删源确认状态机（pendingActiveDelete）与 Decision 4 的 ActiveSourceDeleteDialog 落位**退役**——删源退化为普通管理动作，直通 removeSource；通用删除确认对话框留工作集侧，其余决策保留。详见 ADR-0158。
+
 ## Decision
 
 1. **工作集域收敛为单一 hook 接缝 `useWorkingSet(sessionId, selectedName, surfaces)`。** 查询（workingSet / active / previewRows）、四类变更（rename / replace / delete / privacy）、删源确认状态机（pendingActiveDelete）、详情选中解析（pick ?? active ?? 首项）与样本预览门控同属一个 module（`src/session/useWorkingSet.ts`）。级联语义的权威叙述（三键扇出、previewRows 嵌套前缀继承、staleTime Infinity 下替换源旧行不残留、门控键 = 解析后的 pick）随 module 头注释落位，不再散落在 query 键工厂注释与组件门控多处。
@@ -32,6 +34,7 @@
 ## Consequences
 
 - 变更横幅、busy 并集与持久化告警保持 pane 级渲染（条带双 tab 恒可见）；接缝不拥有跨域 UI 状态，经注入 sink 上报。busy 经 props 回流，工作集按钮对 turn / ingest / 工作集变更三域执行窗的禁用语义与 rail 重试、重跑的禁用门均不变。
-- useSessionState 瘦身为 turn-flow 编排；workingSet / active 两查询的接线单点落在接缝 module 的只读切片，pane 侧（rail 徽章 / Targets chip / 错误聚合 / hero 判空）消费该切片。
+- useSessionState 瘦身为 turn-flow 编排；workingSet / active 两查询的接线单点落在接缝 module 的只读切片，pane 侧（rail 徽章 / 错误聚合 / hero 判空）消费该切片。
 - 权威测试落 hook 层（级联、删源状态机、回退门控）；组件层只留渲染契约。
 - resetSessionCache（错误边界 + notify-manager 时序承重）与 ResultView 分页行读取不动，留待各自独立裁决。
+- **被 ADR-0155 校准**：Decision 2 的「useState 留在消费组件」中，pick 的持有上提到 pane——开始 tab 的数据集行需要「点击 → 定位该数据集并切 tab」，pick 须活于开始 tab 与工作集两个 surfacing 之上；接缝仍只拥有解析与回退（pick ?? active ?? first、删除兜底不变），消费组件改为透传 pane 的 picked/unpicked 对。

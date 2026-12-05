@@ -48,6 +48,9 @@ export type TurnFailure =
   | { kind: "Runtime"; data: { detail: string } }
   | { kind: "Resource"; data: { detail: string } }
   | { kind: "NotWired" }
+  // ADR-0154: the active profile pins no default model and the session
+  // holds no posture selection -- refused before any request goes out.
+  | { kind: "NoModel" }
   | { kind: "InvalidConfig"; data: { detail: string } }
   | { kind: "StaleReference"; data: { reference_name: string } };
 
@@ -152,6 +155,12 @@ export interface TraceEntry {
   operation_kind: OperationKind;
   // Short argument summary (the SQL or reference_name), NOT the full args.
   summary: string;
+  // The full text behind a cut summary (issue #1636): the model's original
+  // argument, carried only when the summary cap actually cut it, capped at
+  // the summary-detail budget (4KB, the failure-detail scale). Rides both
+  // success and failure arms. Absent for an uncut argument and on
+  // pre-#1636 records -- the fold falls back to the summary head.
+  summary_detail?: string;
   // Whether the call succeeded. An approval denial records success: false
   // with the denial message as the excerpt.
   success: boolean;

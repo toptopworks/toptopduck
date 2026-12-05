@@ -43,6 +43,7 @@ const mockDataset: DatasetDescriptor = {
   row_count: 5,
   fingerprint: "abc123def4560000000000000000000000000000000000000000000000000999",
   size_bytes: 0,
+  source_kind: "file",
   columns: [
     { name: "id", canonical_type: "BIGINT" },
     { name: "name", canonical_type: "VARCHAR" },
@@ -1524,7 +1525,7 @@ describe("Thread", () => {
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
       expect(screen.getByText("统计一下")).toBeInTheDocument();
-      expect(screen.getByText("思考中…")).toBeInTheDocument();
+      expect(screen.getByText("思考中")).toBeInTheDocument();
       // The bubble is the settled chat form's own component (#610): the full
       // question + the ask stamp + copy, mounted before any progress event.
       const bubble = container.querySelector(".user-bubble");
@@ -1548,7 +1549,7 @@ describe("Thread", () => {
       renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
-      expect(screen.getByText("思考中（第 2 步）…")).toBeInTheDocument();
+      expect(screen.getByText("思考中（第 2 步）")).toBeInTheDocument();
     });
 
     it("streams round prose, the thinking fold and rows grouped by round", async () => {
@@ -1583,25 +1584,30 @@ describe("Thread", () => {
       );
       // The verb face paints only after the dwell (a 600ms minimum hold --
       // the user ruling against face flashing), so wait it out on the
-      // real clock.
+      // real clock. The count reads the CURRENT round only (#1656): the
+      // finished round sealed above the line, its call no longer reports.
       const head = await waitFor(() => {
         const el = container.querySelector("button.process-toggle");
-        expect(el).toHaveTextContent("正在写入 · 已完成 1 次调用");
+        expect(el).toHaveTextContent("写入 · SELECT 2");
         return el;
       });
-      // The prose renders always-expanded; the thinking is NOT a rail line
-      // any more -- it lives behind the activity line's expand face (the
-      // single rotating line ruling, issue #1606).
+      // The finished round seals as its settle-isomorphic block (#1656):
+      // the prose stays expanded, the thinking + the completed call ride
+      // their per-round fold lines (heads visible, bodies folded).
       expect(screen.getByText("先看一眼数据。")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "思考" })).not.toBeInTheDocument();
+      expect(screen.getByText("思考 · 0.9s")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "轨迹 · explore ×1" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
       expect(head?.querySelector(".activity-live-dot")).not.toBeNull();
-      // Nothing unfurled: the completed row hides behind the head and the
-      // running call is absorbed too (the runner's motion keeps the wait
-      // status off).
+      // Nothing unfurled: the completed row hides behind the sealed fold
+      // and the running call is absorbed too (the runner's motion keeps
+      // the wait status off).
       expect(screen.queryByText("explore")).not.toBeInTheDocument();
       expect(screen.queryByText("materialize")).not.toBeInTheDocument();
-      expect(screen.queryByText("思考中…")).not.toBeInTheDocument();
-      expect(screen.queryByText("思考中（第 2 步）…")).not.toBeInTheDocument();
+      expect(screen.queryByText("思考中")).not.toBeInTheDocument();
+      expect(screen.queryByText("思考中（第 2 步）")).not.toBeInTheDocument();
     });
 
     it("renders rounds whose rows lead the slot arrays (a round with rows but no prose)", async () => {
@@ -1642,7 +1648,7 @@ describe("Thread", () => {
       // it out on the real clock.
       const head = await waitFor(() => {
         const el = container.querySelector("button.process-toggle");
-        expect(el).toHaveTextContent("正在写入 · 已完成 0 次调用");
+        expect(el).toHaveTextContent("写入 · SELECT 3");
         return el;
       });
       expect(head?.querySelector(".activity-live-dot")).not.toBeNull();
@@ -1666,7 +1672,7 @@ describe("Thread", () => {
       renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
-      expect(screen.getByText("思考中（第 2 步）…")).toBeInTheDocument();
+      expect(screen.getByText("思考中（第 2 步）")).toBeInTheDocument();
     });
 
     it("renders a pending approval card whose three buttons answer by request id", () => {
@@ -1707,7 +1713,7 @@ describe("Thread", () => {
       // call is the imminent activity) -- the thinking face must be off
       // (a predicate regression to `running` alone would claim 思考中
       // while the card waits).
-      expect(screen.queryByText("思考中…")).not.toBeInTheDocument();
+      expect(screen.queryByText("思考中")).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
       expect(onRespondApproval).toHaveBeenCalledWith("req-1", "allow_once");
       fireEvent.click(screen.getByRole("button", { name: "始终允许" }));
@@ -1716,11 +1722,11 @@ describe("Thread", () => {
       expect(onRespondApproval).toHaveBeenCalledWith("req-1", "deny");
     });
 
-    // Issue #1009: the file-values expand threads the full-view loader
+    // Issue #1009: the param-values expand threads the full-view loader
     // through to the pending card (Thread -> LiveTurnExchange -> LiveRow) --
     // expanding pulls the uncut originals, not just the capped broadcast
     // snapshot the row carries.
-    it("threads the full-view loader to a pending card's file-values expand", async () => {
+    it("threads the full-view loader to a pending card's param-values expand", async () => {
       const onLoad = vi.fn().mockResolvedValue([{ param: "code", content: "print(1); print(2)" }]);
       const liveTurn: LiveTurn = {
         question: "q",
@@ -1740,7 +1746,7 @@ describe("Thread", () => {
                 approval: {
                   requestId: "req-1",
                   response: null,
-                  fileAttachments: [{ param: "code", content: "print(1)" }],
+                  paramValues: [{ param: "code", content: "print(1)" }],
                 },
                 running: false,
                 success: null,
@@ -1756,10 +1762,12 @@ describe("Thread", () => {
           selectedResult={null}
           onSelectResult={() => {}}
           liveTurn={liveTurn}
-          onLoadApprovalAttachments={onLoad}
+          onLoadApprovalParamValues={onLoad}
         />,
       );
-      fireEvent.click(screen.getByRole("button", { name: "查看传入的文件（1）" }));
+      // The delivery rides the summary expand: the fold toggle is the
+      // disclosure now.
+      fireEvent.click(document.querySelector(".summary-fold-toggle")!);
       expect(onLoad).toHaveBeenCalledWith("req-1");
       expect(await screen.findByText("print(1); print(2)")).toBeInTheDocument();
     });
@@ -1802,7 +1810,7 @@ describe("Thread", () => {
       // running the face has already rotated back to the thinking phase
       // (the count waits behind the fold).
       const head = container.querySelector("button.process-toggle");
-      expect(head).toHaveTextContent("思考中…");
+      expect(head).toHaveTextContent("思考中");
       expect(screen.queryByText("已拒绝")).not.toBeInTheDocument();
       // Expand: the badge names the answer on the flat row, the denial
       // excerpt rides beneath it -- no buttons remain.
@@ -1938,7 +1946,7 @@ describe("Thread", () => {
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
       // The drained calls rotate the line back to the thinking face.
-      fireEvent.click(screen.getByRole("button", { name: "思考中…" }));
+      fireEvent.click(screen.getByRole("button", { name: /思考中/ }));
       // The settle swap in one commit (the hook's batch shape).
       rerender(threadTree({ entries: [turnEntry(record)], liveTurn: null }));
       // The process fold lands open -- no second click (issue #1282's
@@ -1987,7 +1995,7 @@ describe("Thread", () => {
       const { rerender } = renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
-      const head = screen.getByRole("button", { name: "思考中…" });
+      const head = screen.getByRole("button", { name: /思考中/ });
       fireEvent.click(head); // open
       fireEvent.click(head); // re-close before the settle
       rerender(threadTree({ entries: [turnEntry(record)], liveTurn: null }));
@@ -2033,7 +2041,7 @@ describe("Thread", () => {
       const { rerender } = renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={turnOne} />,
       );
-      fireEvent.click(screen.getByRole("button", { name: "思考中…" }));
+      fireEvent.click(screen.getByRole("button", { name: /思考中/ }));
       // A progress event re-renders under a NEW liveTurn identity but the
       // SAME submit stamp -- the posture survives (the identity must not
       // be the reset edge).

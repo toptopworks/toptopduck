@@ -9,7 +9,7 @@ import { buttonVariants } from "./button-variants";
 // the primitive blocks overlay/outside click dismiss. ESC is NOT blocked -- an
 // unguarded AlertDialog still closes on ESC, so a destructive confirm guards
 // it explicitly at the usage site (onEscapeKeyDown preventDefault, issue #766;
-// see ActiveSourceDeleteDialog and the working-set delete confirm).
+// see the working-set delete confirms).
 // The action/cancel triggers reuse buttonVariants (imported from the private
 // copy-in surface) so a Radix Close composes with the shadcn Button look.
 

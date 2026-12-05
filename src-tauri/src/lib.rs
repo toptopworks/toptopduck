@@ -94,15 +94,16 @@ pub use approval::{
 pub use cancel::CancelToken;
 pub use commands::StoreCommandError;
 pub use model::{
-    CancelledReason, ChartKind, ColumnSchema, DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry,
-    ExportIoStep, ExportRowsError, GuidanceReason, GuidanceRequest, GuidanceSheet,
-    GuidanceSheetState, LoadError, LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome,
-    Protocol, ProviderConfig, ProviderConfigView, ProviderProfile, RectifyProvenance,
-    RemoveSourceError, RenameError, RowPage, RowReadError, SessionNamedPayload, SheetGuidance,
-    SheetRectify, SkillProvenance, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor,
-    StaleReason, TextKind, ThinkingTrace, ThreadEntry, TraceEntryView, TraceRound, TurnFailure,
-    TurnOutcome, TurnPhase, TurnProgress, TurnProvenance, TurnRecord, TurnRuntime, VizSpec,
-    DEFAULT_PROFILE_ID, DEFAULT_PROVIDER_BASE_URL, DEFAULT_PROVIDER_MODEL,
+    builtin_endpoint_identity, CancelledReason, ChartKind, ColumnSchema, DatasetDescriptor,
+    DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, DiscardResultError, ExportIoStep,
+    ExportRowsError, GuidanceReason, GuidanceRequest, GuidanceSheet, GuidanceSheetState, LoadError,
+    LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
+    ProviderConfigView, ProviderProfile, RectifyProvenance, RemoveSourceError, RenameError,
+    RowPage, RowReadError, SessionNamedPayload, SheetGuidance, SheetRectify, SkillProvenance,
+    SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason, TextKind,
+    ThinkingTrace, ThreadEntry, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnPhase,
+    TurnProgress, TurnProvenance, TurnRecord, TurnRuntime, VizSpec, DEFAULT_PROFILE_ID,
+    DEFAULT_PROVIDER_BASE_URL,
 };
 pub use persistence::{
     LoadError as RecipeLoadError, MigrationError, RecipeError, RecipePath, SaveError,
@@ -118,9 +119,8 @@ pub use session::store::{
     UNKNOWN_SESSION,
 };
 pub use session::{
-    is_resuming, ActiveAbandoned, ActiveResolution, PendingConflict, RenameSessionError,
-    ResumeError, ResumeEvent, ResumeProgress, Session, SourceIssue, SourceNotice, SourceResolution,
-    TurnDeps, TurnInputs, TurnPorts,
+    is_resuming, PendingConflict, RenameSessionError, ResumeError, ResumeEvent, ResumeProgress,
+    Session, SourceIssue, SourceNotice, SourceResolution, TurnDeps, TurnInputs, TurnPorts,
 };
 pub use skills::{
     Acquired, DiscoveredSkill, DiscoveredSkillStatus, ImportItem, ImportMode, ImportOutcome,
@@ -351,6 +351,17 @@ pub fn run() {
             // same app-data-dir resolution + honest temp-dir fallback as the
             // skills root; minted lazily on first create.
             let agents_root = app_data_path(app.handle(), "agents", "agents registry");
+
+            // Model catalog disk cache (#1638, ADR-0152): the same
+            // app-data-dir resolution + honest temp-dir fallback, anchored
+            // process-globally. Anchoring the PATH is all setup does -- the
+            // cache file itself is minted lazily by the first successful
+            // background refresh (a built-in turn start is the only trigger),
+            // and an unresolved dir only anchors the cache under the
+            // temp-dir fallback, where it runs exactly the same.
+            let model_catalog_cache =
+                app_data_path(app.handle(), "model-catalog.json.gz", "model catalog cache");
+            provider::model_catalog::init_cache_path(model_catalog_cache);
 
             let keychain = KeychainStore::new();
             let live = LiveProviderConfig::new(keychain, app_config_path);
@@ -653,6 +664,7 @@ pub fn run() {
             commands::get_workspace_auto_extraction,
             commands::set_workspace_auto_extraction,
             commands::get_workspace_extraction_status,
+            commands::ingest_directory,
             commands::ingest_file,
             commands::ingest_file_guided,
             commands::guidance_window,
@@ -663,8 +675,10 @@ pub fn run() {
             commands::rename_dataset,
             commands::replace_source,
             commands::remove_source,
-            commands::remove_active_source,
+            commands::discard_result,
+            commands::preview_discard_impact,
             commands::preview_delete_impact,
+            commands::result_lineage,
             commands::set_dataset_privacy,
             commands::ask,
             commands::cancel,
@@ -709,10 +723,13 @@ pub fn run() {
             commands::set_default_runtime,
             commands::open_recipe,
             commands::take_persist_error,
+            commands::peek_pending_conflict,
+            commands::conflict_keep_mine,
+            commands::conflict_save_as_new,
             commands::take_source_notices,
             commands::take_pending_conflict,
             commands::respond_tool_approval,
-            commands::get_approval_attachments,
+            commands::get_approval_param_values,
             commands::get_authorization_mode,
             commands::set_authorization_mode,
             commands::list_session_trust,
@@ -732,6 +749,8 @@ pub fn run() {
             commands::set_session_posture,
             commands::get_last_model_posture,
             commands::clear_last_model_posture,
+            commands::get_builtin_last_model_posture,
+            commands::get_builtin_posture_catalog,
             commands::list_skills,
             commands::delete_skill,
             commands::set_skill_enabled,

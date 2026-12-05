@@ -27,7 +27,7 @@ use duckdb::Connection;
 use crate::cancel::CancelToken;
 use crate::guardrail::{ExecError, ExecErrorKind};
 use crate::ingest::schema::quote_ident;
-use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
 use crate::sandbox_sql::{
     preflight_read_sql, run_sandboxed_read, PreflightError, SandboxDeps, SandboxExecError,
 };
@@ -417,6 +417,7 @@ impl Materializer for RealMaterializer {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         // Record the just-materialized result's provenance (issue #40,
         // ADR-0025): the dependency set the pre-check computed. The cascade
@@ -427,7 +428,7 @@ impl Materializer for RealMaterializer {
         // with the then-live working set (members present at the parse moment).
         deps.working_set.register_result(descriptor.clone());
         deps.working_set
-            .record_provenance(&result_name, analysis.refs);
+            .record_provenance(&result_name, analysis.refs, analysis.precision);
 
         // GC cap (ADR-0013 M=100, issue #42): if the result_N total now
         // exceeds the cap, auto-reclaim the oldest stale results. The fresh

@@ -26,6 +26,7 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     ingestFile: vi.fn(),
     ingestFileGuided: vi.fn(),
+    ingestDirectory: vi.fn(),
     guidanceWindow: vi.fn().mockResolvedValue([["w1"], ["w2"]]),
     discardGuidedRetention: vi.fn().mockResolvedValue(undefined),
   };
@@ -44,7 +45,13 @@ vi.mock("../../lib/log", () => ({
   },
 }));
 
-import { discardGuidedRetention, guidanceWindow, ingestFile, ingestFileGuided } from "../../api";
+import {
+  discardGuidedRetention,
+  guidanceWindow,
+  ingestDirectory,
+  ingestFile,
+  ingestFileGuided,
+} from "../../api";
 import { log } from "../../lib/log";
 
 const SID = "sess-1";
@@ -74,7 +81,6 @@ const loadError: LoadOutcome = { kind: "Error", data: { kind: "Parse", data: { d
 
 function setup() {
   const refreshServerState = vi.fn(async () => {});
-  const viewed = { clearForNewSource: vi.fn() };
   const setMutationLoading = vi.fn();
   const setError = vi.fn();
   const pollPersistError = vi.fn(async () => {});
@@ -82,11 +88,10 @@ function setup() {
   // asserts the canonical id via the spy, and the fixed "err" keeps
   // loadErrorDisplay's message deterministic for the Error-branch assertion.
   const intl = flatIntl();
-  const deps = { intl, setMutationLoading, setError, refreshServerState, pollPersistError, viewed };
+  const deps = { intl, setMutationLoading, setError, refreshServerState, pollPersistError };
   return {
     deps,
     refreshServerState,
-    viewed,
     setMutationLoading,
     setError,
     pollPersistError,
@@ -127,8 +132,8 @@ describe("useIngestFlow", () => {
   });
 
   describe("handleIngest - Loaded branch", () => {
-    it("refreshes server state with 'load' and clears viewed for the new source", async () => {
-      const { deps, refreshServerState, viewed } = setup();
+    it("refreshes server state with 'load'", async () => {
+      const { deps, refreshServerState } = setup();
       vi.mocked(ingestFile).mockResolvedValue(loaded("result_1"));
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
@@ -138,14 +143,13 @@ describe("useIngestFlow", () => {
 
       expect(ingestFile).toHaveBeenCalledWith(SID, "/x.csv");
       expect(refreshServerState).toHaveBeenCalledWith("load");
-      expect(viewed.clearForNewSource).toHaveBeenCalledTimes(1);
       expect(result.current.guidance).toBeNull();
     });
   });
 
   describe("handleIngest - NeedsGuidance branch", () => {
     it("routes NeedsGuidance into the guidance dialog (sets guidance state)", async () => {
-      const { deps, refreshServerState, viewed } = setup();
+      const { deps, refreshServerState } = setup();
       vi.mocked(ingestFile).mockResolvedValue(needsGuidance());
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
@@ -157,9 +161,8 @@ describe("useIngestFlow", () => {
         request: guidanceRequest,
         path: "/x.xlsx",
       });
-      // NeedsGuidance yields no dataset -> no refresh, no viewed clear.
+      // NeedsGuidance yields no dataset -> no refresh.
       expect(refreshServerState).not.toHaveBeenCalled();
-      expect(viewed.clearForNewSource).not.toHaveBeenCalled();
     });
 
     it("a freshly routed guidance opens without a stale inline error (#748)", async () => {
@@ -192,7 +195,7 @@ describe("useIngestFlow", () => {
 
   describe("handleIngest - Error branch", () => {
     it("surfaces a LoadError via loadErrorDisplay tagged 'load'", async () => {
-      const { deps, setError, refreshServerState, viewed } = setup();
+      const { deps, setError, refreshServerState } = setup();
       vi.mocked(ingestFile).mockResolvedValue(loadError);
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
@@ -207,7 +210,6 @@ describe("useIngestFlow", () => {
       );
       expect(result.current.guidance).toBeNull();
       expect(refreshServerState).not.toHaveBeenCalled();
-      expect(viewed.clearForNewSource).not.toHaveBeenCalled();
     });
   });
 
@@ -238,9 +240,64 @@ describe("useIngestFlow", () => {
     });
   });
 
+  describe("handleIngestDirectory - directory face (ADR-0156)", () => {
+    // The directory entry mirrors the file face's three branches: Loaded
+    // refreshes, Error rides the shared loadErrorDisplay banner, a reject
+    // rides toAppError. No guidance branch exists on this face.
+    it("refreshes server state with 'load' on Loaded and resolves true", async () => {
+      const { deps, refreshServerState } = setup();
+      vi.mocked(ingestDirectory).mockResolvedValue(loaded("logs"));
+      const { result } = renderHook(() => useIngestFlow(SID, deps));
+
+      let verdict: boolean | undefined;
+      await act(async () => {
+        verdict = await result.current.handleIngestDirectory("/data");
+      });
+
+      expect(verdict).toBe(true);
+      expect(ingestDirectory).toHaveBeenCalledWith(SID, "/data");
+      expect(refreshServerState).toHaveBeenCalledWith("load");
+      expect(result.current.guidance).toBeNull();
+    });
+
+    it("surfaces a LoadError via loadErrorDisplay tagged 'load' (no refresh) and resolves false", async () => {
+      const { deps, setError, refreshServerState } = setup();
+      vi.mocked(ingestDirectory).mockResolvedValue(loadError);
+      const { result } = renderHook(() => useIngestFlow(SID, deps));
+
+      let verdict: boolean | undefined;
+      await act(async () => {
+        verdict = await result.current.handleIngestDirectory("/data");
+      });
+
+      expect(verdict).toBe(false);
+      expect(setError).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "load", detail: "bad" }),
+      );
+      expect(refreshServerState).not.toHaveBeenCalled();
+    });
+
+    it("surfaces an IPC reject via toAppError tagged 'load', clears loading, and resolves false", async () => {
+      const { deps, setError, setMutationLoading } = setup();
+      vi.mocked(ingestDirectory).mockRejectedValue(new Error("ipc down"));
+      const { result } = renderHook(() => useIngestFlow(SID, deps));
+
+      let verdict: boolean | undefined;
+      await act(async () => {
+        verdict = await result.current.handleIngestDirectory("/data");
+      });
+
+      expect(verdict).toBe(false);
+      expect(setError).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "load" }),
+      );
+      expect(setMutationLoading).toHaveBeenLastCalledWith(false);
+    });
+  });
+
   describe("handleIngestMany - multi-file batch (issue #351)", () => {
     it("ingests every file sequentially, refreshing ONCE after the batch", async () => {
-      const { deps, refreshServerState, viewed } = setup();
+      const { deps, refreshServerState } = setup();
       vi.mocked(ingestFile).mockResolvedValue(loaded("result_1"));
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
@@ -256,17 +313,16 @@ describe("useIngestFlow", () => {
       expect(ingestFile).toHaveBeenNthCalledWith(1, SID, "/a.csv");
       expect(ingestFile).toHaveBeenNthCalledWith(2, SID, "/b.csv");
       expect(ingestFile).toHaveBeenNthCalledWith(3, SID, "/c.csv");
-      // One refresh + one viewed clear for the whole batch, not per file.
+      // One refresh for the whole batch, not per file.
       expect(refreshServerState).toHaveBeenCalledTimes(1);
       expect(refreshServerState).toHaveBeenCalledWith("load");
-      expect(viewed.clearForNewSource).toHaveBeenCalledTimes(1);
       expect(result.current.guidance).toBeNull();
       // Nothing halted -> no remaining-count surface.
       expect(result.current.haltedRemaining).toBeNull();
     });
 
     it("parks the batch on NeedsGuidance without resolving the Promise (#748)", async () => {
-      const { deps, refreshServerState, viewed } = setup();
+      const { deps, refreshServerState } = setup();
       vi.mocked(ingestFile)
         .mockResolvedValueOnce(loaded("result_1"))
         .mockResolvedValueOnce(needsGuidance());
@@ -292,7 +348,6 @@ describe("useIngestFlow", () => {
       // The first file DID load before the park -> the working set refreshes
       // once so it is visible while the user resolves the dialog.
       expect(refreshServerState).toHaveBeenCalledTimes(1);
-      expect(viewed.clearForNewSource).toHaveBeenCalledTimes(1);
       // Parking is not a halt -> no remaining-count surface yet.
       expect(result.current.haltedRemaining).toBeNull();
       // The parked queue is invisible to loading state: the dialog is
@@ -380,7 +435,7 @@ describe("useIngestFlow", () => {
     });
 
     it("stops the batch on Error but keeps the earlier Loaded files", async () => {
-      const { deps, setError, refreshServerState, viewed } = setup();
+      const { deps, setError, refreshServerState } = setup();
       vi.mocked(ingestFile)
         .mockResolvedValueOnce(loaded("result_1"))
         .mockResolvedValueOnce(loadError);
@@ -397,10 +452,9 @@ describe("useIngestFlow", () => {
       expect(setError).toHaveBeenLastCalledWith(
         expect.objectContaining({ kind: "load", detail: "bad" }),
       );
-      // The first file loaded before the error -> refresh + clear still run so
+      // The first file loaded before the error -> the refresh still runs so
       // it is visible, alongside the error banner.
       expect(refreshServerState).toHaveBeenCalledTimes(1);
-      expect(viewed.clearForNewSource).toHaveBeenCalledTimes(1);
       expect(result.current.guidance).toBeNull();
       // #748: one file (c.csv) remained past the Error halt -> the count is
       // surfaced (the banner's screen-mate in the right sidebar).
@@ -415,7 +469,7 @@ describe("useIngestFlow", () => {
     });
 
     it("does not refresh when the FIRST file already fails (nothing loaded)", async () => {
-      const { deps, refreshServerState, viewed } = setup();
+      const { deps, refreshServerState } = setup();
       vi.mocked(ingestFile).mockResolvedValue(loadError);
       const { result } = renderHook(() => useIngestFlow(SID, deps));
 
@@ -427,7 +481,6 @@ describe("useIngestFlow", () => {
       expect(allLoaded).toBe(false);
       expect(ingestFile).toHaveBeenCalledTimes(1);
       expect(refreshServerState).not.toHaveBeenCalled();
-      expect(viewed.clearForNewSource).not.toHaveBeenCalled();
       // #748: b.csv never ran -> the halt count surfaces.
       expect(result.current.haltedRemaining).toBe(1);
     });
@@ -729,8 +782,8 @@ describe("useIngestFlow", () => {
   });
 
   describe("handleGuidedSubmit - Loaded branch", () => {
-    it("clears guidance + refreshes with 'load' + clears viewed", async () => {
-      const { deps, refreshServerState, viewed } = setup();
+    it("clears guidance + refreshes with 'load'", async () => {
+      const { deps, refreshServerState } = setup();
       const { result } = renderHook(() => useIngestFlow(SID, deps));
       await primeGuidance(result);
       vi.mocked(ingestFileGuided).mockResolvedValue(loaded("result_2"));
@@ -742,7 +795,6 @@ describe("useIngestFlow", () => {
       expect(ingestFileGuided).toHaveBeenCalledWith(SID, "/x.xlsx", sheetGuidance);
       expect(result.current.guidance).toBeNull();
       expect(refreshServerState).toHaveBeenCalledWith("load");
-      expect(viewed.clearForNewSource).toHaveBeenCalledTimes(1);
     });
   });
 

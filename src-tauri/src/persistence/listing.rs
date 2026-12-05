@@ -406,7 +406,7 @@ mod tests {
     //! `read_recipe` uses, so the listing reads exactly what resume reads.
 
     use super::*;
-    use crate::model::{SourceLifecycleEvent, SourceLifecycleKind};
+    use crate::model::{SourceKind, SourceLifecycleEvent, SourceLifecycleKind};
     use crate::persistence::recipe::{
         RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
     };
@@ -422,6 +422,7 @@ mod tests {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: format!("fp-{name}"),
             reader: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -474,7 +475,6 @@ mod tests {
                         },
                     )),
                 ],
-                Some("orders".into()),
             )
             .expect("build")
             .with_workspace(Some("/w/proj".into())),
@@ -529,13 +529,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = write_recipe(
             &dir.path().join("noname.json"),
-            Recipe::build(
-                String::new(),
-                vec![csv_source("people")],
-                Vec::new(),
-                Some("people".into()),
-            )
-            .expect("build"),
+            Recipe::build(String::new(), vec![csv_source("people")], Vec::new()).expect("build"),
         );
         let m = &list_session_metadata(&[path])[0];
         assert_eq!(
@@ -556,7 +550,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = write_recipe(
             &dir.path().join("empty.json"),
-            Recipe::build("空".into(), Vec::new(), Vec::new(), None).expect("build"),
+            Recipe::build("空".into(), Vec::new(), Vec::new()).expect("build"),
         );
         let m = &list_session_metadata(&[path])[0];
         assert!(m.source_summary.first_source_name.is_none());
@@ -572,13 +566,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let good = write_recipe(
             &dir.path().join("good.json"),
-            Recipe::build(
-                "ok".into(),
-                vec![csv_source("s")],
-                Vec::new(),
-                Some("s".into()),
-            )
-            .expect("build"),
+            Recipe::build("ok".into(), vec![csv_source("s")], Vec::new()).expect("build"),
         );
         let missing = dir.path().join("gone.json").to_string_lossy().into_owned();
         let foreign = {
@@ -627,7 +615,6 @@ mod tests {
                         },
                     )),
                 ],
-                Some("a".into()),
             )
             .expect("build"),
         );
@@ -672,26 +659,14 @@ mod tests {
         write_session(
             root.path(),
             "uuid-legacy",
-            Recipe::build(
-                "legacy".into(),
-                vec![csv_source("old")],
-                Vec::new(),
-                Some("old".into()),
-            )
-            .expect("build"),
+            Recipe::build("legacy".into(), vec![csv_source("old")], Vec::new()).expect("build"),
         );
         // A new-name session: same layout, different recipe file name.
         let session_dir = root.path().join("uuid-new");
         std::fs::create_dir_all(&session_dir).expect("create session dir");
         save_atomic(
             &session_dir.join("recipe.json"),
-            &Recipe::build(
-                "fresh".into(),
-                vec![csv_source("new")],
-                Vec::new(),
-                Some("new".into()),
-            )
-            .expect("build"),
+            &Recipe::build("fresh".into(), vec![csv_source("new")], Vec::new()).expect("build"),
         )
         .expect("save");
 
@@ -721,13 +696,7 @@ mod tests {
         // the entry by name rather than index.
         save_atomic(
             &root.path().join("uuid-legacy").join("recipe.json"),
-            &Recipe::build(
-                "legacy".into(),
-                vec![csv_source("old")],
-                Vec::new(),
-                Some("old".into()),
-            )
-            .expect("build"),
+            &Recipe::build("legacy".into(), vec![csv_source("old")], Vec::new()).expect("build"),
         )
         .expect("save");
         let list = scan_sessions_dir(root.path());
@@ -749,26 +718,14 @@ mod tests {
         write_session(
             root.path(),
             "uuid-a",
-            Recipe::build(
-                "first".into(),
-                vec![csv_source("a")],
-                Vec::new(),
-                Some("a".into()),
-            )
-            .expect("build"),
+            Recipe::build("first".into(), vec![csv_source("a")], Vec::new()).expect("build"),
         );
         // Small delay so the mtimes differ reliably on coarse-resolution filesystems.
         std::thread::sleep(std::time::Duration::from_millis(50));
         write_session(
             root.path(),
             "uuid-b",
-            Recipe::build(
-                "second".into(),
-                vec![csv_source("b")],
-                Vec::new(),
-                Some("b".into()),
-            )
-            .expect("build"),
+            Recipe::build("second".into(), vec![csv_source("b")], Vec::new()).expect("build"),
         );
         let list = scan_sessions_dir(root.path());
         assert_eq!(list.len(), 2);
@@ -788,13 +745,7 @@ mod tests {
         write_session(
             root.path(),
             "uuid-ok",
-            Recipe::build(
-                "ok".into(),
-                vec![csv_source("s")],
-                Vec::new(),
-                Some("s".into()),
-            )
-            .expect("build"),
+            Recipe::build("ok".into(), vec![csv_source("s")], Vec::new()).expect("build"),
         );
         // A loose file in the root (not a session directory).
         std::fs::write(root.path().join("loose.txt"), "not a session").expect("write");
@@ -814,13 +765,7 @@ mod tests {
         write_session(
             root,
             uuid,
-            Recipe::build(
-                name.into(),
-                vec![csv_source(name)],
-                Vec::new(),
-                Some(name.into()),
-            )
-            .expect("build"),
+            Recipe::build(name.into(), vec![csv_source(name)], Vec::new()).expect("build"),
         );
     }
 

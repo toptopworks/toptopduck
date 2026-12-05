@@ -26,22 +26,29 @@ export type SessionError =
   | { kind: "InFlight" }
   | { kind: "Resume"; data: ResumeError }
   | { kind: "RemoveSource"; data: RemoveSourceError }
+  | { kind: "DiscardResult"; data: DiscardResultError }
   | { kind: "RenameDataset"; data: RenameError }
   | { kind: "RenameSession"; data: RenameSessionError }
   | { kind: "Turn"; data: RowReadError }
   | { kind: "Export"; data: ExportRowsError }
   | { kind: "Engine"; data: string };
 
-// Why a source removal was rejected (issues #38/#39/#40, ADR-0040). Mirrors the
+// Why a source removal was rejected (issue #38/#1712, ADR-0040). Mirrors the
 // Rust `RemoveSourceError` (serde adjacently-tagged, issue #121). Rides
-// SessionError::RemoveSource from `remove_source` / `remove_active_source`;
-// NotFound / NotActive / InvalidContinueWith carry the reference name under
-// data, IsActive carries both reference + display name.
+// SessionError::RemoveSource from `remove_source`; NotFound carries the
+// unknown reference name, Materialized refuses the source-removal path for a
+// result (results are discarded, not removed -- issue #1712).
 export type RemoveSourceError =
   | { kind: "NotFound"; data: string }
-  | { kind: "IsActive"; data: { reference_name: string; display_name: string } }
-  | { kind: "NotActive"; data: string }
-  | { kind: "InvalidContinueWith"; data: string };
+  | { kind: "Materialized"; data: string };
+
+// Why a result discard was rejected (issue #1712). Mirrors the Rust
+// `DiscardResultError`. Rides SessionError::DiscardResult from
+// `discard_result`; NotFound carries the unknown reference name,
+// NotMaterialized refuses a source name (sources are removed, not discarded).
+export type DiscardResultError =
+  | { kind: "NotFound"; data: string }
+  | { kind: "NotMaterialized"; data: string };
 
 // Why a dataset display-label rename was rejected (ADR-0037). Mirrors the Rust
 // `RenameError` (serde adjacently-tagged, issue #121). Rides
@@ -124,7 +131,6 @@ export type ResumeError =
   }
   | { kind: "Replay"; data: { reference_name: string; detail: string } }
   | { kind: "Restore"; data: { reference_name: string; detail: string } }
-  | { kind: "ActiveMissing"; data: string }
   | { kind: "Cancelled" }
   | { kind: "Aborted" }
   | { kind: "AlreadyOpen"; data: string };
@@ -138,6 +144,24 @@ export type SaveError =
   | { kind: "Io"; data: string }
   | { kind: "Rename"; data: string }
   | { kind: "AlreadyOpen"; data: string };
+
+// An ADR-0035 external-change conflict that suspended the auto-write
+// (issue #1715): the bound recipe.json's on-disk hash diverged from the
+// session's post-write baseline, so every further auto-write is withheld
+// until the user decides (reload / keep mine / save as new). Mirrors the
+// Rust `PendingConflict`. Polled via the NON-consuming `peek` channel -- a
+// consuming read would leave the UI blind between the take and the next
+// settle's re-arm, so the poll stays idempotent instead.
+export interface PendingConflict {
+  /** The bound recipe.json path whose on-disk content diverged. */
+  path: string;
+  /** What the session believes the disk file should look like (its last
+   *  successful write's hash). */
+  expected_hash: string;
+  /** What the session just computed from the file on disk -- the evidence
+   *  of the external edit. */
+  found_hash: string;
+}
 
 // Why a session-agnostic cold-store command failed (issue #130). Mirrors the
 // Rust `StoreCommandError` (serde adjacently-tagged). Rejects from
@@ -228,6 +252,11 @@ export type TurnPhase =
       name: string;
       operation_kind: OperationKind;
       summary: string;
+      // The full text behind a cut summary (issue #1636), carried at the
+      // started event so a live row expands to the same text its
+      // completion persists. Absent for an uncut argument and on every
+      // external-runtime face.
+      summary_detail?: string;
       // The delegation task's full text (ADR-0135 Decision 3), present
       // only on a delegation row -- live-only, never persisted.
       task?: string;
@@ -240,6 +269,12 @@ export type TurnPhase =
   // thinking block (ADR-0103 issue #608, duration + raw text), fired only
   // when the runtime exposes a thinking data source.
   | { TextDelta: { delta: string } }
+  // One streamed thinking delta (issue #1658): a pure increment of the
+  // round's reasoning text, the thinking counterpart of TextDelta --
+  // appended to the current round's live thinking stream; the round's
+  // ThinkingCompleted then overwrites it with the full block (idempotent
+  // settle). Only source-bearing runtimes fire it.
+  | { ThinkingDelta: { delta: string } }
   // Wraps the trace's own ThinkingTrace verbatim (the same reuse
   // ToolCallCompleted makes of TraceEntry): the live state stores the block
   // as-is and the round's fold renders it unchanged.
@@ -247,8 +282,9 @@ export type TurnPhase =
   // ADR-0135: one forwarded sub-event of a running delegation -- the inner
   // phase the sub-agent's fold produced, tagged with the owning
   // delegation's call id so the frontend routes it into that delegation's
-  // live buffer (same-name parallels included). Only the four non-delta
-  // variants ever ride here; TextDelta is filtered at the Rust sink.
+  // live buffer (same-name parallels included). Only the non-delta
+  // variants ever ride here; TextDelta and ThinkingDelta are filtered at
+  // the Rust sink.
   | { DelegationSubEvent: { delegation_id: string; phase: TurnPhase } };
 
 // A `turn-progress` side-channel event addressed by sessionId (ADR-0059,

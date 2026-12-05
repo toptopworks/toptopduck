@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { FoldToggle } from "./FoldToggle";
+import { THINKING_TEXT_CLASS } from "./thinkingTextStyles";
 import type { ThinkingTrace } from "../../types/thread";
 
 export function ThinkingFold({ thinking }: { thinking: ThinkingTrace }) {
@@ -17,7 +18,16 @@ export function ThinkingFold({ thinking }: { thinking: ThinkingTrace }) {
   const toggle = () => setExpanded((e) => !e);
   return (
     <>
-      <FoldToggle hookClass="thinking-toggle" expanded={expanded} onToggle={toggle}>
+      {/* The head steps one tier below the body (13px, body-sm): the fold
+          head reads as chrome beside its 14px prose, not as a second body
+          line. Same tier as the trace fold heads, so the fold family reads
+          as one chrome. */}
+      <FoldToggle
+        hookClass="thinking-toggle"
+        expanded={expanded}
+        onToggle={toggle}
+        className="text-[13px]"
+      >
         <FormattedMessage
           id="thread.trace.thinkingToggle"
           defaultMessage="Thinking · {sec}s"
@@ -30,7 +40,7 @@ export function ThinkingFold({ thinking }: { thinking: ThinkingTrace }) {
           tech. */}
       {expanded && (
         <p
-          className="round-thinking m-0 mt-0.5 ml-5 rounded-md bg-muted p-2 text-xs text-muted-foreground whitespace-pre-wrap break-words max-h-48 overflow-y-auto"
+          className={THINKING_TEXT_CLASS}
           tabIndex={0}
           role="region"
           aria-label={intl.formatMessage({

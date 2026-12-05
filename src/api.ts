@@ -8,7 +8,9 @@ import type {
   DatasetDescriptor,
   DatasetPrivacy,
   DeleteImpactEntry,
+  DiscardImpactPreview,
   GuidanceRequest,
+  LineageView,
   LoadOutcome,
   RowPage,
   SheetGuidance,
@@ -37,6 +39,7 @@ import type {
   MemoryType,
 } from "./types/workspace-memory";
 import type {
+  PendingConflict,
   ResumeProgress,
   SaveError,
   SessionMetadata,
@@ -58,13 +61,14 @@ import type {
   ApprovalResolvedPayload,
   ApprovalResponse,
   AuthMode,
-  FileAttachment,
+  ParamValue,
   ToolKey,
 } from "./types/approval";
 import type {
   AdapterCatalogs,
   AdapterEntry,
   UserAdapterRow,
+  BuiltinPostureCatalog,
   ProbeOk,
   SessionModelConfig,
   SessionRuntimeChoice,
@@ -450,6 +454,13 @@ export async function ingestFile(sessionId: string, path: string): Promise<LoadO
   return invoke<LoadOutcome>("ingest_file", { sessionId, path });
 }
 
+// Ingest an external directory as a reference-form dataset (ADR-0156):
+// the user-exclusive creation face. Synchronous LoadOutcome -- no
+// NeedsGuidance branch exists on the directory face.
+export async function ingestDirectory(sessionId: string, path: string): Promise<LoadOutcome> {
+  return invoke<LoadOutcome>("ingest_directory", { sessionId, path });
+}
+
 // Re-ingest an Excel workbook with the user's guided rectify choices
 // (ADR-0015/0042), after a NeedsGuidance outcome.
 export async function ingestFileGuided(
@@ -527,14 +538,38 @@ export async function removeSource(sessionId: string, referenceName: string): Pr
   await invoke<void>("remove_source", { sessionId, referenceName });
 }
 
-// Delete the ACTIVE source and repoint focus at an explicit continuation
-// source (issue #39, ADR-0035 -- no silent focus jump).
-export async function removeActiveSource(
+// Discard a materialized result (issue #1712, ADR-0158): soft-invalidate the
+// result and its transitive downstream results. Rows and physical tables stay;
+// tool references and the LLM window drop it. Rejects with the typed
+// `SessionError::DiscardResult` (NotFound / NotMaterialized).
+export async function discardResult(
   sessionId: string,
   referenceName: string,
-  continueWith: string,
 ): Promise<void> {
-  await invoke<void>("remove_active_source", { sessionId, referenceName, continueWith });
+  await invoke<void>("discard_result", { sessionId, referenceName });
+}
+
+// Preview the discard impact of one result (issue #1712): the downstream
+// results it would invalidate plus the table that would become the next
+// question's default. Read-only and lenient; the discard never depends on it.
+export async function previewDiscardImpact(
+  sessionId: string,
+  referenceName: string,
+): Promise<DiscardImpactPreview> {
+  return invoke<DiscardImpactPreview>("preview_discard_impact", {
+    sessionId,
+    referenceName,
+  });
+}
+
+// The read-only upstream lineage view for one result (ADR-0159): direct and
+// transitive dependencies with precision, conservative sentinels, and the
+// invalidating event for a stale node. Derived backend-side; no mutation.
+export async function resultLineage(
+  sessionId: string,
+  referenceName: string,
+): Promise<LineageView> {
+  return invoke<LineageView>("result_lineage", { sessionId, referenceName });
 }
 
 // Preview the delete impact of one source (issue #1063): the live results a
@@ -692,7 +727,7 @@ export async function testProfile(
   profileId: string,
   protocol: Protocol,
   baseUrl: string,
-  model: string,
+  model: string | null,
   // One-shot add-mode override (issue #735, ADR-0070 calibration): the draft
   // key the add form buffers before the profile (and its keychain entry)
   // exists. Passed explicitly as null when absent so Rust's Option<String>
@@ -831,6 +866,41 @@ export async function takePersistError(sessionId: string): Promise<SaveError | n
   return invoke<SaveError | null>("take_persist_error", { sessionId });
 }
 
+// NON-consuming snapshot of the named session's pending external-change
+// conflict (issue #1715): the poll channel for the conflict decision face.
+// Consuming here would drop the signal between polls: while the conflict is
+// pending the suspended write never re-runs the external-change check, so a
+// taken-and-lost value leaves the UI reading auto-saved until the NEXT
+// settle's auto-write re-arms the conflict -- the poll loses its idempotency
+// (the clobber itself stays unreachable; the re-armed write withholds).
+export async function peekPendingConflict(
+  sessionId: string,
+): Promise<PendingConflict | null> {
+  return invoke<PendingConflict | null>("peek_pending_conflict", { sessionId });
+}
+
+// Resolve a pending conflict with "Keep Mine" (ADR-0035 D3 / issue #1715):
+// force-write the in-memory recipe over the externally-edited file and
+// resume auto-writes. The write outcome rides the payload like
+// `takePersistError`: null = resolved, a SaveError = the resolution write
+// itself failed (the conflict stays pending).
+export async function conflictKeepMine(
+  sessionId: string,
+): Promise<SaveError | null> {
+  return invoke<SaveError | null>("conflict_keep_mine", { sessionId });
+}
+
+// Resolve a pending conflict with "Save As New" (ADR-0035 D3 / issue #1715):
+// write the in-memory recipe to the user-picked `newPath`, re-bind, and
+// release the old single-writer key. Payload semantics mirror
+// `conflictKeepMine`.
+export async function conflictSaveAsNew(
+  sessionId: string,
+  newPath: string,
+): Promise<SaveError | null> {
+  return invoke<SaveError | null>("conflict_save_as_new", { sessionId, newPath });
+}
+
 // Read + clear the named session's resume-hit source status notices
 // (ADR-0136): a watermark-hit open succeeded even though a source file is
 // missing or changed since settle. Drained once after an open; later calls
@@ -899,6 +969,16 @@ export async function getLastModelPosture(adapterId: string): Promise<ModelPostu
 // Returns the updated AppConfig so the caller syncs state without a re-fetch.
 export async function clearLastModelPosture(adapterId: string): Promise<AppConfig> {
   return invoke<AppConfig>("clear_last_model_posture", { adapterId });
+}
+
+// Read the built-in runtime's startup posture (ADR-0154): the model +
+// thought-level a NEW built-in session on the active endpoint starts with.
+// No arguments by design -- the backend derives the entry from the active
+// profile's endpoint, so the frontend carries no key knowledge and the read
+// can never target another endpoint's entry. Never refuses: no entry reads
+// as the empty posture (null/null).
+export async function getBuiltinLastModelPosture(): Promise<ModelPosture> {
+  return invoke<ModelPosture>("get_builtin_last_model_posture");
 }
 
 // Read the current sessions directory's resolved path string. Used for the
@@ -1172,17 +1252,17 @@ export async function respondToolApproval(
   await invoke<void>("respond_tool_approval", { sessionId, requestId, response });
 }
 
-// Fetch the full (pre-truncation) file-delivery values for the session's
+// Fetch the full (pre-truncation) delivered param values for the session's
 // in-flight approval request (issue #1009, ADR-0109 Decision 8): the
-// `approval-request` broadcast caps each attachment (a budget, not a content
+// `approval-request` broadcast caps each param value (a budget, not a content
 // boundary); this command serves the uncut originals while the turn is
 // suspended on the gate. Rejects once the request is answered or cancelled
 // -- callers fall back to the capped broadcast snapshot.
-export async function getApprovalAttachments(
+export async function getApprovalParamValues(
   sessionId: string,
   requestId: string,
-): Promise<FileAttachment[]> {
-  return invoke<FileAttachment[]>("get_approval_attachments", { sessionId, requestId });
+): Promise<ParamValue[]> {
+  return invoke<ParamValue[]>("get_approval_param_values", { sessionId, requestId });
 }
 
 // Read the session's authorization posture (ADR-0080 Decision 4): `per_call`
@@ -1348,6 +1428,19 @@ export async function setSessionPosture(
     sessionId,
     posture,
   });
+}
+
+// The built-in runtime's posture catalog (issue #1639, ADR-0153): the active
+// profile endpoint's first-hand model list merged with the model catalog's
+// metadata. No arguments -- the backend resolves the active profile itself so
+// the probe always carries that profile's key to that profile's own base_url.
+// An empty list is the menu's fallback shape (the probe is silent by
+// contract). Call it ONLY on posture-menu open (the lazy-probe contract): the
+// backend's in-process cache absorbs later calls, but nothing before the
+// first open may egress. No probe outcome rejects -- only a panicking
+// blocking task surfaces, as a rejected invoke.
+export async function getBuiltinPostureCatalog(): Promise<BuiltinPostureCatalog> {
+  return invoke<BuiltinPostureCatalog>("get_builtin_posture_catalog");
 }
 
 // Whether a manifest entry's file still exists (ADR-0124 Decision 2, issue

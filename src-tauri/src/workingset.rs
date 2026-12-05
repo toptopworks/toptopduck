@@ -1,12 +1,24 @@
-//! Working set registry (ADR-0022 / ADR-0037). Tracks loaded source Datasets,
-//! de-conflicts reference names, and holds the active-dataset pointer (= the
-//! most recently uploaded source).
+//! Working set registry (ADR-0022 / ADR-0037). Tracks loaded source Datasets
+//! and de-conflicts reference names. It holds no "current" pointer: the
+//! resolved current table is derived from the turn history by
+//! [`crate::turn_window::resolve_active`] (ADR-0158).
 
 use std::collections::{HashMap, HashSet};
 
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, RenameError, StaleAnchor,
+    DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, LineageKind, LineageNode,
+    LineagePrecision, LineageView, RenameError, StaleAnchor,
 };
+
+/// One result's provenance edge (ADR-0159 D1/D3): the working-set reference
+/// names its producing SQL read, plus how that set was determined. A precise
+/// edge names its actual dependencies; a conservative edge names none and is
+/// sensitive to any source event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenanceEdge {
+    pub deps: HashSet<String>,
+    pub precision: LineagePrecision,
+}
 
 /// Hard ceiling on the number of registered `result_N` (ADR-0013 M=100). When
 /// a freshly materialized result pushes the count over the cap, the oldest
@@ -21,7 +33,6 @@ pub const DEFAULT_RESULT_COUNT_CAP: usize = 100;
 #[derive(Debug, Default)]
 pub struct WorkingSet {
     datasets: Vec<DatasetDescriptor>,
-    active: Option<String>, // reference name (stable)
     /// Reference names that are materialized turn results (main-DB physical
     /// tables, ADR-0024) vs uploaded sources (attached read-only catalogs,
     /// ADR-0012). Drives the FROM form in SQL and row reads, and lets
@@ -38,12 +49,13 @@ pub struct WorkingSet {
     /// in-memory only, like the rest of the working set; registered results
     /// need no floor help -- the scan below already sees them.
     next_result_floor: u64,
-    /// 血缘图（issue #40, ADR-0025/0040）：result_N → 它依赖的上游引用名
-    /// 集合（源 + 其他 result_N）。在 result 物化时记录（provenance 解析
-    /// provider SQL 的 FROM/JOIN），供删源时的 stale 级联传递闭包使用。保守
-    /// 兜底（解析失败）记全部当时成员，保证"宁可多失效不漏失效"（issue #40）。
-    /// 仅内存，不跨 IPC / 不进 recipe（持久化 PRD 的职责）。
-    provenance: HashMap<String, HashSet<String>>,
+    /// Lineage graph (issue #40, ADR-0025/0040, ADR-0159): result_N -> the
+    /// upstream references its producing SQL read (sources + other results),
+    /// plus the edge's precision. Recorded at materialization by parsing the
+    /// provider SQL. A parse failure records a conservative edge that names no
+    /// members and is sensitive to every source event. Memory-only; the
+    /// companion snapshots it as a validated cache (ADR-0159 D2).
+    provenance: HashMap<String, ProvenanceEdge>,
 }
 
 impl WorkingSet {
@@ -61,15 +73,6 @@ impl WorkingSet {
     /// occupancy check behind "私有让位，共享保名").
     pub fn taken(&self, name: &str) -> bool {
         self.datasets.iter().any(|d| d.reference_name == name)
-    }
-
-    /// Point the active-SOURCE pointer at an existing source (or clear it).
-    /// Used by the shared-dataset attach to preserve the user's default target
-    /// -- a lazy attach is agent-triggered, not a user upload, and must not
-    /// hijack `active` (the private ingest faces -- upload and replace --
-    /// are the active-movers; attach restores, never moves).
-    pub fn set_active_source(&mut self, name: Option<&str>) {
-        self.active = name.map(str::to_string);
     }
 
     /// De-conflict a candidate display label at the display layer (ADR-0037):
@@ -95,24 +98,19 @@ impl WorkingSet {
         self.datasets.iter().any(|d| d.display_name == display)
     }
 
-    /// Register a dataset and point active at it (ADR-0022: active = most recent).
+    /// Register a dataset under its reference name.
     pub fn register(&mut self, dataset: DatasetDescriptor) {
-        let reference_name = dataset.reference_name.clone();
         self.datasets.push(dataset);
-        self.active = Some(reference_name);
     }
 
     /// Replace a dataset's snapshot in place under the same reference name
     /// (ADR-0042, issue #11 slice 4b). The reference name is stable, so every
-    /// existing reference (SQL FROM, the recipe chain, the active pointer) now
-    /// resolves to the new snapshot's data -- only the dataset body changes
-    /// (columns / row count / sample / fingerprint / source path / rectify); the
-    /// display label comes from the incoming descriptor (a user rename is meant
-    /// to survive a replace). A replace is a fresh upload onto this name, so it
-    /// also becomes the active dataset ("most recent upload = active",
-    /// ADR-0022) -- the active pointer is keyed by reference name, so it still
-    /// resolves correctly. Returns `false` (a logic bug, not a user error) when
-    /// the name isn't registered; callers check first.
+    /// existing reference (SQL FROM, the recipe chain) now resolves to the new
+    /// snapshot's data -- only the dataset body changes (columns / row count /
+    /// sample / fingerprint / source path / rectify); the display label comes
+    /// from the incoming descriptor (a user rename is meant to survive a
+    /// replace). Returns `false` (a logic bug, not a user error) when the name
+    /// isn't registered; callers check first.
     pub fn replace(&mut self, descriptor: DatasetDescriptor) -> bool {
         let reference_name = descriptor.reference_name.clone();
         let Some(slot) = self
@@ -123,41 +121,11 @@ impl WorkingSet {
             return false;
         };
         *slot = descriptor;
-        self.active = Some(reference_name);
         true
     }
 
     pub fn list(&self) -> &[DatasetDescriptor] {
         &self.datasets
-    }
-
-    pub fn active(&self) -> Option<&DatasetDescriptor> {
-        self.active.as_ref().and_then(|r| self.get(r))
-    }
-
-    /// Repoint the active source pointer at an existing source (ADR-0035,
-    /// issue #39): used only by `remove_active_source` to honor a user's
-    /// explicit continuation choice after deleting the current focus. Unlike
-    /// `register`/`replace` (which set active as a side of adding data), this
-    /// is a pure pointer move -- no dataset is added or swapped.
-    ///
-    /// Returns `false` (a logic bug, not a user error) when `reference_name` is
-    /// not a registered non-result source, leaving `active` unchanged. The
-    /// session's `remove_active_source` gates this call on those conditions, so
-    /// a `false` here signals a stale view raced a concurrent mutation; the
-    /// caller refuses honestly rather than silently writing a dangling pointer.
-    /// `result_N` names are rejected so the active pointer never aliases a
-    /// materialized result (resolve_active handles results separately, ADR-0022).
-    pub fn set_active(&mut self, reference_name: &str) -> bool {
-        let is_source = self
-            .get(reference_name)
-            .map(|d| !self.results.contains(&d.reference_name))
-            .unwrap_or(false);
-        if !is_source {
-            return false;
-        }
-        self.active = Some(reference_name.to_string());
-        true
     }
 
     pub fn get(&self, reference_name: &str) -> Option<&DatasetDescriptor> {
@@ -191,7 +159,7 @@ impl WorkingSet {
 
     /// Rename a dataset's display label (ADR-0037): changes **only** the display
     /// name, never the reference name -- so every existing reference (SQL FROM,
-    /// the recipe chain, the active pointer) stays valid, and no dependency is
+    /// the recipe chain) stays valid, and no dependency is
     /// rewritten or propagated. The new label must be unique at the display
     /// layer; a collision with *another* dataset's label is rejected (a rename is
     /// an explicit user action, so silent de-conflict would surprise). Renaming
@@ -254,12 +222,10 @@ impl WorkingSet {
     }
 
     /// Register a materialized turn result (ADR-0003/0024): a Dataset that
-    /// lives as a main-DB physical table (not an attached snapshot). Unlike
-    /// [`Self::register`] (a source upload), registering a result does NOT move
-    /// the active pointer -- active tracks the most-recently-uploaded *source*
-    /// (ADR-0022). The resolved "current table" (most recent result, else the
-    /// source) is computed from the thread by [`crate::turn_window::resolve_active`]
-    /// (issue #27), not stored here. The result is referenceable like any source
+    /// lives as a main-DB physical table (not an attached snapshot). The
+    /// resolved "current table" (the most recent live result) is computed from
+    /// the thread by [`crate::turn_window::resolve_active`] (issue #27), not
+    /// stored here. The result is referenceable like any source
     /// (shared FROM namespace), and its name is recorded in `results` so
     /// [`Self::sql_from`] picks the main-table form (`"<ref>"`) over the
     /// source-attached form (`"<ref>".data`).
@@ -300,51 +266,51 @@ impl WorkingSet {
         self.results.contains(reference_name)
     }
 
-    /// The active pointer's reference NAME (`None` when unset) -- the settle
-    /// capture face for the companion meta (ADR-0136): the persisted
-    /// active-SOURCE pointer must ride the settled working-set shape verbatim.
-    pub fn active_name(&self) -> Option<&str> {
-        self.active.as_deref()
-    }
-
-    /// A clone of the provenance graph (result name -> dependency names) --
-    /// the settle capture face for the companion meta (ADR-0136), so the
-    /// resume hit path restores the stale cascade's input without re-parsing
-    /// the recorded SQL.
-    pub fn provenance_map(&self) -> HashMap<String, HashSet<String>> {
+    /// A clone of the provenance graph (result name -> edge) -- the settle
+    /// capture face for the companion meta (ADR-0136), so the resume hit path
+    /// restores the stale cascade's input without re-parsing the recorded SQL.
+    /// The companion treats this as a validated cache, not a second authority
+    /// (ADR-0159 D2).
+    pub fn provenance_map(&self) -> HashMap<String, ProvenanceEdge> {
         self.provenance.clone()
     }
 
     /// The verbatim SQL FROM fragment for a dataset, or `None` if it isn't
-    /// registered. A source is an attached read-only catalog, referenced as
-    /// `"<ref>".data` (ADR-0012); a derived result is a main-DB physical table,
-    /// referenced as `"<ref>"` (ADR-0024). The identifier is tool-generated
-    /// (sanitized reference name / `result_N`), so quoting it is safe.
+    /// registered. A copy-in source is an attached read-only catalog,
+    /// referenced as `"<ref>".data` (ADR-0012); a directory dataset is a
+    /// bare view in the main catalog (ADR-0156 D4), referenced by its
+    /// quoted name like a derived result (ADR-0024). The identifier is
+    /// tool-generated (sanitized reference name / `result_N`), so quoting
+    /// it is safe.
     pub fn sql_from(&self, reference_name: &str) -> Option<String> {
         if !self.taken(reference_name) {
             return None;
         }
         let quoted = quote_reference(reference_name);
         if self.is_result(reference_name) {
-            Some(quoted)
-        } else {
-            Some(format!("{quoted}.data"))
+            return Some(quoted);
         }
+        // A directory dataset binds as a bare view in main, not an attached
+        // catalog -- the two-part form would resolve its first part as a
+        // catalog/schema and miss the view.
+        if self
+            .get(reference_name)
+            .is_some_and(|d| d.source_kind == crate::model::SourceKind::DirectoryView)
+        {
+            return Some(quoted);
+        }
+        Some(format!("{quoted}.data"))
     }
 
     /// Remove a dataset from the working set by reference name, returning the
     /// removed descriptor (or `None` when the name isn't registered). Used by the
     /// delete-source path (issues #38/#40): the descriptor's display label rides
     /// the `Deleted` source lifecycle event so the thread can still name what was
-    /// removed after the dataset is gone. Clears the active pointer when it
-    /// pointed at the removed name, drops any `result_N` membership entry, and
-    /// drops the provenance graph edge -- all defensive bookkeeping: the
-    /// session's `commit_removal` runs the stale-cascade first, so a delete may
-    /// well leave dependent (now-stale) results registered, but the removed
-    /// name's own entries are cleared here so nothing dangles. The active-clear
-    /// branch does not fire on the live path (`remove_source` refuses the active
-    /// source; `remove_active_source` repoints active first), but the working
-    /// set stays correct if that ever changes.
+    /// removed after the dataset is gone. Drops any `result_N` membership entry
+    /// and the provenance graph edge -- all bookkeeping: the session's
+    /// `commit_removal` runs the stale-cascade first, so a delete may well leave
+    /// dependent (now-stale) results registered, but the removed name's own
+    /// entries are cleared here so nothing dangles.
     pub fn remove(&mut self, reference_name: &str) -> Option<DatasetDescriptor> {
         let idx = self
             .datasets
@@ -353,8 +319,11 @@ impl WorkingSet {
         let removed = self.datasets.remove(idx);
         self.results.remove(reference_name);
         self.provenance.remove(reference_name);
-        if self.active.as_deref() == Some(reference_name) {
-            self.active = None;
+        // Graph integrity (ADR-0159 D5): drop every reverse edge pointing at
+        // the removed member, so consumers never see a dangling reference and
+        // need no per-traversal skip.
+        for edge in self.provenance.values_mut() {
+            edge.deps.remove(reference_name);
         }
         Some(removed)
     }
@@ -376,9 +345,11 @@ impl WorkingSet {
     // is excluded from the LLM working set and refused as a new SQL reference
     // (ADR-0013 three invariants).
 
-    /// Whether `reference_name` is a stale result (ADR-0013). A source is never
-    /// stale (sources are removed outright, not soft-invalidated); a result_N
-    /// is stale once the cascade marked its descriptor.
+    /// Whether `reference_name` carries a stale anchor (ADR-0013). A
+    /// result_N is stale once the cascade marked its descriptor; a
+    /// directory source goes stale through the resume degrade
+    /// (ADR-0156 D3) -- the only soft-invalidated source form; every
+    /// other source is removed outright.
     pub fn is_stale(&self, reference_name: &str) -> bool {
         self.get(reference_name)
             .map(|d| d.stale.is_some())
@@ -436,27 +407,75 @@ impl WorkingSet {
     /// result_N that directly depend on `reference_name` (name it as a member
     /// of their provenance set). The forward edge of the cascade.
     fn dependents_of(&self, reference_name: &str) -> Vec<String> {
-        self.provenance
+        // A conservative result names no members but is sensitive to any
+        // SOURCE deletion or replacement (ADR-0159 D3). The subject must be a
+        // source, not a result: a result event (discard / GC) must never
+        // ripple "backwards" into a result that cannot name its own upstream.
+        // A registered result with NO recorded edge degrades the same way
+        // (provenance_precision's missing-edge reading), so the walk goes
+        // over the result registry, not the edge map -- iterating the map
+        // would leave an unrecorded result invisible to every cascade.
+        // Self is never its own dependent.
+        let conservative_hits = !self.is_result(reference_name);
+        self.results
             .iter()
-            .filter(|(_, deps)| deps.contains(reference_name))
-            .map(|(r, _)| r.clone())
+            .filter(|result| {
+                if result.as_str() == reference_name {
+                    return false;
+                }
+                match self.provenance.get(result.as_str()) {
+                    Some(edge) => {
+                        (conservative_hits && edge.precision == LineagePrecision::Conservative)
+                            || edge.deps.contains(reference_name)
+                    }
+                    // No recorded edge: conservative by degrade.
+                    None => conservative_hits,
+                }
+            })
+            .cloned()
             .collect()
     }
 
     /// Record a freshly materialized result's provenance (issue #40,
-    /// ADR-0025): the working-set reference names its SQL named as FROM/JOIN
-    /// targets. The cascade reads this on a later source delete to find
-    /// dependents. The caller pre-intersects with the live working set and has
-    /// already checked no name is a stale reference (ADR-0013 invariant 2). A
-    /// conservative fallback (parse failure) records every current member so a
-    /// delete never under-cascades.
-    pub fn record_provenance(&mut self, result_name: &str, deps: HashSet<String>) {
-        self.provenance.insert(result_name.to_string(), deps);
+    /// ADR-0025, ADR-0159): the working-set reference names its SQL named as
+    /// FROM/JOIN targets and how the set was determined. The cascade reads
+    /// this on a later source event to find dependents; a conservative edge
+    /// names no members but hits every source event. A fresh derivation
+    /// pre-intersects with the live working set and has already checked no
+    /// name is a stale reference (ADR-0013 invariant 2); the resume cache-hit
+    /// leg instead records validated persisted edges verbatim, which may
+    /// legitimately name stale-but-registered results.
+    pub fn record_provenance(
+        &mut self,
+        result_name: &str,
+        deps: HashSet<String>,
+        precision: LineagePrecision,
+    ) {
+        self.provenance
+            .insert(result_name.to_string(), ProvenanceEdge { deps, precision });
+    }
+
+    /// The precision recorded for a result's edge. A missing edge means the
+    /// dependency set is unknown (a legacy record or a rebuild that skipped
+    /// the promotion), so it degrades to `Conservative` -- never a fake
+    /// "precise, no dependencies". `dependents_of` honors the same degrade:
+    /// an unrecorded result hits every source event, and `lineage_view`
+    /// terminates it with the sentinel.
+    pub fn provenance_precision(&self, reference_name: &str) -> LineagePrecision {
+        self.provenance
+            .get(reference_name)
+            .map(|e| e.precision)
+            .unwrap_or(LineagePrecision::Conservative)
+    }
+
+    /// Whether a result's edge is a conservative inference (ADR-0159 D3).
+    pub fn is_conservative(&self, reference_name: &str) -> bool {
+        self.provenance_precision(reference_name) == LineagePrecision::Conservative
     }
 
     /// The reference names of every currently registered member (sources +
-    /// results, stale or active) -- the conservative-fallback dependency set
-    /// (issue #40 "宁可多失效不漏失效").
+    /// results, stale or active). Consumed by the exact-path SQL analysis
+    /// intersection (ADR-0159 D1); a conservative edge names no members.
     pub fn member_names(&self) -> HashSet<String> {
         self.datasets
             .iter()
@@ -528,6 +547,7 @@ impl WorkingSet {
             .into_iter()
             .filter_map(|name| {
                 self.get(&name).map(|d| DeleteImpactEntry {
+                    conservative: self.is_conservative(&name),
                     reference_name: name,
                     display_name: d.display_name.clone(),
                 })
@@ -540,6 +560,117 @@ impl WorkingSet {
                 .unwrap_or(u64::MAX)
         });
         entries
+    }
+
+    /// The read-only upstream lineage view for one result (ADR-0159 D6):
+    /// the root's precision plus direct and transitive dependencies, each
+    /// carrying its own. A conservative result terminates expansion with a
+    /// sentinel child; a stale node carries the event that invalidated it; a
+    /// dependency whose descriptor is gone renders as a ghost leaf. The root
+    /// itself is identified by the caller's request; its stale anchor
+    /// already renders in the result view's stale disclosure, so it is not
+    /// repeated here. Derived purely from the runtime graph -- no
+    /// persistence, no working-set mutation.
+    pub fn lineage_view(&self, reference_name: &str) -> Option<LineageView> {
+        self.get(reference_name)?;
+        let precision = self.provenance_precision(reference_name);
+        let mut path = HashSet::new();
+        path.insert(reference_name.to_string());
+        let upstream = if precision == LineagePrecision::Conservative {
+            vec![conservative_sentinel()]
+        } else {
+            self.upstream_nodes(reference_name, &path)
+        };
+        Some(LineageView {
+            precision,
+            upstream,
+        })
+    }
+
+    fn upstream_nodes(&self, reference_name: &str, path: &HashSet<String>) -> Vec<LineageNode> {
+        let Some(edge) = self.provenance.get(reference_name) else {
+            return Vec::new();
+        };
+        // Same ascending numeric result_N order as the impact preview, so
+        // the two faces of the same graph list identically.
+        let mut names: Vec<&String> = edge.deps.iter().collect();
+        names.sort_by_key(|n| {
+            n.strip_prefix("result_")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(u64::MAX)
+        });
+        names
+            .into_iter()
+            .map(|name| self.lineage_node(name, path))
+            .collect()
+    }
+
+    fn lineage_node(&self, reference_name: &str, path: &HashSet<String>) -> LineageNode {
+        let Some(dataset) = self.get(reference_name) else {
+            // A dependency whose descriptor is gone (defensive against a
+            // descriptor dropped while an edge still names it): keep the row
+            // visible as a read-only ghost rather than silently dropping it.
+            return LineageNode {
+                reference_name: reference_name.to_string(),
+                display_name: reference_name.to_string(),
+                precision: LineagePrecision::Precise,
+                kind: LineageKind::Ghost,
+                upstream: Vec::new(),
+                invalidated_by: None,
+            };
+        };
+        // Sources are leaves; the view never expands a source's own data.
+        if !self.results.contains(reference_name) {
+            return LineageNode {
+                reference_name: dataset.reference_name.clone(),
+                display_name: dataset.display_name.clone(),
+                precision: LineagePrecision::Precise,
+                kind: LineageKind::Source,
+                upstream: Vec::new(),
+                invalidated_by: dataset.stale.clone(),
+            };
+        }
+        let precision = self.provenance_precision(reference_name);
+        let mut upstream = if path.contains(reference_name) {
+            // Cycle guard (defensive: the runtime graph is a DAG).
+            Vec::new()
+        } else if precision == LineagePrecision::Conservative {
+            vec![conservative_sentinel()]
+        } else {
+            let mut next = path.clone();
+            next.insert(reference_name.to_string());
+            self.upstream_nodes(reference_name, &next)
+        };
+        // A deleted source is gone from the graph (D5 cleared the reverse
+        // edge); surface it as a read-only ghost derived from the stale
+        // anchor. A replaced source still exists, so the anchor stays on the
+        // node and renders as its read-only marker.
+        let deleted_anchor = dataset
+            .stale
+            .as_ref()
+            .filter(|anchor| self.get(&anchor.reference_name).is_none());
+        if let Some(anchor) = deleted_anchor {
+            upstream.push(LineageNode {
+                reference_name: anchor.reference_name.clone(),
+                display_name: anchor.display_name.clone(),
+                precision: LineagePrecision::Precise,
+                kind: LineageKind::Ghost,
+                upstream: Vec::new(),
+                invalidated_by: Some(anchor.clone()),
+            });
+        }
+        LineageNode {
+            reference_name: dataset.reference_name.clone(),
+            display_name: dataset.display_name.clone(),
+            precision,
+            kind: LineageKind::Result,
+            upstream,
+            invalidated_by: if deleted_anchor.is_some() {
+                None
+            } else {
+                dataset.stale.clone()
+            },
+        }
     }
 
     /// Transitively mark every result_N downstream of `removed_ref` as stale,
@@ -556,7 +687,8 @@ impl WorkingSet {
     pub fn cascade_stale(&mut self, removed_ref: &str, anchor: StaleAnchor) -> Vec<String> {
         // One traversal, two consumers: the preview above computes the reach,
         // this marks it (issue #1063) -- the dialogs' impact list and the
-        // actual cascade can never drift apart.
+        // actual cascade can never drift apart. `dependents_of` scopes the
+        // conservative fallback to source subjects (ADR-0159 D3).
         let newly_stale = self.stale_closure_preview(removed_ref);
         for name in &newly_stale {
             self.mark_stale(name, anchor.clone());
@@ -586,9 +718,33 @@ impl WorkingSet {
         self.cascade_stale(reference_name, anchor)
     }
 
+    /// Discard a materialized result (issue #1712, ADR-0158): soft-invalidate
+    /// the result itself and its transitive downstream results, keeping every
+    /// descriptor and visible row. Mirrors [`Self::retire_shared_source`]'s
+    /// shape -- mark the node itself, then cascade -- because the discarded
+    /// node is itself a result (unlike a source removal, where the node leaves
+    /// the set). A result already stale keeps its first anchor (ADR-0041); the
+    /// downstream cascade still runs. Returns the newly-staled names (self
+    /// first) for logging.
+    pub fn discard_result(&mut self, reference_name: &str, anchor: StaleAnchor) -> Vec<String> {
+        let mut newly_stale = Vec::new();
+        if let Some(slot) = self
+            .datasets
+            .iter_mut()
+            .find(|d| d.reference_name == reference_name)
+        {
+            if slot.stale.is_none() {
+                slot.stale = Some(anchor.clone());
+                newly_stale.push(reference_name.to_string());
+            }
+        }
+        newly_stale.extend(self.cascade_stale(reference_name, anchor));
+        newly_stale
+    }
+
     /// Mark one result_N stale by setting its descriptor's anchor. Private --
-    /// the only caller is `cascade_stale` (stale is a consequence of a source
-    /// event, never a standalone mutation).
+    /// the only caller is `cascade_stale` (the invalidating event itself is
+    /// marked by `discard_result` / `retire_shared_source` before the walk).
     fn mark_stale(&mut self, reference_name: &str, anchor: StaleAnchor) {
         if let Some(slot) = self
             .datasets
@@ -597,6 +753,19 @@ impl WorkingSet {
         {
             slot.stale = Some(anchor);
         }
+    }
+}
+
+/// The terminal marker under a conservative result (ADR-0159 D3): the view
+/// cannot name the dependencies, so expansion stops here.
+fn conservative_sentinel() -> LineageNode {
+    LineageNode {
+        reference_name: String::new(),
+        display_name: String::new(),
+        precision: LineagePrecision::Conservative,
+        kind: LineageKind::ConservativeSentinel,
+        upstream: Vec::new(),
+        invalidated_by: None,
     }
 }
 
@@ -640,7 +809,7 @@ pub(crate) fn deconflict_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ColumnSchema, RectifyProvenance, StaleAnchor, StaleReason};
+    use crate::model::{ColumnSchema, RectifyProvenance, SourceKind, StaleAnchor, StaleReason};
 
     fn descriptor(name: &str) -> DatasetDescriptor {
         descriptor_with(name, name)
@@ -665,6 +834,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -696,58 +866,6 @@ mod tests {
         assert_eq!(ws.deconflict_with("orders", &reserved), "orders_2");
         reserved.insert("orders_2".to_string());
         assert_eq!(ws.deconflict_with("orders", &reserved), "orders_3");
-    }
-
-    #[test]
-    fn register_points_active_at_most_recent() {
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("a"));
-        assert_eq!(ws.active().unwrap().reference_name, "a");
-        ws.register(descriptor("b"));
-        assert_eq!(ws.active().unwrap().reference_name, "b");
-        // older source remains in the shared namespace
-        assert!(ws.get("a").is_some());
-    }
-
-    #[test]
-    fn set_active_repoints_to_a_registered_source() {
-        // ADR-0035 / issue #39: remove_active_source switches the focus pointer
-        // to the user's explicit choice. The pointer actually moves (the prior
-        // active is no longer reported as active), and the previous focus stays
-        // registered -- only the pointer moved, no dataset was dropped here.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        ws.register(descriptor("people")); // active = people (most recent)
-        assert!(ws.set_active("orders"));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
-        assert!(ws.get("people").is_some(), "prior focus still registered");
-    }
-
-    #[test]
-    fn set_active_rejects_unknown_name_leaving_pointer_unchanged() {
-        // A stale view racing a concurrent mutation names a source that no
-        // longer exists -- refuse rather than write a dangling pointer.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        assert!(!ws.set_active("ghost"));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
-    }
-
-    #[test]
-    fn set_active_rejects_a_materialized_result_name() {
-        // The active pointer must alias a source, never a result_N (resolve_active
-        // handles results separately, ADR-0022). A result name is registered, so
-        // a plain membership check would wrongly accept it -- the result-set
-        // guard is what keeps the pointer in the source domain.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        ws.register_result(descriptor("result_1"));
-        assert!(!ws.set_active("result_1"));
-        assert_eq!(
-            ws.active().unwrap().reference_name,
-            "orders",
-            "pointer stayed on a source"
-        );
     }
 
     #[test]
@@ -856,10 +974,10 @@ mod tests {
     }
 
     #[test]
-    fn replace_takes_over_reference_name_and_becomes_active() {
+    fn replace_takes_over_reference_name() {
         // AC1 (issue #11): a replace swaps the dataset body under the same
-        // reference name -- columns/sample/fingerprint change, the name doesn't,
-        // and no second entry appears. It also becomes the active dataset.
+        // reference name -- columns/sample/fingerprint change, the name
+        // doesn't, and no second entry appears (ADR-0158: no pointer moves).
         let mut ws = WorkingSet::default();
         ws.register(descriptor_with("orders", "Orders"));
         let original = ws.get("orders").unwrap().clone();
@@ -875,21 +993,6 @@ mod tests {
         assert_eq!(d.row_count, 99); // body replaced
         assert_eq!(d.fingerprint, "newfp");
         assert_ne!(d.fingerprint, original.fingerprint);
-        assert_eq!(ws.active().unwrap().reference_name, "orders"); // now active
-    }
-
-    #[test]
-    fn replace_makes_replaced_dataset_active_over_others() {
-        // ADR-0022: a replace is a fresh upload -> active moves to it even when
-        // another source was active before.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        ws.register(descriptor("people"));
-        assert_eq!(ws.active().unwrap().reference_name, "people");
-        let mut replacement = descriptor("orders");
-        replacement.row_count = 7;
-        assert!(ws.replace(replacement));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
     }
 
     #[test]
@@ -934,8 +1037,7 @@ mod tests {
     //
     // ADR-0022/0024: a turn result is a Dataset like any source, sharing the
     // FROM namespace, but stored as a main-DB physical table (not an attached
-    // snapshot). Its number is session-monotonic and never reused; the active
-    // pointer tracks the most-recent source, not results.
+    // snapshot). Its number is session-monotonic and never reused.
 
     fn result_descriptor(name: &str) -> DatasetDescriptor {
         DatasetDescriptor {
@@ -953,6 +1055,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1010,17 +1113,6 @@ mod tests {
     }
 
     #[test]
-    fn register_result_does_not_steal_active_from_source() {
-        // Active tracks the most-recently-uploaded source (ADR-0022); a derived
-        // result must not move active (resolution across results is #27).
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("people"));
-        assert_eq!(ws.active().unwrap().reference_name, "people");
-        ws.register_result(result_descriptor("result_1"));
-        assert_eq!(ws.active().unwrap().reference_name, "people");
-    }
-
-    #[test]
     fn sql_from_picks_catalog_form_for_source_and_table_form_for_result() {
         // A source FROM is "<ref>".data (attached read-only catalog); a result
         // FROM is "<ref>" (main-DB physical table). Same namespace, distinct
@@ -1030,6 +1122,20 @@ mod tests {
         assert_eq!(ws.sql_from("people").as_deref(), Some(r#""people".data"#));
         ws.register_result(result_descriptor("result_1"));
         assert_eq!(ws.sql_from("result_1").as_deref(), Some(r#""result_1""#));
+    }
+
+    #[test]
+    fn sql_from_picks_the_bare_name_for_a_directory_view() {
+        // ADR-0156 D4: a directory dataset binds as a bare view in the main
+        // catalog, not an attached catalog -- the two-part form would resolve
+        // its first part as a catalog/schema and never find the view, breaking
+        // every consumer of the reference-name face (detail preview, the LLM
+        // sql_ref, the sample tool).
+        let mut ws = WorkingSet::default();
+        let mut logs = descriptor_with("logs", "Logs");
+        logs.source_kind = SourceKind::DirectoryView;
+        ws.register(logs);
+        assert_eq!(ws.sql_from("logs").as_deref(), Some(r#""logs""#));
     }
 
     #[test]
@@ -1055,14 +1161,13 @@ mod tests {
     // --- Source removal (issue #38) -------------------------------------------
 
     #[test]
-    fn remove_drops_a_non_active_source_and_keeps_the_rest() {
-        // The delete-source happy path: a non-active source is removed, the
-        // others stay, and the removed descriptor comes back so the caller can
-        // stamp a Deleted event with its display label.
+    fn remove_drops_a_source_and_keeps_the_rest() {
+        // The delete-source happy path: one source is removed, the others stay,
+        // and the removed descriptor comes back so the caller can stamp a
+        // Deleted event with its display label.
         let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders")); // active after this
-        ws.register(descriptor("people")); // active = people now
-        assert_eq!(ws.active().unwrap().reference_name, "people");
+        ws.register(descriptor("orders"));
+        ws.register(descriptor("people"));
 
         let removed = ws.remove("orders").expect("orders registered");
         assert_eq!(removed.reference_name, "orders");
@@ -1070,20 +1175,6 @@ mod tests {
         assert_eq!(ws.len(), 1);
         assert!(ws.get("orders").is_none()); // gone from the namespace
         assert!(ws.get("people").is_some()); // untouched
-        assert_eq!(ws.active().unwrap().reference_name, "people"); // active unchanged
-    }
-
-    #[test]
-    fn remove_clears_active_when_it_pointed_at_the_removed_name() {
-        // Defensive: the session guard never removes the active source, but the
-        // working set stays correct if that ever changes -- active must not
-        // dangle at a name that's no longer registered.
-        let mut ws = WorkingSet::default();
-        ws.register(descriptor("orders"));
-        assert_eq!(ws.active().unwrap().reference_name, "orders");
-        ws.remove("orders");
-        assert!(ws.active().is_none());
-        assert!(ws.is_empty());
     }
 
     #[test]
@@ -1224,7 +1315,7 @@ mod tests {
         ws.register_result(result_descriptor("result_1"));
         let mut deps = HashSet::new();
         deps.insert("people".to_string());
-        ws.record_provenance("result_1", deps);
+        ws.record_provenance("result_1", deps, LineagePrecision::Precise);
         assert!(
             !ws.dependents_of("people").is_empty(),
             "result_1 depends on people before the remove"
@@ -1255,13 +1346,13 @@ mod tests {
         ws.register_result(result_descriptor("result_3"));
         let mut deps = HashSet::new();
         deps.insert("people".to_string());
-        ws.record_provenance("result_1", deps);
+        ws.record_provenance("result_1", deps, LineagePrecision::Precise);
         let mut deps = HashSet::new();
         deps.insert("result_1".to_string());
-        ws.record_provenance("result_2", deps);
+        ws.record_provenance("result_2", deps, LineagePrecision::Precise);
         let mut deps = HashSet::new();
         deps.insert("orders".to_string());
-        ws.record_provenance("result_3", deps);
+        ws.record_provenance("result_3", deps, LineagePrecision::Precise);
         ws
     }
 
@@ -1295,7 +1386,7 @@ mod tests {
         ws.mark_stale("result_1", anchor());
         let mut deps = HashSet::new();
         deps.insert("people".to_string());
-        ws.record_provenance("result_3", deps);
+        ws.record_provenance("result_3", deps, LineagePrecision::Precise);
         assert_eq!(ws.stale_closure_preview("people"), vec!["result_3"]);
     }
 
@@ -1338,8 +1429,8 @@ mod tests {
         }
         let mut deps = HashSet::new();
         deps.insert("people".to_string());
-        ws.record_provenance("result_2", deps.clone());
-        ws.record_provenance("result_10", deps);
+        ws.record_provenance("result_2", deps.clone(), LineagePrecision::Precise);
+        ws.record_provenance("result_10", deps, LineagePrecision::Precise);
 
         assert_eq!(
             ws.stale_impact_preview("people"),
@@ -1347,10 +1438,12 @@ mod tests {
                 DeleteImpactEntry {
                     reference_name: "result_2".into(),
                     display_name: "表 result_2".into(),
+                    conservative: false,
                 },
                 DeleteImpactEntry {
                     reference_name: "result_10".into(),
                     display_name: "表 result_10".into(),
+                    conservative: false,
                 },
             ]
         );
@@ -1363,5 +1456,303 @@ mod tests {
         // reports NotFound itself.
         let ws = ws_with_chained_provenance();
         assert!(ws.stale_impact_preview("ghost").is_empty());
+    }
+
+    // --- Lineage precision and the upstream view (ADR-0159) -------------------
+
+    fn record_conservative(ws: &mut WorkingSet, name: &str) {
+        ws.record_provenance(name, HashSet::new(), LineagePrecision::Conservative);
+    }
+
+    #[test]
+    fn conservative_result_cascades_from_any_source_event() {
+        // ADR-0159 D3: a conservative result names no members but is
+        // sensitive to every source event, so a removal of an unrelated
+        // source still invalidates it -- preview and cascade agree.
+        let mut ws = ws_with_chained_provenance();
+        record_conservative(&mut ws, "result_3");
+        let mut preview = ws.stale_closure_preview("people");
+        preview.sort();
+        assert_eq!(
+            preview,
+            vec![
+                "result_1".to_string(),
+                "result_2".to_string(),
+                "result_3".to_string()
+            ]
+        );
+        let mut cascade = ws.cascade_stale("people", anchor());
+        cascade.sort();
+        assert_eq!(cascade, preview);
+        assert_eq!(
+            ws.get("result_3").unwrap().stale.as_ref().unwrap().reason,
+            StaleReason::Deleted
+        );
+    }
+
+    #[test]
+    fn conservative_result_does_not_fall_backwards_from_a_result_event() {
+        // ADR-0159 D3 scopes the conservative fallback to SOURCE events. A
+        // conservative upstream result must not be treated as depending on a
+        // downstream result: discarding the downstream one would otherwise
+        // invalidate its own ancestor.
+        let mut ws = WorkingSet::default();
+        ws.register(descriptor("people"));
+        ws.register_result(result_descriptor("result_1"));
+        ws.register_result(result_descriptor("result_2"));
+        record_conservative(&mut ws, "result_1");
+        let mut deps = HashSet::new();
+        deps.insert("result_1".to_string());
+        ws.record_provenance("result_2", deps, LineagePrecision::Precise);
+
+        let newly = ws.discard_result("result_2", discard_anchor("result_2"));
+        assert_eq!(newly, vec!["result_2"], "only the discard subject falls");
+        assert!(
+            ws.get("result_1").unwrap().stale.is_none(),
+            "the upstream conservative result stays live"
+        );
+
+        // A source deletion still reaches it (the safety direction).
+        assert!(ws
+            .cascade_stale("people", anchor())
+            .contains(&"result_1".to_string()));
+    }
+
+    #[test]
+    fn stale_impact_preview_marks_conservative_entries() {
+        let mut ws = ws_with_chained_provenance();
+        record_conservative(&mut ws, "result_3");
+        let entries = ws.stale_impact_preview("people");
+        let by_name = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.reference_name == name)
+                .expect("entry present")
+        };
+        assert!(by_name("result_3").conservative, "conservative inference");
+        assert!(!by_name("result_1").conservative, "precise edge");
+    }
+
+    #[test]
+    fn remove_clears_reverse_edges_pointing_at_the_removed_member() {
+        // ADR-0159 D5: removal clears other results' edges to the name, so
+        // the graph holds no dangling reference.
+        let mut ws = ws_with_chained_provenance();
+        ws.remove("people").expect("people registered");
+        let edge = ws
+            .provenance_map()
+            .remove("result_1")
+            .expect("result_1 edge");
+        assert!(!edge.deps.contains("people"));
+        assert!(ws.stale_closure_preview("people").is_empty());
+    }
+
+    #[test]
+    fn lineage_view_shows_direct_and_transitive_dependencies() {
+        let ws = ws_with_chained_provenance();
+        let view = ws.lineage_view("result_2").expect("result_2 registered");
+        assert_eq!(view.precision, LineagePrecision::Precise);
+        assert_eq!(view.upstream.len(), 1);
+        let result_1 = &view.upstream[0];
+        assert_eq!(result_1.reference_name, "result_1");
+        assert_eq!(result_1.kind, LineageKind::Result);
+        assert_eq!(result_1.upstream.len(), 1);
+        assert_eq!(result_1.upstream[0].reference_name, "people");
+        assert_eq!(result_1.upstream[0].kind, LineageKind::Source);
+    }
+
+    #[test]
+    fn lineage_view_terminates_a_conservative_result_with_a_sentinel() {
+        let mut ws = ws_with_chained_provenance();
+        record_conservative(&mut ws, "result_2");
+        let view = ws.lineage_view("result_2").expect("registered");
+        assert_eq!(view.precision, LineagePrecision::Conservative);
+        assert_eq!(view.upstream.len(), 1);
+        assert_eq!(view.upstream[0].kind, LineageKind::ConservativeSentinel);
+        assert!(view.upstream[0].upstream.is_empty(), "sentinel is a leaf");
+    }
+
+    #[test]
+    fn lineage_view_carries_the_invalidating_anchor_as_a_ghost() {
+        // A deleted source is gone from the graph (D5), so the read-only
+        // ghost is derived from the stale anchor rather than a dangling edge.
+        let mut ws = ws_with_chained_provenance();
+        ws.cascade_stale(
+            "people",
+            StaleAnchor {
+                reference_name: "people".into(),
+                display_name: "people".into(),
+                reason: StaleReason::Deleted,
+            },
+        );
+        ws.remove("people").expect("people registered");
+        // Root result_2 -> transitive result_1, which was invalidated by the
+        // now-deleted source. The removed name has no reverse edge, so the
+        // ghost is derived from result_1's anchor.
+        let view = ws.lineage_view("result_2").expect("registered");
+        assert_eq!(view.upstream.len(), 1);
+        let result_1 = &view.upstream[0];
+        assert_eq!(result_1.reference_name, "result_1");
+        assert_eq!(result_1.upstream.len(), 1);
+        let ghost = &result_1.upstream[0];
+        assert_eq!(ghost.kind, LineageKind::Ghost);
+        assert_eq!(ghost.reference_name, "people");
+        assert_eq!(
+            ghost
+                .invalidated_by
+                .as_ref()
+                .expect("anchor carried")
+                .reason,
+            StaleReason::Deleted
+        );
+        assert!(ghost.upstream.is_empty(), "a ghost is a read-only leaf");
+    }
+
+    #[test]
+    fn lineage_view_keeps_a_replaced_source_as_a_live_leaf() {
+        // Replaced, not deleted (ADR-0159 D6): the source still exists under
+        // the same reference name, so it stays a live source leaf -- never a
+        // ghost -- and the invalidated intermediate result keeps its own
+        // "updated" anchor rather than pushing a same-name ghost child.
+        let mut ws = ws_with_chained_provenance();
+        ws.cascade_stale(
+            "people",
+            StaleAnchor {
+                reference_name: "people".into(),
+                display_name: "people".into(),
+                reason: StaleReason::Replaced,
+            },
+        );
+        // The replacement swaps the descriptor but keeps the name
+        // registered -- the source's return is the proof of liveness.
+        assert!(ws.replace(descriptor("people")));
+        let view = ws.lineage_view("result_2").expect("registered");
+        assert_eq!(view.upstream.len(), 1);
+        let result_1 = &view.upstream[0];
+        assert_eq!(result_1.kind, LineageKind::Result);
+        assert_eq!(
+            result_1
+                .invalidated_by
+                .as_ref()
+                .expect("marker kept on the result")
+                .reason,
+            StaleReason::Replaced
+        );
+        // Exactly one child, a live source -- the same-name ghost never
+        // appears alongside it.
+        assert_eq!(result_1.upstream.len(), 1);
+        assert_eq!(result_1.upstream[0].kind, LineageKind::Source);
+        assert_eq!(result_1.upstream[0].reference_name, "people");
+        assert!(result_1.upstream[0].invalidated_by.is_none());
+    }
+
+    #[test]
+    fn an_unrecorded_result_cascades_like_a_conservative_one() {
+        // A registered result with NO recorded edge degrades to conservative
+        // (provenance_precision); dependents_of walks the result registry,
+        // not the edge map, so the degrade reaches cascade and preview alike
+        // -- never a silent "precise, no dependencies" blind spot.
+        let mut ws = ws_with_chained_provenance();
+        ws.provenance.remove("result_1");
+        // Removing "orders" hits result_3 (recorded dep) AND the unrecorded
+        // result_1 (conservative degrade), whose ripple pulls result_2.
+        let mut preview = ws.stale_closure_preview("orders");
+        preview.sort();
+        assert_eq!(
+            preview,
+            vec![
+                "result_1".to_string(),
+                "result_2".to_string(),
+                "result_3".to_string()
+            ]
+        );
+        let entry = ws
+            .stale_impact_preview("orders")
+            .into_iter()
+            .find(|e| e.reference_name == "result_1")
+            .expect("unrecorded result listed");
+        assert!(entry.conservative, "labeled as an inference");
+    }
+
+    // --- Result discard (issue #1712, ADR-0158) -------------------------------
+    //
+    // Discard soft-invalidates the result itself and its downstream results:
+    // descriptors and rows stay, tool references and the LLM window drop it,
+    // and GC may reclaim it later. The self-mark is the one difference from a
+    // source delete, whose subject leaves the set.
+
+    fn discard_anchor(reference_name: &str) -> StaleAnchor {
+        StaleAnchor {
+            reference_name: reference_name.into(),
+            display_name: reference_name.into(),
+            reason: StaleReason::Discarded,
+        }
+    }
+
+    #[test]
+    fn discard_marks_self_and_downstream_stale_keeping_the_rows() {
+        // people <- result_1 <- result_2, independent result_3. Discarding
+        // result_1 stales result_1 AND result_2, never result_3, and every
+        // descriptor stays registered (the history row and detail face remain).
+        let mut ws = ws_with_chained_provenance();
+
+        let mut newly_stale = ws.discard_result("result_1", discard_anchor("result_1"));
+        newly_stale.sort();
+        assert_eq!(
+            newly_stale,
+            vec!["result_1".to_string(), "result_2".to_string()]
+        );
+
+        assert!(ws.get("result_1").is_some(), "the discarded row stays");
+        assert!(ws.get("result_2").is_some(), "a downstream row stays");
+        assert!(ws.get("result_3").is_some(), "an unrelated result stays");
+        assert_eq!(
+            ws.get("result_1").unwrap().stale.as_ref().unwrap().reason,
+            StaleReason::Discarded
+        );
+        assert_eq!(
+            ws.get("result_2").unwrap().stale.as_ref().unwrap().reason,
+            StaleReason::Discarded
+        );
+        assert!(
+            ws.get("result_3").unwrap().stale.is_none(),
+            "an unrelated result is untouched"
+        );
+
+        // Tool-reference face and LLM-window face both key off stale.
+        assert!(ws.resolve_readable("result_1", "read").is_err());
+        let mut stale = ws.stale_results();
+        stale.sort();
+        assert_eq!(stale, vec!["result_1".to_string(), "result_2".to_string()]);
+    }
+
+    #[test]
+    fn discard_keeps_an_already_stale_results_first_anchor() {
+        // ADR-0041: the first invalidating event is the truth. A result already
+        // staled by a source delete is not re-anchored by a later discard, and
+        // an already-stale downstream is not re-reported.
+        let mut ws = ws_with_chained_provenance();
+        ws.cascade_stale("people", anchor()); // Deleted: result_1 + result_2
+
+        let newly_stale = ws.discard_result("result_1", discard_anchor("result_1"));
+        assert!(newly_stale.is_empty(), "both were already stale");
+        let result_1 = ws.get("result_1").unwrap();
+        assert_eq!(
+            result_1.stale.as_ref().unwrap().reason,
+            StaleReason::Deleted,
+            "the first anchor wins"
+        );
+    }
+
+    #[test]
+    fn discard_makes_the_result_gc_eligible() {
+        // The descriptor stays in `results` (unlike remove), now stale -- so
+        // ADR-0013's stale-only GC sees it as a reclaim candidate.
+        let mut ws = ws_with_chained_provenance();
+        ws.discard_result("result_1", discard_anchor("result_1"));
+
+        // 3 results, cap 2 -> overshoot 1 -> reclaim the oldest stale
+        // (result_1).
+        assert_eq!(ws.gc_stale_candidates(2), vec!["result_1".to_string()]);
     }
 }

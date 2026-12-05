@@ -53,17 +53,31 @@ type QuestionBarProps = {
     };
   };
   /** Quote chips channel (#1573): the selection surface's staged passages.
-   *  The node (ComposerQuoteChips) seats BEFORE the skill chips -- the quote
-   *  is the question's leading material. The staged texts ride alongside
-   *  because the submit materializes them itself: each becomes a `> `
-   *  blockquote, the block prepended to the draft (NOT the ADR-0112
-   *  invocation channel -- quotes must reach the question TEXT). Backspace
-   *  withdrawal shares the skill bundle's single draft-start channel: the
-   *  shell routes it (last skill chip, then last quote). Omitted by
-   *  embedders / tests that exercise no quotes. */
+   *  The node (ComposerQuoteChips) seats AFTER the data chips and BEFORE the
+   *  skill chips -- the quote is the question's leading material. The staged
+   *  texts ride alongside because the submit materializes them itself: each
+   *  becomes a `> ` blockquote, the block prepended to the draft (NOT the
+   *  ADR-0112 invocation channel -- quotes must reach the question TEXT).
+   *  Backspace withdrawal shares the skill bundle's single draft-start
+   *  channel: the shell routes it (last skill chip, then last quote, then
+   *  the data staging). Omitted by embedders / tests that exercise no
+   *  quotes. */
   quoteChips?: {
     node: ReactNode;
     quotes: readonly string[];
+  };
+  /** Data chips channel (ADR-0157): the staged files + directories (the
+   *  node is ComposerDataChips), seated FIRST in the input row -- data is
+   *  the question's input material. The submit consumes the staging through
+   *  the pane's commit chain (NOT this bar): the chips alone never enable
+   *  the submit button (an empty draft stays disabled -- data is the
+   *  question's INPUT material, the pure-ingest motion lives in the right
+   *  sidebar), so the bar needs no data at submit time and the channel
+   *  carries only the node. Backspace withdrawal shares the skill bundle's
+   *  single draft-start channel (the shell routes the whole chain).
+   *  Omitted by embedders / tests that exercise no data staging. */
+  dataChips?: {
+    node: ReactNode;
   };
 } & {
   /** Controlled draft pair (ADR-0092 useComposerState). Both must be provided
@@ -101,7 +115,7 @@ const SKILL_PICKER_PANEL_ID = "question-bar-skill-picker";
 /** The textarea's DOM id -- the shell's one anchor for seating focus on the
  *  composer (the create exit's focus hand-off, issue #1040). */
 export const COMPOSER_INPUT_ID = "question-bar-input";
-export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft, setDraft, children, trailing, skillPicker, quoteChips }: QuestionBarProps) {
+export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft, setDraft, children, trailing, skillPicker, quoteChips, dataChips }: QuestionBarProps) {
   const intl = useIntl();
   const [localDraft, setLocalDraft] = useState("");
   const value = draft ?? localDraft;
@@ -151,11 +165,13 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
         submit();
       }}
     >
-      {/* Input area: pre-activation chips flow inline with the draft -- they
-          wrap as flex items and the textarea takes the remainder of the last
+      {/* Input area: the staged chips flow inline with the draft -- data
+          (ADR-0157), then quotes (#1573), then skills (ADR-0112) -- they wrap
+          as flex items and the textarea takes the remainder of the last
           row, so the caret seats right after the last chip. With no chips
           the textarea alone fills the row (the plain composer). */}
       <div className="flex flex-wrap items-start gap-x-2 gap-y-1 px-3 pt-3 pb-2">
+        {dataChips?.node}
         {quoteChips?.node}
         {skillPicker?.chips.node}
         <textarea

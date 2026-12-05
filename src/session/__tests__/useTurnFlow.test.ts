@@ -26,7 +26,7 @@ import type { SessionRuntimeChoice } from "../../types/runtime";
 // completed call rows merged with approval entries), the optimistic thread
 // append carrying the settled trace with selective invalidate (thread stays
 // un-invalidated, ADR-0051), and the viewed method call timing (markProduced
-// on Materialized, suppressInit on every outcome, issue #229). Drives the
+// on Materialized, issue #229). Drives the
 // hook through stub deps + a captured onTurnProgress callback so it runs
 // offline (jsdom has no Tauri event bus).
 
@@ -95,7 +95,7 @@ function setup() {
   // queryFn (only setQueryData was used), so invalidation marks stale without
   // triggering a refetch.
   const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-  const viewed = { markProduced: vi.fn(), suppressInit: vi.fn() };
+  const viewed = { markProduced: vi.fn() };
   const setTurnLoading = vi.fn();
   const setError = vi.fn();
   const pollPersistError = vi.fn(async () => {});
@@ -562,6 +562,56 @@ describe("useTurnFlow", () => {
       expect(result.current.liveTurn?.rounds[1]?.rows[0]?.key).toBe("call-0");
     });
 
+    it("appends ThinkingDelta fragments to the current round's live thinking stream (issue #1658)", async () => {
+      const { deps } = setup();
+      vi.mocked(askQuestion).mockImplementation(
+        () => new Promise<TurnOutcome>(() => {}),
+      );
+      const { result } = renderHook(() => useTurnFlow(SID, deps));
+      await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+      act(() => {
+        void result.current.handleAsk("q");
+      });
+      emitProgress(SID, { Thinking: { attempt: 1 } });
+      emitProgress(SID, { ThinkingDelta: { delta: "先想 " } });
+      emitProgress(SID, { ThinkingDelta: { delta: "再想" } });
+      expect(result.current.liveTurn?.rounds).toEqual([
+        { thinkingText: "先想 再想", rows: [] },
+      ]);
+      // The freeze overwrites the stream (idempotent settle): the
+      // ThinkingCompleted block supersedes the append-only text on the
+      // same round.
+      emitProgress(SID, {
+        ThinkingCompleted: { duration_ms: 5, text: "先想 再想，完成。" },
+      });
+      expect(result.current.liveTurn?.rounds[0]).toMatchObject({
+        thinking: { duration_ms: 5, text: "先想 再想，完成。" },
+        thinkingText: "先想 再想",
+      });
+    });
+
+    it("routes each round's ThinkingDelta to its own round slot (issue #1658)", async () => {
+      const { deps } = setup();
+      vi.mocked(askQuestion).mockImplementation(
+        () => new Promise<TurnOutcome>(() => {}),
+      );
+      const { result } = renderHook(() => useTurnFlow(SID, deps));
+      await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+      act(() => {
+        void result.current.handleAsk("q");
+      });
+      emitProgress(SID, { Thinking: { attempt: 1 } });
+      emitProgress(SID, { ThinkingDelta: { delta: "第一轮思考。" } });
+      emitProgress(SID, { Thinking: { attempt: 2 } });
+      emitProgress(SID, { ThinkingDelta: { delta: "第二轮思考。" } });
+      // Positional round membership: each round's stream stays in its own
+      // slot -- a later round's delta must never land in round 1's text.
+      expect(result.current.liveTurn?.rounds).toEqual([
+        { thinkingText: "第一轮思考。", rows: [] },
+        { thinkingText: "第二轮思考。", rows: [] },
+      ]);
+    });
+
     it("keeps the round's thinking on the live state (issues #608/#610)", async () => {
       const { deps } = setup();
       vi.mocked(askQuestion).mockImplementation(
@@ -757,6 +807,50 @@ describe("useTurnFlow", () => {
         running: false,
         success: false,
         failureDetail: "boom: relation not found (full text)",
+      });
+    });
+
+    // The wire's summary_detail rides both events of the pair (issue
+    // #1636): the started event lands it on the RUNNING row (a live row
+    // expands to the full text before the completion exists) and the
+    // merged completion keeps it -- the ingestion hop the factory-based
+    // chain test bypasses.
+    it("a started row and its merged completion carry the wire summary_detail", async () => {
+      const { deps } = setup();
+      vi.mocked(askQuestion).mockImplementation(
+        () => new Promise<TurnOutcome>(() => {}),
+      );
+      const { result } = renderHook(() => useTurnFlow(SID, deps));
+      await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+      act(() => {
+        void result.current.handleAsk("q");
+      });
+      emitProgress(SID, {
+        ToolCallStarted: {
+          name: "explore",
+          operation_kind: "read",
+          summary: "SELECT …",
+          summary_detail: "SELECT * FROM people",
+        },
+      });
+      expect(result.current.liveTurn?.rounds[0]?.rows[0]).toMatchObject({
+        running: true,
+        summaryDetail: "SELECT * FROM people",
+      });
+      emitProgress(SID, {
+        ToolCallCompleted: {
+          name: "explore",
+          operation_kind: "read",
+          summary: "SELECT …",
+          summary_detail: "SELECT * FROM people",
+          success: true,
+          result_excerpt: "",
+        },
+      });
+      expect(result.current.liveTurn?.rounds[0]?.rows[0]).toMatchObject({
+        running: false,
+        success: true,
+        summaryDetail: "SELECT * FROM people",
       });
     });
 
@@ -1174,16 +1268,16 @@ describe("useTurnFlow", () => {
       expect(rows[0]?.approval).toMatchObject({ requestId: "req-1", response: "abandoned" });
     });
 
-    it("carries the fileAttachments snapshot onto the approval card row (issue #672)", () => {
+    it("carries the paramValues snapshot onto the approval card row (issue #672)", () => {
       // The pending card is the snapshot's only surface: the approver
       // expands it against a value whose temp file is deleted when the call
       // ends, so the merge must not drop it on the way to the row.
-      const files = [{ param: "code", content: "print(1)" }];
-      const rows = mergeLiveTrace([], [approval({ fileAttachments: files })], 1);
+      const values = [{ param: "code", content: "print(1)" }];
+      const rows = mergeLiveTrace([], [approval({ paramValues: values })], 1);
       expect(rows[0]?.approval).toMatchObject({
         requestId: "req-1",
         response: null,
-        fileAttachments: files,
+        paramValues: values,
       });
     });
 
@@ -1410,7 +1504,7 @@ describe("useTurnFlow", () => {
       });
       const trace = liveRoundsToTrace(
         buildLiveRounds(
-          { step: 1, calls: [failed], roundTexts: [], roundThinkings: [], delegations: {} },
+          { step: 1, calls: [failed], roundTexts: [], roundThinkingTexts: [], roundThinkings: [], delegations: {} },
           [],
         ),
       );
@@ -1420,7 +1514,7 @@ describe("useTurnFlow", () => {
       const plain = call({ success: false, resultExcerpt: "boom" });
       const plainTrace = liveRoundsToTrace(
         buildLiveRounds(
-          { step: 1, calls: [plain], roundTexts: [], roundThinkings: [], delegations: {} },
+          { step: 1, calls: [plain], roundTexts: [], roundThinkingTexts: [], roundThinkings: [], delegations: {} },
           [],
         ),
       );
@@ -1443,7 +1537,7 @@ describe("useTurnFlow", () => {
       });
       const trace = liveRoundsToTrace(
         buildLiveRounds(
-          { step: 1, calls: [wrote], roundTexts: [], roundThinkings: [], delegations: {} },
+          { step: 1, calls: [wrote], roundTexts: [], roundThinkingTexts: [], roundThinkings: [], delegations: {} },
           [],
         ),
       );
@@ -1455,7 +1549,7 @@ describe("useTurnFlow", () => {
       const plain = call({ success: true, resultExcerpt: "" });
       const plainTrace = liveRoundsToTrace(
         buildLiveRounds(
-          { step: 1, calls: [plain], roundTexts: [], roundThinkings: [], delegations: {} },
+          { step: 1, calls: [plain], roundTexts: [], roundThinkingTexts: [], roundThinkings: [], delegations: {} },
           [],
         ),
       );
@@ -1490,6 +1584,7 @@ describe("useTurnFlow", () => {
           step: 1,
           calls: [agent],
           roundTexts: [],
+          roundThinkingTexts: [],
           roundThinkings: [],
           delegations: {
             d1: { task: "fix the widget", fold: { step: 1, calls: [wrote], roundThinkings: [] } },
@@ -1504,13 +1599,79 @@ describe("useTurnFlow", () => {
       });
     });
 
+    it("threads the cut summary detail through merge + grouping + the settle projection (issue #1636)", () => {
+      // The wire's summary_detail rides the whole live chain like the
+      // failure detail above -- the settled row's fold expands the model's
+      // original argument while the line keeps the bounded head, and the
+      // optimistic record matches what a resumed (recipe-played) row would
+      // render. A row without one (an uncut argument, every arm the wire
+      // omits it on) keeps an absent key: the fold falls back to the head.
+      const fullText = "SELECT * FROM people WHERE name = 'ada' ORDER BY id";
+      const cut = call({
+        name: "sandbox_sql",
+        operationKind: "execute",
+        summary: "SELECT * FROM people WHERE…",
+        summaryDetail: fullText,
+      });
+      const trace = liveRoundsToTrace(
+        buildLiveRounds(
+          { step: 1, calls: [cut], roundTexts: [], roundThinkingTexts: [], roundThinkings: [], delegations: {} },
+          [],
+        ),
+      );
+      expect(trace[0]?.calls[0]?.summary_detail).toBe(fullText);
+      const plain = call({ summary: "SELECT 1" });
+      const plainTrace = liveRoundsToTrace(
+        buildLiveRounds(
+          { step: 1, calls: [plain], roundTexts: [], roundThinkingTexts: [], roundThinkings: [], delegations: {} },
+          [],
+        ),
+      );
+      expect(plainTrace[0]?.calls[0]?.summary_detail).toBeUndefined();
+    });
+
+    it("carries the cut summary detail through a delegation's running fold (issue #1636)", () => {
+      // Mirror of the landed-stats fold test above: a sub-agent's cut SQL
+      // rides the shared completion landing (completeCallAt) into the
+      // buffer's fold, and foldRounds projects it onto the running panel's
+      // rows -- the panel's rows expand through the same summaryDetail the
+      // main rail's rows carry, or the running panel degrades to the head
+      // for the delegation's whole run.
+      const fullText = "SELECT * FROM people WHERE name = 'ada' ORDER BY id";
+      const agent = call({ name: "agent", callId: "d1", summary: "fix things" });
+      const cut = call({
+        key: "sub-0",
+        step: 1,
+        name: "sandbox_sql",
+        operationKind: "execute",
+        summary: "SELECT * FROM people WHERE…",
+        summaryDetail: fullText,
+      });
+      const rounds = buildLiveRounds(
+        {
+          step: 1,
+          calls: [agent],
+          roundTexts: [],
+          roundThinkingTexts: [],
+          roundThinkings: [],
+          delegations: {
+            d1: { task: "fix the widget", fold: { step: 1, calls: [cut], roundThinkings: [] } },
+          },
+        },
+        [],
+      );
+      expect(rounds[0]?.rows[0]?.delegation?.rounds[0]?.rows[0]).toMatchObject({
+        summaryDetail: fullText,
+      });
+    });
+
     it("buildLiveRounds turns padded null slots into absent members (a round that emitted none)", () => {
       // withRoundSlot pads skipped rounds with null (round 1 emitted nothing
       // when round 2's event lands first); the derivation converts the
       // padding to absent members -- round 1's round carries neither prose
       // nor thinking, not null placeholders.
       const rounds = buildLiveRounds(
-        { step: 2, calls: [], roundTexts: [null, "第二轮散文。"], roundThinkings: [null, null], delegations: {} },
+        { step: 2, calls: [], roundTexts: [null, "第二轮散文。"], roundThinkingTexts: [null, null], roundThinkings: [null, null], delegations: {} },
         [],
       );
       expect(rounds).toHaveLength(2);
@@ -1562,6 +1723,7 @@ describe("useTurnFlow", () => {
             }),
           ],
           roundTexts: ["先看一眼数据。"],
+          roundThinkingTexts: [],
           roundThinkings: [],
         },
         [],
@@ -1827,19 +1989,7 @@ describe("useTurnFlow", () => {
     });
   });
 
-  describe("viewed method timing (issue #229 -- auto-select + R5 suppress)", () => {
-    it("calls suppressInit after the optimistic append on every outcome", async () => {
-      const { viewed, deps } = setup();
-      const { result } = renderHook(() => useTurnFlow(SID, deps));
-      vi.mocked(askQuestion).mockResolvedValue(textualOutcome("answer"));
-
-      await act(async () => {
-        await result.current.handleAsk("q");
-      });
-
-      expect(viewed.suppressInit).toHaveBeenCalledTimes(1);
-    });
-
+  describe("viewed method timing (issue #229 -- auto-select)", () => {
     it("calls markProduced on a Materialized outcome (auto-select)", async () => {
       const { viewed, deps } = setup();
       const { result } = renderHook(() => useTurnFlow(SID, deps));

@@ -7,6 +7,7 @@
 
 import type {
   RecipeLoadError,
+  DiscardResultError,
   ExportRowsError,
   MigrationError,
   RemoveSourceError,
@@ -40,6 +41,8 @@ export function isSessionError(e: unknown): e is SessionError {
       return isResumeError((e as { data?: unknown }).data);
     case "RemoveSource":
       return isRemoveSourceError((e as { data?: unknown }).data);
+    case "DiscardResult":
+      return isDiscardResultError((e as { data?: unknown }).data);
     case "RenameDataset":
       return isRenameError((e as { data?: unknown }).data);
     case "RenameSession": {
@@ -114,9 +117,9 @@ export function isRecipeLoadError(e: unknown): e is RecipeLoadError {
 // Narrow an unknown IPC reject to a ResumeError (issue #120). The `open_recipe`
 // command wraps its ResumeError in SessionError::Resume, so this guard is
 // reached via isSessionError's Resume branch. Load recurses into
-// isRecipeLoadError; SourceMissing / Replay / Restore verify their struct fields;
-// AlreadyOpen / ActiveMissing carry a string under data; Cancelled / Aborted
-// are unit.
+// isRecipeLoadError; SourceMissing / Replay / Restore verify their struct
+// fields; AlreadyOpen carries a string under data; Cancelled / Aborted are
+// unit.
 export function isResumeError(e: unknown): e is ResumeError {
   if (typeof e !== "object" || e === null) return false;
   const kind = (e as { kind?: unknown }).kind;
@@ -143,7 +146,6 @@ export function isResumeError(e: unknown): e is ResumeError {
         typeof (d as { detail?: unknown }).detail === "string"
       );
     }
-    case "ActiveMissing":
     case "AlreadyOpen":
       return typeof (e as { data?: unknown }).data === "string";
     case "Cancelled":
@@ -204,27 +206,31 @@ export function isStoreCommandError(e: unknown): e is StoreCommandError {
 }
 
 // Narrow an unknown value to a RemoveSourceError (issue #121). Reached via
-// isSessionError's RemoveSource branch (remove_source / remove_active_source
-// rejects). IsActive carries a struct; the newtype variants carry a string.
-// Same L1 defensive shape as the other guards: a variant's data is verified
-// before the guard promises it.
+// isSessionError's RemoveSource branch (a remove_source reject). NotFound
+// carries a string; the L1 defensive shape verifies it before the guard
+// promises it.
 export function isRemoveSourceError(e: unknown): e is RemoveSourceError {
   if (typeof e !== "object" || e === null) return false;
   const kind = (e as { kind?: unknown }).kind;
   switch (kind) {
     case "NotFound":
-    case "NotActive":
-    case "InvalidContinueWith":
+    case "Materialized":
       return typeof (e as { data?: unknown }).data === "string";
-    case "IsActive": {
-      const d = (e as { data?: unknown }).data;
-      return (
-        typeof d === "object" &&
-        d !== null &&
-        typeof (d as { reference_name?: unknown }).reference_name === "string" &&
-        typeof (d as { display_name?: unknown }).display_name === "string"
-      );
-    }
+    default:
+      return false;
+  }
+}
+
+// Narrow an unknown value to a DiscardResultError (issue #1712). Reached via
+// isSessionError's DiscardResult branch (a discard_result reject).
+// NotFound / NotMaterialized carry a string.
+export function isDiscardResultError(e: unknown): e is DiscardResultError {
+  if (typeof e !== "object" || e === null) return false;
+  const kind = (e as { kind?: unknown }).kind;
+  switch (kind) {
+    case "NotFound":
+    case "NotMaterialized":
+      return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;
   }

@@ -1,10 +1,9 @@
 import { useIntl } from "react-intl";
 import { SquareLetterT, X } from "lucide-react";
-import { bareButtonReset } from "../../lib/buttonReset";
 import { quoteExcerpt } from "../../lib/quoteText";
 import type { QuoteEntry } from "../../session/useComposerState";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
-import { CHIP_FACE } from "./chip-face";
+import { CHIP_FACE, CHIP_REMOVE_BUTTON } from "./chip-face";
 
 // Quote chips (#1573): the composer's display of the selection surface's
 // staged passages for THIS session, isomorphic with ComposerSkillChips
@@ -60,7 +59,7 @@ export function ComposerQuoteChips({ quotes, onRemove }: ComposerQuoteChipsProps
               {onRemove && (
                 <button
                   type="button"
-                  className={`${bareButtonReset} hover:bg-transit -m-0.5 shrink-0 rounded-sm p-0.5 text-muted-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
+                  className={CHIP_REMOVE_BUTTON}
                   aria-label={intl.formatMessage(
                     {
                       id: "composer.quoteChips.removeLabel",

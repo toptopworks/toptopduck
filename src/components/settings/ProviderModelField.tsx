@@ -18,13 +18,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { SettingsRow } from "./settings-chrome";
 
 // Model field + connection preflight atom (issue #236, ADR-0070; combobox
-// shape issue #735). Lifts the model input OUT of ProviderEndpointFields so
-// this atom owns the ADR-0070 preflight surface: a "Test connection" button
-// that fires the test_profile IPC (Rust probes the endpoint), classifies the
-// result into ADR-0044's six states, and feeds the listed models to a
+// shape issue #735). Owns the ADR-0070 preflight surface: a "Test connection"
+// button that fires the test_profile IPC (Rust probes the endpoint), classifies
+// the result into ADR-0044's six states, and feeds the listed models to a
 // dropdown when the probe succeeds. The model list is held IN-MEMORY here
 // only -- it never enters app-config (ADR-0038 stores preferences, not probe
-// snapshots).
+// snapshots). Mounted directly by ProfilesSection after the key row -- the
+// probe needs a key, so the form order follows the dependency (issue #1654).
 //
 // SHAPE (issue #735): an editable combobox -- the input is ALWAYS the
 // hand-typed value surface, and the probe list is a side dropdown panel
@@ -66,13 +66,9 @@ type ProviderModelFieldProps = {
   // (the panel sits OUTSIDE the edit form's DOM subtree).
   onSelectOpenChange?: (open: boolean) => void;
   // One-shot probe key (issue #735): the add form's buffered draft key,
-  // threaded through ProviderEndpointFields. Omitted in edit mode, where the
-  // probe reads the stored key instead.
+  // passed by ProfilesSection (which mounts this field directly). Omitted in
+  // edit mode, where the probe reads the stored key instead.
   probeKey?: string;
-  // Field-level validation error for the model value (issue #735): rendered
-  // under the input, drives its aria-invalid + aria-describedby. Owned by
-  // ProfilesSection's validateProfile -- never the probe result.
-  error?: string | null;
 };
 
 export function ProviderModelField({
@@ -82,7 +78,6 @@ export function ProviderModelField({
   onBusyChange,
   onSelectOpenChange,
   probeKey,
-  error,
 }: ProviderModelFieldProps) {
   const intl = useIntl();
   const modelId = useId();
@@ -120,6 +115,8 @@ export function ProviderModelField({
         profile.id,
         profile.protocol,
         profile.base_url,
+        // An unpinned profile probes with no model (ADR-0154): the list path
+        // runs as usual; the backend skips the turn check it cannot ping.
         profile.model,
         probeKey,
       );
@@ -132,6 +129,13 @@ export function ProviderModelField({
     }
   }
 
+  // An emptied input IS the unpinned state (ADR-0154): null reaches the
+  // stored profile, so a cleared field never reads as dirty against its
+  // committed source on the next blur.
+  function handleModelChange(value: string) {
+    onUpdate({ model: value === "" ? null : value });
+  }
+
   function handleListOpenChange(open: boolean) {
     setListOpen(open);
     onSelectOpenChange?.(open);
@@ -139,8 +143,9 @@ export function ProviderModelField({
 
   // The panel lists the probed models only when the probe listed at least one.
   // An Ok with an empty list (the ping fallback succeeded but /models is
-  // unimplemented) leaves the panel in its hint state (ADR-0070: "list failure
-  // or not-yet-probed -> hand-typed"). The current model value is NOT merged
+  // unimplemented, or the profile pins no model and the endpoint answered 2xx
+  // without a list) leaves the panel in its hint state (ADR-0070: "list
+  // failure or not-yet-probed -> hand-typed"). The current model value is NOT merged
   // into the options: the input already holds it, so selection and typing stay
   // two independent paths to the same value.
   const okResult = testResult?.kind === "Ok" ? testResult : null;
@@ -153,7 +158,14 @@ export function ProviderModelField({
       dense
       title={(
         <Label htmlFor={modelId} className="text-muted-foreground">
-          <FormattedMessage id="common.model" defaultMessage="Model" />
+          {/* Own title key, not the shared common.model: the profiles form
+              marks the field optional in the label itself (issue #1654) --
+              the empty value is the legal unpinned state (ADR-0154), and the
+              composer model menu is where an unpinned turn picks a model. */}
+          <FormattedMessage
+            id="settings.profiles.model.title"
+            defaultMessage="Model (optional)"
+          />
         </Label>
       )}
     >
@@ -162,12 +174,10 @@ export function ProviderModelField({
           <Input
             id={modelId}
             type="text"
-            value={profile.model}
-            onChange={(e) => onUpdate({ model: e.target.value })}
+            value={profile.model ?? ""}
+            onChange={(e) => handleModelChange(e.target.value)}
             disabled={fieldDisabled}
             spellCheck={false}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${modelId}-error` : undefined}
           />
           {/* The list panel rides a Popover so its focus-trap/ESC/outside-click
               dismissal matches the preset select's, and so the parent's
@@ -249,11 +259,6 @@ export function ProviderModelField({
             )}
           </Button>
         </div>
-        {error && (
-          <p id={`${modelId}-error`} className="text-destructive text-sm">
-            {error}
-          </p>
-        )}
         {testResult && <PreflightResult outcome={testResult} />}
         {testError && <p className="text-destructive text-sm">{testError}</p>}
       </div>

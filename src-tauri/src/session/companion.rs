@@ -8,8 +8,8 @@
 //!   recorded chain reproduces exactly the cached tables, so resume skips the
 //!   whole re-read + re-execute replay (ADR-0136 Decision 3).
 //! - the settled working-set shape (descriptors, result membership,
-//!   provenance edges, the active source pointer) so the hit path restores
-//!   without deriving any of it from the data files.
+//!   provenance edges) so the hit path restores without deriving any of it
+//!   from the data files.
 //! - per-source (mtime, size) stamps captured at settle, the cheap
 //!   existence/drift heuristic the hit path's non-blocking source notice reads.
 //!
@@ -25,7 +25,9 @@ use duckdb::{params, AccessMode, Config, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{DatasetDescriptor, RectifyProvenance, StaleAnchor};
+use crate::model::{
+    DatasetDescriptor, LineagePrecision, RectifyProvenance, SourceKind, StaleAnchor,
+};
 use crate::persistence::recipe::{
     Recipe, RecipeEntry, RecipeOutcome, RecipePromotion, RECIPE_FORMAT_VERSION,
 };
@@ -69,15 +71,70 @@ pub(super) struct WorkingSetMeta {
     pub descriptors: Vec<DatasetDescriptor>,
     /// The `results` membership set (reference names registered as results).
     pub results: Vec<String>,
-    /// Provenance edges (result -> dependency reference names), the stale
-    /// cascade's input.
-    pub provenance: Vec<(String, Vec<String>)>,
-    /// The persisted active-SOURCE pointer name.
-    pub active: Option<String>,
+    /// Provenance edges (result -> dependency reference names + precision),
+    /// the stale cascade's input. A validated cache of the SQL-derived edges
+    /// (ADR-0159 D2), never a second authority.
+    pub provenance: Vec<ProvenanceRecord>,
+    /// The parsing-rule version that produced `provenance` (ADR-0159 D3).
+    /// A mismatch makes the cached edges stale and the restore rebuilds them
+    /// from the recorded SQL.
+    #[serde(default)]
+    pub provenance_rule_version: u32,
     /// Per-source (mtime, size) captured at settle -- the hit path's
     /// existence/drift heuristic. Sources without a readable stat at settle
     /// are absent; the hit path then checks existence only.
     pub source_stats: HashMap<String, SourceStat>,
+}
+
+/// One persisted provenance edge (ADR-0159 D2): the result, its dependency
+/// reference names, and the precision the parser assigned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct ProvenanceRecord {
+    pub reference_name: String,
+    pub deps: Vec<String>,
+    pub precision: LineagePrecision,
+}
+
+/// Backward-compatible cache reader: a pre-ADR-0159 companion stored edges as
+/// `(result, [deps])` tuples with no precision. Reading them as conservative
+/// keeps the hit (the tables are still valid) and lets the rule-version check
+/// rebuild the edges from SQL instead of forcing a full replay.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProvenanceRecordWire {
+    Structured {
+        reference_name: String,
+        deps: Vec<String>,
+        precision: LineagePrecision,
+    },
+    Legacy((String, Vec<String>)),
+}
+
+impl<'de> Deserialize<'de> for ProvenanceRecord {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(match ProvenanceRecordWire::deserialize(deserializer)? {
+            ProvenanceRecordWire::Structured {
+                reference_name,
+                deps,
+                precision,
+            } => Self {
+                reference_name,
+                deps,
+                precision,
+            },
+            // The legacy shape carried no precision; conservative is the
+            // honest default and the cache still rebuilds on the rule-version
+            // mismatch.
+            ProvenanceRecordWire::Legacy((reference_name, deps)) => Self {
+                reference_name,
+                deps,
+                precision: LineagePrecision::Conservative,
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +168,20 @@ impl WorkingSetMeta {
         working_set: &WorkingSet,
         source_stats: HashMap<String, SourceStat>,
     ) -> Self {
+        let mut provenance: Vec<ProvenanceRecord> = working_set
+            .provenance_map()
+            .into_iter()
+            .map(|(reference_name, edge)| {
+                let mut deps: Vec<String> = edge.deps.into_iter().collect();
+                deps.sort();
+                ProvenanceRecord {
+                    reference_name,
+                    deps,
+                    precision: edge.precision,
+                }
+            })
+            .collect();
+        provenance.sort_by(|a, b| a.reference_name.cmp(&b.reference_name));
         Self {
             descriptors: working_set.list().to_vec(),
             results: working_set
@@ -119,12 +190,8 @@ impl WorkingSetMeta {
                 .filter(|d| working_set.is_result(&d.reference_name))
                 .map(|d| d.reference_name.clone())
                 .collect(),
-            provenance: working_set
-                .provenance_map()
-                .into_iter()
-                .map(|(k, v)| (k, v.into_iter().collect()))
-                .collect(),
-            active: working_set.active_name().map(str::to_owned),
+            provenance,
+            provenance_rule_version: crate::provenance::RULE_VERSION,
             source_stats,
         }
     }
@@ -147,7 +214,7 @@ struct CompanionMeta {
 /// by the digest (what a rebuild would re-execute) and the degraded-settle
 /// check (each live promotion's result must be in the working set), so the
 /// two views can never drift apart.
-fn live_promotions(recipe: &Recipe) -> impl Iterator<Item = &RecipePromotion> {
+pub(super) fn live_promotions(recipe: &Recipe) -> impl Iterator<Item = &RecipePromotion> {
     recipe
         .history
         .iter()
@@ -270,6 +337,12 @@ pub(super) fn probe(recipe_path: &Path, recipe: &Recipe) -> Option<WorkingSetMet
     // residual TOCTOU failure as an honest error rather than a fallback that
     // could not proceed either).
     for s in &recipe.sources {
+        // A reference-form source keeps no tree snapshot (ADR-0156): the
+        // restore-time view rebuild is its existence check, so there is no
+        // file to validate here -- skipping keeps the companion a hit.
+        if s.source_kind == SourceKind::DirectoryView {
+            continue;
+        }
         let file = snapshot_file(tree, &s.reference_name);
         if Connection::open_with_flags(&file, read_only_config()?).is_err() {
             return None;
@@ -324,7 +397,7 @@ pub(super) fn discard(recipe_path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::RectifyProvenance;
+    use crate::model::{RectifyProvenance, SourceKind};
     use crate::persistence::recipe::{Recipe, RecipePromotion, RecipeTurn, SourceRef};
 
     fn recipe_with(sql: &str) -> Recipe {
@@ -338,6 +411,7 @@ mod tests {
                 rectify: RectifyProvenance::NotApplicable,
                 fingerprint: "fp".into(),
                 reader: None,
+                source_kind: SourceKind::File,
             }],
             vec![RecipeEntry::Turn(RecipeTurn::without_audit(
                 "q",
@@ -352,7 +426,6 @@ mod tests {
                     assumption: None,
                 },
             ))],
-            Some("people".into()),
         )
         .expect("recipe builds")
     }
@@ -383,6 +456,7 @@ mod tests {
             privacy: Default::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         stamp(&conn, &recipe, &ws, HashMap::new()).expect("stamp");
         drop(conn);
@@ -414,6 +488,49 @@ mod tests {
             row.is_none(),
             "no _meta row was written for the degraded settle"
         );
+    }
+
+    /// ADR-0156: a reference-form source keeps no tree snapshot, so the
+    /// probe must not demand one -- skipping keeps the companion a hit
+    /// (demanding an absent file would force a needless full replay).
+    #[test]
+    fn probe_skips_directory_sources_with_no_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recipe = Recipe::build(
+            "s".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: "/data/logs".into(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+        )
+        .expect("recipe builds");
+        let conn = Connection::open(dir.path().join(COMPANION_FILE_NAME)).expect("companion");
+        let mut ws = WorkingSet::default();
+        ws.register(DatasetDescriptor {
+            reference_name: "logs".into(),
+            display_name: "logs".into(),
+            source_path: "/data/logs".into(),
+            columns: Vec::new(),
+            row_count: 0,
+            sample: Vec::new(),
+            fingerprint: String::new(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: Default::default(),
+            size_bytes: 0,
+            stale: None,
+            source_kind: SourceKind::DirectoryView,
+        });
+        stamp(&conn, &recipe, &ws, HashMap::new()).expect("stamp");
+        drop(conn);
+        // No snapshots dir, no snapshot file -- the probe still hits.
+        assert!(probe(&dir.path().join("recipe.json"), &recipe).is_some());
     }
 
     #[test]
@@ -500,15 +617,97 @@ mod tests {
     }
 
     #[test]
+    fn legacy_meta_with_an_active_key_still_deserializes() {
+        // ADR-0158: old companion files carry the retired `active` key. No
+        // deny_unknown_fields, so it is ignored and the hit path still reads.
+        let json = serde_json::json!({
+            "descriptors": [],
+            "results": [],
+            "provenance": [["result_1", ["people"]]],
+            "active": "people",
+            "source_stats": {},
+        });
+        let meta: WorkingSetMeta = serde_json::from_value(json).expect("legacy meta reads");
+        assert!(meta.descriptors.is_empty());
+        // The pre-ADR-0159 tuple edge still reads -- as conservative, so the
+        // rule-version mismatch rebuilds it instead of trusting an unknown
+        // precision.
+        assert_eq!(meta.provenance[0].reference_name, "result_1");
+        assert_eq!(meta.provenance[0].deps, vec!["people".to_string()]);
+        assert_eq!(meta.provenance[0].precision, LineagePrecision::Conservative);
+        assert_eq!(meta.provenance_rule_version, 0);
+        // New writes carry no `active` key.
+        let wire = serde_json::to_value(&meta).expect("serialize");
+        assert!(wire.get("active").is_none());
+    }
+
+    #[test]
+    fn meta_captures_edge_precision_and_the_rule_version() {
+        // ADR-0159 D2/D3: the cache carries the precision and the parser-rule
+        // version that produced the edges, so the hit path can validate it.
+        let mut ws = WorkingSet::default();
+        ws.register_result(DatasetDescriptor {
+            reference_name: "result_1".into(),
+            display_name: "result_1".into(),
+            source_path: String::new(),
+            columns: Vec::new(),
+            row_count: 0,
+            sample: Vec::new(),
+            fingerprint: String::new(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: Default::default(),
+            size_bytes: 0,
+            stale: None,
+            source_kind: SourceKind::File,
+        });
+        ws.record_provenance(
+            "result_1",
+            std::collections::HashSet::new(),
+            LineagePrecision::Conservative,
+        );
+        let meta = WorkingSetMeta::capture(&ws, HashMap::new());
+        assert_eq!(
+            meta.provenance_rule_version,
+            crate::provenance::RULE_VERSION
+        );
+        assert_eq!(meta.provenance.len(), 1);
+        assert_eq!(meta.provenance[0].reference_name, "result_1");
+        assert!(meta.provenance[0].deps.is_empty());
+        assert_eq!(meta.provenance[0].precision, LineagePrecision::Conservative);
+    }
+
+    #[test]
+    fn structured_provenance_record_round_trips_serde() {
+        // The structured record's derived Serialize must agree with the
+        // hand-written untagged Deserialize (which also reads the legacy
+        // tuple shape): a drift between the two would fail every probe
+        // silently and force a full replay on each resume -- correct, but
+        // invisible. This pins the wire pair both directions.
+        let meta = WorkingSetMeta {
+            provenance: vec![ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: vec!["people".into()],
+                precision: LineagePrecision::Precise,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION,
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&meta).expect("meta serializes");
+        let back: WorkingSetMeta =
+            serde_json::from_value(wire).expect("structured meta round-trips");
+        assert_eq!(back.provenance, meta.provenance);
+        assert_eq!(back.provenance_rule_version, meta.provenance_rule_version);
+    }
+
+    #[test]
     fn meta_round_trips_the_settled_shape() {
         // The meta the hit path restores is the settled shape verbatim: the
-        // one registered result + its membership + the active pointer.
+        // one registered result + its membership.
         let (dir, recipe) = tree_with_companion();
         let duck = dir.path().join("recipe.json");
         let ws = probe(&duck, &recipe).expect("hit");
         assert_eq!(ws.descriptors.len(), 1);
         assert_eq!(ws.descriptors[0].reference_name, "result_1");
         assert_eq!(ws.results, vec!["result_1".to_string()]);
-        assert!(ws.active.is_none(), "register_result does not move active");
     }
 }

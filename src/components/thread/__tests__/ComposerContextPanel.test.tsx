@@ -5,113 +5,148 @@ import { IntlProvider } from "react-intl";
 
 import { ComposerContextPanel } from "../ComposerContextPanel";
 
-// ComposerContextPanel is now the Files-only button (the Skills trigger chip
-// retired with the mount popover, #962; the MCP chip, ADR-0106). The button
-// opens the file dialog directly -- no popover shell. Mocked dialog plugin so the view never
-// hits Tauri (ADR-0029).
+// ComposerContextPanel is the "+" data menu (ADR-0156 adds the directory
+// entry beside the files entry; ADR-0157 unifies both onto the composer's
+// data staging -- every pick STAGES, in both postures; the retired shapes:
+// the cold-start disabled directory entry with its reason copy, the
+// add-side loading lock, the pending count chip). Mocked dialog plugin so
+// the view never hits Tauri (ADR-0029).
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { open } from "@tauri-apps/plugin-dialog";
 
-function renderButton(
+function renderMenu(
   props: Partial<{
-    onIngestFiles: (paths: string[]) => void;
-    loading: boolean;
-    pendingFiles: string[];
-    onClearPendingFiles: () => void;
+    onStageFiles: (paths: string[]) => void;
+    onStageDirectory: (path: string) => void;
   }> = {},
 ) {
-  const onIngestFiles = props.onIngestFiles ?? vi.fn();
+  const onStageFiles = props.onStageFiles ?? vi.fn();
+  const onStageDirectory = props.onStageDirectory ?? vi.fn();
   const view: ReactElement = (
     <IntlProvider locale="en" messages={{}} onError={() => {}}>
       <ComposerContextPanel
-        onIngestFiles={onIngestFiles}
-        loading={props.loading ?? false}
-        pendingFiles={props.pendingFiles}
-        onClearPendingFiles={props.onClearPendingFiles}
+        onStageFiles={onStageFiles}
+        onStageDirectory={onStageDirectory}
       />
     </IntlProvider>
   );
-  return { ...render(view), onIngestFiles };
+  return { ...render(view), onStageFiles, onStageDirectory };
 }
 
-describe("ComposerContextPanel (Files button)", () => {
+// Radix dropdown opens on pointerdown (the #1595 posture), so the open
+// gesture is pointerDown + click on the trigger.
+function openMenu() {
+  const trigger = screen.getByRole("button", { name: "Add data" });
+  fireEvent.pointerDown(trigger);
+  fireEvent.click(trigger);
+}
+
+describe("ComposerContextPanel (+ data menu)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("opens the multi-select dialog on click", async () => {
+  it("offers both entries from the single + trigger", () => {
+    renderMenu();
+    openMenu();
+    expect(screen.getByRole("menuitem", { name: /^File/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /^Directory/ })).toBeInTheDocument();
+    // The menu states the file entry's format coverage before the dialog
+    // opens (the dsh-style scope hint).
+    expect(screen.getByRole("menuitem", { name: /^File/ })).toHaveTextContent(/Parquet/);
+    expect(screen.getByRole("menuitem", { name: /^Directory/ })).toHaveTextContent(/Parquet/);
+    // The group header names the panel once (the trigger's aria-label is
+    // the same string; this is the menu's own visible copy).
+    expect(screen.getByText("Add data")).toBeInTheDocument();
+    // No bar rect here (the bare harness): the null-geometry fallback holds
+    // the class seat, not a measured inline width.
+    expect(screen.getByRole("menu")).toHaveClass("min-w-52");
+  });
+
+  it("seats the panel at the bar's measured geometry (the card's twin)", () => {
+    render(
+      <IntlProvider locale="en" messages={{}} onError={() => {}}>
+        <form className="question-bar">
+          <ComposerContextPanel onStageFiles={vi.fn()} onStageDirectory={vi.fn()} />
+        </form>
+      </IntlProvider>,
+    );
+    const bar = document.querySelector("form.question-bar") as HTMLElement;
+    const trigger = screen.getByRole("button", { name: "Add data" });
+    vi.spyOn(bar, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      right: 900,
+      top: 500,
+      bottom: 596,
+      width: 800,
+      height: 96,
+      x: 100,
+      y: 500,
+      toJSON: () => ({}),
+    } as DOMRect);
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      right: 136,
+      top: 540,
+      bottom: 576,
+      width: 36,
+      height: 36,
+      x: 100,
+      y: 540,
+      toJSON: () => ({}),
+    } as DOMRect);
+    // The press measures the bar in the same event that flips the menu
+    // open, so the panel mounts already seated: the card's width as an
+    // inline style, floating above (side top).
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    const panel = screen.getByRole("menu");
+    expect(panel.style.width).toBe("800px");
+    expect(panel).toHaveAttribute("data-side", "top");
+  });
+
+  it("stages a file pick through onStageFiles (both postures stage, ADR-0157)", async () => {
     vi.mocked(open).mockResolvedValue(["/a.csv", "/b.csv"]);
-    const { onIngestFiles } = renderButton();
+    const { onStageFiles } = renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^File/ }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
+    await waitFor(() => expect(onStageFiles).toHaveBeenCalledWith(["/a.csv", "/b.csv"]));
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Add files" }));
-
+  it("stages a directory pick through onStageDirectory (enabled in both postures)", async () => {
+    vi.mocked(open).mockResolvedValue("/data/logs");
+    const { onStageDirectory } = renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Directory/ }));
     expect(open).toHaveBeenCalledWith(
-      expect.objectContaining({ multiple: true }),
+      expect.objectContaining({ directory: true, multiple: false }),
     );
-    await waitFor(() =>
-      expect(onIngestFiles).toHaveBeenCalledWith(["/a.csv", "/b.csv"]),
-    );
+    await waitFor(() => expect(onStageDirectory).toHaveBeenCalledWith("/data/logs"));
   });
 
-  it("normalizes a single-string dialog result into a one-path batch", async () => {
-    vi.mocked(open).mockResolvedValue("/a.csv");
-    const { onIngestFiles } = renderButton();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add files" }));
-
-    await waitFor(() => expect(onIngestFiles).toHaveBeenCalledWith(["/a.csv"]));
-  });
-
-  it("does not ingest when the dialog is cancelled", async () => {
+  it("does not call back when the dialog is cancelled", async () => {
     vi.mocked(open).mockResolvedValue(null);
-    const { onIngestFiles } = renderButton();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add files" }));
-
+    const { onStageFiles, onStageDirectory } = renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^File/ }));
     await waitFor(() => expect(open).toHaveBeenCalled());
-    expect(onIngestFiles).not.toHaveBeenCalled();
+    expect(onStageFiles).not.toHaveBeenCalled();
+    expect(onStageDirectory).not.toHaveBeenCalled();
   });
 
-  it("is disabled while the session is loading", () => {
-    renderButton({ loading: true });
-    expect(screen.getByRole("button", { name: "Add files" })).toBeDisabled();
+  it("stays enabled with no loading lock (staging is zero-IPC, ADR-0157)", () => {
+    renderMenu();
+    expect(screen.getByRole("button", { name: "Add data" })).toBeEnabled();
   });
 
-  // --- Cold-start draft mode (#500): the pending file queue chip ------------
-
-  it("renders a queued-count chip with the file names in the tooltip when pendingFiles is non-empty", () => {
-    renderButton({ pendingFiles: ["/x/a.csv", "/deep/dir/b.parquet"] });
-    const chip = screen.getByRole("generic", {
-      name: "2 files queued for the next session",
-    });
-    expect(chip).toBeInTheDocument();
-    // The tooltip carries every queued file's NAME (not the full path).
-    expect(chip).toHaveAttribute("title", "a.csv, b.parquet");
-    expect(chip).toHaveTextContent("2");
-  });
-
-  it("clears the whole queue via the chip's X button", () => {
-    const onClearPendingFiles = vi.fn();
-    renderButton({
-      pendingFiles: ["/x/a.csv"],
-      onClearPendingFiles,
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Clear queued files" }));
-    expect(onClearPendingFiles).toHaveBeenCalledTimes(1);
-  });
-
-  it("renders no chip when pendingFiles is absent (session-active bar)", () => {
-    renderButton({});
-    expect(
-      screen.queryByRole("generic", { name: /files queued/ }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("renders no chip for an empty pending list", () => {
-    renderButton({ pendingFiles: [] });
-    expect(
-      screen.queryByRole("generic", { name: /files queued/ }),
-    ).not.toBeInTheDocument();
+  it("renders no pending-count chip and no disabled-entry reason copy (retired, ADR-0157)", () => {
+    renderMenu();
+    openMenu();
+    expect(screen.queryByText(/queued/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/once a session has started/)).not.toBeInTheDocument();
+    const directoryEntry = screen.getByRole("menuitem", { name: /^Directory/ });
+    expect(directoryEntry).not.toHaveAttribute("aria-disabled", "true");
   });
 });

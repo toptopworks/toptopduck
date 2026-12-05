@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderI18n as renderI18nBase, withIntl, embedOk } from "../../common/__tests__/helpers";
 import { COLUMN_DISCLOSURE_THRESHOLD, ResultView, ROW_DISCLOSURE_THRESHOLD } from "../ResultView";
 import { catalogFor } from "../../../i18n";
-import { readRows, exportRowsCsv } from "../../../api";
+import { readRows, exportRowsCsv, resultLineage } from "../../../api";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import embed from "vega-embed";
 
@@ -35,6 +35,7 @@ vi.mock("../../../api", async (importOriginal) => {
     readRows: vi.fn(),
     readRowsTsv: vi.fn(),
     exportRowsCsv: vi.fn(),
+    resultLineage: vi.fn(),
   };
 });
 // The export action opens the native save dialog before the IPC call; stubbed
@@ -53,14 +54,32 @@ const MANY_COLUMNS = Array.from({ length: COLUMN_DISCLOSURE_THRESHOLD + 1 }, (_,
   canonical_type: "VARCHAR",
 }));
 
+/** The zh-CN pagination range line -- the only row-count face since #1719
+ *  retired the header meta. */
+function rangeText(start: number, end: number, total: number): string {
+  return catalogFor("zh-CN")["result.pagination.range"]
+    .replace("{start}", String(start))
+    .replace("{end}", String(end))
+    .replace("{total}", String(total));
+}
+
 describe("ResultView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The lineage face is auxiliary (ADR-0159 D6): default to an empty view so
+    // these result-rendering tests never depend on it. Its own behavior is
+    // pinned in ResultLineage.test.tsx.
+    vi.mocked(resultLineage).mockResolvedValue({
+      precision: "precise",
+      upstream: [],
+    });
   });
 
-  it("renders rows, total, and the assumption note from readRows", async () => {
-    // AC: the materialized result is shown as a table + row count; the
-    // assumption note (ADR-0009) renders as a correctable side note.
+  it("renders rows and the assumption note from readRows", async () => {
+    // AC: the materialized result is shown as a table; the assumption note
+    // (ADR-0009) renders as a correctable side note. The header no longer
+    // carries a row-count meta -- the sticky pagination range is the only
+    // count face.
     vi.mocked(readRows).mockResolvedValue({
       columns: [{ name: "n", canonical_type: "BIGINT" }],
       rows: [["5"]],
@@ -72,20 +91,22 @@ describe("ResultView", () => {
     await waitFor(() => expect(readRows).toHaveBeenCalledWith("sess-1", "result_1", 0, 100));
     // The page lands via the query observer (a notifyManager macrotask), so
     // data assertions wait for the render with findBy*, never the fetch call.
-    expect(await screen.findByText(/行数：1/)).toBeInTheDocument();
+    expect(await screen.findByText(rangeText(1, 1, 1))).toBeInTheDocument();
     expect(screen.getByText("n")).toBeInTheDocument(); // column header
     expect(screen.getByText("5")).toBeInTheDocument(); // cell value
     expect(screen.getByText(/假设：把 id 当作主键/)).toBeInTheDocument();
+    // The retired header meta stays retired.
+    expect(screen.queryByText(/行数：/)).not.toBeInTheDocument();
     // Issue #768 "neither" combo: no threshold crossed -> no info banner.
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
-  it("titles the result with the producing question verbatim (issue #772)", async () => {
-    // The question replaces the machine reference name as the pane's title;
-    // the "Result: " prefix retires (the tab already names the pane). The full
-    // text stays in the DOM inside the heading, so the table's accessible name
-    // (aria-labelledby -> this heading) carries the whole question even while
-    // the truncate utility clips it visually.
+  it("names the result with its node display name and renders the question below (#1719)", async () => {
+    // The heading is the node's display name (resolved by the caller from the
+    // live working set), and the producing question rides as a muted second
+    // line -- not inside the heading, so the table's accessible name
+    // (aria-labelledby -> the heading) is the node name.
+    const TITLE = "各部门薪资";
     const QUESTION = "按部门统计平均薪资，并列出前五";
     vi.mocked(readRows).mockResolvedValue({
       columns: [{ name: "n", canonical_type: "BIGINT" }],
@@ -95,24 +116,29 @@ describe("ResultView", () => {
       limit: 100,
     });
     renderI18n(
-      <ResultView sessionId="sess-1" referenceName="result_1" question={QUESTION} assumption={null} viz={null} />,
+      <ResultView sessionId="sess-1" referenceName="result_1" displayName={TITLE} question={QUESTION} assumption={null} viz={null} />,
     );
-    const heading = screen.getByRole("heading", { name: QUESTION });
+    const heading = screen.getByRole("heading", { name: TITLE });
     const table = screen.getByRole("table");
     expect(table.getAttribute("aria-labelledby")).toBe(heading.id);
-    // prefix retired on the normal path
+    // The catalog prefix stays retired on the normal path.
     expect(screen.queryByText(/结果：/)).not.toBeInTheDocument();
     // Truncation posture (jsdom cannot compute layout, so pin the classes per
     // this file's utility-pin convention): the span is block + truncate.
-    const titleText = within(heading).getByText(QUESTION);
+    const titleText = within(heading).getByText(TITLE);
     expect(titleText).toHaveClass("block", "truncate");
     // Issue #864: the pane title carries headline-sm (16px/600) explicitly --
     // the right-sidebar-body 14px baseline inherits into a bare h2, which would
     // flatten the result title to body size with zero hierarchy.
     expect(heading).toHaveClass("text-base", "font-semibold");
+    // The question is the second line, muted and outside the heading.
+    expect(within(heading).queryByText(QUESTION)).not.toBeInTheDocument();
+    const questionText = screen.getByText(QUESTION);
+    expect(questionText).toHaveClass("block", "truncate");
+    expect(questionText.closest("p")).toHaveClass("text-xs", "text-muted-foreground");
     // Hover recovery (ADR-0050): the truncated trigger opens the tooltip with
     // the full question (jsdom reports 0 width, so the overflow gate passes).
-    fireEvent.pointerMove(titleText);
+    fireEvent.pointerMove(questionText);
     await waitFor(() => {
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip.textContent).toContain(QUESTION);
@@ -122,12 +148,9 @@ describe("ResultView", () => {
     });
   });
 
-  it("falls back to the reference-name title when the question is empty (issue #772)", async () => {
-    // The question is required at the derivation layer and the composer
-    // rejects blank submits, so an empty string is the only degenerate form
-    // (an ask caller bypassing the editor's trim guard); the title degrades
-    // to the reference name via the existing catalog key -- never an empty
-    // heading.
+  it("falls back to the reference name when no node title is passed (#1719)", async () => {
+    // A caller with no descriptor (or a direct unit render) degrades to the
+    // stable reference name -- never an empty heading.
     vi.mocked(readRows).mockResolvedValue({
       columns: [{ name: "n", canonical_type: "BIGINT" }],
       rows: [["5"]],
@@ -135,9 +158,27 @@ describe("ResultView", () => {
       offset: 0,
       limit: 100,
     });
-    renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="" assumption={null} viz={null} />);
+    renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
     await waitFor(() => expect(readRows).toHaveBeenCalled());
-    expect(screen.getByRole("heading", { name: "结果：result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "result_1" })).toBeInTheDocument();
+  });
+
+  it("renders no question line when the question is empty (#1719)", async () => {
+    // The question is required at the derivation layer and the composer
+    // rejects blank submits, so an empty string is the only degenerate form
+    // (an ask caller bypassing the editor's trim guard); the second line is
+    // skipped rather than rendered blank.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "n", canonical_type: "BIGINT" }],
+      rows: [["5"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" displayName="Revenue" question="" assumption={null} viz={null} />);
+    await waitFor(() => expect(readRows).toHaveBeenCalled());
+    expect(screen.getByRole("heading", { name: "Revenue" })).toBeInTheDocument();
+    expect(screen.queryByText(/结果：/)).not.toBeInTheDocument();
   });
 
   it("paginates forward and discloses a total larger than the page", async () => {
@@ -169,7 +210,7 @@ describe("ResultView", () => {
     });
     renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
     await waitFor(() => expect(readRows).toHaveBeenCalledWith("sess-1", "result_1", 0, 100));
-    expect(await screen.findByText(/行数：0/)).toBeInTheDocument();
+    expect(await screen.findByText(rangeText(0, 0, 0))).toBeInTheDocument();
     expect(screen.getByText(/（无数据行）/)).toBeInTheDocument();
   });
 
@@ -563,7 +604,7 @@ describe("ResultView", () => {
     await waitFor(() => expect(readRows).toHaveBeenCalled());
     // Wait for the page to land before the negative assertion, or the note's
     // absence could pass on the pre-settle render (a false green).
-    expect(await screen.findByText(/行数：10000/)).toBeInTheDocument();
+    expect(await screen.findByText(rangeText(1, 1, ROW_DISCLOSURE_THRESHOLD))).toBeInTheDocument();
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
@@ -642,6 +683,102 @@ describe("ResultView", () => {
     expect(alert).toHaveTextContent(/已更新/);
   });
 
+  it("marks a conservative result's invalidation as an inference (ADR-0159 D3)", async () => {
+    // A parse-failed result is sensitive to any source event, so the stale
+    // disclosure must say the reach is inferred rather than certain.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(resultLineage).mockResolvedValue({
+      precision: "conservative",
+      upstream: [
+        {
+          reference_name: "",
+          display_name: "",
+          precision: "conservative",
+          kind: "conservative_sentinel",
+          upstream: [],
+        },
+      ],
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        staleAnchor={{ reference_name: "people", display_name: "员工表", reason: "Deleted" as const }}
+      />,
+    );
+
+    expect(
+      await screen.findByText(catalogFor("zh-CN")["disclosure.result.conservative"]),
+    ).toBeInTheDocument();
+  });
+
+  it("omits the inference note for a precise result", async () => {
+    // The inference note is conditional on the lineage precision (ADR-0159
+    // D3): a precise result -- the beforeEach default mock -- must never
+    // carry the dependencies-unknown copy.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        staleAnchor={{ reference_name: "people", display_name: "员工表", reason: "Deleted" as const }}
+      />,
+    );
+    const alert = await screen.findByRole("status");
+    expect(alert).not.toHaveTextContent(
+      catalogFor("zh-CN")["disclosure.result.conservative"],
+    );
+  });
+
+  it("says upstream is unavailable on a failed first lineage read (ADR-0159 D6)", async () => {
+    // The failed read must not claim "no upstream dependencies": the empty
+    // wording is reserved for a successful empty closure, the unavailable
+    // wording carries the failure honestly (ADR-0041).
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [],
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(resultLineage).mockRejectedValue(new Error("ipc down"));
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        viewMode="lineage"
+      />,
+    );
+
+    expect(
+      await screen.findByText(catalogFor("zh-CN")["result.lineage.unavailable"]),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(catalogFor("zh-CN")["result.lineage.empty"]),
+    ).not.toBeInTheDocument();
+  });
+
   it("splits the stale verb by anchor reason: Deleted -> 已删除 (ADR-0041, issue #108)", async () => {
     // The stale disclosure's ICU select has two branches: Replaced -> 已更新
     // (new backing exists, re-ask recovers) and Deleted -> 已删除 (truly gone).
@@ -669,6 +806,70 @@ describe("ResultView", () => {
     const alert = screen.getByRole("status");
     expect(alert).toHaveTextContent(/已删除/);
     expect(alert).not.toHaveTextContent(/已更新/);
+  });
+
+  it("renders a discarded result as discarded, never as a deleted source (issue #1712)", async () => {
+    // A discard is not a source event: the banner must not claim the source
+    // was deleted or advise recomputing against a "new dataset". The self arm
+    // fires when the anchor names THIS result.
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "id", canonical_type: "BIGINT" }],
+      rows: [["1"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_1"
+        question="q:result_1"
+        assumption={null}
+        viz={null}
+        staleAnchor={{
+          reference_name: "result_1",
+          display_name: "result_1",
+          reason: "Discarded" as const,
+        }}
+      />,
+    );
+    await waitFor(() => expect(readRows).toHaveBeenCalled());
+    const alert = screen.getByRole("status");
+    expect(alert).toHaveTextContent(
+      catalogFor("zh-CN")["disclosure.result.discardedSelf"],
+    );
+    expect(alert).not.toHaveTextContent(/已删除/);
+    expect(alert).not.toHaveTextContent(/新数据集/);
+  });
+
+  it("renders a downstream discarded result as an upstream discard (issue #1712)", async () => {
+    vi.mocked(readRows).mockResolvedValue({
+      columns: [{ name: "id", canonical_type: "BIGINT" }],
+      rows: [["1"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    renderI18n(
+      <ResultView
+        sessionId="sess-1"
+        referenceName="result_2"
+        question="q:result_2"
+        assumption={null}
+        viz={null}
+        staleAnchor={{
+          reference_name: "result_1",
+          display_name: "result_1",
+          reason: "Discarded" as const,
+        }}
+      />,
+    );
+    await waitFor(() => expect(readRows).toHaveBeenCalled());
+    const alert = screen.getByRole("status");
+    // The downstream sentence names the discarded upstream result.
+    expect(alert).toHaveTextContent("result_1");
+    expect(alert).toHaveTextContent(/已被弃用/);
+    expect(alert).not.toHaveTextContent(/已删除/);
   });
 
   describe("stale banner rerun (issue #758)", () => {
@@ -1153,5 +1354,165 @@ describe("ResultView viz (ADR-0016/0033, issue #26)", () => {
     expect(
       screen.queryByRole("button", { name: "下载图表" }),
     ).not.toBeInTheDocument();
+  });
+
+  describe("table / lineage views (ADR-0159 D6)", () => {
+    const zh = catalogFor("zh-CN");
+    const lineageTitle = zh["result.lineage.title"];
+    const page = {
+      columns: [{ name: "n", canonical_type: "BIGINT" }],
+      rows: [["5"]],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    };
+
+    beforeEach(() => {
+      vi.mocked(readRows).mockResolvedValue(page);
+      vi.mocked(resultLineage).mockResolvedValue({
+        precision: "precise",
+        upstream: [
+          {
+            reference_name: "people",
+            display_name: "员工表",
+            precision: "precise",
+            kind: "source",
+            upstream: [],
+          },
+        ],
+      });
+    });
+
+    it("defaults to the table and switches to the lineage graph without re-querying", async () => {
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(resultLineage).toHaveBeenCalledTimes(1));
+
+      // Default: the table view's toggle is pressed and the (hidden) lineage
+      // panel is out of the accessibility tree.
+      expect(screen.getByRole("button", { name: zh["result.view.table"] })).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("table")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: lineageTitle })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      expect(screen.getByRole("button", { name: zh["result.view.lineage"] })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: zh["result.view.table"] })).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByRole("region", { name: lineageTitle })).toBeInTheDocument();
+      expect(screen.getByText("员工表")).toBeInTheDocument();
+      // The table panel is hidden, not refetched.
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+      expect(resultLineage).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getByRole("table")).toBeInTheDocument();
+      expect(resultLineage).toHaveBeenCalledTimes(1);
+    });
+
+    it("scopes the row actions (export / copy all) to the table view", async () => {
+      renderI18n(
+        <ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />,
+      );
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+
+      const exportName = zh["result.action.exportCsv"];
+      const copyName = zh["result.action.copyAll"];
+      expect(screen.getByRole("button", { name: exportName })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: copyName })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // The actions pull the result's rows, not the graph: over the lineage
+      // view they leave the accessibility tree (and the screen) entirely, so
+      // neither can be misread as exporting / copying the dependency graph.
+      expect(screen.queryByRole("button", { name: exportName })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: copyName })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getByRole("button", { name: exportName })).toBeInTheDocument();
+    });
+
+    it("keeps the stop entry reachable and alive across a mid-pull view switch", async () => {
+      // The scoping hides the group off the table view, but an in-flight
+      // pull's stop is the pull's only reachable cancel there (the composer's
+      // stop covers turn loading only): the group stays revealed while busy,
+      // and stays mounted -- not unmounted by the scoping -- so the stop
+      // survives the round trip.
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      vi.mocked(saveDialog).mockResolvedValue("C:/out/result_1.csv");
+      // A pull that never settles: busy latches for good.
+      vi.mocked(exportRowsCsv).mockImplementation(() => new Promise<void>(() => {}));
+      fireEvent.click(screen.getByRole("button", { name: zh["result.action.exportCsv"] }));
+      // One busy flag flips both buttons to stop entries (the shared-busy
+      // contract), so the pair is the reachability unit.
+      await waitFor(() => expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2));
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // Over the lineage graph the stop stays reachable: the busy lift keeps
+      // the group revealed instead of hiding the pull's only cancel.
+      expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2);
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.table"] }));
+      expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2);
+    });
+
+    it("lands a parked confirm dialog after the view switched mid-pull", async () => {
+      // The stay-mounted contract's other half: a TooLarge refusal parks its
+      // confirm dialog, and an unmount of the group would tear that dialog
+      // down with it. The real sequence switches views while the pull is
+      // still busy (the only moment the switch is reachable), so the
+      // refusal lands with the group already hidden -- the dialog rides a
+      // portal, so the host's hidden state never reaches it.
+      let rejectPull: (v: unknown) => void = () => {};
+      vi.mocked(saveDialog).mockResolvedValue("C:/out/result_1.csv");
+      vi.mocked(exportRowsCsv).mockImplementation(
+        () => new Promise((_resolve, reject) => { rejectPull = reject; }),
+      );
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: zh["result.action.exportCsv"] }));
+      await waitFor(() => expect(screen.getAllByRole("button", { name: zh["common.stop"] })).toHaveLength(2));
+
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      await act(async () => {
+        rejectPull({
+          kind: "Export",
+          data: {
+            kind: "RowRead",
+            data: { kind: "TooLarge", data: { row_count: 1_200_000, limit: 1_000_000 } },
+          },
+        });
+      });
+      expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    });
+
+    it("surfaces an export failure on the lineage view", async () => {
+      // A pull's failure can land while the lineage view is active: the
+      // error banner sits at the section level, visible over the graph,
+      // never inside the hidden table panel.
+      renderI18n(<ResultView sessionId="sess-1" referenceName="result_1" question="q:result_1" assumption={null} viz={null} />);
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      vi.mocked(saveDialog).mockResolvedValue("C:/out/result_1.csv");
+      vi.mocked(exportRowsCsv).mockRejectedValue(new Error("export boom"));
+      fireEvent.click(screen.getByRole("button", { name: zh["result.action.exportCsv"] }));
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: lineageTitle })).toBeInTheDocument();
+    });
+
+    it("keeps the stale disclosure across the view switch", async () => {
+      renderI18n(
+        <ResultView
+          sessionId="sess-1"
+          referenceName="result_1"
+          question="q:result_1"
+          assumption={null}
+          viz={null}
+          staleAnchor={{ reference_name: "people", display_name: "员工表", reason: "Deleted" as const }}
+        />,
+      );
+      await waitFor(() => expect(readRows).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: zh["result.view.lineage"] }));
+      // The shared alert sits above both panels, so switching cannot lose it.
+      expect(screen.getByRole("status")).toHaveTextContent(/已删除/);
+    });
   });
 });

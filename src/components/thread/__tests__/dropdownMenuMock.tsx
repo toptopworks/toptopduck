@@ -32,9 +32,25 @@ export const selectPreventDefault = vi.fn();
 // under test's own item wrappers -- only context crosses that boundary.
 const radioGroupValueContext = createContext<string>("");
 
-const dropdownMenu = ({ children }: { children: ReactNode }) => (
-  <div data-testid="menu-root">{children}</div>
-);
+// The captured open-change handler: the menu mock records onOpenChange
+// instead of dropping it (issue #1639), so the picker suite can fire the
+// captured handler with `true` and pin the lazy-probe arm (the built-in
+// catalog fetch fires on menu OPEN, never before) without Radix's portal
+// lifecycle -- the same always-open trade as the rest of this module.
+export const openChangeCapture: {
+  handler: ((open: boolean) => void) | null;
+} = { handler: null };
+
+const dropdownMenu = ({
+  children,
+  onOpenChange,
+}: {
+  children: ReactNode;
+  onOpenChange?: (open: boolean) => void;
+}) => {
+  openChangeCapture.handler = onOpenChange ?? null;
+  return <div data-testid="menu-root">{children}</div>;
+};
 
 const dropdownMenuTrigger = ({
   children,
@@ -84,9 +100,12 @@ const dropdownMenuItem = ({
   onSelect?: (e: { preventDefault: () => void }) => void;
   disabled?: boolean;
 } & Record<string, unknown>) => (
+  // tabIndex -1 mirrors the real Radix item: a focusable roving row the
+  // filter row's ArrowDown can land on (issue #1645).
   <div
     role="menuitem"
     aria-disabled={disabled ?? false}
+    tabIndex={-1}
     onClick={() => {
       if (!disabled) onSelect?.({ preventDefault: selectPreventDefault });
     }}
@@ -129,6 +148,7 @@ const dropdownMenuRadioItem = ({
       role="menuitemradio"
       aria-checked={groupValue === value}
       aria-disabled={disabled ?? false}
+      tabIndex={-1}
       onClick={() => {
         if (!disabled) onSelect?.({ preventDefault: selectPreventDefault });
       }}
@@ -139,9 +159,27 @@ const dropdownMenuRadioItem = ({
   );
 };
 
-const dropdownMenuSub = ({ children }: { children: ReactNode }) => (
-  <div data-testid="menu-sub">{children}</div>
-);
+// The captured sub open-change handler: the filter row (issue #1645) resets
+// its query on submenu close, so the suite fires this captured handler with
+// `false` to pin the reset without Radix's presence lifecycle -- the same
+// captured-handler trade as openChangeCapture above. Single slot: the last
+// rendered Sub wins; with the strength row now permanent (issue #1648) both
+// Subs always render, so a reset test must re-render its target Sub last
+// (the typing step does this) before firing the slot.
+export const subOpenChangeCapture: {
+  handler: ((open: boolean) => void) | null;
+} = { handler: null };
+
+const dropdownMenuSub = ({
+  children,
+  onOpenChange,
+}: {
+  children: ReactNode;
+  onOpenChange?: (open: boolean) => void;
+}) => {
+  subOpenChangeCapture.handler = onOpenChange ?? null;
+  return <div data-testid="menu-sub">{children}</div>;
+};
 
 const dropdownMenuSubTrigger = ({
   children,
@@ -155,8 +193,14 @@ const dropdownMenuSubTrigger = ({
   </div>
 );
 
-const dropdownMenuSubContent = ({ children }: { children: ReactNode }) => (
-  <div data-testid="sub-content">{children}</div>
+const dropdownMenuSubContent = ({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) => (
+  <div data-testid="sub-content" className={className}>{children}</div>
 );
 
 export const dropdownMenuMockModule = {

@@ -108,6 +108,13 @@ pub enum TurnFailure {
     /// -- no provider at all. Permanent for the turn; the user must configure a
     /// key. Carries no data -- the locale message is self-contained.
     NotWired,
+    /// No model to request (ADR-0154): the active profile pins no default
+    /// model and the session holds no posture selection for its endpoint.
+    /// Permanent for the turn; the user picks a model (the composer posture
+    /// menu, or the profile's pinned default in Settings). Refused before
+    /// any client is built, so nothing reaches the wire. Carries no data --
+    /// the locale message is self-contained.
+    NoModel,
     /// The provider's configuration is permanently invalid (issue #277): a
     /// non-http/https base_url (file:, data:, scheme-less) or another
     /// configuration fault retrying cannot fix. NOT retried -- the same config
@@ -135,6 +142,7 @@ impl std::fmt::Display for TurnFailure {
             Self::Runtime { detail } => write!(f, "turn failed (external runtime): {detail}"),
             Self::Resource { detail } => write!(f, "turn aborted by resource cap: {detail}"),
             Self::NotWired => write!(f, "turn failed: no LLM provider wired"),
+            Self::NoModel => write!(f, "turn failed: no model selected"),
             Self::InvalidConfig { detail } => {
                 write!(f, "turn failed: invalid provider configuration: {detail}")
             }
@@ -553,6 +561,13 @@ pub struct TraceEntryView {
     pub operation_kind: OperationKind,
     /// Short argument summary (the SQL or reference_name), NOT the full args.
     pub summary: String,
+    /// The FULL text behind a cut summary (issue #1636): the model's original
+    /// argument, carried only when the summary cap actually cut it, bounded
+    /// at the summary-detail cap (4KB, the failure-detail scale). Rides both
+    /// success and failure arms. Absent when uncut, on the fallback arm, and
+    /// on pre-#1636 records -- the render falls back to `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_detail: Option<String>,
     /// Whether the call succeeded. A tool-level error (incl. an approval
     /// denial) routes back to the agent (ADR-0077); the trace records it.
     pub success: bool,
@@ -642,6 +657,13 @@ pub enum TurnPhase {
         name: String,
         operation_kind: OperationKind,
         summary: String,
+        /// The FULL text behind a cut summary (issue #1636): carried at the
+        /// started event too (the classification ran before dispatch), so a
+        /// live row expands to the same text its completion will persist.
+        /// Absent on an ordinary call whose summary was not cut and on every
+        /// external-runtime face (their summaries are their own).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary_detail: Option<String>,
         /// The delegation task's full text (ADR-0135 Decision 3), present
         /// only on a delegation row: the reader-facing task the trace's
         /// bounded summary stands in for while live. Absent on an ordinary
@@ -664,6 +686,21 @@ pub enum TurnPhase {
     /// terminal answer, streaming live for the first time. An empty
     /// fragment emits nothing (the emission sites gate on payload).
     TextDelta { delta: String },
+    /// One streamed thinking delta (issue #1658): a fragment of the
+    /// round's reasoning text, fired the moment it arrives off the runtime
+    /// stream -- the thinking counterpart of [`TextDelta`] (same pure
+    /// increment, no merging). Belongs to the CURRENT round (its `Thinking`
+    /// wait has already arrived, so `live.step` is known); the round's
+    /// seal is the batch's first `ToolCallStarted` or the freeze's
+    /// [`ThinkingCompleted`], which then overwrites the streamed text with
+    /// the full block (idempotent settle). An empty fragment emits nothing
+    /// (the emission sites gate on payload). Only source-bearing arms fire
+    /// it (the built-in loop's reasoning deltas, the ACP thought chunks,
+    /// and the claude-direct `thinking_delta` stream); the codex and
+    /// gateway-external paths stay whole-block
+    /// (honest degrade). Like `TextDelta`, filtered at the delegation
+    /// sink -- the sub-agent's thinking rides the settle's `sub_rounds`.
+    ThinkingDelta { delta: String },
     /// One round's thinking block completed (ADR-0103, issue #608): its
     /// duration and raw reasoning text, the live counterpart of
     /// [`ThinkingTrace`]. Fired after the round's `Thinking` wait and its
@@ -677,9 +714,9 @@ pub enum TurnPhase {
     /// forwards it wrapped with the owning delegation's call id (Decision 2),
     /// so the frontend routes it into that delegation's live buffer --
     /// same-name parallel delegations included, which no name+order pairing
-    /// could separate. Only the four non-delta variants ever ride here:
-    /// `TextDelta` is filtered at the sink (the round prose goes live only
-    /// through the settle's `sub_rounds`).
+    /// could separate. Only the non-delta variants ever ride here:
+    /// `TextDelta` and `ThinkingDelta` are filtered at the sink (the round
+    /// prose and thinking go live only through the settle's `sub_rounds`).
     DelegationSubEvent {
         delegation_id: String,
         phase: Box<TurnPhase>,
@@ -720,4 +757,23 @@ pub struct SessionNamedPayload {
 /// channel and the two emission families interleave on the same live rail.
 pub trait TurnPhaseSink: Send + Sync {
     fn emit(&self, phase: TurnPhase);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #1658: the delta variant rides the externally-tagged wire form
+    /// flat (`{"ThinkingDelta":{"delta":"…"}}`), the ADR-0126 `TextDelta`
+    /// discipline -- a serde round-trip pins the IPC contract.
+    #[test]
+    fn thinking_delta_round_trips_through_serde() {
+        let phase = TurnPhase::ThinkingDelta {
+            delta: "frag".into(),
+        };
+        let v = serde_json::to_value(&phase).expect("serialize");
+        assert_eq!(v, serde_json::json!({"ThinkingDelta": {"delta": "frag"}}));
+        let back: TurnPhase = serde_json::from_value(v).expect("deserialize");
+        assert_eq!(back, phase);
+    }
 }

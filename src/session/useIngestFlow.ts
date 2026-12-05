@@ -1,11 +1,16 @@
 import { useCallback, useRef, useState } from "react";
 import type { IntlShape } from "react-intl";
-import { discardGuidedRetention, guidanceWindow, ingestFile, ingestFileGuided } from "../api";
+import {
+  discardGuidedRetention,
+  guidanceWindow,
+  ingestDirectory,
+  ingestFile,
+  ingestFileGuided,
+} from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { loadErrorDisplay } from "../lib/loadErrorDisplay";
 import { log } from "../lib/log";
 import type { BatchProgress } from "./useWorkspaceDatasets";
-import type { UseViewedResult } from "./useViewedResult";
 import type { AppError, SessionFlowKind } from "../types/error";
 import type { GuidanceRequest, LoadOutcome, SheetGuidance } from "../types/dataset";
 
@@ -39,8 +44,6 @@ import type { GuidanceRequest, LoadOutcome, SheetGuidance } from "../types/datas
 // so invalidating thread cannot wipe an in-flight append (ADR-0051's turn-unique
 // risk does not apply here). refreshServerState therefore IS in the deps, where
 // useTurnFlow deliberately omits it. A Loaded outcome additionally calls
-// viewed.clearForNewSource (a fresh source has no result yet -> hero, ADR-0062
-// R2); the hook touches ONLY that semantic method, never the raw viewed state.
 //
 // handleIngest / handleIngestMany are the only paths that can route a
 // NeedsGuidance (xlsx) result into the guidance dialog this hook owns --
@@ -56,10 +59,6 @@ export interface UseIngestFlowDeps {
    *  of useTurnFlow, which must skip it (ADR-0051). */
   refreshServerState: (kind: SessionFlowKind) => Promise<void>;
   pollPersistError: () => Promise<void>;
-  /** The one viewed method an ingest touches (issue #229): clearForNewSource on
-   *  a Loaded outcome (viewedResult -> null; the next view is the hero,
-   *  ADR-0114). The hook never touches raw viewed state. */
-  viewed: Pick<UseViewedResult, "clearForNewSource">;
 }
 
 /** The transient in-flight ingest block's content model (issue #1485): the
@@ -106,6 +105,15 @@ export interface UseIngestFlow {
   // through TypeScript's void-return covariance once useSessionState
   // re-exports it.
   handleIngest: (path: string) => Promise<void>;
+  /** Load ONE external directory as a reference-form dataset (ADR-0156):
+   *  the composer commit chain's leading leg routes here (ADR-0157: the
+   *  menu stages; the ingest runs at the commit boundary). Synchronous
+   *  LoadOutcome routing (Loaded refreshes, Error surfaces the banner) --
+   *  the directory face has no NeedsGuidance branch, so no batch parking
+   *  and no guidance state exist on this path. Resolves true only on a
+   *  Loaded outcome: a false verdict stops the commit chain before the
+   *  file batch (the banner owns the failure face). */
+  handleIngestDirectory: (path: string) => Promise<boolean>;
   /** Multi-file ingest (ADR-0083, issue #351; #748 auto-resume): the composer
    *  "+" file section picks N files and hands them here. Files ingest
    *  SEQUENTIALLY through the same LoadOutcome routing as handleIngest; on a
@@ -156,15 +164,11 @@ export function useIngestFlow(
   sessionId: string,
   deps: UseIngestFlowDeps,
 ): UseIngestFlow {
-  const { intl, setMutationLoading, setError, refreshServerState, pollPersistError, viewed } = deps;
-  // Pull the single stable viewed method out of the injected `viewed` object so
-  // the handler dep arrays stay identity-stable: the parent rebuilds `viewed`
-  // every render, but the method inside is useCallback-stable (issue #229).
-  // setMutationLoading / setError are also listed in the dep arrays below -- both are
+  const { intl, setMutationLoading, setError, refreshServerState, pollPersistError } = deps;
+  // setMutationLoading / setError are listed in the dep arrays below -- both are
   // useState-dispatch-stable, but listing them satisfies exhaustive-deps now
   // that they arrive via injection (mirrors useTurnFlow, issue #230) and does
   // not change handler identity.
-  const { clearForNewSource } = viewed;
   const [guidance, setGuidance] = useState<{ request: GuidanceRequest; path: string } | null>(null);
   const [guidanceError, setGuidanceError] = useState<AppError | null>(null);
   const [haltedRemaining, setHaltedRemaining] = useState<number | null>(null);
@@ -179,7 +183,7 @@ export function useIngestFlow(
   const batchStartedAtRef = useRef<number | null>(null);
 
   // Route ONE file's LoadOutcome into its side effects (issue #351 split):
-  // - Loaded -> no side effect here (the caller refreshes + clears viewed).
+  // - Loaded -> no side effect here (the caller refreshes; ingest is silent on tabs, #1689).
   // - NeedsGuidance -> open the guidance dialog (this hook's state).
   // - Error -> loadErrorDisplay, tagged "load".
   // Returns the route kind so the caller decides refresh + (batch) continuation.
@@ -240,7 +244,7 @@ export function useIngestFlow(
   // Run ONE segment of a multi-file batch (issue #748 auto-resume split):
   // sequential ingestFile calls until the queue DRAINS, PARKS on
   // NeedsGuidance, or HALTS terminally (Error route / IPC reject). A segment
-  // refreshes + clears viewed ONCE at its end when at least one file loaded
+  // refreshes ONCE at its end when at least one file loaded
   // IN that segment -- the pre-park run and each post-guidance continuation
   // are separate segments. Settlement order matters: resolve runs AFTER the
   // refresh so the #500 gate's pending question can never race the
@@ -333,7 +337,6 @@ export function useIngestFlow(
       if (loadedAny) {
         try {
           await refreshServerState("load");
-          clearForNewSource();
         } catch (e) {
           // Post-loop escape guard: everything past the ingest loop was
           // otherwise unguarded -- an exception here would reject the segment
@@ -355,11 +358,11 @@ export function useIngestFlow(
       }
       void pollPersistError();
     },
-    [sessionId, routeIngestOutcome, haltBatch, refreshServerState, pollPersistError, intl, setMutationLoading, setError, clearForNewSource],
+    [sessionId, routeIngestOutcome, haltBatch, refreshServerState, pollPersistError, intl, setMutationLoading, setError],
   );
 
   // Load one source (PRD ingest entrypoint). Routes the LoadOutcome:
-  // - Loaded -> generic refresh + clear viewed (a fresh source has no result).
+  // - Loaded -> generic refresh (ingest is silent on tabs, #1689).
   // - NeedsGuidance -> open the guidance dialog (this hook's state).
   // - Error -> loadErrorDisplay, tagged "load".
   const handleIngest = useCallback(
@@ -376,7 +379,6 @@ export function useIngestFlow(
         if (route === "Loaded") {
           await refreshServerState("load");
           // A freshly-added source has no result yet -> hero / active default.
-          clearForNewSource();
         }
       } catch (e) {
         setError(toAppError(e, intl, "load"));
@@ -387,7 +389,42 @@ export function useIngestFlow(
         void pollPersistError();
       }
     },
-    [sessionId, routeIngestOutcome, refreshServerState, pollPersistError, intl, setMutationLoading, setError, clearForNewSource],
+    [sessionId, routeIngestOutcome, refreshServerState, pollPersistError, intl, setMutationLoading, setError],
+  );
+
+  // Load one external directory as a reference-form dataset (ADR-0156).
+  // The single-item twin of handleIngest's non-guidance half: same progress
+  // block shape (1 of 1, the directory path as the current path), same
+  // Loaded refresh / Error banner routing. NeedsGuidance cannot occur on
+  // this face, so the outcome routing is a two-way split. The boolean
+  // verdict (ADR-0157): true only on Loaded -- a false verdict (Error route
+  // or IPC reject) stops the commit chain before the file batch; the banner
+  // owns the failure face.
+  const handleIngestDirectory = useCallback(
+    async (path: string): Promise<boolean> => {
+      setHaltedRemaining(null);
+      setMutationLoading(true);
+      setError(null);
+      batchStartedAtRef.current = Date.now();
+      setIngestProgress({ currentPath: path, index: 1, total: 1, startedAt: batchStartedAtRef.current });
+      try {
+        const route = routeIngestOutcome(await ingestDirectory(sessionId, path), path);
+        if (route === "Loaded") {
+          await refreshServerState("load");
+          return true;
+        }
+        return false;
+      } catch (e) {
+        setError(toAppError(e, intl, "load"));
+        return false;
+      } finally {
+        setMutationLoading(false);
+        setIngestProgress(null);
+        batchStartedAtRef.current = null;
+        void pollPersistError();
+      }
+    },
+    [sessionId, routeIngestOutcome, refreshServerState, pollPersistError, intl, setMutationLoading, setError],
   );
 
   // Load a multi-select batch (ADR-0083, issue #351; #748 auto-resume) -- see
@@ -451,7 +488,6 @@ export function useIngestFlow(
           parkedBatchRef.current = null;
           try {
             await refreshServerState("load");
-            clearForNewSource();
             // Auto-resume (#748): the guided file loaded, so the queued
             // remainder continues through the same LoadOutcome routing --
             // re-parking on the next NeedsGuidance, halting on Error.
@@ -503,7 +539,7 @@ export function useIngestFlow(
         void pollPersistError();
       }
     },
-    [guidance, sessionId, runBatchSegment, refreshServerState, pollPersistError, intl, setMutationLoading, setError, clearForNewSource],
+    [guidance, sessionId, runBatchSegment, refreshServerState, pollPersistError, intl, setMutationLoading, setError],
   );
 
   // Cancel the guidance dialog. With a parked batch this is the cancel-halt
@@ -546,6 +582,7 @@ export function useIngestFlow(
     haltedRemaining,
     ingestProgress,
     handleIngest,
+    handleIngestDirectory,
     handleIngestMany,
     handleGuidedSubmit,
     handleGuidedCancel,

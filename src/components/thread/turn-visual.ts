@@ -227,15 +227,18 @@ export function findMentionedDataset(
 // kind match a stale anchor (ADR-0047 chip-trace). Causality guarantees the
 // invalidating event follows the turn; "nearest one" resolves same-source
 // repeated lifecycles. No event_id is stored (ADR-0047 YAGNI) -- the match is
-// derived from the existing thread. StaleReason is now the invalidating subset
-// of SourceLifecycleKind (types/lifecycle.ts), so anchor.reason compares to entry.data.kind
-// directly with no conversion function. Returns null when no event follows
-// (resume / stale-map inconsistency); the caller renders the chip disabled then.
+// derived from the existing thread. A discard (issue #1712) is NOT a source
+// event and appends no lifecycle entry, so it has no jump target by
+// construction. For the source-event reasons the anchor compares to
+// entry.data.kind directly. Returns null when no event follows (resume /
+// stale-map inconsistency / discard); the caller renders the chip disabled
+// then.
 export function findStaleSourceIdx(
   entries: ThreadEntry[],
   turnIdx: number,
   anchor: StaleAnchor,
 ): number | null {
+  if (anchor.reason === "Discarded") return null;
   for (let i = turnIdx + 1; i < entries.length; i++) {
     const e = entries[i];
     if (
@@ -252,7 +255,9 @@ export function findStaleSourceIdx(
 // Concise verb for the stale causal surfaces (ADR-0041 honest split, ADR-0052 i18n):
 // a Replaced source -> "Source updated" (the SQL still physically runs on the
 // new backing; v1 just does not recompute); a Deleted source -> "Upstream
-// deleted" (the reference name is gone, truly unavailable). The wording split
+// deleted" (the reference name is gone, truly unavailable); a Discarded
+// result -> "Result discarded" (issue #1712: no source event, no jump target).
+// The wording split
 // signals whether the user could re-ask to recover the result. Distinct from
 // the working-set list's stale row: its badge is the short "Stale" chip with
 // the full causal sentence on its Radix tooltip (workingSet.staleRow.hint,
@@ -269,6 +274,11 @@ export function staleChipVerb(intl: IntlShape, reason: StaleReason): string {
       return intl.formatMessage({
         id: "thread.staleChip.deleted",
         defaultMessage: "Upstream deleted",
+      });
+    case "Discarded":
+      return intl.formatMessage({
+        id: "thread.staleChip.discarded",
+        defaultMessage: "Result discarded",
       });
     default: {
       const unhandled: never = reason;
@@ -520,19 +530,35 @@ export function runtimeMarkerName(runtime: TurnRuntime | undefined): RuntimeMark
   return { adapterId, persistedName: displayName };
 }
 
-// ADR-0151's live reveal line: a round is revealed in place once a later
-// prose section exists -- the next prose seals every round before it, so
-// its thinking fold + call rows land at their settle position. The rounds
-// after the last prose section stay in the activity line's fold (its
-// count and its expand face); a turn with no prose section at all reveals
-// nothing -- the whole history rides the line (the pre-prose posture).
-// "A prose section exists" reads text !== undefined, which is sound only
-// because every Rust producer normalizes empty prose away (tool_calling's
-// Some("") filter, the codex and claude stream adapters' empty-text
-// guards) -- a defined text is always non-empty on the wire.
-export function liveRoundRevealed(
-  rounds: ReadonlyArray<{ text?: string }>,
-  i: number,
-): boolean {
-  return rounds.slice(i + 1).some((round) => round.text !== undefined);
+// The step fold's head label (issue #1604, recalibrated on the device):
+// a trace prefix over per-tool call counts -- "Trace · explore ×3
+// · describe ×1". The counts stay bare of a completion word -- the tool
+// name is still the call's identity, and the operation category alone
+// collapsed to noise on a single-category round (a data-exploration turn
+// of all reads read as an undifferentiated 读 ×N). Order is first
+// appearance -- the trace is append-only within a round, so re-renders
+// never reshuffle it, and tool names are untranslated data, so locale
+// switches cannot either. The category stays on the row's OperationBadge.
+// Shared by the settled step fold and the live exchange's sealed round
+// blocks (#1656): the live fold head and the settled one are the same
+// string, so the settle swap moves nothing.
+export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }>): string {
+  // A Map keeps its insertion order, which over an append-only trace is
+  // the first-appearance order above.
+  const counts = new Map<string, number>();
+  for (const call of calls) {
+    counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+  }
+  return [
+    intl.formatMessage({
+      id: "thread.trace.stepCompleted",
+      defaultMessage: "Trace",
+    }),
+    ...Array.from(counts, ([tool, count]) =>
+      intl.formatMessage(
+        { id: "thread.trace.toolCount", defaultMessage: "{tool} ×{count}" },
+        { tool, count },
+      ),
+    ),
+  ].join(" · ");
 }

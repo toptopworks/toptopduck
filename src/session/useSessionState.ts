@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIntl } from "react-intl";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { conversation, takePersistError, takeSourceNotices } from "../api";
+import {
+  conflictKeepMine,
+  conflictSaveAsNew,
+  conversation,
+  peekPendingConflict,
+  takePersistError,
+  takeSourceNotices,
+} from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { sessionKeys } from "./queryKeys";
 import { useIngestFlow, type IngestProgress } from "./useIngestFlow";
@@ -11,35 +18,31 @@ import {
   type UseWorkingSetSurfacesBase,
 } from "./useWorkingSet";
 import { useTurnFlow, type LiveTurn } from "./useTurnFlow";
-import { useArtifactAutoOpen } from "./useArtifactAutoOpen";
-import { useViewedResult } from "./useViewedResult";
 import { useRightSidebarCollapse } from "./useRightSidebarCollapse";
 import type { ApprovalEntry } from "./useApprovalEvents";
-import {
-  deriveRightSidebarContent,
-  type ViewedResult,
-  type RightSidebarContent,
-} from "./workspace";
+import { findLatestMaterializedPrimary } from "./workspace";
 import type { AppError, SessionFlowKind } from "../types/error";
-import type { DatasetDescriptor, GuidanceRequest, SheetGuidance, StaleAnchor } from "../types/dataset";
-import type { SaveError, SourceNotice } from "../types/session";
+import type { GuidanceRequest, SheetGuidance, StaleAnchor, WorkingSetRow } from "../types/dataset";
+import type { PendingConflict, SaveError, SourceNotice } from "../types/session";
 import type { ThreadEntry } from "../types/thread";
 
 // Per-session state + actions (ADR-0051). The shell (<App>) creates the
 // session id and renders <SessionPane key={sid} sessionId={sid} />; this hook
 // owns everything inside: server state (thread via TanStack Query; the
 // working-set descriptors via the useWorkingSet read slice) and client UI
-// state (viewedResult / loading / dialogs). The hook IS the ADR-0051
+// state (the fold posture / loading / dialogs -- the open tabs + active
+// pointer live in the pane, #1689). The hook IS the ADR-0051
 // "per-tab component autonomy" -- a future multi-session shell renders one
 // SessionPane per open id and the keyed caches stay isolated by the
 // `['session', sid, ...]` prefix.
 //
 // ADR-0123: the working-set DOMAIN (its mutations, delete machine, pick
-// resolution, and preview) lives in the useWorkingSet seam, consumed by the
-// working-set tab directly. This hook stays the turn-flow orchestration --
+// resolution, and preview) lives in the useWorkingSet seam, hosted by the
+// session pane (the active dataset tab's detail face -- the master-detail
+// tab retired, #1689). This hook stays the turn-flow orchestration --
 // it re-exposes the read slice's descriptors for the pane's own surfaces
-// (rail badges, Targets chip, error aggregation, hero empties) and hands the
-// ingest flow + the tab the mutation surfaces (error banner / busy union /
+// (rail badges, error aggregation) and hands the
+// ingest flow + the pane the mutation surfaces (error banner / busy union /
 // persist poll) that keep cross-domain reporting pane-level.
 
 // AppError / AppErrorKind / SessionFlowKind live in ../types/error (issue
@@ -56,7 +59,7 @@ const EMPTY_THREAD: ThreadEntry[] = [];
 
 export interface UseSessionState {
   // Server state (ADR-0051): backend is truth.
-  datasets: DatasetDescriptor[];
+  datasets: WorkingSetRow[];
   activeName: string | null;
   thread: ThreadEntry[];
   // Derived from the working set (runtime truth, ADR-0051). Shared with the
@@ -68,14 +71,22 @@ export interface UseSessionState {
    *  aggregate is the pane's only error signal -- it drives the session-level
    *  disclosure banner. */
   queryErrors: ReadonlyArray<Error>;
+  /** #1689 review: true while the thread and the working-set descriptors
+   *  both hold real data (not a loading / cache-reset fallback). The pane's
+   *  prune pass gates on it -- the reset window must not read the empty
+   *  fallback as a GC and wipe the tab group. */
+  sourcesReady: boolean;
   // Client UI state.
-  viewedResult: ViewedResult | null;
-  rightSidebarContent: RightSidebarContent;
   /** ADR-0083 (issue #298): the right sidebar's fold. Cold-start collapsed;
-   *  the first result_N promotion auto-expands once, then it is manual. The
-   *  one-shot is session-scoped (issue #771): a remount onto an
-   *  already-materialized session does not re-arm it. */
+   *  the session's first content landing auto-expands a closed panel once
+   *  (ADR-0155's single rule, subsuming the ADR-0083 one-shot and its #771
+   *  init scan), then it is manual. The open tabs + active pointer live in
+   *  the pane (#1689) -- this hook owns only the fold posture. */
   rightSidebarCollapsed: boolean;
+  /** Issue #1685: the expanded panel's fullwidth posture (session-ephemeral,
+   *  reset by the fold). The pane renders it as the session-body's
+   *  .right-sidebar-fullwidth class + reports it to the shell-level bar. */
+  rightSidebarFullwidth: boolean;
   /** Derived union (turnLoading || mutationLoading): the pane-consumption
    *  ADR-0040 execution-window gate -- either domain in flight disables. */
   loading: boolean;
@@ -96,6 +107,13 @@ export interface UseSessionState {
    *  rendered via the locale catalog in the session pane's persist-warning
    *  banner. null after a clean save or once read. */
   persistError: SaveError | null;
+  /** Issue #1715 (ADR-0035 D3): the pending external-change conflict that
+   *  suspended the auto-write, polled NON-consumingly after every settle
+   *  point that also polls `persistError`. Non-null renders the conflict
+   *  decision face (reload / keep mine / save as new); a resolution that
+   *  lands clears it here while the decision commands clear the backend
+   *  slot. While it is non-null the session's changes are NOT on disk. */
+  pendingConflict: PendingConflict | null;
   /** ADR-0136: source status notices from a watermark-hit resume -- the open
    *  succeeded but a source file is missing / changed since settle. Drained
    *  once per pane mount; rendered as a right-sidebar notice. */
@@ -119,6 +137,14 @@ export interface UseSessionState {
   // QuestionBar consumer accepts it via void-return covariance.
   handleAsk: (question: string, invocations?: string[]) => Promise<void>;
   handleCancel: () => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3 "Keep Mine"): resolve the pending conflict by
+   *  force-writing the in-memory recipe over the external edit; a failed
+   *  resolution write lands on the persist-error banner. */
+  handleConflictKeepMine: () => Promise<void>;
+  /** Issue #1715 (ADR-0035 D3 "Save As New"): resolve by writing to a new
+   *  path and re-binding. Resolves true only when landed -- the caller then
+   *  re-points the shell's open-set entry at the new path. */
+  handleConflictSaveAsNew: (newPath: string) => Promise<boolean>;
   /** The synchronous live-turn probe (mirrors UseTurnFlow.hasLiveTurn,
    *  issue #1503). */
   hasLiveTurn: () => boolean;
@@ -132,29 +158,30 @@ export interface UseSessionState {
    *  the cold-start auto-ask on it. The bar's handleIngestFiles consumer
    *  accepts it via void-return covariance. */
   handleIngestMany: (paths: string[]) => Promise<boolean>;
+  /** Load ONE external directory as a reference-form dataset (ADR-0156):
+   *  the commit chain's leading leg (ADR-0157). Two-way LoadOutcome routing
+   *  (no guidance branch on this face), resolving true only on Loaded; see
+   *  useIngestFlow. */
+  handleIngestDirectory: (path: string) => Promise<boolean>;
   handleGuidedSubmit: (sheetGuidance: SheetGuidance[]) => void;
   handleGuidedCancel: () => void;
   /** Preview-window pager feed for the GuidedLoadDialog (issue #750): rows
    *  [offset, offset + limit) of the parked workbook's sheet, served from
    *  the backend retention (zero re-parse per page). */
   fetchGuidanceWindow: (sheetName: string, offset: number, limit: number) => Promise<string[][]>;
-  handleSelectResult: (referenceName: string) => void;
-  /** ADR-0124 Decision 3 (issue #1088): rail artifact-card row click --
-   *  moves viewedResult onto the file view and opens the right sidebar (the
-   *  handleSelectResult twin, keyed by the manifest entry's path). */
-  handleSelectFile: (path: string) => void;
-  /** Issue #1093: an in-stream fence chart click -- moves viewedResult onto
-   *  the viz view and opens the right sidebar (the handleSelectFile twin, keyed
-   *  by the fence's raw spec text). */
-  handleSelectViz: (spec: string) => void;
-  /** Issue #757: the history indicator's "back to latest" exit -- moves
-   *  viewedResult to the latest Materialized turn's primary (hero fallback
-   *  when the thread materialized none). The exit only renders while a result
-   *  is showing, so the right sidebar is already expanded: a plain passthrough,
-   *  no fold composition. */
-  handleJumpToLatest: () => void;
+  /** ADR-0155 (#1689): surface the panel without moving any tab -- the
+   *  manual entries (the conversation-entry session entries / the start-tab
+   *  row clicks compose their tab moves in the pane, then call this). */
+  expandRightSidebar: () => void;
+  /** The strip-empty fold (#1690 follow-up): the panel folds when the last
+   *  content tab closes (the start tab's sole-tab close is withheld, so the
+   *  start face never empties the strip); the header toggle is the way
+   *  back, landing on the start tab. */
+  collapseRightSidebar: () => void;
   /** The session header's right-sidebar fold toggle (ADR-0083, issue #298). */
   handleToggleRightSidebar: () => void;
+  /** The tab-row cluster's fullwidth toggle (issue #1685). */
+  handleToggleRightSidebarFullwidth: () => void;
   clearError: () => void;
   /** Issue #763: refetch every session query currently in error state (the
    *  banner's Retry). Healthy queries keep their cached data untouched -- a
@@ -185,6 +212,11 @@ export function useSessionState(
    *  handler -- the composer registry's identity contract compares reported
    *  handlers by reference (see composerRegistry.ts). */
   onFirstTurnSettled?: (sessionId: string) => void,
+  /** #1689: a settled Materialized turn's primary landed -- the pane opens
+   *  its instance tab (open + jump). Called synchronously in the settle
+   *  continuation (before React re-renders on the cache write), beside the
+   *  first-result note, so the two sides of the landing stay one tick. */
+  onProduced?: (referenceName: string) => void,
 ): UseSessionState {
   const queryClient = useQueryClient();
   const intl = useIntl();
@@ -200,6 +232,7 @@ export function useSessionState(
     staleByReference,
     queryErrors: workingSetErrors,
     retryFailed: retryWorkingSetQueries,
+    loaded: descriptorsLoaded,
   } = useWorkingSetData(sessionId);
 
   const threadQuery = useQuery({
@@ -216,6 +249,13 @@ export function useSessionState(
   // feeds the retry below (refetch is a stable observer method, so the
   // callback's identity only moves when an error appears or clears).
   const { error: threadError, refetch: refetchThread } = threadQuery;
+  // #1689 review: the truth-source gate for the pane's prune pass. The tab
+  // liveness predicate reads the thread + descriptor snapshots, and a cache
+  // reset (the region retry) or an in-flight initial load reads as the EMPTY
+  // fallback -- pruning on that transient would wipe live tabs for a cache
+  // state, not a real drop. The gate passes only while both snapshots hold
+  // real data.
+  const sourcesReady = threadQuery.data !== undefined && descriptorsLoaded;
   const queryErrors = useMemo(() => {
     if (threadError === null) return workingSetErrors;
     return [...workingSetErrors, threadError];
@@ -226,35 +266,27 @@ export function useSessionState(
   }, [retryWorkingSetQueries, threadError, refetchThread]);
 
   // --- Client UI state -----------------------------------------------------
-  // viewedResult domain lives in useViewedResult (issue #229) -- see its header
-  // for the boundary. rightSidebarContent derivation stays here (fusion below).
-  const {
-    viewedResult,
-    selectResult,
-    selectFile,
-    selectViz,
-    markProduced,
-    clearForNewSource,
-    suppressInit,
-    jumpToLatest,
-  } = useViewedResult(thread);
-  // Right-sidebar fold (ADR-0083, issue #298): cold-start collapsed, the first
-  // promotion auto-expands once, then purely manual. Session-ephemeral plain
-  // state -- never persisted, reset on every pane mount (new / resume); the
-  // one-shot consumption derives from the thread (issue #771), so a remount
-  // onto an already-materialized session stays spent.
+  // Right-sidebar fold (ADR-0083 fold, ADR-0155 tabs; #1689: tabs live in
+  // cold-start collapsed; the session's FIRST materialized result landing
+  // auto-expands a closed panel once, then purely manual -- ingest stays
+  // silent on both the fold and the tabs, #1724). Session-ephemeral plain
+  // state: never persisted, reset on every pane mount (new / resume). The
+  // first-result truth rides the hasMaterializedResult derivation below into
+  // the hook (mount pin + forward-only tracking), so a resume onto an
+  // already-materialized session starts spent (issue #771). Materialized
+  // results ONLY: a dataset leg would spend the guard on ingest and starve
+  // the session's first result. A plain boolean: reference stability buys
+  // nothing here, so no memo.
+  const hasMaterializedResult = findLatestMaterializedPrimary(thread) !== null;
   const {
     rightSidebarCollapsed,
-    expandRightSidebar,
+    rightSidebarFullwidth,
     toggleRightSidebar,
-    notePromotion,
-  } = useRightSidebarCollapse(thread);
-  // ADR-0124 Decision 3 (issue #1088): the artifact auto-open one-shot.
-  // Composed here (like markProducedWithExpand below) so each hook keeps
-  // owning exactly one state domain: this fusion watches the thread for a
-  // freshly delivered manifest and moves the view + fold through the two
-  // semantic methods above.
-  useArtifactAutoOpen(thread, selectFile, expandRightSidebar);
+    expandRightSidebar,
+    collapseRightSidebar,
+    toggleRightSidebarFullwidth,
+    noteResultLanded,
+  } = useRightSidebarCollapse(hasMaterializedResult);
   // Two loading domains (kept apart so the shell bar keys off the turn domain
   // only -- a dataset mutation's loading flag leaking into the shell bar made
   // the Ask/Stop button flip for the mutation's whole in-flight window):
@@ -270,6 +302,7 @@ export function useSessionState(
   const loading = turnLoading || mutationLoading;
   const [error, setError] = useState<AppError | null>(null);
   const [persistError, setPersistError] = useState<SaveError | null>(null);
+  const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
   const [sourceNoticesFor, setSourceNoticesFor] = useState<{
     sid: string;
     notices: SourceNotice[];
@@ -306,20 +339,109 @@ export function useSessionState(
       });
   }, [sessionId]);
 
-  // --- Derived: right sidebar content --------------------------------------
-  const rightSidebarContent = useMemo(
-    () => deriveRightSidebarContent(thread, viewedResult, staleByReference),
-    [thread, viewedResult, staleByReference],
-  );
-
   // --- Helpers -------------------------------------------------------------
+  // Issue #1715 (ADR-0035 D3): the non-consuming conflict snapshot. NEVER a
+  // consuming take here -- while the conflict is pending the suspended write
+  // never re-runs the external-change check, so a consumed signal leaves the
+  // UI reading auto-saved until the NEXT settle's auto-write re-arms the
+  // conflict (the clobber stays unreachable; the poll's idempotency does not).
+  // The epoch quashes the decision/poll race: a peek dispatched BEFORE a
+  // decision can resolve AFTER the decision cleared the face, and its
+  // pre-decision Some would resurrect a face the backend already cleared.
+  // Every decision bumps the epoch; a poll applies its result only while
+  // its epoch is still current.
+  const conflictEpochRef = useRef(0);
+  const pollPendingConflict = useCallback(async () => {
+    const epoch = conflictEpochRef.current;
+    try {
+      const conflict = await peekPendingConflict(sessionId);
+      if (conflictEpochRef.current === epoch) {
+        setPendingConflict(conflict);
+      }
+    } catch {
+      // swallow -- conflict polling must not surface its own failure.
+    }
+  }, [sessionId]);
+
   const pollPersistError = useCallback(async () => {
     try {
       setPersistError(await takePersistError(sessionId));
     } catch {
       // swallow -- persist-status polling must not surface its own failure.
     }
+    // Issue #1715: the conflict poll rides the persist-error poll -- every
+    // settle point that could have recorded a write failure could equally
+    // have suspended the write on a conflict. The peek is non-consuming, so
+    // the extra leg is harmless on the clean path.
+    await pollPendingConflict();
+  }, [sessionId, pollPendingConflict]);
+
+  // Issue #1715: one poll on mount -- a conflict that armed before this
+  // mount (a pane remount after an error-boundary retry, the app window
+  // rehydrating) must surface without waiting for the next settle point.
+  // Peek is non-consuming, so the StrictMode double-invoke is harmless. The
+  // .then shape (not the shared async poll helper) keeps the setState in a
+  // subscription callback with a cancel flag -- the usePersistedSessions
+  // mount-scan convention.
+  useEffect(() => {
+    let cancelled = false;
+    const epoch = conflictEpochRef.current;
+    peekPendingConflict(sessionId)
+      .then((conflict) => {
+        if (!cancelled && conflictEpochRef.current === epoch) {
+          setPendingConflict(conflict);
+        }
+      })
+      .catch(() => {
+        // swallow -- mount polling must not surface its own failure.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [sessionId]);
+
+  /** Issue #1715 (ADR-0035 D3 "Keep Mine"): force-write the in-memory recipe
+   *  over the externally-edited file and resume auto-writes. A failed
+   *  resolution write lands on the persist-error banner (the same
+   *  honest-signal posture) and the backend conflict stays pending, so the
+   *  decision face stays up until a resolution actually lands. */
+  const handleConflictKeepMine = useCallback(async () => {
+    conflictEpochRef.current += 1;
+    try {
+      const failure = await conflictKeepMine(sessionId);
+      if (failure) {
+        setPersistError(failure);
+        return;
+      }
+      setPendingConflict(null);
+    } catch (e) {
+      setError(toAppError(e, intl, "shell"));
+    }
+  }, [sessionId, intl, setError]);
+
+  /** Issue #1715 (ADR-0035 D3 "Save As New"): write the in-memory recipe to
+   *  the user-picked path and re-bind the session to it. Resolves true only
+   *  when the re-bind landed -- the caller then re-points the shell's
+   *  open-set entry at the new path. A failed write lands on the
+   *  persist-error banner; the backend conflict stays pending. */
+  const handleConflictSaveAsNew = useCallback(
+    async (newPath: string): Promise<boolean> => {
+      conflictEpochRef.current += 1;
+      try {
+        const failure = await conflictSaveAsNew(sessionId, newPath);
+        if (failure) {
+          setPersistError(failure);
+          return false;
+        }
+        setPendingConflict(null);
+        return true;
+      } catch (e) {
+        setError(toAppError(e, intl, "shell"));
+        return false;
+      }
+    },
+    [sessionId, intl, setError],
+  );
 
   /** Invalidate the session descriptors through the working-set seam's
    *  cascade (ADR-0123: the fan-out's sole owner). A failure here surfaces
@@ -343,22 +465,26 @@ export function useSessionState(
   // distinct from the generic refreshServerState used by the ingest mutations.
   // Driven through injected deps; this hook never reaches for
   // the raw queryClient / viewed setters for turn work.
-  // A settled Materialized turn moves viewedResult (the useViewedResult seam)
-  // AND spends the right sidebar's auto-expand one-shot (ADR-0083, issue #298):
-  // the session's first result_N opens the panel with the produced dataset,
-  // later promotions never steal focus. Composed here (not inside either
-  // hook) so each hook keeps owning exactly one state domain.
-  // INVARIANT: markProduced must run unconditionally before notePromotion --
-  // notePromotion spends the one-shot whether or not viewedResult actually
-  // moved, so any future guard inside markProduced would desync the two
-  // ("one-shot spent but the panel points nowhere"). useViewedResult's
-  // markProduced is unconditional by contract; keep it so.
+  // A settled Materialized turn opens its instance tab (the pane's onProduced:
+  // open + jump, #1689) AND rides the right sidebar's first-result auto-expand
+  // (ADR-0155's single rule, replacing the ADR-0083 one-shot): the session's
+  // first result opens the closed panel; later promotions never steal the
+  // FOLD (the tab jump itself is unconditional). Composed here (not inside
+  // either hook) so each hook keeps owning exactly one state domain.
+  // INVARIANT: onProduced must run unconditionally before noteResultLanded
+  // -- noteResultLanded spends the first-result guard whether or not the
+  // panel actually moved (its own closed-panel check), so any future guard
+  // inside onProduced would desync the two ("result seen but the panel
+  // points nowhere"). The pane's onProduced is unconditional by contract;
+  // keep it so. The guard itself reads the PRE-landing truth: the settle
+  // continuation runs before React re-renders on the cache write, so the
+  // hook's tracked ref still holds the pre-landing value here.
   const markProducedWithExpand = useCallback(
     (referenceName: string) => {
-      markProduced(referenceName);
-      notePromotion();
+      onProduced?.(referenceName);
+      noteResultLanded();
     },
-    [markProduced, notePromotion],
+    [onProduced, noteResultLanded],
   );
   const {
     liveTurn,
@@ -371,7 +497,7 @@ export function useSessionState(
     setTurnLoading,
     setError,
     pollPersistError,
-    viewed: { markProduced: markProducedWithExpand, suppressInit },
+    viewed: { markProduced: markProducedWithExpand },
     approvals,
     onApprovalsSettled,
   });
@@ -422,6 +548,7 @@ export function useSessionState(
     haltedRemaining,
     ingestProgress,
     handleIngest,
+    handleIngestDirectory,
     handleIngestMany,
     handleGuidedSubmit,
     handleGuidedCancel,
@@ -434,58 +561,14 @@ export function useSessionState(
       setError,
       refreshServerState,
       pollPersistError,
-      viewed: { clearForNewSource },
     },
-  );
-
-  // Rail result selection (preview card / result link, ADR-0083 issue #298):
-  // moves viewedResult (the move rule lives in useViewedResult) AND opens the
-  // right sidebar when folded -- the rail and the panel are dual views of the
-  // same dataset, so a rail selection must surface its panel half.
-  // INVARIANT: callers must pass a referenceName that exists in the thread --
-  // selectResult is unconditional, so a stale / foreign name would expand the
-  // panel onto an empty right sidebar. Both current callers (result-link +
-  // preview card) source the name from primary.dataset.reference_name, which
-  // is always in-thread; add a guard here if that ever changes.
-  const handleSelectResult = useCallback(
-    (referenceName: string) => {
-      selectResult(referenceName);
-      expandRightSidebar();
-    },
-    [selectResult, expandRightSidebar],
-  );
-
-  // The artifact twin (ADR-0124 Decision 3): a rail artifact-card row moves
-  // the view onto the file AND surfaces its panel half -- the same
-  // move-and-open composition, keyed by the manifest entry's path. The same
-  // invariant holds: callers source the path from the thread's manifest, so
-  // the selection always resolves.
-  const handleSelectFile = useCallback(
-    (path: string) => {
-      selectFile(path);
-      expandRightSidebar();
-    },
-    [selectFile, expandRightSidebar],
-  );
-
-  // The viz twin (issue #1093): an in-stream fence click moves the view onto
-  // the chart AND surfaces its panel half -- the same move-and-open
-  // composition. The spec text is self-contained, so the selection always
-  // resolves; the panel exits ride the shared displacements (rail click /
-  // markProduced / artifact auto-open), never a dedicated rule.
-  const handleSelectViz = useCallback(
-    (spec: string) => {
-      selectViz(spec);
-      expandRightSidebar();
-    },
-    [selectViz, expandRightSidebar],
   );
 
   const clearError = useCallback(() => setError(null), []);
 
-  // ADR-0123: the bundle the working-set tab's seam consumes as its
+  // ADR-0123: the bundle the working-set seam's pane host consumes as its
   // reporting sinks. A plain object: nothing compares the bundle's
-  // identity (the seam destructures the methods and the tab is not
+  // identity (the seam destructures the methods and the pane is not
   // memoized), and the methods inside are dispatch- or useCallback-stable.
   const mutationSurfaces = { setError, setMutationLoading, pollPersistError };
 
@@ -495,14 +578,15 @@ export function useSessionState(
     thread,
     staleByReference,
     queryErrors,
-    viewedResult,
-    rightSidebarContent,
+    sourcesReady,
     rightSidebarCollapsed,
+    rightSidebarFullwidth,
     loading,
     turnLoading,
     liveTurn,
     error,
     persistError,
+    pendingConflict,
     sourceNotices,
     guidance,
     guidanceError,
@@ -511,16 +595,18 @@ export function useSessionState(
     handleAsk: handleAskWithAutoName,
     handleCancel,
     hasLiveTurn,
+    handleConflictKeepMine,
+    handleConflictSaveAsNew,
     handleIngest,
+    handleIngestDirectory,
     handleIngestMany,
     handleGuidedSubmit,
     handleGuidedCancel,
     fetchGuidanceWindow,
-    handleSelectResult,
-    handleSelectFile,
-    handleSelectViz,
-    handleJumpToLatest: jumpToLatest,
+    expandRightSidebar,
+    collapseRightSidebar,
     handleToggleRightSidebar: toggleRightSidebar,
+    handleToggleRightSidebarFullwidth: toggleRightSidebarFullwidth,
     clearError,
     handleRetryQueries,
     mutationSurfaces,

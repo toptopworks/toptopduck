@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // layer for the domain knowledge that previously lived dispersed through
 // useSessionState / SessionPane / RightSidebarWorkingSet: the invalidation
 // cascade (three-key fan-out + previewRows nested-prefix inheritance), the
-// active-source delete state machine, and the detail-pick resolution +
+// source delete routing, and the detail-pick resolution +
 // preview gating. The component layer keeps only the render contract
 // (RightSidebarWorkingSet.test). Runs offline via vi.mock on the api entries.
 
@@ -22,18 +22,19 @@ vi.mock("../../api", async (importOriginal) => {
     renameDataset: vi.fn(),
     replaceSource: vi.fn(),
     removeSource: vi.fn(),
-    removeActiveSource: vi.fn(),
+    discardResult: vi.fn(),
     setDatasetPrivacy: vi.fn(),
     previewDeleteImpact: vi.fn(),
+    previewDiscardImpact: vi.fn(),
   };
 });
 
 import {
   activeDataset,
+  discardResult,
   listWorkingSet,
   previewDeleteImpact,
   readRows,
-  removeActiveSource,
   removeSource,
   renameDataset,
   replaceSource,
@@ -253,84 +254,75 @@ describe("useWorkingSet", () => {
     });
   });
 
-  describe("active-source delete state machine", () => {
-    it("routes an active-source delete with others remaining through the confirm machine", async () => {
-      const { result } = setup();
-      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
-
-      await act(async () => {
-        result.current.handleDelete("people");
-      });
-      expect(result.current.pendingActiveDelete?.reference_name).toBe("people");
-      expect(removeSource).not.toHaveBeenCalled();
-      expect(removeActiveSource).not.toHaveBeenCalled();
-
-      // Cancel is a no-op: nothing crosses IPC and the machine closes.
-      act(() => {
-        result.current.handleCancelActiveDelete();
-      });
-      expect(result.current.pendingActiveDelete).toBeNull();
-      expect(removeActiveSource).not.toHaveBeenCalled();
-    });
-
-    it("confirm runs removeActiveSource with the continuation, closes the machine, and cascades", async () => {
-      vi.mocked(removeActiveSource).mockResolvedValue(undefined);
-      const { result, invalidateSpy } = setup();
-      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
-      await act(async () => {
-        result.current.handleDelete("people");
-      });
-      invalidateSpy.mockClear();
-
-      await act(async () => {
-        result.current.handleConfirmActiveDelete("orders");
-      });
-      expect(removeActiveSource).toHaveBeenCalledWith(SID, "people", "orders");
-      expect(result.current.pendingActiveDelete).toBeNull();
-      expect(
-        invalidateSpy.mock.calls.some(
-          ([filters]) =>
-            JSON.stringify(filters?.queryKey) === JSON.stringify(sessionKeys.workingSet(SID)),
-        ),
-      ).toBe(true);
-    });
-
-    it("deletes a non-active source and the last remaining source directly", async () => {
+  describe("source delete routing", () => {
+    it("deletes any source directly, including the most recently uploaded one", async () => {
       vi.mocked(removeSource).mockResolvedValue(undefined);
       const { result } = setup();
       await waitFor(() => expect(result.current.datasets).toHaveLength(2));
-      await act(async () => {
-        result.current.handleDelete("orders");
-      });
-      expect(removeSource).toHaveBeenCalledWith(SID, "orders");
-      expect(result.current.pendingActiveDelete).toBeNull();
 
-      // The LAST active source also goes straight through: with nothing left
-      // to continue to, the confirm dialog has no candidates to offer.
+      // "people" is the resolved active dataset; ADR-0158 retires the
+      // continuation dialog, so it goes straight through removeSource.
+      await act(async () => {
+        result.current.handleDelete("people");
+      });
+      expect(removeSource).toHaveBeenCalledWith(SID, "people");
+
       const last = setup([PEOPLE]);
       await waitFor(() => expect(last.result.current.datasets).toHaveLength(1));
       await act(async () => {
         last.result.current.handleDelete("people");
       });
       expect(removeSource).toHaveBeenCalledWith(SID, "people");
-      expect(last.result.current.pendingActiveDelete).toBeNull();
     });
 
-    it("keeps the machine open when the confirmed removal fails", async () => {
-      vi.mocked(removeActiveSource).mockRejectedValue(new Error("boom"));
+    it("tags a failed removal with the delete kind", async () => {
+      vi.mocked(removeSource).mockRejectedValue(new Error("boom"));
       const { result, surfaces } = setup();
       await waitFor(() => expect(result.current.datasets).toHaveLength(2));
+
       await act(async () => {
         result.current.handleDelete("people");
       });
-      await act(async () => {
-        result.current.handleConfirmActiveDelete("orders");
-      });
-      // The dialog stays mounted for retry; the failure reports verb-tagged
-      // into the pane-level banner sink.
-      expect(result.current.pendingActiveDelete?.reference_name).toBe("people");
+
       await waitFor(() => expect(surfaces.setError).toHaveBeenCalled());
+      // The delete label is a bare literal at the call site: this pins that
+      // removal failures land under their own banner kind.
       expect(vi.mocked(surfaces.setError).mock.calls.at(-1)?.[0]?.kind).toBe("delete");
+    });
+  });
+
+  describe("result discard routing", () => {
+    it("routes handleDiscard through discardResult and refreshes the cascade", async () => {
+      vi.mocked(discardResult).mockResolvedValue(undefined);
+      const { result, invalidateSpy } = setup();
+      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
+
+      await act(async () => {
+        result.current.handleDiscard("result_1");
+      });
+      expect(discardResult).toHaveBeenCalledWith(SID, "result_1");
+      expect(
+        invalidateSpy.mock.calls.some(
+          ([filters]) =>
+            JSON.stringify(filters?.queryKey) ===
+            JSON.stringify(sessionKeys.workingSet(SID)),
+        ),
+      ).toBe(true);
+    });
+
+    it("tags a failed discard with the discard kind", async () => {
+      vi.mocked(discardResult).mockRejectedValue(new Error("boom"));
+      const { result, surfaces } = setup();
+      await waitFor(() => expect(result.current.datasets).toHaveLength(2));
+
+      await act(async () => {
+        result.current.handleDiscard("result_1");
+      });
+
+      await waitFor(() => expect(surfaces.setError).toHaveBeenCalled());
+      expect(vi.mocked(surfaces.setError).mock.calls.at(-1)?.[0]?.kind).toBe(
+        "discard",
+      );
     });
   });
 

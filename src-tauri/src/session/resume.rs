@@ -1,15 +1,15 @@
 //! The resume module -- all session-restart logic in one place (ADR-0053
 //! Decision 3).
 //!
-//! [`Resumer`] owns phase 2/3/4: active-pointer resolution (pure logic over
-//! the working set + recipe), productive-SQL-chain replay (driving the shared
-//! [`Materializer`] trait), and conversation timeline rebuild (pure logic).
+//! [`Resumer`] owns phases 3/4: productive-SQL-chain replay (driving the
+//! shared [`Materializer`] trait) and conversation timeline rebuild (pure
+//! logic).
 //! It does NOT hold the [`super::Session`] -- phase methods borrow `working_set` /
 //! [`DispatchDeps`] and return structured results.
 //!
-//! [`super::Session::open_recipe`] is the entry point that owns the full 5-phase
+//! [`super::Session::open_recipe`] is the entry point that owns the full 4-phase
 //! orchestration: phase 1 (source re-ingest via [`super::Session::resume_sources`] +
-//! [`super::Session::resume_ingest_at`] + [`super::Session::resolve_source_path`]), phases 2-4
+//! [`super::Session::resume_ingest_at`] + [`super::Session::resolve_source_path`]), phases 3-4
 //! (delegated to [`Resumer`]), and phase 5 (persist). It lives here alongside
 //! the [`Resumer`] so a reader of resume holds one file, not two.
 //!
@@ -33,14 +33,14 @@ use std::sync::Arc;
 use super::companion;
 use super::materializer::{DispatchDeps, Materializer};
 use super::{
-    ActiveAbandoned, ActiveResolution, ResumeError, ResumeEvent, SourceIssue, SourceNotice,
-    SourceResolution, TimelineEntry, TurnAudit,
+    ResumeError, ResumeEvent, SourceIssue, SourceNotice, SourceResolution, TimelineEntry, TurnAudit,
 };
 use crate::cancel::CancelToken;
 use crate::ingest::schema::attach_sql;
 use crate::model::{
-    DatasetDescriptor, DatasetPrivacy, LoadError, RectifyProvenance, TraceEntryView, TraceRound,
-    TurnFailure, TurnOutcome, TurnProvenance, TurnRecord, TurnRuntime,
+    DatasetDescriptor, DatasetPrivacy, LineagePrecision, LoadError, RectifyProvenance, SourceKind,
+    StaleAnchor, StaleReason, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnProvenance,
+    TurnRecord, TurnRuntime,
 };
 use crate::persistence::read_recipe;
 use crate::persistence::recipe::{
@@ -58,8 +58,8 @@ use crate::workingset::WorkingSet;
 ///
 /// Historical role (pre-ADR-0056): this was the Rust-side backstop that
 /// `commands::reject_if_resuming` read to refuse a concurrent mutating IPC
-/// command (`ask` / `ingest_file` / `replace_source` / `remove_source` /
-/// `remove_active_source`) during resume -- without it, such a command would
+/// command (`ask` / `ingest_file` / `replace_source` / `remove_source`) during
+/// resume -- without it, such a command would
 /// silently operate on the stale pre-resume session and have its work
 /// overwritten when the resumed session lands (`*s = new_session`). The
 /// frontend's shared `loading` flag was the primary defense; this counter was
@@ -152,27 +152,6 @@ impl Drop for OpenRecipeGuard {
 
 // --- Resumer (ADR-0053 Decision 3) ------------------------------------------
 
-/// Phase 2 decision summary returned by [`Resumer::resolve_active`]. The
-/// method has ALREADY written the resolution into the working set (the pointer
-/// restore / continuation is part of phase 2's contract); this enum is the
-/// observable outcome so a unit test can assert which branch fired without
-/// poking at `WorkingSet` internals, and `open_recipe` can log it.
-#[derive(Debug, PartialEq)]
-pub(crate) enum ResolvedActive {
-    /// `recipe.active` was `None`, or the last source was rebuilt so the
-    /// working set is empty and the active pointer stays `None` (ADR-0035: the
-    /// empty state IS the honest end -- nothing left to silently fall back to).
-    None,
-    /// `recipe.active` was still registered after phase 1 -- the pointer was
-    /// restored to this source (re-applies an explicit prior user continuation
-    /// choice, ADR-0035/0037).
-    Restored(String),
-    /// The active source was rebuilt (dropped) and the caller picked an
-    /// explicit continuation from the `remaining` menu (ADR-0035 no-silent-
-    /// fallback). The pointer was set to this source.
-    Continued(String),
-}
-
 /// Where the replay chain broke (ADR-0035 honest partial state, issue #49 AC6).
 /// Round K's SQL failed; the working set holds K-1 materialized results, and
 /// the timeline ends at turn K rendered as `Failed` (ADR-0028 outcome C).
@@ -185,7 +164,7 @@ pub(crate) struct ReplayBreak {
     failure: TurnFailure,
 }
 
-/// Resume phase 2/3/4 orchestrator (ADR-0053 Decision 3, issue #66). Borrows
+/// Resume phase 3/4 orchestrator (ADR-0053 Decision 3, issue #66). Borrows
 /// the shared cancel token, the [`Materializer`] (the same trait object the
 /// live-turn agent loop drives through the `materialize` tool), and the
 /// recipe -- never the `Session`. Each phase method borrows `working_set` /
@@ -193,7 +172,7 @@ pub(crate) struct ReplayBreak {
 /// it.
 ///
 /// Why a deep module (ADR-0053 Why 1/3): reading resume means reading this file
-/// only, not skipping around a 3500-line god module. Phase 2/4 are pure logic
+/// only, not skipping around a 3500-line god module. Phase 4 is pure logic
 /// over the working set + recipe; phase 3 drives the materializer (reused from
 /// the live-turn path, so a [`FakeMaterializer`] injected in a unit test
 /// exercises the replay truncation without DuckDB / a filesystem).
@@ -215,79 +194,6 @@ impl<'a> Resumer<'a> {
             cancel,
             materializer,
             recipe,
-        }
-    }
-
-    /// Resume phase 2 (ADR-0035, issue #49 AC5): resolve the active-SOURCE
-    /// pointer after the per-source integrity pass. The happy path restores
-    /// `recipe.active` (still registered). If the active source was rebuilt
-    /// (dropped) and other sources remain, ADR-0035 forbids auto-fallback --
-    /// the caller must name an explicit continuation. When the last source was
-    /// rebuilt (no sources remain), the working set stays empty + `active` is
-    /// `None` without a callback (the empty state IS the honest end). A corrupt
-    /// recipe whose `active` was never a registered source surfaces as
-    /// [`ResumeError::ActiveMissing`] (never the interactive path).
-    ///
-    /// Writes the resolved pointer into `working_set` and returns the decision
-    /// summary ([`ResolvedActive`]). Pure logic -- no DuckDB, no filesystem,
-    /// no materializer; a unit test drives every branch with a hand-built
-    /// working set + recipe.
-    pub(crate) fn resolve_active(
-        &self,
-        working_set: &mut WorkingSet,
-        rebuilt: &HashSet<String>,
-        on_active_abandoned: &mut impl FnMut(ActiveAbandoned) -> ActiveResolution,
-    ) -> Result<ResolvedActive, ResumeError> {
-        let Some(active_name) = self.recipe.active.clone() else {
-            return Ok(ResolvedActive::None); // no active pointer (empty working set recipe)
-        };
-        // Happy path: active still registered. Restore the pointer (ingest
-        // left it on the last-registered source; an explicit prior user
-        // continuation choice must be re-applied here, ADR-0035/0037).
-        if working_set.get(&active_name).is_some() {
-            return if working_set.set_active(&active_name) {
-                Ok(ResolvedActive::Restored(active_name))
-            } else {
-                // set_active rejects a result_N name; the recipe invariant says
-                // active is always a source, so a failure here is corruption.
-                Err(ResumeError::ActiveMissing(active_name))
-            };
-        }
-        // Active not in the working set. If it was NOT rebuilt, it names a
-        // source that was never in recipe.sources -> corrupt recipe.
-        if !rebuilt.contains(&active_name) {
-            return Err(ResumeError::ActiveMissing(active_name));
-        }
-        // Active was rebuilt. ADR-0035: no silent fallback. The remaining
-        // registered sources (excluding result_N) are the continuation menu.
-        let remaining: Vec<String> = working_set
-            .list()
-            .iter()
-            .filter(|d| !working_set.is_result(&d.reference_name))
-            .map(|d| d.reference_name.clone())
-            .collect();
-        if remaining.is_empty() {
-            // The last source was rebuilt -> empty working set, active None.
-            // (working_set.remove already cleared active when the rebuilt
-            // active source was detached.) No callback -- nothing to choose
-            // from, and the empty state is the user's honest end (upload new).
-            return Ok(ResolvedActive::None);
-        }
-        match on_active_abandoned(ActiveAbandoned {
-            abandoned: active_name,
-            remaining: remaining.clone(),
-        }) {
-            ActiveResolution::ContinueWith(name) => {
-                if remaining.contains(&name) && working_set.set_active(&name) {
-                    Ok(ResolvedActive::Continued(name))
-                } else {
-                    // Caller named a source not in `remaining` -- a stale view
-                    // or a direct IPC race. Surface as ActiveMissing rather
-                    // than silently writing a dangling pointer.
-                    Err(ResumeError::ActiveMissing(name))
-                }
-            }
-            ActiveResolution::Abort => Err(ResumeError::Aborted),
         }
     }
 
@@ -658,6 +564,7 @@ impl From<&RecipeTraceEntry> for TraceEntryView {
             name: entry.name.clone(),
             operation_kind: entry.operation_kind,
             summary: entry.summary.clone(),
+            summary_detail: entry.summary_detail.clone(),
             success: entry.success,
             result_excerpt: entry.result_excerpt.clone(),
             failure_detail: entry.failure_detail.clone(),
@@ -743,6 +650,7 @@ fn register_stale_placeholders(working_set: &mut WorkingSet, recipe: &Recipe, en
                 rectify: RectifyProvenance::NotApplicable,
                 privacy: DatasetPrivacy::default(),
                 stale: Some(anchor.clone()),
+                source_kind: SourceKind::File,
             };
             working_set.register_result(placeholder);
         }
@@ -782,20 +690,17 @@ impl super::Session {
     /// Open a `recipe.json` and resume the session across the restart boundary
     /// (ADR-0034/0035, issue #49). Reads the recipe, re-reads + fingerprint-
     /// verifies each source (interactive re-link / rebuild on Missing / Drift),
-    /// resolves the active-SOURCE pointer (interactive continuation if the
-    /// active was abandoned + others remain), eagerly re-executes the
-    /// productive SQL chain LLM-free (partial on a round-K failure: K-1
-    /// results preserved, K rendered as Failed, post-K turns dropped), and
-    /// rebuilds the conversation timeline truncated at any replay breakpoint.
+    /// eagerly re-executes the productive SQL chain LLM-free (partial on a
+    /// round-K failure: K-1 results preserved, K rendered as Failed, post-K
+    /// turns dropped), and rebuilds the conversation timeline truncated at any
+    /// replay breakpoint.
     ///
-    /// The three callbacks are the honest-degrade decision points
-    /// (ADR-0035 -- the engine NEVER silently picks):
+    /// The two callbacks are the honest-degrade decision points (ADR-0035 --
+    /// the engine NEVER silently picks):
     /// - `on_progress`: per-source verification + per-replayed-turn progress
     ///   (ADR-0034 visible progress).
     /// - `on_source_issue`: per-source Missing / Drift resolution. Each source
     ///   is handled independently (AC4); a Rebuild drops just that source.
-    /// - `on_active_abandoned`: fired ONLY when the active source was rebuilt
-    ///   AND other sources remain (AC5 -- no silent fallback).
     ///
     /// Resume itself is LLM-free (AC7): it re-executes stored SQL and asks the
     /// caller (not a cloud model) for every integrity decision. The provider is
@@ -821,7 +726,6 @@ impl super::Session {
         engine_defaults: crate::app_config::model::EngineDefaults,
         mut on_progress: impl FnMut(ResumeEvent),
         mut on_source_issue: impl FnMut(SourceIssue) -> SourceResolution,
-        mut on_active_abandoned: impl FnMut(ActiveAbandoned) -> ActiveResolution,
     ) -> Result<Self, ResumeError> {
         // Mark resume in-flight for the WHOLE function so concurrent mutating
         // commands reject at the command layer instead of silently racing the
@@ -909,29 +813,27 @@ impl super::Session {
         }
         // ADR-0141 D9: restore the recorded shared attaches before any
         // replay consumption -- a fingerprint match re-attaches from the
-        // workspace store (zero conversion), a miss or a gone entry
-        // registers the 挂名 stale so replay SQL refuses honestly.
-        // Idempotent against the companion hit path (an already-attached
-        // name only records its table entry). This runs AFTER the companion
-        // probe, not before: the attach's ATTACH statement activates the
-        // admin engine's RW handle on the companion file itself, and a
-        // read-only probe against that handle fails the open -- a false
-        // miss that forced the replay path and re-materialized result_N
-        // over tables the companion already held.
+        // workspace store (zero conversion), a miss, a gone entry, or a
+        // failed re-attach registers the 挂名 stale so replay SQL refuses
+        // honestly (the companion hit path runs the attach too; see
+        // restore_shared_attaches). This runs AFTER the companion probe,
+        // not before: the attach's ATTACH statement activates the admin
+        // engine's RW handle on the companion file itself, and a read-only
+        // probe against that handle fails the open -- a false miss that
+        // forced the replay path and re-materialized result_N over tables
+        // the companion already held.
         session.restore_shared_attaches(&recipe.history);
 
         // Phase 1 (replay path only): re-read + verify each source
-        // (interactive re-link / rebuild). Returns the set of rebuilt
-        // (dropped) sources; recipe.sources[i] is updated in place for any
-        // relinked path. The hit path skips it -- the tree snapshots ARE the
-        // ingest-time data; source status degraded to notices above.
-        let rebuilt = if restored {
-            HashSet::new()
-        } else {
-            session.resume_sources(path, &mut recipe, &mut on_progress, &mut on_source_issue)?
-        };
+        // (interactive re-link / rebuild). recipe.sources[i] is updated in
+        // place for any relinked path. The hit path skips it -- the tree
+        // snapshots ARE the ingest-time data; source status degraded to
+        // notices above.
+        if !restored {
+            session.resume_sources(path, &mut recipe, &mut on_progress, &mut on_source_issue)?;
+        }
 
-        // Phase 2/3/4 via the Resumer deep module (ADR-0053 Decision 3): the
+        // Phase 3/4 via the Resumer deep module (ADR-0053 Decision 3): the
         // Resumer borrows the shared cancel + the SAME Materializer trait
         // object the live-turn agent loop drives + the recipe. It does NOT
         // hold the Session -- each phase method borrows working_set / DispatchDeps
@@ -947,15 +849,6 @@ impl super::Session {
             let replay_break = if restored {
                 None // ADR-0136 D3: the hit path IS phases 2-3, already done.
             } else {
-                // Phase 2: resolve the active-SOURCE pointer. The happy path
-                // restores recipe.active; if the active was rebuilt + others
-                // remain, the caller picks an explicit continuation
-                // (ADR-0035 no-silent-fallback, AC5).
-                resumer.resolve_active(
-                    &mut session.working_set,
-                    &rebuilt,
-                    &mut on_active_abandoned,
-                )?;
                 // Phase 3: replay the productive SQL chain (partial on
                 // failure -- K-1 results preserved, K rendered as Failed,
                 // AC6).
@@ -1032,6 +925,9 @@ impl super::Session {
             thought_level: recipe.thought_level.clone(),
             cached_discovered: recipe.cached_discovered.clone(),
             last_runtime: recipe.last_runtime.clone(),
+            // ADR-0154: the posture pair's endpoint scope restores
+            // verbatim; `None` for a pre-ADR-0154 recipe.
+            posture_endpoint: recipe.posture_endpoint.clone(),
             // ADR-0137 (issue #1381): the workspace binding restores verbatim
             // -- immutable by contract, `None` for a pre-#1381 recipe (the
             // session then lazy-mints at its next disk-need moment like a
@@ -1140,8 +1036,7 @@ impl super::Session {
     /// Abort (stop resume, on-disk recipe untouched), or Rebuild (drop this one
     /// source, continue with the rest -- AC4 per-source independence).
     ///
-    /// Returns the set of rebuilt source reference names so phase 2 can decide
-    /// whether the active pointer needs an interactive continuation. Mutates
+    /// Mutates
     /// `recipe.sources[i]` in place for any relinked path (source_path updated,
     /// relative_path cleared) so phase 5's persist writes the new path. Fires
     /// one `Source` progress event per source (ADR-0034 visible progress).
@@ -1151,9 +1046,8 @@ impl super::Session {
         recipe: &mut Recipe,
         on_progress: &mut impl FnMut(ResumeEvent),
         on_source_issue: &mut impl FnMut(SourceIssue) -> SourceResolution,
-    ) -> Result<HashSet<String>, ResumeError> {
+    ) -> Result<(), ResumeError> {
         let total = recipe.sources.len();
-        let mut rebuilt: HashSet<String> = HashSet::new();
         for i in 0..recipe.sources.len() {
             if self.cancel.is_requested() {
                 return Err(ResumeError::Cancelled);
@@ -1172,6 +1066,59 @@ impl super::Session {
             // Rebuild drops the source and breaks to the next one.
             loop {
                 let src = recipe.sources[i].clone();
+                // Reference-form split (ADR-0156 D3): a directory source
+                // rebuilds its view + metadata straight from the glob -- no
+                // fingerprint exists to drift (identity = the name), so no
+                // re-link / drift interaction applies. A rebuild failure
+                // (gone directory, emptied glob, schema mismatch) degrades
+                // to a stale-marked placeholder, exactly the hit path's
+                // posture: the rest of the resume proceeds.
+                if src.source_kind == SourceKind::DirectoryView {
+                    // Carry the failure cause into the log: gone, emptied,
+                    // schema drift, and engine refusals are different
+                    // operational realities a flat `.ok()` chain would
+                    // collapse into one indistinguishable degrade.
+                    let rebuilt: Result<DatasetDescriptor, String> =
+                        Self::resolve_source_path(recipe_path, &src)
+                            .map_err(|e| e.to_string())
+                            .and_then(|path| {
+                                self.ingest_directory_as(
+                                    &path,
+                                    &src.reference_name,
+                                    &src.display_name,
+                                )
+                                .map_err(|e| e.to_string())
+                            });
+                    if let Err(e) = &rebuilt {
+                        log::warn!(
+                            target: "toptopduck::session",
+                            "replay directory rebuild failed for {} (marked stale): {e}",
+                            src.reference_name
+                        );
+                    }
+                    if rebuilt.is_err() {
+                        let stale = DatasetDescriptor {
+                            reference_name: src.reference_name.clone(),
+                            display_name: src.display_name.clone(),
+                            source_path: src.source_path.clone(),
+                            columns: Vec::new(),
+                            row_count: 0,
+                            sample: Vec::new(),
+                            fingerprint: String::new(),
+                            size_bytes: 0,
+                            rectify: RectifyProvenance::NotApplicable,
+                            privacy: DatasetPrivacy::default(),
+                            stale: Some(StaleAnchor {
+                                reference_name: src.reference_name.clone(),
+                                display_name: src.display_name.clone(),
+                                reason: StaleReason::Deleted,
+                            }),
+                            source_kind: SourceKind::DirectoryView,
+                        };
+                        self.working_set.register(stale);
+                    }
+                    break; // next source -- no interaction on this face
+                }
                 let path = Self::resolve_source_path(recipe_path, &src)?;
                 match self.resume_ingest_at(
                     &src.reference_name,
@@ -1258,7 +1205,6 @@ impl super::Session {
                             SourceResolution::Abort => return Err(ResumeError::Aborted),
                             SourceResolution::Rebuild => {
                                 self.detach_snapshot(&src.reference_name);
-                                rebuilt.insert(src.reference_name.clone());
                                 break; // next source (this one abandoned)
                             }
                         }
@@ -1295,7 +1241,6 @@ impl super::Session {
                             }
                             SourceResolution::Abort => return Err(ResumeError::Aborted),
                             SourceResolution::Rebuild => {
-                                rebuilt.insert(src.reference_name.clone());
                                 break; // next source (never ingested)
                             }
                         }
@@ -1303,7 +1248,7 @@ impl super::Session {
                 }
             }
         }
-        Ok(rebuilt)
+        Ok(())
     }
 
     /// Whether a fingerprint mismatch is the v2 algorithm upgrade (issue
@@ -1414,6 +1359,7 @@ impl super::Session {
             rectify: RectifyProvenance::NotApplicable,
             privacy: DatasetPrivacy::default(),
             stale: None,
+            source_kind: SourceKind::File,
         };
         self.working_set.register(descriptor.clone());
         Ok(descriptor)
@@ -1446,8 +1392,59 @@ impl super::Session {
         })?;
         // Mount each tree snapshot read-only + record the file so the
         // per-turn sandboxes re-attach it (the same source_files contract
-        // resume_ingest_at maintains).
+        // resume_ingest_at maintains). A reference-form source (ADR-0156 D3)
+        // keeps no snapshot: its rebuild is one view re-bind, and the
+        // CREATE's read_parquet bind IS the existence check -- a gone
+        // directory or emptied glob degrades to a stale mark, never a
+        // resume failure.
+        let mut dir_stale: HashSet<String> = HashSet::new();
+        // The mirror set: names whose rebind succeeded on this pass. A
+        // settle-persisted stale anchor must not survive a successful
+        // rebind -- liveness is proven, and the stale mark would outlive
+        // the directory's return (the row would register dead-with-data).
+        let mut dir_live: HashSet<String> = HashSet::new();
         for src in &recipe.sources {
+            if src.source_kind == SourceKind::DirectoryView {
+                // Same cause-carrying posture as the replay leg: the
+                // degrade itself is ruled (ADR-0156 D3), an unreadable
+                // cause in the log is not.
+                let rebuilt: Result<(), String> = Self::resolve_source_path(recipe_path, src)
+                    .map_err(|e| e.to_string())
+                    .and_then(|path| {
+                        self.admin_engine
+                            .execute_batch(&crate::ingest::directory::directory_view_sql(
+                                &src.reference_name,
+                                &path,
+                            ))
+                            .map_err(|e| e.to_string())
+                    });
+                if let Err(e) = &rebuilt {
+                    log::warn!(
+                        target: "toptopduck::session",
+                        "resume directory view rebuild failed for {} (marked stale): {e}",
+                        src.reference_name
+                    );
+                }
+                if rebuilt.is_err() {
+                    // Ensure no stale view survives in the companion: the
+                    // dataset is stale precisely because the view must not
+                    // answer queries.
+                    if let Err(e) = self.admin_engine.execute_batch(&format!(
+                        "DROP VIEW IF EXISTS {};",
+                        crate::ingest::schema::quote_ident(&src.reference_name)
+                    )) {
+                        log::warn!(
+                            target: "toptopduck::session",
+                            "stale directory view drop failed for {}: {e}",
+                            src.reference_name
+                        );
+                    }
+                    dir_stale.insert(src.reference_name.clone());
+                } else {
+                    dir_live.insert(src.reference_name.clone());
+                }
+                continue;
+            }
             let file = companion::snapshot_file(tree, &src.reference_name);
             let attach_sql = attach_sql(&file.to_string_lossy(), &src.reference_name);
             if let Err(e) = self.admin_engine.execute_batch(&attach_sql) {
@@ -1467,33 +1464,55 @@ impl super::Session {
             }
         }
         // Restore the settled working-set shape verbatim: descriptors, result
-        // membership, provenance edges, and the active source pointer. The
+        // membership, and provenance edges. The
         // result_N tables themselves are already in the companion admin just
-        // opened.
+        // opened. A directory source whose rebuild failed above registers
+        // with the Deleted anchor (ADR-0156 D3) -- the descriptor's
+        // persisted metadata rides verbatim, only the liveness flips. One
+        // whose rebind succeeded drops any settle-persisted anchor instead:
+        // the directory's return is the proof of liveness.
         let results: HashSet<&str> = meta.results.iter().map(String::as_str).collect();
         for d in &meta.descriptors {
+            let mut d = d.clone();
+            if dir_live.contains(&d.reference_name) {
+                d.stale = None;
+            }
+            if dir_stale.contains(&d.reference_name) {
+                d.stale = Some(StaleAnchor {
+                    reference_name: d.reference_name.clone(),
+                    display_name: d.display_name.clone(),
+                    reason: StaleReason::Deleted,
+                });
+            }
             if results.contains(d.reference_name.as_str()) {
-                self.working_set.register_result(d.clone());
+                self.working_set.register_result(d);
             } else {
-                self.working_set.register(d.clone());
+                self.working_set.register(d);
             }
         }
-        for (result, deps) in &meta.provenance {
-            self.working_set
-                .record_provenance(result, deps.iter().cloned().collect());
+        // Lineage edges are a validated cache (ADR-0159 D2/D3): a hit reads
+        // them verbatim without parsing any SQL; a rule-version mismatch or
+        // an edge naming a member the set no longer holds invalidates the
+        // cache, and the same rules rebuild the edges from the recorded SQL.
+        let records = restored_provenance(recipe, &self.working_set, meta);
+        for record in &records {
+            self.working_set.record_provenance(
+                &record.reference_name,
+                record.deps.iter().cloned().collect(),
+                record.precision,
+            );
         }
-        // Restore the settled active pointer verbatim, None included: the
-        // register loop above leaves `active` on the LAST descriptor's name
-        // (register is an active-mover), and a settle-time None must clear
-        // that residue -- otherwise a shared-attach name ordered last would
-        // resurrect as active and violate the persister's sources invariant.
-        self.working_set.set_active_source(meta.active.as_deref());
         // Source status: stat-level only. A file that no longer resolves or
         // stats is Missing; a (mtime, size) difference from the settle-time
         // stamp is Changed. No content check -- reading the file is exactly
-        // what the hit path exists to avoid.
+        // what the hit path exists to avoid. Reference-form sources skip the
+        // stat entirely (ADR-0156 D3: a live source tracks no mtime/size;
+        // its degradation already landed as the stale mark above).
         let mut notices = Vec::new();
         for src in &recipe.sources {
+            if src.source_kind == SourceKind::DirectoryView {
+                continue;
+            }
             let notice = match Self::resolve_source_path(recipe_path, src)
                 .ok()
                 .and_then(|path| companion::source_stat(&path))
@@ -1521,16 +1540,68 @@ impl super::Session {
         Ok(notices)
     }
 }
+
+/// The provenance edges a hit restore records (ADR-0159 D2/D3). A cache hit
+/// whose parsing-rule version matches, whose dependencies all still resolve,
+/// and whose records respect the D3 shape (a conservative edge names no
+/// members) reads verbatim -- no SQL is parsed. Anything else invalidates the
+/// cache and the edges are rebuilt by the current rules.
+fn restored_provenance(
+    recipe: &Recipe,
+    working_set: &WorkingSet,
+    meta: &companion::WorkingSetMeta,
+) -> Vec<companion::ProvenanceRecord> {
+    let cache_valid = meta.provenance_rule_version == crate::provenance::RULE_VERSION
+        && meta.provenance.iter().all(|record| {
+            record.deps.iter().all(|dep| working_set.get(dep).is_some())
+                && (record.precision == LineagePrecision::Precise || record.deps.is_empty())
+        });
+    if cache_valid {
+        meta.provenance.clone()
+    } else {
+        log::info!(
+            target: "toptopduck::session",
+            "provenance cache miss (rule version {} vs {}); rebuilding edges from SQL",
+            meta.provenance_rule_version,
+            crate::provenance::RULE_VERSION
+        );
+        rebuild_provenance(recipe, working_set)
+    }
+}
+
+/// Rebuild every result's lineage edge from the recorded SQL (ADR-0159 D2/D3):
+/// the fallback when the companion cache fails validation (a parser-rule bump,
+/// an edge naming a member since dropped, or a record violating the
+/// conservative-names-no-members shape). Pure -- no engine, no file IO --
+/// and deterministic: dependencies are sorted for a stable result.
+fn rebuild_provenance(
+    recipe: &Recipe,
+    working_set: &WorkingSet,
+) -> Vec<companion::ProvenanceRecord> {
+    companion::live_promotions(recipe)
+        .filter(|promotion| working_set.get(&promotion.reference_name).is_some())
+        .map(|promotion| {
+            let analyzed = crate::provenance::analyze(&promotion.sql, working_set);
+            let mut deps: Vec<String> = analyzed.refs.into_iter().collect();
+            deps.sort();
+            companion::ProvenanceRecord {
+                reference_name: promotion.reference_name.clone(),
+                deps,
+                precision: analyzed.precision,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    //! Resumer phase 2/3/4 branch coverage (ADR-0053 / issue #66). Each test
+    //! Resumer phase 3/4 branch coverage (ADR-0053 / issue #66). Each test
     //! injects a precise fake materializer or a hand-built working set + recipe
     //! and asserts the structured phase result -- no DuckDB query runs (the
     //! fake materializer is query-free), no filesystem, no Session. The
     //! branches that previously needed a real SQL engine to reach (replay
-    //! truncation on a specific ExecErrorKind, active-abandoned continuation,
-    //! timeline truncation at the breakpoint, stale-placeholder pre-pass) are
-    //! now one-line injections.
+    //! truncation on a specific ExecErrorKind, timeline truncation at the
+    //! breakpoint, stale-placeholder pre-pass) are now one-line injections.
 
     use super::*;
     use crate::cancel::CancelToken;
@@ -1541,31 +1612,12 @@ mod tests {
     };
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::{FakeMaterializer, RealMaterializer};
-    use crate::session::{ActiveAbandoned, ActiveResolution};
 
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Arc;
 
     // --- helpers -------------------------------------------------------------
-
-    /// A source descriptor with a distinct fingerprint, so a working set built
-    /// from these reads like a real post-ingest set in phase 2 assertions.
-    fn source_descriptor(name: &str) -> DatasetDescriptor {
-        DatasetDescriptor {
-            reference_name: name.into(),
-            display_name: name.into(),
-            source_path: format!("/{name}.csv"),
-            columns: Vec::new(),
-            row_count: 1,
-            sample: Vec::new(),
-            fingerprint: format!("fp_{name}"),
-            rectify: RectifyProvenance::NotApplicable,
-            privacy: DatasetPrivacy::default(),
-            size_bytes: 0,
-            stale: None,
-        }
-    }
 
     /// A result_N descriptor -- the shape `FakeMaterializer` hands back on Ok.
     fn result_descriptor(name: &str) -> DatasetDescriptor {
@@ -1581,6 +1633,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1593,6 +1646,7 @@ mod tests {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: format!("fp_{name}"),
             reader: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1678,13 +1732,130 @@ mod tests {
         ))
     }
 
-    /// Build a recipe with one source (`active`, if `Some`) + the given
-    /// history. `Recipe::build` validates `active` is in `sources`, so the
-    /// source is added iff `active` is `Some`.
-    fn recipe_with(history: Vec<RecipeEntry>, active: Option<&str>) -> Recipe {
-        let sources = active.map(source_ref).into_iter().collect();
-        Recipe::build("test".into(), sources, history, active.map(|s| s.into()))
-            .expect("test recipe builds")
+    /// Build a recipe with at most one source (`with_source`, if `Some`) + the
+    /// given history.
+    fn recipe_with(history: Vec<RecipeEntry>, with_source: Option<&str>) -> Recipe {
+        let sources = with_source.map(source_ref).into_iter().collect();
+        Recipe::build("test".into(), sources, history).expect("test recipe builds")
+    }
+
+    #[test]
+    fn restored_provenance_reads_a_valid_cache_verbatim() {
+        // ADR-0159 D2: a valid cache is read directly -- the recorded SQL is
+        // deliberately unparseable, so a parse would have produced a
+        // conservative edge instead of the cached precise one.
+        let recipe = recipe_with(
+            vec![materialized_turn("result_1", "not sql at all")],
+            Some("people"),
+        );
+        let mut ws = WorkingSet::default();
+        ws.register(result_descriptor("people"));
+        ws.register_result(result_descriptor("result_1"));
+        let meta = companion::WorkingSetMeta {
+            provenance: vec![companion::ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: vec!["people".into()],
+                precision: crate::model::LineagePrecision::Precise,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION,
+            ..Default::default()
+        };
+        let records = restored_provenance(&recipe, &ws, &meta);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].deps, vec!["people".to_string()]);
+    }
+
+    #[test]
+    fn restored_provenance_rebuilds_on_a_rule_version_mismatch() {
+        // ADR-0159 D3: a parser-rule bump invalidates the cache and the same
+        // rules rebuild the edge from the recorded SQL.
+        let recipe = recipe_with(
+            vec![materialized_turn(
+                "result_1",
+                "SELECT * FROM \"people\".data",
+            )],
+            Some("people"),
+        );
+        let mut ws = WorkingSet::default();
+        ws.register(result_descriptor("people"));
+        ws.register_result(result_descriptor("result_1"));
+        let meta = companion::WorkingSetMeta {
+            provenance: vec![companion::ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: Vec::new(),
+                precision: crate::model::LineagePrecision::Conservative,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION - 1,
+            ..Default::default()
+        };
+        let records = restored_provenance(&recipe, &ws, &meta);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].deps, vec!["people".to_string()]);
+        assert_eq!(
+            records[0].precision,
+            crate::model::LineagePrecision::Precise
+        );
+    }
+
+    #[test]
+    fn restored_provenance_rebuilds_when_a_cached_dependency_is_gone() {
+        // An edge naming a member the restored set no longer holds fails
+        // validation (ADR-0159 D2): the cache is not silently trusted.
+        let recipe = recipe_with(
+            vec![materialized_turn(
+                "result_1",
+                "SELECT * FROM \"people\".data",
+            )],
+            Some("people"),
+        );
+        let mut ws = WorkingSet::default();
+        ws.register(result_descriptor("people"));
+        ws.register_result(result_descriptor("result_1"));
+        let meta = companion::WorkingSetMeta {
+            provenance: vec![companion::ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: vec!["ghost".into()],
+                precision: crate::model::LineagePrecision::Precise,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION,
+            ..Default::default()
+        };
+        let records = restored_provenance(&recipe, &ws, &meta);
+        assert_eq!(records[0].deps, vec!["people".to_string()]);
+    }
+
+    #[test]
+    fn restored_provenance_rebuilds_on_a_conservative_record_with_members() {
+        // ADR-0159 D3 shape: a conservative edge names no members. A record
+        // violating the shape (a corrupted companion or a future write-side
+        // bug) fails validation and rebuilds -- recorded verbatim, the
+        // deps.contains reach in dependents_of would make the conservative
+        // result sensitive to result events. The SQL is deliberately
+        // unparseable, so a rebuild must yield an EMPTY conservative edge;
+        // a verbatim read would carry the members.
+        let recipe = recipe_with(
+            vec![materialized_turn("result_1", "not sql at all")],
+            Some("people"),
+        );
+        let mut ws = WorkingSet::default();
+        ws.register(result_descriptor("people"));
+        ws.register_result(result_descriptor("result_1"));
+        let meta = companion::WorkingSetMeta {
+            provenance: vec![companion::ProvenanceRecord {
+                reference_name: "result_1".into(),
+                deps: vec!["people".into()],
+                precision: crate::model::LineagePrecision::Conservative,
+            }],
+            provenance_rule_version: crate::provenance::RULE_VERSION,
+            ..Default::default()
+        };
+        let records = restored_provenance(&recipe, &ws, &meta);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].deps.is_empty(), "rebuilt, not read verbatim");
+        assert_eq!(
+            records[0].precision,
+            crate::model::LineagePrecision::Conservative
+        );
     }
 
     /// A throwaway `DispatchDeps` for phase 3. `FakeMaterializer` never touches
@@ -1700,8 +1871,6 @@ mod tests {
         DispatchDeps::test_deps(engine, ws, sources, Path::new("."), tool_output_refs)
     }
 
-    // --- phase 2: resolve_active --------------------------------------------
-
     /// The nested sub-trace round-trips from the recipe (ADR-0117 Decision 6,
     /// issue #934): a persisted delegation entry's sub-rounds survive the
     /// recipe.json serialization verbatim and rebuild onto the display view under
@@ -1714,6 +1883,7 @@ mod tests {
         use crate::persistence::recipe::{RecipeTraceEntry, RecipeTraceRound};
 
         let persisted = RecipeTraceEntry {
+            summary_detail: None,
             name: "analyst".into(),
             operation_kind: OperationKind::Execute,
             summary: "clean the sheet".into(),
@@ -1727,6 +1897,7 @@ mod tests {
                 thinking: None,
                 text: Some("child prose".into()),
                 calls: vec![RecipeTraceEntry {
+                    summary_detail: None,
                     name: "explore".into(),
                     operation_kind: OperationKind::Read,
                     summary: "SELECT 1".into(),
@@ -1788,6 +1959,7 @@ mod tests {
         use crate::persistence::recipe::RecipeTraceEntry;
 
         let persisted = RecipeTraceEntry {
+            summary_detail: None,
             name: "write".into(),
             operation_kind: OperationKind::Write,
             summary: "land the sheet".into(),
@@ -1805,150 +1977,33 @@ mod tests {
         assert_eq!(view.replacements, Some(2));
     }
 
+    /// The cut argument's full text resumes onto the view (issue #1636):
+    /// the mapping copies the persisted `summary_detail` beside its bounded
+    /// head, so a reopened session's fold expands the model's original
+    /// argument -- a dropped field here would silently revert resumed rows
+    /// to the head with nothing red (the review's mutation run caught this
+    /// mapping unpinned).
     #[test]
-    fn resolve_active_restores_when_recipe_active_still_registered() {
-        // Happy path (ADR-0035/0037): recipe.active names a source still in the
-        // working set after phase 1 -> pointer restored, no callback fires.
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        ws.register(source_descriptor("people"));
-        let rebuilt = HashSet::new();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap();
-        assert_eq!(resolved, ResolvedActive::Restored("people".into()));
-        assert_eq!(
-            ws.active().map(|d| d.reference_name.clone()),
-            Some("people".into()),
-        );
-    }
+    fn the_cut_summary_detail_resumes_onto_the_view() {
+        use crate::approval::OperationKind;
+        use crate::persistence::recipe::RecipeTraceEntry;
 
-    #[test]
-    fn resolve_active_none_when_recipe_active_is_none() {
-        // recipe.active = None -> empty working set recipe; no callback.
-        let recipe = recipe_with(Vec::new(), None);
-        let mut ws = WorkingSet::default();
-        let rebuilt = HashSet::new();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap();
-        assert_eq!(resolved, ResolvedActive::None);
-    }
-
-    #[test]
-    fn resolve_active_continued_when_user_picks_from_remaining() {
-        // ADR-0035 no-silent-fallback: the active source was rebuilt (detached
-        // from the working set), other sources remain, and the caller picks an
-        // explicit continuation from the `remaining` menu.
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        // "people" is NOT in ws (rebuilt -> detached); "orders" remains.
-        ws.register(source_descriptor("orders"));
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let mut calls = 0;
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |abandoned: ActiveAbandoned| {
-                calls += 1;
-                assert_eq!(abandoned.abandoned, "people");
-                assert_eq!(abandoned.remaining, vec!["orders".to_string()]);
-                ActiveResolution::ContinueWith("orders".into())
-            })
-            .unwrap();
-        assert_eq!(calls, 1, "on_active_abandoned must fire exactly once");
-        assert_eq!(resolved, ResolvedActive::Continued("orders".into()));
-        assert_eq!(
-            ws.active().map(|d| d.reference_name.clone()),
-            Some("orders".into()),
-        );
-    }
-
-    #[test]
-    fn resolve_active_none_when_last_source_rebuilt_no_remaining() {
-        // The last source was rebuilt -> empty working set, active None, no
-        // callback (the empty state IS the honest end -- nothing to pick).
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default(); // empty -- "people" detached
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let resolved = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap();
-        assert_eq!(resolved, ResolvedActive::None);
-    }
-
-    #[test]
-    fn resolve_active_abort_surfaces_as_aborted_error() {
-        // User chose Abort in the active-abandoned dialog -> Err(Aborted).
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        ws.register(source_descriptor("orders")); // "people" rebuilt + detached
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let err = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| ActiveResolution::Abort)
-            .unwrap_err();
-        assert!(matches!(err, ResumeError::Aborted), "got {err:?}");
-    }
-
-    #[test]
-    fn resolve_active_missing_when_active_never_registered() {
-        // Corrupt recipe: active names a source never in recipe.sources and not
-        // rebuilt -> ActiveMissing (never the interactive path).
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        ws.register(source_descriptor("orders")); // active "people" not in ws
-        let rebuilt = HashSet::new();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let err = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |_| unreachable!("no callback"))
-            .unwrap_err();
-        match err {
-            ResumeError::ActiveMissing(name) => assert_eq!(name, "people"),
-            other => panic!("expected ActiveMissing, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn resolve_active_missing_when_callback_picks_source_not_in_remaining() {
-        // Contract: the active-abandoned callback returns a name NOT in the
-        // `remaining` menu (a stale view, or an IPC race). Phase 2 must refuse
-        // to write a dangling active pointer -- ActiveMissing surfaces rather
-        // than a silent guess. Unreachable from production today (commands.rs
-        // returns Abort until the active-abandoned dialog lands); this test
-        // fixes the contract the dialog will rely on.
-        let recipe = recipe_with(Vec::new(), Some("people"));
-        let mut ws = WorkingSet::default();
-        // "people" was rebuilt + detached; "orders" is the only valid pick.
-        ws.register(source_descriptor("orders"));
-        let rebuilt: HashSet<String> = ["people".into()].into_iter().collect();
-        let cancel = Arc::new(CancelToken::new());
-        let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        let err = resumer
-            .resolve_active(&mut ws, &rebuilt, &mut |abandoned: ActiveAbandoned| {
-                assert_eq!(abandoned.remaining, vec!["orders".to_string()]);
-                ActiveResolution::ContinueWith("ghost".into()) // not in remaining
-            })
-            .unwrap_err();
-        match err {
-            ResumeError::ActiveMissing(name) => assert_eq!(name, "ghost"),
-            other => panic!("expected ActiveMissing, got {other:?}"),
-        }
+        let full_text = "SELECT * FROM people WHERE name = 'ada' ORDER BY id";
+        let persisted = RecipeTraceEntry {
+            summary_detail: Some(full_text.into()),
+            name: "sandbox_sql".into(),
+            operation_kind: OperationKind::Execute,
+            summary: "SELECT * FROM people WHERE…".into(),
+            success: true,
+            result_excerpt: String::new(),
+            failure_detail: None,
+            lines_added: None,
+            lines_removed: None,
+            replacements: None,
+            sub_rounds: None,
+        };
+        let view = TraceEntryView::from(&persisted);
+        assert_eq!(view.summary_detail.as_deref(), Some(full_text));
     }
 
     // --- phase 3: replay -----------------------------------------------------
@@ -2524,6 +2579,282 @@ mod tests {
             }
             other => panic!("expected ResumeError::Replay, got {other:?}"),
         }
+    }
+
+    /// ADR-0156 D3/D5 on the hit path: a directory source rebuilds its view
+    /// (the CREATE's read_parquet bind is the existence check), the
+    /// persisted descriptor rides VERBATIM -- metadata is not recomputed --
+    /// and no (mtime, size) notice is minted for the external directory.
+    #[test]
+    fn restore_hit_rebuilds_a_directory_view_without_recomputing_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let mut session = crate::Session::new().expect("session");
+        // The persisted metadata says 99 rows / 1 column: the hit path must
+        // NOT re-derive it from the (1-row) directory.
+        let meta = companion::WorkingSetMeta {
+            descriptors: vec![DatasetDescriptor {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: dir.path().to_string_lossy().to_string(),
+                columns: vec![],
+                row_count: 99,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            ..companion::WorkingSetMeta::default()
+        };
+        let recipe = Recipe::build(
+            "test".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: dir.path().to_string_lossy().to_string(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+        )
+        .expect("test recipe builds");
+        let notices = session
+            .restore_hit(&recipe, &dir.path().join("recipe.json"), &meta)
+            .expect("hit restore");
+        // No stat notice for a live source (D3: no mtime/size tracking).
+        assert!(notices.is_empty(), "got {notices:?}");
+        // The descriptor rides verbatim: the persisted 99 rows stand.
+        let d = session.working_set.get("logs").expect("registered");
+        assert_eq!(d.row_count, 99);
+        assert!(d.stale.is_none());
+        // No snapshot file was recorded; the view answers queries.
+        assert!(!session.source_files.contains_key("logs"));
+        let admin = session.admin_engine.acquire().expect("engine");
+        let n: i64 = admin
+            .query_row("SELECT COUNT(*) FROM \"logs\"", [], |r| r.get(0))
+            .expect("the rebuilt view reads the directory");
+        assert_eq!(n, 1);
+    }
+
+    /// ADR-0156 D3 on the hit path: a gone directory degrades to a stale
+    /// mark -- the view is dropped, the descriptor registers with the
+    /// Deleted anchor, and the resume itself never fails.
+    #[test]
+    fn restore_hit_marks_a_gone_directory_stale_without_failing() {
+        let mut session = crate::Session::new().expect("session");
+        let gone = tempfile::tempdir().expect("tempdir"); // dropped below: the path no longer resolves
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+        let meta = companion::WorkingSetMeta {
+            descriptors: vec![DatasetDescriptor {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: gone_path.to_string_lossy().to_string(),
+                columns: vec![],
+                row_count: 7,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            ..companion::WorkingSetMeta::default()
+        };
+        let recipe = Recipe::build(
+            "test".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: gone_path.to_string_lossy().to_string(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+        )
+        .expect("test recipe builds");
+        // The recipe lives in a tree that exists; only the DIRECTORY is gone.
+        let tree = tempfile::tempdir().expect("tree");
+        let notices = session
+            .restore_hit(&recipe, &tree.path().join("recipe.json"), &meta)
+            .expect("a gone directory degrades, never fails the resume");
+        assert!(notices.is_empty());
+        let d = session.working_set.get("logs").expect("still registered");
+        let stale = d.stale.as_ref().expect("marked stale");
+        assert_eq!(stale.reason, StaleReason::Deleted);
+        assert_eq!(stale.reference_name, "logs");
+        // The view must not answer.
+        let admin = session.admin_engine.acquire().expect("engine");
+        assert!(
+            admin.execute_batch("SELECT * FROM \"logs\";").is_err(),
+            "no view survives the degraded rebuild"
+        );
+    }
+
+    /// The mirror of the gone-directory test: a directory restored between
+    /// sessions rebinds on the hit path, and the stale anchor a prior
+    /// degrade persisted must not survive the successful rebind -- the
+    /// dataset comes back alive rather than registering dead-with-data
+    /// (gateway-refused, window-excluded, badge showing deleted).
+    #[test]
+    fn restore_hit_clears_a_persisted_stale_anchor_when_the_directory_returns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let live_path = dir.path().to_path_buf();
+        let meta = companion::WorkingSetMeta {
+            descriptors: vec![DatasetDescriptor {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: live_path.to_string_lossy().to_string(),
+                columns: vec![],
+                row_count: 7,
+                sample: vec![],
+                fingerprint: String::new(),
+                size_bytes: 0,
+                rectify: RectifyProvenance::NotApplicable,
+                privacy: DatasetPrivacy::default(),
+                stale: Some(StaleAnchor {
+                    reference_name: "logs".into(),
+                    display_name: "logs".into(),
+                    reason: StaleReason::Deleted,
+                }),
+                source_kind: SourceKind::DirectoryView,
+            }],
+            ..companion::WorkingSetMeta::default()
+        };
+        let recipe = Recipe::build(
+            "test".into(),
+            vec![SourceRef {
+                reference_name: "logs".into(),
+                display_name: "logs".into(),
+                source_path: live_path.to_string_lossy().to_string(),
+                relative_path: None,
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: String::new(),
+                reader: None,
+                source_kind: SourceKind::DirectoryView,
+            }],
+            Vec::new(),
+        )
+        .expect("test recipe builds");
+        let tree = tempfile::tempdir().expect("tree");
+        let mut session = crate::Session::new().expect("session");
+        session
+            .restore_hit(&recipe, &tree.path().join("recipe.json"), &meta)
+            .expect("the returned directory rebinds, never fails the resume");
+        let d = session.working_set.get("logs").expect("still registered");
+        assert!(
+            d.stale.is_none(),
+            "a successful rebind clears the persisted anchor"
+        );
+        // The view answers again.
+        let admin = session.admin_engine.acquire().expect("engine");
+        let n: i64 = admin
+            .query_row("SELECT COUNT(*) FROM \"logs\"", [], |r| r.get(0))
+            .expect("the rebound view reads the returned directory");
+        assert_eq!(n, 1);
+    }
+
+    /// ADR-0156 D3 on the replay path: a present directory rebuilds its view
+    /// and metadata under the recipe's explicit name (no interaction), and a
+    /// gone directory degrades to a stale placeholder -- never an issue
+    /// dialog (Abort would fail the test: this face holds no interaction).
+    #[test]
+    fn resume_sources_rebuilds_or_degrades_a_directory_without_interaction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = duckdb::Connection::open_in_memory().expect("mem engine");
+        let file = dir
+            .path()
+            .join("a.parquet")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        conn.execute_batch(&format!(
+            "COPY (SELECT 1 AS a, 'x' AS b) TO '{file}' (FORMAT PARQUET);"
+        ))
+        .expect("write parquet");
+        let gone = tempfile::tempdir().expect("gone dir");
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+
+        let mut session = crate::Session::new().expect("session");
+        let mut recipe = Recipe::build(
+            "s".into(),
+            vec![
+                SourceRef {
+                    reference_name: "logs".into(),
+                    display_name: "My logs".into(),
+                    source_path: dir.path().to_string_lossy().to_string(),
+                    relative_path: None,
+                    rectify: RectifyProvenance::NotApplicable,
+                    fingerprint: String::new(),
+                    reader: None,
+                    source_kind: SourceKind::DirectoryView,
+                },
+                SourceRef {
+                    reference_name: "gone".into(),
+                    display_name: "Gone".into(),
+                    source_path: gone_path.to_string_lossy().to_string(),
+                    relative_path: None,
+                    rectify: RectifyProvenance::NotApplicable,
+                    fingerprint: String::new(),
+                    reader: None,
+                    source_kind: SourceKind::DirectoryView,
+                },
+            ],
+            Vec::new(),
+        )
+        .expect("recipe builds");
+        session
+            .resume_sources(
+                &dir.path().join("recipe.json"),
+                &mut recipe,
+                &mut |_| {},
+                &mut |_| SourceResolution::Abort,
+            )
+            .expect("replay sources");
+        // The present directory rebuilt with recomputed metadata and the
+        // recipe's display label.
+        let d = session.working_set.get("logs").expect("registered");
+        assert_eq!(d.display_name, "My logs");
+        assert_eq!(d.row_count, 1);
+        assert!(d.stale.is_none());
+        // The gone directory degraded: registered stale, no rebuild.
+        let gone = session.working_set.get("gone").expect("registered");
+        assert_eq!(
+            gone.stale.as_ref().expect("stale").reason,
+            StaleReason::Deleted
+        );
     }
 
     #[test]

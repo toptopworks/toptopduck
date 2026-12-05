@@ -54,7 +54,7 @@ use crate::ingest::schema::quote_ident;
 use crate::mcp::aggregator::{self, McpAggregator, RouteError};
 use crate::mcp::meta_tools;
 use crate::model::{Promotion, TraceEntryView, TurnPhase};
-use crate::persistence::recipe::truncate_trace_summary;
+use crate::persistence::recipe::{summary_detail_for, truncate_trace_summary};
 use crate::provider::tool_calling::{ToolResult, ToolUse};
 use crate::session::loop_contract::{
     truncate_trace_excerpt, Termination, TraceEntry, DENIED_BY_GATEWAY_CONTENT, TRACE_EXCERPT_MAX,
@@ -455,7 +455,7 @@ fn dispatch_gated_call_inner(
                         key: crate::approval::ToolKey::builtin(crate::skills::create::CREATE_SKILL),
                         operation_kind: OperationKind::Write,
                         summary: summary.clone(),
-                        file_attachments: vec![crate::skills::create::skill_markdown_attachment(
+                        param_values: vec![crate::skills::create::skill_markdown_param_value(
                             &markdown,
                         )],
                         // The originator annotation rides the gate like every
@@ -492,6 +492,7 @@ fn dispatch_gated_call_inner(
                                 name: call.name.clone(),
                                 operation_kind: OperationKind::Write,
                                 summary: summary.clone(),
+                                summary_detail: None,
                                 task: None,
                             });
                             match crate::skills::create::execute_skill_creation(
@@ -558,7 +559,7 @@ fn dispatch_gated_call_inner(
     // session workspace -- the sedimentation channel, deliberately split
     // from the python execution medium (ADR-0108 D4). Like `create_skill`
     // above, the effect outlives the turn, so the pair GATES per call
-    // (Write badge; the write payload rides the card as attachments); a
+    // (Write badge; the write payload rides the card as its param values); a
     // resolution failure (an out-of-workspace path, an over-cap or binary
     // payload, an unresolvable edit target, no bound workspace) is refused
     // AHEAD of the card -- the model's error, never the approver's. The
@@ -583,14 +584,15 @@ fn dispatch_gated_call_inner(
         key,
         operation_kind,
         summary,
-        file_attachments,
+        summary_detail,
+        param_values,
         cli_tool,
     } = classify_with_cli_tool(cli, call, deps.temp_path);
     let gate_req = ApprovalRequest {
         key,
         operation_kind,
         summary: summary.clone(),
-        file_attachments,
+        param_values,
         // The originator annotation (issue #934): the delegating sub-agent's
         // name rides the gate so the approval card reads "sub-agent X wants
         // to call Y"; a main-loop call carries none. The card's call id is
@@ -610,7 +612,8 @@ fn dispatch_gated_call_inner(
             // completion event fires (success: false) -- the frontend's
             // pending approval card flips to its resolved-deny row in place.
             let entry =
-                TraceEntry::denied(call.id.clone(), call.name.clone(), operation_kind, summary);
+                TraceEntry::denied(call.id.clone(), call.name.clone(), operation_kind, summary)
+                    .with_summary_detail(summary_detail);
             // The completed event carries the persisted-shape view (a failure
             // keeps its message -- here the denial -- so the resolved card
             // and the recorded trace show the same why).
@@ -638,6 +641,7 @@ fn dispatch_gated_call_inner(
         name: call.name.clone(),
         operation_kind,
         summary: summary.clone(),
+        summary_detail: summary_detail.clone(),
         task: None,
     });
     // ADR-0076 (slice C-loop) + ADR-0105 Decision 4: route by name shape. A
@@ -728,6 +732,7 @@ fn dispatch_gated_call_inner(
             summary,
             excerpt,
         )
+        .with_summary_detail(summary_detail)
     } else {
         TraceEntry::failed(
             call.id.clone(),
@@ -737,6 +742,7 @@ fn dispatch_gated_call_inner(
             excerpt,
         )
         .with_failure_detail(&result.content)
+        .with_summary_detail(summary_detail)
     };
     // ADR-0078: complete the live row with the persisted-shape view (success
     // excerpt emptied -- see TraceEntryView's mapping below), paired with the
@@ -765,6 +771,7 @@ fn local_meta_call(
         name: call.name.clone(),
         operation_kind: OperationKind::Read,
         summary: summary.to_string(),
+        summary_detail: None,
         task: None,
     });
     // A success is emptied at the persisted mapping; the in-memory form
@@ -1158,9 +1165,10 @@ const ARGS_PREVIEW_MAX_CHARS: usize = 512;
 /// is the card's full-argv rendering. `temp_dir` + `call_id` drive the same
 /// deterministic temp paths the execution later renders (issue #672), so the
 /// argv the approver signs is exactly the one that runs; the
-/// file-delivery values ride along as expandable attachments (ADR-0109
-/// Decision 8), captured NOW -- the temp file is deleted when the call
-/// ends, so the payload snapshot is the approver's only durable view.
+/// delivered param values ride along as expandable card payloads (ADR-0109
+/// Decision 8), captured NOW -- for file-shaped deliveries the temp file
+/// is deleted when the call ends, so the payload snapshot is the
+/// approver's only durable view.
 fn classify_cli_tool(
     tool: &crate::cli_tools::config::CliToolConfig,
     input: &Value,
@@ -1170,16 +1178,16 @@ fn classify_cli_tool(
     ToolKey,
     OperationKind,
     String,
-    Vec<crate::approval::FileAttachment>,
+    Vec<crate::approval::ParamValue>,
 ) {
     let summary_and_files = |rendered: crate::cli_tools::config::RenderedCall| {
         let mut argv = Vec::with_capacity(rendered.argv.len() + 1);
         argv.push(tool.executable.clone());
         argv.extend(rendered.argv.iter().cloned());
-        let mut attachments = rendered
+        let mut param_values = rendered
             .files
             .into_iter()
-            .map(|f| crate::approval::FileAttachment {
+            .map(|f| crate::approval::ParamValue {
                 param: f.param,
                 content: f.content,
             })
@@ -1188,19 +1196,19 @@ fn classify_cli_tool(
         let summary = crate::approval::truncate_summary(&full_argv, ARGS_PREVIEW_MAX_CHARS);
         // When the cap cut, the ellipsis hides a tail the approver cannot
         // otherwise see -- the full rendering rides along as an expandable
-        // audit attachment (issue #1195). Mounted only when the summary is
+        // audit param value (issue #1195). Mounted only when the summary is
         // actually shorter than the argv: an in-cap summary already shows
         // the verbatim full argv, and this comparison mirrors
         // `truncate_summary`'s own cut decision.
         if summary.chars().count() < full_argv.chars().count() {
-            attachments.push(crate::approval::FileAttachment {
+            param_values.push(crate::approval::ParamValue {
                 param: "argv".into(),
                 content: full_argv,
             });
         }
-        (summary, attachments)
+        (summary, param_values)
     };
-    let (summary, file_attachments) =
+    let (summary, param_values) =
         match crate::cli_tools::config::render_call(tool, input, temp_dir, call_id) {
             Ok(rendered) => summary_and_files(rendered),
             // Rendering can fail on a mis-shaped call (a missing parameter);
@@ -1215,7 +1223,7 @@ fn classify_cli_tool(
         ToolKey::external(ToolKey::CLI_SERVER, tool.name.clone()),
         OperationKind::Execute,
         summary,
-        file_attachments,
+        param_values,
     )
 }
 
@@ -1229,7 +1237,12 @@ pub(crate) struct ResolvedClassification<'a> {
     pub key: ToolKey,
     pub operation_kind: OperationKind,
     pub summary: String,
-    pub file_attachments: Vec<crate::approval::FileAttachment>,
+    /// The full text behind a cut summary (issue #1636): `Some` only on the
+    /// builtin arm (an over-cap SQL / reference_name), `None` on the CLI and
+    /// external arms (their summaries are argv digests / framed previews
+    /// with their own on-cut channels).
+    pub summary_detail: Option<String>,
+    pub param_values: Vec<crate::approval::ParamValue>,
     /// The registration the call's name matched, for the dispatch arm;
     /// `None` when the name is not a registered CLI tool.
     pub cli_tool: Option<&'a crate::cli_tools::config::CliToolConfig>,
@@ -1238,9 +1251,9 @@ pub(crate) struct ResolvedClassification<'a> {
 /// Classify one call with the CLI-registration lookup folded in: a
 /// registered name classifies under its own reserved server (`classify_cli_tool`,
 /// ADR-0108 Decision 7 -- the approver signs exactly what will run, with that
-/// arm's file-delivery and argv attachments); anything else falls through to
+/// arm's file-delivery and argv param_values); anything else falls through to
 /// the shared builtin/external classification, where the external arm mounts
-/// its on-cut args attachment (ADR-0146) and the builtin arm carries none (it
+/// its on-cut args param value (ADR-0146) and the builtin arm carries none (it
 /// never gates). Registration validation refuses builtin / meta / namespaced
 /// names, so the two arms are disjoint.
 pub(crate) fn classify_with_cli_tool<'a>(
@@ -1251,23 +1264,25 @@ pub(crate) fn classify_with_cli_tool<'a>(
     let cli_tool = cli.iter().find(|t| t.name == call.name);
     match cli_tool {
         Some(tool) => {
-            let (key, operation_kind, summary, file_attachments) =
+            let (key, operation_kind, summary, param_values) =
                 classify_cli_tool(tool, &call.input, temp_dir, &call.id);
             ResolvedClassification {
                 key,
                 operation_kind,
                 summary,
-                file_attachments,
+                summary_detail: None,
+                param_values,
                 cli_tool: Some(tool),
             }
         }
         None => {
-            let (key, operation_kind, summary, file_attachments) = classify_call(call);
+            let (key, operation_kind, summary, summary_detail, param_values) = classify_call(call);
             ResolvedClassification {
                 key,
                 operation_kind,
                 summary,
-                file_attachments,
+                summary_detail,
+                param_values,
                 cli_tool: None,
             }
         }
@@ -1280,17 +1295,24 @@ pub(crate) fn classify_call(
     ToolKey,
     OperationKind,
     String,
-    Vec<crate::approval::FileAttachment>,
+    Option<String>,
+    Vec<crate::approval::ParamValue>,
 ) {
     match definitions::builtin_metadata(&call.name) {
-        Some(spec) => (
-            ToolKey::builtin(spec.definition.name.as_str()),
-            spec.operation_kind,
-            summarize_field(&call.input, spec.summary_field, spec.summary_fallback),
-            // The builtin arm never gates (ADR-0080 Decision 1 pass-through),
-            // so it has no approval surface to mount attachments for.
-            Vec::new(),
-        ),
+        Some(spec) => {
+            let (summary, summary_detail) =
+                summarize_field(&call.input, spec.summary_field, spec.summary_fallback);
+            (
+                ToolKey::builtin(spec.definition.name.as_str()),
+                spec.operation_kind,
+                summary,
+                summary_detail,
+                // The builtin arm never gates (ADR-0080 Decision 1
+                // pass-through), so it has no approval surface to mount
+                // param_values for.
+                Vec::new(),
+            )
+        }
         None => {
             // External arm (issue #301 slice C-loop): a namespaced
             // `mcp__<slug>__<tool>` name resolves the server slug for the
@@ -1339,37 +1361,44 @@ pub(crate) fn classify_call(
             // #1370), the tail
             // is invisible everywhere -- the trace keeps this same capped
             // summary. The full JSON rides the gate as an expandable
-            // "arguments" attachment (the "argv" attachment's channel, issue
-            // #1195): the broadcast caps it at FILE_ATTACHMENT_MAX_CHARS
+            // "arguments" param value (the "argv" param value's channel, issue
+            // #1195): the broadcast caps it at PARAM_VALUE_MAX_CHARS
             // while the pending slot keeps the uncut original for the
             // pending window's on-demand pull. Mounted only when a cap
             // actually cut -- the predicate mirrors both cut decisions, so a
             // long tool name that eats the frame budget mounts even when the
             // args alone fit the preview cap.
-            let mut attachments = Vec::new();
+            let mut param_values = Vec::new();
             if args_preview.chars().count() < full_args.chars().count()
                 || summary.chars().count() < framed.chars().count()
             {
-                attachments.push(crate::approval::FileAttachment {
+                param_values.push(crate::approval::ParamValue {
                     param: "arguments".into(),
                     content: full_args,
                 });
             }
-            (key, OperationKind::Network, summary, attachments)
+            (key, OperationKind::Network, summary, None, param_values)
         }
     }
 }
 
-/// Render one `input` field as the call summary, truncated. Falls back to
-/// `fallback` when the field is absent (a mis-shaped call the executor will
-/// itself refuse -- the summary is best-effort). Shared by the `sql`- and
-/// `reference_name`-keyed tools so the truncation + fallback shape has one
-/// source rather than one near-duplicate per field. The truncation cap +
-/// helper live in `persistence::recipe` ([`truncate_trace_summary`]) so a
-/// synthetic single-call trace and a live `materialize` summary match.
-fn summarize_field(input: &Value, field: &str, fallback: &str) -> String {
-    let value = input.get(field).and_then(Value::as_str).unwrap_or(fallback);
-    truncate_trace_summary(value)
+/// Render one `input` field as the call summary pair (issue #1636): the
+/// bounded head plus the cut-verdict detail. Falls back to `fallback` when
+/// the field is absent (a mis-shaped call the executor will itself refuse --
+/// the summary is best-effort, and the fallback arm carries no detail).
+/// Shared by the `sql`- and `reference_name`-keyed tools so the truncation +
+/// fallback + cut-predicate shape has one source rather than one
+/// near-duplicate per field. The truncation cap + helpers live in
+/// `persistence::recipe` ([`truncate_trace_summary`] /
+/// [`summary_detail_for`]) so a synthetic single-call trace and a live
+/// `materialize` summary match.
+fn summarize_field(input: &Value, field: &str, fallback: &str) -> (String, Option<String>) {
+    match input.get(field).and_then(Value::as_str) {
+        Some(value) => (truncate_trace_summary(value), summary_detail_for(value)),
+        // The fallback string is host-owned (short by construction), and a
+        // field-absent call has no model argument to preserve -- no detail.
+        None => (truncate_trace_summary(fallback), None),
+    }
 }
 
 #[cfg(test)]
@@ -1384,7 +1413,7 @@ mod tests {
     use super::*;
     use crate::approval::{ApprovalRequestBody, ApprovalResponse, ApprovalSink};
     use crate::guardrail::ExecError;
-    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::RealMaterializer;
     use crate::workingset::WorkingSet;
@@ -1466,7 +1495,7 @@ mod tests {
             source: Default::default(),
             baseline: None,
         };
-        let (key, kind, summary, attachments) = classify_cli_tool(
+        let (key, kind, summary, param_values) = classify_cli_tool(
             &tool,
             &serde_json::json!({"output": "out.pdf"}),
             std::path::Path::new("/tmp"),
@@ -1478,11 +1507,11 @@ mod tests {
         // ADR-0108 Decision 7: the card renders the complete argv that will
         // run -- the executable plus the rendered template.
         assert_eq!(summary, "/bin/pandoc -o out.pdf");
-        assert!(attachments.is_empty(), "no file delivery, no attachments");
+        assert!(param_values.is_empty(), "no file delivery, no param_values");
     }
 
     #[test]
-    fn a_file_delivery_cli_call_carries_its_value_as_an_approval_attachment() {
+    fn a_file_delivery_cli_call_carries_its_value_as_an_approval_param_value() {
         // Issue #672, ADR-0109 Decision 8: the argv shows the deterministic
         // temp path (captured before any file exists -- a denial leaves
         // nothing on disk), and the value itself rides the request as the
@@ -1504,7 +1533,7 @@ mod tests {
             source: Default::default(),
             baseline: None,
         };
-        let (_, _, summary, attachments) = classify_cli_tool(
+        let (_, _, summary, param_values) = classify_cli_tool(
             &tool,
             &serde_json::json!({"code": "print(1)"}),
             std::path::Path::new("/session/tmp"),
@@ -1516,9 +1545,9 @@ mod tests {
                 .ends_with("/cli-code-runner-code-tu_7.tmp"),
             "the argv carries the temp path, not the value: {summary}"
         );
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].param, "code");
-        assert_eq!(attachments[0].content, "print(1)");
+        assert_eq!(param_values.len(), 1);
+        assert_eq!(param_values[0].param, "code");
+        assert_eq!(param_values[0].content, "print(1)");
     }
 
     #[test]
@@ -1553,12 +1582,12 @@ mod tests {
     }
 
     #[test]
-    fn an_oversize_cli_argv_mounts_the_full_rendering_as_an_audit_attachment() {
+    fn an_oversize_cli_argv_mounts_the_full_rendering_as_an_audit_param_value() {
         // Issue #1195: when the summary's cap cuts the argv, the hidden
         // tail is exactly the flags the approver is signing for, so the
-        // full rendering rides along as an expandable attachment --
+        // full rendering rides along as an expandable param value --
         // mounted only when the cap actually cut (the in-cap case is
-        // pinned by the badge test's empty-attachments assert above).
+        // pinned by the badge test's empty-param_values assert above).
         use crate::cli_tools::config::{CliParamDelivery, CliToolConfig, CliToolParam};
         let tool = CliToolConfig {
             name: "pandoc".into(),
@@ -1577,7 +1606,7 @@ mod tests {
             baseline: None,
         };
         let long_flag = format!("--metadata title={}", "x".repeat(600));
-        let (_, _, summary, attachments) = classify_cli_tool(
+        let (_, _, summary, param_values) = classify_cli_tool(
             &tool,
             &serde_json::json!({ "extra": ["--toc", &long_flag] }),
             std::path::Path::new("/tmp"),
@@ -1588,18 +1617,18 @@ mod tests {
         // not moving).
         assert_eq!(summary.chars().count(), ARGS_PREVIEW_MAX_CHARS);
         assert!(summary.ends_with("..."));
-        // The argv attachment carries the full rendering verbatim -- the
+        // The argv param value carries the full rendering verbatim -- the
         // exact join, separator, and argument order -- and the summary's
         // head is its prefix, so the approver can verify the card against
         // what will actually run.
-        let audit = attachments
+        let audit = param_values
             .iter()
             .find(|a| a.param == "argv")
-            .expect("oversize argv mounts an audit attachment");
+            .expect("oversize argv mounts an audit param value");
         assert_eq!(
             audit.content,
             format!("/bin/pandoc --toc {long_flag}"),
-            "the attachment carries the full verbatim join"
+            "the param value carries the full verbatim join"
         );
         let head = summary.strip_suffix("...").unwrap();
         assert!(
@@ -1609,7 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn an_oversize_cli_argv_mounts_alongside_the_file_delivery_attachments() {
+    fn an_oversize_cli_argv_mounts_alongside_the_file_delivery_param_values() {
         // The mount is additive: the file-delivery snapshots the approver
         // needs (the temp files are deleted at call end) stay in the list
         // and the argv audit rides after them -- a rebuild instead of a
@@ -1640,7 +1669,7 @@ mod tests {
             baseline: None,
         };
         let long_flag = format!("--metadata title={}", "x".repeat(600));
-        let (_, _, summary, attachments) = classify_cli_tool(
+        let (_, _, summary, param_values) = classify_cli_tool(
             &tool,
             &serde_json::json!({ "input_md": "# hi", "extra": ["--toc", &long_flag] }),
             std::path::Path::new("/tmp"),
@@ -1648,13 +1677,13 @@ mod tests {
         );
         assert_eq!(summary.chars().count(), ARGS_PREVIEW_MAX_CHARS);
         assert_eq!(
-            attachments.len(),
+            param_values.len(),
             2,
             "the argv mount is additive, not a rebuild"
         );
-        assert_eq!(attachments[0].param, "input_md");
-        assert_eq!(attachments[0].content, "# hi");
-        assert_eq!(attachments[1].param, "argv");
+        assert_eq!(param_values[0].param, "input_md");
+        assert_eq!(param_values[0].content, "# hi");
+        assert_eq!(param_values[1].param, "argv");
     }
 
     /// A route failure (unknown slug) surfaces as a tool error the agent
@@ -1959,7 +1988,7 @@ mod tests {
             name: "mcp__github__search".into(),
             input: serde_json::json!({}),
         };
-        let (key, kind, summary, _) = classify_call(&namespaced);
+        let (key, kind, summary, _, _) = classify_call(&namespaced);
         assert_eq!(key, ToolKey::external("github", "mcp__github__search"));
         assert_eq!(kind, OperationKind::Network);
         assert!(summary.contains("mcp__github__search"));
@@ -1969,7 +1998,7 @@ mod tests {
             name: "stray_tool".into(),
             input: serde_json::json!({}),
         };
-        let (key, _, _, _) = classify_call(&bare);
+        let (key, _, _, _, _) = classify_call(&bare);
         assert_eq!(key, ToolKey::external("unknown", "stray_tool"));
     }
 
@@ -1989,7 +2018,7 @@ mod tests {
             name: "mcp__github__search".into(),
             input: serde_json::json!({ "q": "z".repeat(600) }),
         };
-        let (_, _, summary, _) = classify_call(&tool);
+        let (_, _, summary, _, _) = classify_call(&tool);
         assert!(
             summary.starts_with("external tool `mcp__github__search` with "),
             "frame survives the construction-site trim"
@@ -1998,14 +2027,59 @@ mod tests {
         assert!(summary.ends_with("..."), "cut with the approval ellipsis");
     }
 
+    /// Issue #1636: a builtin call whose SQL exceeds the summary cap carries
+    /// the full model-emitted text as the classification's summary detail;
+    /// an uncut SQL and a field-absent (fallback) call carry none. The
+    /// external arm never carries one (its on-cut channel is the approval
+    /// param value, not the trace).
+    #[test]
+    fn classify_call_carries_summary_detail_only_for_a_cut_builtin_argument() {
+        let long_sql = format!("SELECT {} AS n", "x".repeat(600));
+        let (_, _, summary, detail, _) = classify_call(&ToolUse {
+            id: "tu_1".into(),
+            name: "explore".into(),
+            input: json!({ "sql": long_sql }),
+        });
+        assert_eq!(summary.chars().count(), 512, "head stays at the cap");
+        assert_eq!(
+            detail.as_deref(),
+            Some(long_sql.as_str()),
+            "the cut builtin argument rides as the detail"
+        );
+
+        let (_, _, _, detail, _) = classify_call(&ToolUse {
+            id: "tu_2".into(),
+            name: "explore".into(),
+            input: json!({ "sql": "SELECT 1" }),
+        });
+        assert_eq!(detail, None, "an uncut argument carries no detail");
+
+        let (_, _, _, detail, _) = classify_call(&ToolUse {
+            id: "tu_3".into(),
+            name: "explore".into(),
+            input: json!({}),
+        });
+        assert_eq!(detail, None, "the fallback arm carries no detail");
+
+        let (_, _, _, detail, _) = classify_call(&ToolUse {
+            id: "tu_4".into(),
+            name: "mcp__github__search".into(),
+            input: json!({ "q": "z".repeat(600) }),
+        });
+        assert_eq!(
+            detail, None,
+            "the external arm's full args ride the approval param value, not the trace"
+        );
+    }
+
     /// Issue #1370: when either truncation cap cuts into the external call's
     /// arguments, the full compact JSON rides the gate as an expandable
-    /// "arguments" attachment (the "argv" attachment's channel, issue #1195)
+    /// "arguments" param value (the "argv" param value's channel, issue #1195)
     /// so the approver can pull the uncut value in the pending window -- the
     /// tail is otherwise invisible everywhere, trace included. Within budget
-    /// there is no attachment (zero noise).
+    /// there is no param value (zero noise).
     #[test]
-    fn classify_mounts_full_args_attachment_when_the_args_preview_cuts() {
+    fn classify_mounts_full_args_param_value_when_the_args_preview_cuts() {
         let call = ToolUse {
             id: "tu_1".into(),
             name: "mcp__github__search".into(),
@@ -2017,33 +2091,33 @@ mod tests {
             "fixture must exceed the args-preview cap"
         );
         let resolved = classify_with_cli_tool(&[], &call, std::path::Path::new(""));
-        assert_eq!(resolved.file_attachments.len(), 1);
-        let attachment = &resolved.file_attachments[0];
-        assert_eq!(attachment.param, "arguments");
-        assert_eq!(attachment.content, full_args);
+        assert_eq!(resolved.param_values.len(), 1);
+        let param_value = &resolved.param_values[0];
+        assert_eq!(param_value.param, "arguments");
+        assert_eq!(param_value.content, full_args);
     }
 
     /// The zero-noise side: an in-budget call mounts nothing -- the summary
     /// already shows the verbatim arguments.
     #[test]
-    fn classify_mounts_no_args_attachment_when_within_budget() {
+    fn classify_mounts_no_args_param_value_when_within_budget() {
         let call = ToolUse {
             id: "tu_1".into(),
             name: "mcp__github__search".into(),
             input: serde_json::json!({ "q": "tiny" }),
         };
         let resolved = classify_with_cli_tool(&[], &call, std::path::Path::new(""));
-        assert!(resolved.file_attachments.is_empty());
+        assert!(resolved.param_values.is_empty());
     }
 
     /// The framing prefix eats card budget too: the args JSON fits the
     /// preview cap on its own, but frame + args exceed the card budget and
     /// the outer trim lands inside the tool name -- the arguments never
-    /// reach the summary at all, so the attachment must still mount. Pins
+    /// reach the summary at all, so the param value must still mount. Pins
     /// the two-cap predicate (comparing the summary's own length against
     /// the full JSON's would miss this case).
     #[test]
-    fn classify_mounts_full_args_attachment_when_the_frame_eats_the_budget() {
+    fn classify_mounts_full_args_param_value_when_the_frame_eats_the_budget() {
         let call = ToolUse {
             id: "tu_1".into(),
             name: format!("mcp__{}__search", "x".repeat(600)),
@@ -2055,8 +2129,8 @@ mod tests {
             "fixture args must fit the preview cap on their own"
         );
         let resolved = classify_with_cli_tool(&[], &call, std::path::Path::new(""));
-        assert_eq!(resolved.file_attachments.len(), 1);
-        assert_eq!(resolved.file_attachments[0].content, full_args);
+        assert_eq!(resolved.param_values.len(), 1);
+        assert_eq!(resolved.param_values[0].content, full_args);
     }
 
     /// The ADR-0078 (issue #297) event stream: a dispatch emits the
@@ -2129,6 +2203,7 @@ mod tests {
         assert_eq!(
             phases[0],
             TurnPhase::ToolCallStarted {
+                summary_detail: None,
                 id: None,
                 name: "explore".into(),
                 operation_kind: OperationKind::Read,
@@ -2179,6 +2254,7 @@ mod tests {
         assert_eq!(
             phases[0],
             TurnPhase::ToolCallStarted {
+                summary_detail: None,
                 id: None,
                 name: "materialize".into(),
                 operation_kind: OperationKind::Write,
@@ -2191,6 +2267,91 @@ mod tests {
                 assert_eq!(view.name, "materialize");
                 assert!(view.success);
                 assert!(view.result_excerpt.is_empty(), "success excerpt emptied");
+            }
+            other => panic!("expected ToolCallCompleted, got {other:?}"),
+        }
+    }
+
+    /// Issue #1636: a cut SQL's full text rides BOTH wire events -- the
+    /// started event (so a live row expands to the same text) and the
+    /// completed view (what persists) -- plus the recorded entry, one
+    /// string everywhere.
+    #[test]
+    fn started_and_completed_events_carry_the_summary_detail_of_a_cut_sql() {
+        let engine = Engine::new();
+        let mut ws = WorkingSet::default();
+        let mut sources = HashMap::new();
+        let mut refs = HashMap::new();
+        let mut d = DispatchDeps::test_deps(
+            &engine.admin_engine,
+            &mut ws,
+            &mut sources,
+            engine.temp.path(),
+            &mut refs,
+        );
+        let phases = std::sync::Mutex::new(Vec::new());
+        let mut on_phase = |p: TurnPhase| phases.lock().unwrap().push(p);
+        let cancel = CancelToken::new();
+        let approval = ApprovalState::new();
+        let sink = RecordingSink::default();
+        let gate = GateCtx {
+            approval: &approval,
+            sink: &sink,
+            cancel: &cancel,
+        };
+        let long_sql = format!("SELECT {} AS n", "x".repeat(600));
+        let call = ToolUse {
+            id: "tu_1".into(),
+            name: "explore".into(),
+            input: json!({ "sql": long_sql.clone() }),
+        };
+        let mut invocations: Vec<crate::model::SkillInvocation> = Vec::new();
+        let (_, entry, _, _) = dispatch_gated_call(
+            &call,
+            CallFace::Builtin,
+            &mut d,
+            &mut RealMaterializer,
+            &mut McpAggregator::empty(),
+            &[],
+            &mut crate::skills::invocation::test_ctx(&mut invocations),
+            &mut Vec::new(),
+            &crate::skills::read::SkillReadGate::inert(),
+            &crate::skills::create::SkillCreateGate::inert(),
+            &gate,
+            &mut on_phase,
+            None,
+        )
+        .expect("the long-SQL explore dispatches");
+        let entry = entry.expect("a dispatched call records an entry");
+        assert_eq!(
+            entry.summary_detail.as_deref(),
+            Some(long_sql.as_str()),
+            "the recorded entry carries the full text"
+        );
+        let phases = phases.into_inner().unwrap();
+        assert_eq!(phases.len(), 2, "one dispatch -> Started + Completed");
+        match &phases[0] {
+            TurnPhase::ToolCallStarted {
+                summary,
+                summary_detail,
+                ..
+            } => {
+                assert_eq!(summary.chars().count(), 512, "head stays at the cap");
+                assert_eq!(
+                    summary_detail.as_deref(),
+                    Some(long_sql.as_str()),
+                    "the started event carries the full text"
+                );
+            }
+            other => panic!("expected ToolCallStarted, got {other:?}"),
+        }
+        match &phases[1] {
+            TurnPhase::ToolCallCompleted(view) => {
+                assert_eq!(
+                    view.summary_detail.as_deref(),
+                    Some(long_sql.as_str()),
+                    "the completion carries the full text"
+                );
             }
             other => panic!("expected ToolCallCompleted, got {other:?}"),
         }
@@ -2325,6 +2486,7 @@ mod tests {
         assert_eq!(
             phases[0],
             TurnPhase::ToolCallStarted {
+                summary_detail: None,
                 id: None,
                 name: "create_skill".into(),
                 operation_kind: OperationKind::Write,
@@ -3560,6 +3722,7 @@ mod tests {
                 privacy: DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             };
             deps.working_set.register_result(descriptor);
             panic!("simulated post-register panic in tool dispatch")
@@ -3675,7 +3838,7 @@ mod tests {
 
     #[test]
     fn classify_call_pins_builtin_and_external_arms() {
-        // explore: builtin server, Read badge, sql summary, no attachments.
+        // explore: builtin server, Read badge, sql summary, no param_values.
         let explore = classify_call(&ToolUse {
             id: "1".into(),
             name: "explore".into(),
@@ -3685,7 +3848,8 @@ mod tests {
         assert_eq!(explore.0.tool, "explore");
         assert_eq!(explore.1, OperationKind::Read);
         assert_eq!(explore.2, "SELECT 1");
-        assert!(explore.3.is_empty());
+        assert_eq!(explore.3, None, "an uncut summary carries no detail");
+        assert!(explore.4.is_empty());
 
         // materialize: builtin server, Write badge, sql summary.
         let materialize = classify_call(&ToolUse {
@@ -3753,7 +3917,7 @@ mod tests {
     /// gracefully (no panic on untrusted input).
     #[test]
     fn classify_call_routes_builtin_spoof_to_reserved_sentinel() {
-        let (key, _, _, _) = classify_call(&ToolUse {
+        let (key, _, _, _, _) = classify_call(&ToolUse {
             id: "x".into(),
             name: "mcp__builtin__foo".into(),
             input: json!({}),

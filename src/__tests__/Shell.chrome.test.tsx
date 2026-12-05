@@ -1,7 +1,7 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { AppConfig } from "../types/app-config";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry } from "../types/thread";
@@ -10,7 +10,7 @@ import { toast, useToast } from "../components/ui/use-toast";
 import { catalogIntl } from "../components/common/__tests__/helpers";
 import { flowFailedMessage } from "../lib/error-presentation";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
-import { baseAppConfig, openSession, ROW_PAGE, buildDropWindowMock } from "./setup/shellFixtures";
+import { baseAppConfig, openSession, ROW_PAGE, buildDropWindowMock, src, materializedTurn } from "./setup/shellFixtures";
 import App from "../App";
 
 // Black-box shell tests. Drives the rendered three-column App
@@ -444,5 +444,133 @@ describe("App context-menu policy mount (ADR-0149, issue #1570)", () => {
     field.dispatchEvent(onField);
     field.remove();
     expect(onField.defaultPrevented).toBe(false);
+  });
+});
+
+describe("Right-sidebar fullwidth posture mirroring (issue #1685)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state.workingSet = [];
+    state.thread = [];
+    vi.mocked(readRows).mockResolvedValue(ROW_PAGE);
+    // Hold app-config pending like the first describe: the shell renders on
+    // the cold-start default and the composer is live without a config.
+    vi.mocked(getAppConfig).mockImplementation(
+      () => new Promise<AppConfig>(() => {}),
+    );
+    vi.stubGlobal("navigator", { language: "zh-CN" });
+    vi.mocked(listSessions).mockResolvedValue([
+      {
+        recipe_path: "/x/persisted.json",
+        display_name: "季报",
+        last_modified_at: Date.now(),
+        source_summary: { first_source_name: "people", source_count: 1, turn_count: 2 },
+        format_version: 1,
+        pinned: false,
+        archived: false,
+        workspace: null,
+      },
+    ]);
+  });
+
+  it("mirrors the fullwidth class on the pane, main area, and bar slot, and resets it on fold", async () => {
+    // Content-driven tabs (ADR-0155): seed a result + a dataset so BOTH
+    // content tabs render -- the AC exercises the content tabs' reachability.
+    // #1717: the result row rides the working set with its provenance, so
+    // the start index files it under the results section.
+    const resultRow: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    state.workingSet = [src("people"), resultRow];
+    state.thread = [materializedTurn("result_1")];
+    render(<App />);
+    await openSession();
+    // Expand the folded panel (the header fallback toggle).
+    fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    // Posture precondition: no fullwidth yet, and the resize handle is wired.
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
+    expect(document.querySelector(".main-area .right-sidebar-resize-handle")).not.toBeNull();
+    // Enter fullwidth from the tab-row cluster.
+    fireEvent.click(screen.getByRole("button", { name: "进入全屏" }));
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(true);
+    expect(
+      document.querySelector(".main-area")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(true);
+    expect(
+      document.querySelector(".shell-bar-slot")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(true);
+    // The fold button sits the fullwidth posture out: the exit-fullwidth
+    // toggle is the only way back.
+    expect(screen.queryByRole("button", { name: "收起右侧栏" })).toBeNull();
+    // The conversation column drops out of the Tab sequence (inert).
+    expect(document.querySelector(".session-conversation")).toHaveAttribute("inert");
+    // The follow pill rides the (zero-width) conversation track -- fullwidth
+    // hides it outright, same family as the hidden collapse toggle.
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    // AC (issue #1685, pinned under #1689): tabs stay reachable in the
+    // fullwidth posture -- the panel is not inerted, so the tablist
+    // survives intact. Instance tabs are user-opened now: both are opened
+    // from the start index and carried through the fullwidth roundtrip
+    // (the kind chips retired).
+    expect(document.querySelector(".session-right-sidebar")).not.toHaveAttribute("inert");
+    expect(screen.getByRole("tab", { name: "开始" })).toBeInTheDocument();
+    // The result row sits on the always-mounted start panel; after its
+    // click the panel goes hidden, so the dataset row is queried with
+    // hidden:true. The row's select button is the FIRST /people/ match in
+    // DOM order (the pill's aria-labels also carry the name).
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_1/ }));
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /people/, hidden: true })[0],
+    );
+    expect(screen.getByRole("tab", { name: "result_1" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "people" })).toBeInTheDocument();
+    // Exit fullwidth: the negotiated width returns.
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
+    expect(
+      document.querySelector(".main-area")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
+    expect(
+      document.querySelector(".shell-bar-slot")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
+    // The fold button rides back in with the expanded cluster.
+    expect(screen.queryByRole("button", { name: "收起右侧栏" })).not.toBeNull();
+    expect(document.querySelector(".session-conversation")).not.toHaveAttribute("inert");
+  });
+
+  it("forgets the fullwidth posture across a fold + re-expand cycle", async () => {
+    render(<App />);
+    await openSession();
+    fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "进入全屏" }));
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(true);
+    // Exit fullwidth first: the fold button sits this posture out, so the
+    // exit toggle is the only way back to the negotiated width.
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
+    // Fold + re-expand: the posture stays forgotten (a folded shell has no
+    // fullwidth posture to remember).
+    fireEvent.click(screen.getByRole("button", { name: "收起右侧栏" }));
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
+    // A folded shell renders no fullwidth toggle and keeps the conversation
+    // column out of the inert state.
+    expect(screen.queryByRole("button", { name: "进入全屏" })).toBeNull();
+    expect(document.querySelector(".session-conversation")).not.toHaveAttribute("inert");
+    // Re-expand: the negotiated width, not the fullwidth.
+    fireEvent.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    expect(
+      document.querySelector(".session-pane")?.classList.contains("right-sidebar-fullwidth"),
+    ).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { vi, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DatasetDescriptor } from "../types/dataset";
+import type { DatasetDescriptor, WorkingSetRow } from "../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../types/session";
 import type { DropCapture } from "./setup/shellFixtures";
 import type { ThreadEntry, TurnOutcome } from "../types/thread";
@@ -93,10 +93,11 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     vi.stubGlobal("navigator", { language: "zh-CN" });
   });
 
-  it("resume lands viewedResult on the last Materialized and shows the stale disclosure (ADR-0062 R5 / 0047)", async () => {
-    // A persisted session with two Materialized turns; result_2 is the last ->
-    // R5 points viewedResult at it on resume. result_2's source was replaced
-    // after materialization, so the right sidebar shows the old table + the
+  it("the last Materialized's tab stages the stale disclosure (ADR-0047)", async () => {
+    // A persisted session with two Materialized turns. The resume lands no
+    // view (#1689: the R5 landing retired) -- the user opens the LAST
+    // Materialized (result_2) from the start index. Its source was replaced
+    // after materialization, so the tab's stage shows the old table + the
     // stage-stale disclosure banner (ADR-0047 honest wording).
     vi.mocked(listSessions).mockResolvedValue([
       {
@@ -110,9 +111,10 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
         workspace: null,
       },
     ]);
-    const r1 = src("result_1");
-    const r2: DatasetDescriptor = {
+    const r1: WorkingSetRow = { ...src("result_1"), provenance: "materialized" };
+    const r2: WorkingSetRow = {
       ...src("result_2"),
+      provenance: "materialized",
       stale: { reference_name: "result_2", display_name: "result_2", reason: "Replaced" },
     };
     vi.mocked(createSession).mockResolvedValue({ session_id: "sess-resume", recipe_path: "/sessions/sess-resume/recipe.json" });
@@ -127,9 +129,13 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("季报")).toBeInTheDocument());
     fireEvent.click(screen.getByText("季报"));
-    // R5: viewedResult lands on the LAST Materialized (result_2), not result_1.
+    // Open the last Materialized's tab from the start index (expanding the
+    // folded panel first, ADR-0083).
+    fireEvent.click(await screen.findByRole("button", { name: "展开右侧栏" }));
+    const sidebar = document.querySelector<HTMLElement>(".right-sidebar-body")!;
+    fireEvent.click(await within(sidebar).findByRole("button", { name: /^result_2/ }));
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: /q:result_2/ })).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /result_2/ })).toBeInTheDocument(),
     );
     // ADR-0047 stage-stale: the right sidebar shows the old table + disclosure.
     expect(screen.getByText(/此结果已失效/)).toBeInTheDocument();

@@ -113,6 +113,85 @@ pub struct DeleteImpactEntry {
     pub reference_name: String,
     /// Display label, as shown in the confirm dialog's impact list.
     pub display_name: String,
+    /// Whether the entry is a conservative inference rather than a known
+    /// dependency (ADR-0159 D3): a parse-failed result is sensitive to any
+    /// source event, so the dialog labels it as such instead of presenting
+    /// it as certain.
+    pub conservative: bool,
+}
+
+/// The discard-confirm dialog's preview (issue #1712): the downstream results
+/// a discard would invalidate plus the table that would become the default
+/// target afterwards. Read-only and lenient like [`DeleteImpactEntry`]'s
+/// preview: an unknown name yields an empty downstream list and the current
+/// default (the discard path itself reports the typed refusal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardImpactPreview {
+    /// Live downstream results the discard would mark stale, ascending
+    /// `result_N` order (the discarded result itself is not listed).
+    pub downstream: Vec<DeleteImpactEntry>,
+    /// The result the next question would default to after the discard --
+    /// resolved by the same rule as `resolve_active` with the discard closure
+    /// excluded. `None` means no default target remains.
+    pub next_active: Option<DeleteImpactEntry>,
+}
+
+/// How a result's lineage edge was determined (ADR-0159 D1/D3). `Precise`
+/// means the producing SQL parsed and the edge lists the names it actually
+/// read; `Conservative` means the SQL could not be parsed, so the result is
+/// treated as sensitive to any source event instead of pretending to know
+/// its members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineagePrecision {
+    Precise,
+    Conservative,
+}
+
+/// The role of one node in the read-only upstream lineage view (ADR-0159 D6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineageKind {
+    /// A materialized result; expandable into its upstream edges.
+    Result,
+    /// A live source; always a leaf.
+    Source,
+    /// A dependency whose descriptor is gone; rendered read-only.
+    Ghost,
+    /// The terminal marker under a conservative result: the view cannot name
+    /// the dependencies, so expansion stops here (ADR-0159 D3).
+    ConservativeSentinel,
+}
+
+/// One node of the upstream lineage closure (ADR-0159 D6). Nodes are
+/// read-only: the UI renders them as plain text, never as navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageNode {
+    /// Reference name; empty for the conservative sentinel.
+    pub reference_name: String,
+    /// Display label; empty for the conservative sentinel.
+    pub display_name: String,
+    /// This node's own dependency precision (sources are precise).
+    pub precision: LineagePrecision,
+    pub kind: LineageKind,
+    /// Direct upstream dependencies. Empty for sources, ghosts, and the
+    /// sentinel; a conservative result carries exactly the sentinel.
+    pub upstream: Vec<LineageNode>,
+    /// The invalidating event that made this node stale, if any. The UI
+    /// renders it as a read-only ghost line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalidated_by: Option<StaleAnchor>,
+}
+
+/// The read-only upstream lineage view for one materialized result (ADR-0159
+/// D6). Derived at read time from the runtime graph; no persisted fact. The
+/// root is identified by the caller's request; its stale anchor renders in
+/// the result view's stale disclosure and is not repeated here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageView {
+    pub precision: LineagePrecision,
+    /// Direct dependencies; each recursive node carries its own upstream.
+    pub upstream: Vec<LineageNode>,
 }
 
 /// The descriptor of a loaded source Dataset: the artifact registered in the
@@ -171,13 +250,44 @@ pub struct DatasetDescriptor {
     /// byte-identical to pre-#40 (an active result never carried the field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<StaleAnchor>,
+    /// The static source-form axis (ADR-0156 D1): a copy-in file source (the
+    /// every-existing kind) vs a reference-form directory dataset (the
+    /// directory glob is the definition; no copy, no freeze). Known at
+    /// ingest time and never drifts -- the static twin of the runtime
+    /// provenance derivation, which carries its own reference-form arm.
+    /// `#[serde(default)]` keeps older manifests and recipes deserializing
+    /// to the copy-in form.
+    #[serde(default)]
+    pub source_kind: SourceKind,
 }
 
-/// Why a result_N went stale and which kind of source event invalidated it
-/// (issue #40/#41, ADR-0013/0040/0041). The UI renders each variant distinctly
-/// in the stale badge (issue #41 AC4): `Deleted` -> "因源已删除而失效";
-/// `Replaced` -> "因源已更新而失效". Crosses IPC as a bare variant string (like
-/// [`SourceLifecycleKind`]).
+/// The dataset's source form (ADR-0156 D1): how the data body relates to
+/// its origin. A copy-in source freezes content into a session-tree
+/// snapshot at ingest; a directory view references the directory's current
+/// parquet files by glob -- every query reads the directory as it stands
+/// now (live-source semantics, ADR-0156 D3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// A copy-in source: the data body is a frozen snapshot (uploaded,
+    /// derived, or shared-store attached).
+    #[default]
+    File,
+    /// A reference-form directory dataset: the definition is the directory
+    /// root plus the fixed recursive parquet glob; the view binds the glob.
+    /// Liveness is proactively gated at ingest and at the resume rebuild,
+    /// while the per-turn sandbox re-bind surfaces a directory vanishing
+    /// between those gates as an honest query-time IO error.
+    DirectoryView,
+}
+
+/// Why a result_N went stale (issue #40/#41/#1712, ADR-0013/0040/0041/0158).
+/// Independent of [`SourceLifecycleKind`](crate::model::SourceLifecycleKind):
+/// a result can also be invalidated by its own discard, which is not a source
+/// event and appends no lifecycle event. The UI renders each variant
+/// distinctly in the stale badge: `Deleted` -> "因源已删除而失效";
+/// `Replaced` -> "因源已更新而失效"; `Discarded` -> "已弃用" on the discarded
+/// result itself and "因「X」已弃用而失效" on a downstream result.
 // `Default` -> `Deleted` is intentional: a StaleAnchor deserialized from a
 // pre-#41 recipe carries no `reason` field, and Deleted was the only stale
 // cause that existed before #41's replace-cascade, so defaulting to Deleted
@@ -194,26 +304,34 @@ pub enum StaleReason {
     /// treats the cascade as a dead turn (ADR-0041) -- the old derivation is
     /// never revived, the user re-asks against the new data.
     Replaced,
+    /// The result was discarded by the user (issue #1712, ADR-0158): a soft
+    /// invalidation of the result itself and its transitive dependents. Not a
+    /// source event -- the descriptor, the visible history row, and the
+    /// physical table all stay; only tool references and the LLM window drop
+    /// it, and GC may reclaim it later (ADR-0013).
+    Discarded,
 }
 
-/// Why a result_N is stale and which source lifecycle event invalidated it
-/// (issue #40/#41, ADR-0013/0040): a snapshot of the invalidating source
-/// event's identity, captured on the dependent when the cascade marks it. The
-/// reference name is the stable identity (the same key SQL / the recipe chain
-/// used); the display label is carried verbatim so the UI can render "因
-/// 「Orders」已删除而失效" / "因「Orders」已更新而失效" after the source itself
-/// is gone or swapped. Each stale result traces back to exactly one
-/// invalidating source event (ADR-0040 traceability anchor); [`StaleReason`]
-/// says which kind.
+/// Why a result_N is stale (issue #40/#41/#1712, ADR-0013/0040): a snapshot
+/// of the invalidating event's identity, captured on the affected result when
+/// the cascade marks it. For a source event the reference name is the source's
+/// stable identity and the display label is carried verbatim so the UI can
+/// render "因「Orders」已删除而失效" / "因「Orders」已更新而失效" after the
+/// source itself is gone or swapped. For a discard (issue #1712) the anchor
+/// points at the discarded result itself, so the discarded row reads "已弃用"
+/// and its downstream rows read "因「result_N」已弃用而失效". Each stale result
+/// traces back to exactly one invalidating event (ADR-0040 traceability
+/// anchor); [`StaleReason`] says which kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleAnchor {
-    /// Reference name of the source whose removal/replacement invalidated this
-    /// result -- the stable key that named the source in SQL / the recipe chain.
+    /// Reference name of the invalidating event's subject -- the source for a
+    /// delete/replace, or the discarded result itself for a discard.
     pub reference_name: String,
-    /// Display label of that source at event time, so the thread still names
-    /// what was removed/replaced after the descriptor is gone.
+    /// Display label of that subject at event time, so the thread still names
+    /// what was removed/replaced/discarded after the descriptor changes or the
+    /// source is gone.
     pub display_name: String,
-    /// Which kind of source event invalidated this result (issue #41).
+    /// Which kind of event invalidated this result (issue #41).
     /// `#[serde(default)]` -> [`StaleReason::Deleted`] keeps pre-#41 recipes
     /// loading (reason was the only stale cause before the replace-cascade).
     #[serde(default)]
@@ -246,6 +364,10 @@ pub enum DatasetProvenance {
     Shared,
     /// A materialized turn result (`result_N`, main-DB physical table).
     Materialized,
+    /// A reference-form directory dataset (ADR-0156 D1): the descriptor's
+    /// static source-kind axis says the entry is a live view over an
+    /// external parquet directory, not a copy-in snapshot.
+    DirectoryView,
 }
 
 /// One row of the session working-set list face (issue #1597): the descriptor
@@ -381,6 +503,24 @@ pub enum LoadError {
     UnknownDataset {
         reference_name: String,
     },
+    /// The picked directory holds no parquet files (ADR-0156 D2:
+    /// parquet-only in v1). Surfaced distinctly so the UI can name the
+    /// format constraint and the user can self-correct by picking a
+    /// directory that has parquet files.
+    DirectoryNoParquet,
+    /// The directory's parquet files disagree on the column schema
+    /// (ADR-0156 D2: `union_by_name` is off, a mismatch fails ingest).
+    /// The detail names the odd file and its difference -- English
+    /// technical text for the frontend's folded details region.
+    DirectorySchemaMismatch {
+        detail: String,
+    },
+    /// The picked directory's path holds glob metacharacters (ADR-0156
+    /// D2): the recursive glob is spliced with the raw path, so a name
+    /// like `Reports[old]` reads as a character class and a starred name
+    /// silently sweeps sibling directories past the picked root. Refused
+    /// up front so the glob always means the directory the user picked.
+    DirectoryGlobEscape,
     Other {
         detail: String,
     },
@@ -400,6 +540,15 @@ impl std::fmt::Display for LoadError {
             Self::Io { detail } => write!(f, "read failed: {detail}"),
             Self::UnknownDataset { reference_name } => {
                 write!(f, "dataset not found: {reference_name}")
+            }
+            Self::DirectoryNoParquet => {
+                write!(f, "directory holds no parquet files (parquet-only in v1)")
+            }
+            Self::DirectorySchemaMismatch { detail } => {
+                write!(f, "directory schema mismatch: {detail}")
+            }
+            Self::DirectoryGlobEscape => {
+                write!(f, "directory path holds glob metacharacters")
             }
             Self::Other { detail } => write!(f, "load failed: {detail}"),
         }

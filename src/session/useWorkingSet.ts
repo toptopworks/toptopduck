@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useIntl } from "react-intl";
 import {
   useQuery,
@@ -8,10 +8,12 @@ import {
 } from "@tanstack/react-query";
 import {
   activeDataset,
+  discardResult,
   listWorkingSet,
   previewDeleteImpact,
+  previewDiscardImpact,
   readRows,
-  removeActiveSource,
+  resultLineage,
   removeSource,
   renameDataset,
   replaceSource,
@@ -19,15 +21,17 @@ import {
 } from "../api";
 import { toAppError } from "../lib/error-presentation";
 import { loadErrorDisplay } from "../lib/loadErrorDisplay";
+import { log } from "../lib/log";
 import { sessionKeys } from "./queryKeys";
 import { resolveWorkingSetDetail } from "./workspace";
 import type { BatchProgress } from "./useWorkspaceDatasets";
 import type { VerdictThunk } from "./useComposerQueue";
 import type { AppError, SessionFlowKind } from "../types/error";
 import type {
-  DatasetDescriptor,
   DatasetPrivacy,
   DeleteImpactEntry,
+  DiscardImpactPreview,
+  LineageView,
   RowPage,
   StaleAnchor,
   WorkingSetRow,
@@ -35,14 +39,15 @@ import type {
 
 // The working-set seam (ADR-0123): the single owner of the working-set
 // domain -- its descriptor queries (workingSet / active / previewRows /
-// deleteImpact), its four mutations (rename / replace / delete / privacy),
-// the active-source delete state machine, the detail-pick resolution, and
-// the post-mutation invalidation cascade. Consumers: the working-set container renders this
-// hook directly (the pane passes it session addressing, the cross-domain
-// busy gate, the empty card's ingest entry, and the mutation reporting
-// surfaces -- nothing else); useSessionState renders the read slice below
-// for the pane's own surfaces (rail badges, Targets chip, error
-// aggregation, hero empties); useIngestFlow reaches the cascade through
+// deleteImpact / discardImpact / lineage), its five mutations (rename /
+// replace / delete / discard / privacy), the detail-pick resolution, and
+// the post-mutation invalidation cascade. Consumers: the session pane renders this
+// hook directly (the active dataset tab's detail face -- the master-detail
+// tab retired, #1689; the pane passes it session addressing, the
+// cross-domain busy gate, the empty card's ingest entry, and the mutation
+// reporting surfaces -- nothing else); useSessionState renders the read slice below
+// for the pane's own surfaces (rail badges, error aggregation, hero
+// empties); useIngestFlow reaches the cascade through
 // useSessionState's refreshServerState wrapper around the exported
 // full-cascade entry (ingest stays an orchestration consumer, never an
 // owner -- ADR-0123 Decision 3); useTurnFlow reaches the turn-end entry
@@ -70,9 +75,9 @@ import type {
 // Decision 2). Resolution is pick ?? active ?? first list item; the pick
 // starts unset, so a fresh mount follows the active dataset until the user
 // picks. The preview query's enabled gate keys on the RESOLVED pick, never
-// on tab visibility or unmount -- both tab panels stay mounted across
-// switches (issue #1060), so an unmount-based gate would never fire; a null
-// pick on an empty set simply idles the query.
+// on tab visibility or unmount -- the pane hosts the seam once for every
+// tab (#1689), so a visibility gate would idle the preview whenever another
+// tab is active; a null pick on an empty set simply idles the query.
 //
 // Mutation surfaces are INJECTED (ADR-0123): the error banner, the busy
 // union, and the persist poll stay pane-level -- the strip renders outside
@@ -103,6 +108,10 @@ export interface WorkingSetData {
   /** Refetch only the slice's errored queries -- the banner Retry's half;
    *  useSessionState composes the thread retry beside it. */
   retryFailed: () => void;
+  /** True while the descriptors query holds its data (not a loading or
+   *  cache-reset fallback). One half of the pane's prune gate (#1689
+   *  review): a reset window must not read the empty fallback as a GC. */
+  loaded: boolean;
 }
 
 export function useWorkingSetData(sessionId: string): WorkingSetData {
@@ -137,7 +146,7 @@ export function useWorkingSetData(sessionId: string): WorkingSetData {
     if (activeError !== null) void refetchActive();
   }, [workingSetError, refetchWorkingSet, activeError, refetchActive]);
 
-  return { datasets, activeName, staleByReference, queryErrors, retryFailed };
+  return { datasets, activeName, staleByReference, queryErrors, retryFailed, loaded: workingSetQuery.data !== undefined };
 }
 
 const invalidateKeys = (
@@ -223,15 +232,12 @@ export interface UseWorkingSet {
   sample: RowPage | null;
   sampleLoading: boolean;
   sampleError: Error | null;
-  // The active-source delete state machine (issue #39 / ADR-0035): non-null
-  // mounts the confirm dialog; the renderer lives with this seam.
-  pendingActiveDelete: DatasetDescriptor | null;
   // Mutations.
   handleRename: (referenceName: string, newDisplay: string) => void;
   handleReplace: (referenceName: string, path: string) => void;
   handleDelete: (referenceName: string) => void;
-  handleConfirmActiveDelete: (continueWith: string) => void;
-  handleCancelActiveDelete: () => void;
+  /** Soft-invalidate a materialized result (issue #1712, ADR-0158). */
+  handleDiscard: (referenceName: string) => void;
   handlePrivacyChange: (
     referenceName: string,
     privacy: DatasetPrivacy,
@@ -240,8 +246,9 @@ export interface UseWorkingSet {
 
 export function useWorkingSet(
   sessionId: string,
-  /** The working-set tab's own pick (which dataset's detail to show); the
-   *  useState lives in the consuming component (ADR-0123 Decision 2). */
+  /** The active dataset tab's pick -- the tab IS the selection (#1689):
+   *  opening a dataset tab selects its detail. The useState lives in the
+   *  pane (ADR-0123 Decision 2). */
   selectedName: string | null,
   surfaces: UseWorkingSetSurfaces,
 ): UseWorkingSet {
@@ -270,13 +277,6 @@ export function useWorkingSet(
     queryFn: () => readRows(sessionId, referenceName ?? "", 0, SAMPLE_ROW_LIMIT),
     enabled: referenceName !== null,
   });
-
-  // --- Mutation domain state ------------------------------------------------
-  // The active-source delete machine is seam-owned (its dialog renders with
-  // the working-set surface, ADR-0123 Decision 4); every cross-domain
-  // surface -- error, busy, persist -- reports through the injected sinks.
-  const [pendingActiveDelete, setPendingActiveDelete] =
-    useState<DatasetDescriptor | null>(null);
 
   /** Run the cascade and surface a refresh failure as a distinct
    *  "saved but refresh failed" error tagged with the operation kind --
@@ -381,46 +381,26 @@ export function useWorkingSet(
     ],
   );
 
-  const handleRemoveSource = useCallback(
+  // Source deletion is a plain management action (ADR-0158): every source --
+  // including the most recently uploaded one -- goes straight through
+  // removeSource, no continuation dialog.
+  const handleDelete = useCallback(
     (referenceName: string) => {
       void runSimpleMutation("delete", () => removeSource(sessionId, referenceName));
     },
     [runSimpleMutation, sessionId],
   );
 
-  // Deleting the ACTIVE source while others remain routes through the confirm
-  // dialog (issue #39 / ADR-0035 -- no silent focus jump). Any non-active
-  // source, or the last active source, goes straight through removeSource.
-  const handleDelete = useCallback(
+  // Result discard (issue #1712, ADR-0158): soft invalidation, not a source
+  // removal -- the row, its history, and the physical table stay.
+  const handleDiscard = useCallback(
     (referenceName: string) => {
-      if (referenceName === activeName && datasets.length > 1) {
-        const target = datasets.find((d) => d.reference_name === referenceName);
-        if (target) {
-          setPendingActiveDelete(target);
-          return;
-        }
-      }
-      handleRemoveSource(referenceName);
+      void runSimpleMutation("discard", () =>
+        discardResult(sessionId, referenceName),
+      );
     },
-    [activeName, datasets, handleRemoveSource],
+    [runSimpleMutation, sessionId],
   );
-
-  const handleConfirmActiveDelete = useCallback(
-    (continueWith: string) => {
-      const target = pendingActiveDelete;
-      if (!target) return;
-      // Reuses runSimpleMutation (setMutationLoading/setError/refresh/poll).
-      // The dialog is closed inside fn so a removal failure leaves it open
-      // for retry.
-      void runSimpleMutation("delete", async () => {
-        await removeActiveSource(sessionId, target.reference_name, continueWith);
-        setPendingActiveDelete(null);
-      });
-    },
-    [pendingActiveDelete, sessionId, runSimpleMutation],
-  );
-
-  const handleCancelActiveDelete = useCallback(() => setPendingActiveDelete(null), []);
 
   return {
     datasets,
@@ -429,12 +409,10 @@ export function useWorkingSet(
     sample: preview.data ?? null,
     sampleLoading: preview.isLoading,
     sampleError: preview.error,
-    pendingActiveDelete,
     handleRename,
     handleReplace,
     handleDelete,
-    handleConfirmActiveDelete,
-    handleCancelActiveDelete,
+    handleDiscard,
     handlePrivacyChange,
   };
 }
@@ -476,5 +454,74 @@ export function useDeleteImpact(
     entries: query.data ?? EMPTY_IMPACT,
     isFetching: query.isFetching,
     error: query.error,
+  };
+}
+
+// Same stable-reference rationale as EMPTY_IMPACT.
+const EMPTY_DISCARD_IMPACT: DiscardImpactPreview = {
+  downstream: [],
+  next_active: null,
+};
+
+/** The discard-confirm dialog's preview (issue #1712): the downstream results
+ *  a discard would invalidate plus the table that would become the next
+ *  question's default. Same mounting / invalidation / lenient-degrade
+ *  contract as `useDeleteImpact` -- the dialog's conditional mount gates the
+ *  query, a failure leaves the discard executable, and the next-active target
+ *  comes from the backend's single `resolve_active` rule so the preview and
+ *  the committed state cannot disagree. */
+export function useDiscardImpact(
+  sessionId: string,
+  referenceName: string,
+): {
+  preview: DiscardImpactPreview;
+  isFetching: boolean;
+  error: unknown;
+} {
+  const query = useQuery<DiscardImpactPreview, unknown>({
+    queryKey: sessionKeys.discardImpact(sessionId, referenceName),
+    queryFn: () => previewDiscardImpact(sessionId, referenceName),
+  });
+  return {
+    preview: query.data ?? EMPTY_DISCARD_IMPACT,
+    isFetching: query.isFetching,
+    error: query.error,
+  };
+}
+
+/** The result detail's read-only upstream lineage view (ADR-0159 D6): direct
+ *  and transitive dependencies, precision, conservative sentinels, and the
+ *  invalidating event for a stale node. A read-only convenience: data wins
+ *  over errors (a failed refetch keeps the cached view; only a failed first
+ *  read yields error-without-view, which the lineage face renders with its
+ *  own unavailable wording) and never affects the result view. */
+export function useResultLineage(
+  sessionId: string,
+  referenceName: string,
+): {
+  view: LineageView | null;
+  error: unknown;
+  /** True while the first load is in flight (no data yet); a refetch over
+   *  cached data stays false, so the graph renders through it. */
+  isPending: boolean;
+} {
+  const query = useQuery<LineageView, unknown>({
+    queryKey: sessionKeys.lineage(sessionId, referenceName),
+    queryFn: () =>
+      resultLineage(sessionId, referenceName).catch((e: unknown) => {
+        // The degrade stays observable: a first-read failure strips the
+        // lineage face and the conservative disclosure with it, so the log
+        // is the trace the user-facing surfaces do not carry.
+        log.warn("session/lineage", "result lineage fetch failed", {
+          referenceName,
+          error: e,
+        });
+        throw e;
+      }),
+  });
+  return {
+    view: query.data ?? null,
+    error: query.error,
+    isPending: query.isPending,
   };
 }

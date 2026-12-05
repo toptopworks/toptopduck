@@ -1074,6 +1074,7 @@ fn handle_tools_call(msg: &Value, ctx: &mut GatewayCtx, outcome: &mut GatewayOut
             let ResolvedClassification {
                 operation_kind,
                 summary,
+                summary_detail,
                 ..
             } = classify_with_cli_tool(ctx.cli, &call, ctx.deps.temp_path);
             let excerpt = truncate_trace_excerpt(&detail, TRACE_EXCERPT_MAX);
@@ -1084,7 +1085,8 @@ fn handle_tools_call(msg: &Value, ctx: &mut GatewayCtx, outcome: &mut GatewayOut
                 summary,
                 excerpt,
             )
-            .with_failure_detail(&detail);
+            .with_failure_detail(&detail)
+            .with_summary_detail(summary_detail);
             ctx.events
                 .emit(TurnPhase::ToolCallCompleted(TraceEntryView::from(&entry)));
             outcome.trace.push(entry);
@@ -1142,7 +1144,7 @@ mod tests {
     use crate::guardrail::ExecError;
     use crate::ingest::schema::quote_ident;
     use crate::mcp::meta_tools;
-    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance};
+    use crate::model::{DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind};
     use crate::provider::keychain::KeychainStore;
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::FakeMaterializer;
@@ -1332,6 +1334,7 @@ mod tests {
                 privacy: DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             };
             deps.working_set.register_result(descriptor);
             panic!("simulated post-register panic in tool dispatch")
@@ -1367,6 +1370,7 @@ mod tests {
                 privacy: DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             })
         }
     }
@@ -3463,6 +3467,7 @@ mod tests {
             got,
             vec![
                 TurnPhase::ToolCallStarted {
+                    summary_detail: None,
                     id: None,
                     name: "explore".into(),
                     operation_kind: OperationKind::Read,
@@ -3578,6 +3583,7 @@ mod tests {
             got,
             vec![
                 TurnPhase::ToolCallStarted {
+                    summary_detail: None,
                     id: None,
                     name: "mcp_list_servers".into(),
                     operation_kind: OperationKind::Read,
@@ -3798,6 +3804,7 @@ mod tests {
                     privacy: DatasetPrivacy::default(),
                     size_bytes: 0,
                     stale: None,
+                    source_kind: SourceKind::File,
                 },
             )])));
         let mut ctx = gate_ctx_with_materializer(fake, Vec::new(), approval, sink);
@@ -4584,7 +4591,7 @@ mod tests {
 
     /// A bridge-originated call naming a registered CLI tool gates under the
     /// CLI trust key with the Execute badge, and the card carries the full
-    /// argv + the file-delivered value -- the approver signs exactly what
+    /// argv + the delivered param value -- the approver signs exactly what
     /// will run, identically to a built-in-initiated call (ADR-0108
     /// Decisions 7/8). The sink allows once; the executor's structured spawn
     /// failure (a nonexistent executable) comes back as the call's own
@@ -4643,9 +4650,9 @@ mod tests {
             "summary renders the full argv: {}",
             body.summary
         );
-        assert_eq!(body.file_attachments.len(), 1);
-        assert_eq!(body.file_attachments[0].param, "doc");
-        assert_eq!(body.file_attachments[0].content, "hello body");
+        assert_eq!(body.param_values.len(), 1);
+        assert_eq!(body.param_values[0].param, "doc");
+        assert_eq!(body.param_values[0].content, "hello body");
     }
 
     /// A denial is the call's own `isError` envelope + one trace row naming

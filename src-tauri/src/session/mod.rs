@@ -45,8 +45,9 @@ use crate::cancel::CancelToken;
 use crate::ingest::schema::quote_ident;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DatasetProvenance, DeleteImpactEntry, ExportRowsError,
-    RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance, SourceLifecycleEvent,
-    ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord, TurnRuntime, WorkingSetRow,
+    RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance, SourceKind,
+    SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord,
+    TurnRuntime, WorkingSetRow,
 };
 use crate::persistence::recipe::{
     LastRuntime, Recipe, RecipeTraceRound, RecipeTurn, RuntimeKind,
@@ -116,9 +117,9 @@ fn truncate_session_name(question: &str) -> String {
 }
 
 /// Why a resume failed (ADR-0035 honest degrade). The interactive re-link /
-/// drift / active-abandoned decisions land via [`SourceIssue`] /
-/// [`ActiveAbandoned`] callbacks; this enum covers the non-interactive
-/// failures (corrupt recipe, path-traversal refusal, user cancel / abort).
+/// drift decisions land via the [`SourceIssue`] callback; this enum covers the
+/// non-interactive failures (corrupt recipe, path-traversal refusal, user
+/// cancel / abort).
 ///
 /// Crosses IPC serde-structured (issue #120): `#[serde(tag = "kind", content =
 /// "data")]`, the adjacently-tagged shape the rest of the wire contract uses
@@ -169,26 +170,16 @@ pub enum ResumeError {
         reference_name: String,
         detail: String,
     },
-    /// The recipe's active pointer does not resolve to a usable registered
-    /// source. Two paths land here, both honest stops (the engine never
-    /// silently picks a different active source): (1) a corrupt recipe whose
-    /// `active` was never in `recipe.sources` -- the write path never
-    /// persists such a name, so this signals external editing; (2) the
-    /// caller's [`ActiveResolution::ContinueWith`] named a source not in the
-    /// `remaining` menu -- a stale view or a direct IPC race. Distinct from
-    /// an active source that WAS in the recipe but got rebuilt: that case is
-    /// resolvable via [`ActiveAbandoned`] and never reaches this variant.
-    ActiveMissing(String),
     /// The user cancelled resume (ADR-0021): the cancel token fired during
     /// source verification or replay. Distinct from [`Self::Aborted`] so the
     /// UI can show "已取消" instead of "已中止" -- a cancel is an engine
     /// interrupt, not a user dialog choice.
     Cancelled,
-    /// The user chose Abort in a re-link or active-abandoned dialog
-    /// (ADR-0035): resume stops at the decision point and the on-disk recipe
-    /// is left untouched (no partial state is persisted). Distinct from
-    /// [`Self::Cancelled`] (engine interrupt) and from Rebuild (which abandons
-    /// ONE source and continues -- Abort abandons the whole resume).
+    /// The user chose Abort in a re-link dialog (ADR-0035): resume stops at the
+    /// decision point and the on-disk recipe is left untouched (no partial
+    /// state is persisted). Distinct from [`Self::Cancelled`] (engine
+    /// interrupt) and from Rebuild (which abandons ONE source and continues --
+    /// Abort abandons the whole resume).
     Aborted,
     /// ADR-0035 Decision 3 / issue #50: the canonical `recipe.json` path is already held
     /// open by another Session in this process (single-writer). Resume is
@@ -216,7 +207,6 @@ impl std::fmt::Display for ResumeError {
                 reference_name,
                 detail,
             } => write!(f, "恢复树内快照「{reference_name}」失败：{detail}"),
-            Self::ActiveMissing(name) => write!(f, "会话焦点指向未注册的源「{name}」"),
             Self::Cancelled => write!(f, "已取消恢复"),
             Self::Aborted => write!(f, "已中止恢复"),
             Self::AlreadyOpen(p) => {
@@ -347,38 +337,9 @@ pub enum SourceResolution {
     /// Rebuild: abandon THIS source (it is dropped from the working set + the
     /// persisted recipe), and resume continues with the remaining sources
     /// (AC4 -- per-source independent handling). The user will re-upload the
-    /// data in a later turn. If the rebuilt source was the active source AND
-    /// at least one other source remains, [`ActiveAbandoned`] fires next
-    /// (AC5). When it was the last source, no callback fires -- the empty
-    /// working set IS the honest end (AC5 supplement: there is nothing left
-    /// to silently fall back to).
+    /// data in a later turn. When it was the last source the working set goes
+    /// empty, which is the honest end.
     Rebuild,
-}
-
-/// Notice that the active-SOURCE pointer was abandoned (AC5, ADR-0035
-/// no-silent-fallback). Passed to the `on_active_abandoned` callback ONLY when
-/// the active source was rebuilt (or otherwise unresolvable) AND at least one
-/// other source remains. When the last source is rebuilt the working set goes
-/// empty + `active` becomes `None` without a callback (the empty state IS the
-/// honest end -- there is nothing left to silently fall back to).
-#[derive(Debug, Clone)]
-pub struct ActiveAbandoned {
-    /// The reference name of the abandoned active source.
-    pub abandoned: String,
-    /// The remaining registered source reference names, in working-set order.
-    /// Always non-empty when this is fired (empty -> no callback).
-    pub remaining: Vec<String>,
-}
-
-/// The caller's resolution to an [`ActiveAbandoned`] notice (ADR-0035).
-#[derive(Debug, Clone)]
-pub enum ActiveResolution {
-    /// Continue with an explicit source from `remaining`. ADR-0035 forbids
-    /// auto-fallback, so the user must name the continuation source; the
-    /// engine never picks "the first remaining" on its own.
-    ContinueWith(String),
-    /// Abort resume entirely (the user declined to pick a continuation).
-    Abort,
 }
 
 /// Re-export from [`recipe_persister`] (issue #415): the type moved to the
@@ -439,6 +400,75 @@ pub struct PosturePair {
     pub thought_level: Option<String>,
 }
 
+/// A posture pair with the endpoint identity it was selected under
+/// (ADR-0154). Model ids are endpoint facts, so a built-in pair is scoped
+/// to the endpoint it was picked against: `endpoint` is `Some` for a
+/// built-in pair and `None` for an external runtime's pair (that one is
+/// adapter-namespaced by the runtime choice itself). The backend stamps the
+/// scope at the three points a pair lands -- the set command, the startup
+/// injection, the runtime switch -- reading the active profile's endpoint;
+/// the wire never carries it (the set IPC's [`PosturePair`] stays the pure
+/// pair) and the recipe header persists it as its own field.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StampedPosture {
+    pub pair: PosturePair,
+    pub endpoint: Option<String>,
+}
+
+impl StampedPosture {
+    /// A pair outside the built-in endpoint scope: an external runtime's
+    /// pair, or the empty start.
+    pub fn unscoped(pair: PosturePair) -> Self {
+        Self {
+            pair,
+            endpoint: None,
+        }
+    }
+
+    /// A built-in pair selected against `endpoint` (the identity string
+    /// [`crate::model::builtin_endpoint_identity`] derives).
+    pub fn scoped(pair: PosturePair, endpoint: impl Into<String>) -> Self {
+        Self {
+            pair,
+            endpoint: Some(endpoint.into()),
+        }
+    }
+
+    /// Whether this pair was selected under `endpoint` (ADR-0154) -- THE
+    /// scope predicate: the turn's injection gate and the IPC read's display
+    /// verdict both call it, so the two can never disagree. An unstamped
+    /// pair has no known provenance and matches nothing.
+    pub(crate) fn matches_endpoint(&self, endpoint: Option<&str>) -> bool {
+        match (self.endpoint.as_deref(), endpoint) {
+            (Some(stamped), Some(endpoint)) => stamped == endpoint,
+            _ => false,
+        }
+    }
+
+    /// The pair a built-in turn injects (ADR-0154): the held pair while its
+    /// stamped scope IS the endpoint the turn constructs against, else the
+    /// empty pair -- model AND thought level together, never one half (a
+    /// level without its model is a posture nobody selected). The stored
+    /// values are untouched: a mismatch degrades THIS turn only, and the
+    /// pair revives when the endpoint returns. A facts-less provider -- the
+    /// scripted test fakes, bridged with no endpoint -- takes the pair as
+    /// held: there is no endpoint to scope it to.
+    pub(crate) fn scoped_to(&self, facts: Option<&crate::provider::TurnModelFacts>) -> PosturePair {
+        let in_scope = match facts {
+            None => true,
+            Some(facts) => self.matches_endpoint(Some(&crate::model::builtin_endpoint_identity(
+                facts.protocol,
+                &facts.base_url,
+            ))),
+        };
+        if in_scope {
+            self.pair.clone()
+        } else {
+            PosturePair::default()
+        }
+    }
+}
+
 /// The recipe-header facts the persister layers onto every built recipe
 /// (ADR-0095, extended by ADR-0102 Decision 1): the model +
 /// thought-level selections, the discovered-catalog cache, the last
@@ -453,6 +483,11 @@ pub struct PosturePair {
 pub struct SessionRuntimeFacts {
     pub model: Option<String>,
     pub thought_level: Option<String>,
+    /// The endpoint identity the pair was selected under (ADR-0154): the
+    /// scope half of [`StampedPosture`], persisted on the recipe header so
+    /// a resume restores it. `None` for an external runtime's pair and for
+    /// recipes persisted before the field.
+    pub posture_endpoint: Option<String>,
     pub cached_discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
     pub last_runtime: Option<LastRuntime>,
     /// The session's workspace binding (ADR-0137, issue #1381): the canonical
@@ -463,6 +498,21 @@ pub struct SessionRuntimeFacts {
     /// binding persists + resumes through the same single storage as the
     /// posture facts (no second copy to drift).
     pub workspace: Option<std::path::PathBuf>,
+}
+
+impl SessionRuntimeFacts {
+    /// The posture these facts hold, WITH its endpoint scope (ADR-0154) --
+    /// the one projection off the flat storage, so no caller rebuilds the
+    /// pair and its scope field by field.
+    pub(crate) fn stamped_posture(&self) -> StampedPosture {
+        StampedPosture {
+            pair: PosturePair {
+                model: self.model.clone(),
+                thought_level: self.thought_level.clone(),
+            },
+            endpoint: self.posture_endpoint.clone(),
+        }
+    }
 }
 
 pub struct Session {
@@ -907,11 +957,14 @@ impl Session {
     /// pattern): the command layer calls this right after the runtime choice
     /// mirror, so both take effect at the same turn boundary. Writes
     /// `runtime_facts` only -- the single storage both the turn input
-    /// and the persister read (issue #530). `pub` so the IPC test seam can
-    /// toggle without the command layer.
-    pub fn set_external_model_config(&mut self, posture: PosturePair) {
-        self.runtime_facts.model = posture.model;
-        self.runtime_facts.thought_level = posture.thought_level;
+    /// and the persister read (issue #530). The pair lands WITH its endpoint
+    /// scope (ADR-0154): the built-in arm's dispatch gate reads the scope off
+    /// this same storage. `pub` so the IPC test seam can toggle without the
+    /// command layer.
+    pub fn set_external_model_config(&mut self, posture: StampedPosture) {
+        self.runtime_facts.model = posture.pair.model;
+        self.runtime_facts.thought_level = posture.pair.thought_level;
+        self.runtime_facts.posture_endpoint = posture.endpoint;
     }
 
     /// Stamp the handle-held runtime choice into the recipe-header facts as
@@ -924,9 +977,11 @@ impl Session {
     /// closed at the persist-now point). `record_turn` re-stamps at turn end
     /// from the turn's own attribution; the values agree because the turn
     /// runs on the runtime the turn-top mirror carried. Unconditional:
-    /// `None` is the built-in runtime and stamps `BuiltIn` (a built-in
-    /// session's posture is a no-op, so the header names the runtime the
-    /// next resume continues). `pub` for the same test-seam reason as
+    /// `None` is the built-in runtime and stamps `BuiltIn` (the header names
+    /// the runtime the next resume continues on; the built-in pair carries
+    /// its endpoint scope and its backfill entry lives under that scope,
+    /// ADR-0154). `pub` for the same
+    /// test-seam reason as
     /// [`Self::set_external_model_config`].
     pub fn stamp_last_runtime(&mut self, runtime: Option<AdapterSpec>) {
         self.runtime_facts.last_runtime = match runtime {
@@ -1261,6 +1316,12 @@ impl Session {
                 let name = d.reference_name.as_str();
                 let (provenance, shared_entry_name) = if self.working_set.is_result(name) {
                     (DatasetProvenance::Materialized, None)
+                } else if d.source_kind == SourceKind::DirectoryView {
+                    // The reference-form arm (ADR-0156 D1): the static
+                    // source-kind axis decides it -- a directory view can
+                    // never be a shared attach (the manifest carries no
+                    // external paths), so no shared lookup is needed.
+                    (DatasetProvenance::DirectoryView, None)
                 } else {
                     match self.shared_attaches.record(name) {
                         Some(record) => {
@@ -1283,26 +1344,24 @@ impl Session {
     /// `result_N` order. Read-only convenience for the delete-confirm
     /// dialogs; see [`WorkingSet::stale_impact_preview`].
     pub fn delete_impact_preview(&self, reference_name: &str) -> Vec<DeleteImpactEntry> {
+        // A source removal is a Deleted event: conservative results are
+        // sensitive to it (ADR-0159 D3), so the preview includes them.
         self.working_set.stale_impact_preview(reference_name)
     }
 
+    /// The read-only upstream lineage view for one result (ADR-0159 D6). A
+    /// derived read over the runtime graph: no persistence, no mutation. An
+    /// unknown name yields `None`; the command layer maps it to a typed error.
+    pub fn result_lineage(&self, reference_name: &str) -> Option<crate::model::LineageView> {
+        self.working_set.lineage_view(reference_name)
+    }
+
     pub fn active(&self) -> Option<DatasetDescriptor> {
-        // Resolved current table (ADR-0010/0022, issue #27): the most recent
-        // result if any, else the most-recently-uploaded source. Mirrors what the
-        // window assembler puts in the payload, so the UI's "当前表" indicator
-        // matches what the next question targets by default.
-        //
-        // INVARIANT: every name `resolve_active` yields is present in the working
-        // set today -- it derives from a registered result descriptor or the
-        // active source. The remove path (#38) refuses removal of the active
-        // source and of any source while results exist, so the active source
-        // and any materialized result stay registered while they're resolvable.
-        // When ADR-0013's result soft-invalidate/GC lands, a Materialized turn's
-        // name could outlive its descriptor; the right fix then is to filter
-        // stale names INSIDE `resolve_active` (it already holds the working
-        // set), NOT an `or_else` fallback here -- a fallback here would split
-        // the payload (`active` still names the stale result) from the UI label,
-        // papering over the divergence silently.
+        // Resolved current table (ADR-0158): the most recent live result, and
+        // nothing else. Mirrors what the window assembler puts in the payload,
+        // so the UI's "当前表" indicator matches what the next question targets.
+        // With no live result there is no default target -- a loaded source is
+        // never one.
         let turns = self.turns();
         turn_window::resolve_active(&self.working_set, &turns)
             .and_then(|name| self.working_set.get(&name).cloned())
@@ -1325,7 +1384,7 @@ impl Session {
 
     /// Rename a dataset's display label (ADR-0037): display-only -- the reference
     /// name is untouched, so every existing reference (SQL FROM, the recipe
-    /// chain, the active pointer) stays valid and nothing is rewritten or
+    /// chain) stays valid and nothing is rewritten or
     /// propagated. Delegates to the working set, returning the updated
     /// descriptor, or a [`RenameError`] when the reference is unknown or the new
     /// label collides with another dataset's display label (display-layer
@@ -1628,6 +1687,12 @@ impl Session {
         // false-positive a "changed" notice.
         let mut source_stats = std::collections::HashMap::new();
         for src in &recipe.sources {
+            // A live source tracks no (mtime, size) (ADR-0156 D3): statting
+            // an external directory would only mint false "changed"
+            // notices -- its degradation is the rebuild-time stale mark.
+            if src.source_kind == SourceKind::DirectoryView {
+                continue;
+            }
             if let Ok(path) = Self::resolve_source_path(&recipe_path, src) {
                 if let Some(stat) = companion::source_stat(&path) {
                     source_stats.insert(src.reference_name.clone(), stat);
@@ -1678,10 +1743,31 @@ impl Session {
         self.persister.take_pending_conflict()
     }
 
+    /// Non-consuming snapshot of the pending external-change conflict
+    /// (issue #1715): the frontend's poll channel -- unlike the consuming
+    /// [`Self::take_pending_conflict`], repeated calls never drop the
+    /// signal.
+    pub fn peek_pending_conflict(&self) -> Option<PendingConflict> {
+        self.persister.peek_pending_conflict()
+    }
+
     /// Resolve a pending conflict with "Keep Mine" (ADR-0035 Decision 3).
     pub fn conflict_keep_mine(&mut self) -> Result<(), SaveError> {
         self.persister
             .conflict_keep_mine(&self.working_set, &self.timeline, &self.runtime_facts)
+    }
+
+    /// The command-facing "Keep Mine" resolve (issue #1715 review): runs
+    /// [`Self::conflict_keep_mine`] ONLY while a conflict is actually
+    /// pending. The ungated force-write bypasses the ADR-0035 hash gate, so
+    /// a stale second IPC decision (the decision face's buttons carry no
+    /// in-flight disable) must not reach it -- an external edit that landed
+    /// after the first resolution would be silently clobbered. `None` =
+    /// nothing pending (idempotent no-op); `Some` mirrors the primitive's
+    /// outcome.
+    pub fn conflict_keep_mine_if_pending(&mut self) -> Option<Result<(), SaveError>> {
+        self.persister.peek_pending_conflict()?;
+        Some(self.conflict_keep_mine())
     }
 
     /// Resolve a pending conflict with "Save As New" (ADR-0035 Decision 3).
@@ -1913,7 +1999,7 @@ mod tests {
     use super::{clamp_settle, Session, TOOL_OUTPUT_DIR_NAME};
     use std::path::Path;
 
-    use crate::model::{ThreadEntry, TurnFailure, TurnOutcome, TurnRuntime};
+    use crate::model::{SourceKind, ThreadEntry, TurnFailure, TurnOutcome, TurnRuntime};
     use crate::provider::fake::FakeProvider;
     use crate::provider::tool_calling::{ToolTurnMessage, ToolTurnReply, ToolUse};
     use crate::provider::ProviderError;
@@ -2068,7 +2154,6 @@ mod tests {
         );
         assert!(recipe.sources.is_empty(), "no sources");
         assert!(recipe.history.is_empty(), "no turns/events");
-        assert!(recipe.active.is_none(), "no active dataset");
         assert!(recipe.session_name.is_empty(), "no name bound");
     }
 
@@ -2092,10 +2177,9 @@ mod tests {
             crate::persistence::RECIPE_FORMAT_VERSION
         );
         assert_eq!(recipe.session_name, "我的分析");
-        // Empty working set round-trips: no sources, no history, no active.
+        // Empty working set round-trips: no sources, no history.
         assert!(recipe.sources.is_empty());
         assert!(recipe.history.is_empty());
-        assert!(recipe.active.is_none());
     }
 
     #[test]
@@ -2667,6 +2751,7 @@ mod tests {
 
         // A recipe turn carrying data that must survive the round-trip.
         let harvested_trace = vec![RecipeTraceEntry {
+            summary_detail: None,
             name: "explore".into(),
             operation_kind: OperationKind::Read,
             summary: "SELECT 1 AS n".into(),
@@ -3960,7 +4045,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         assert!(
@@ -4050,7 +4134,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         let people = resumed.get("people").expect("the attach restored");
@@ -4115,7 +4198,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume");
         assert!(
@@ -4187,7 +4269,6 @@ mod tests {
                 issues.borrow_mut().push(issue);
                 SourceResolution::Abort
             },
-            |_| panic!("no active-abandoned callback expected"),
         );
         assert!(outcome.is_err(), "the dead assets copy aborts the resume");
         assert_eq!(issues.borrow().len(), 1, "exactly one source issue");
@@ -4234,6 +4315,7 @@ mod tests {
                 privacy: crate::model::DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             });
 
         let duck_dir = tempfile::tempdir().expect("duck dir");
@@ -4306,6 +4388,7 @@ mod tests {
                 privacy: crate::model::DatasetPrivacy::default(),
                 size_bytes: 0,
                 stale: None,
+                source_kind: SourceKind::File,
             });
         session.persist_if_bound();
         drop(session); // the TempDir wipe kills the staging file
@@ -4321,7 +4404,6 @@ mod tests {
                 issues.borrow_mut().push(issue);
                 SourceResolution::Abort
             },
-            |_| panic!("no active-abandoned callback expected"),
         );
         assert!(outcome.is_err(), "the wiped staging path aborts the resume");
         assert_eq!(issues.borrow().len(), 1, "exactly one source issue");
@@ -4423,7 +4505,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume 1");
         assert_eq!(s1.conversation().len(), 3, "no recorded turn dropped");
@@ -4454,7 +4535,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume 2");
         assert_eq!(
@@ -4479,7 +4559,6 @@ mod tests {
             Default::default(),
             |_| {},
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("resume 3");
         let any_failed = s3.conversation().iter().any(|e| {
@@ -4550,7 +4629,6 @@ mod tests {
             Default::default(),
             |_| panic!("the hit path fires no progress events"),
             |_| panic!("no source issues expected"),
-            |_| panic!("no active-abandoned callback expected"),
         )
         .expect("hit resume");
         assert!(
@@ -4581,6 +4659,7 @@ mod tests {
             privacy: crate::model::DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -4646,6 +4725,29 @@ mod tests {
         );
     }
 
+    /// The reference-form arm (ADR-0156 D1): a descriptor whose static
+    /// source-kind says directory view derives `DirectoryView` -- ahead of
+    /// the shared lookup, which it can never match (the manifest carries no
+    /// external paths).
+    #[test]
+    fn list_rows_derives_directory_view_from_the_static_axis() {
+        let mut session = Session::new().expect("session");
+        let mut dir = provenance_descriptor("logs");
+        dir.source_kind = SourceKind::DirectoryView;
+        session.working_set.register(dir);
+
+        let rows = session.list_rows();
+        let row = rows
+            .iter()
+            .find(|r| r.descriptor.reference_name == "logs")
+            .expect("row present");
+        assert_eq!(
+            row.provenance,
+            crate::model::DatasetProvenance::DirectoryView
+        );
+        assert!(row.shared_entry_name.is_none());
+    }
+
     /// A stale attach keeps its shared origin (issue #1597): the attach record
     /// is sticky (D7 retire never deletes it), so the provenance derivation
     /// reads the origin as a historical fact -- the stale anchor stays the
@@ -4676,5 +4778,135 @@ mod tests {
             "stale never rewrites the origin"
         );
         assert_eq!(row.shared_entry_name.as_deref(), Some("people"));
+    }
+}
+
+#[cfg(test)]
+mod stamped_posture_tests {
+    use super::{PosturePair, StampedPosture};
+    use crate::model::{builtin_endpoint_identity, Protocol};
+    use crate::provider::TurnModelFacts;
+
+    const GATEWAY: &str = "https://gateway.example.test";
+
+    fn facts(protocol: Protocol, base_url: &str) -> TurnModelFacts {
+        TurnModelFacts {
+            protocol,
+            base_url: base_url.into(),
+            model: None,
+            api_key: Some("sk-test".into()),
+        }
+    }
+
+    fn held() -> StampedPosture {
+        StampedPosture::scoped(
+            PosturePair {
+                model: Some("gateway-model".into()),
+                thought_level: Some("high".into()),
+            },
+            builtin_endpoint_identity(Protocol::Anthropic, GATEWAY),
+        )
+    }
+
+    /// The scope gate (ADR-0154): a built-in pair injects whole while its
+    /// stamped endpoint IS the turn's endpoint -- the turn wire's own
+    /// spelling of the same endpoint matches.
+    #[test]
+    fn an_in_scope_pair_injects_whole() {
+        let pair = held().scoped_to(Some(&facts(
+            Protocol::Anthropic,
+            "https://gateway.example.test/",
+        )));
+        assert_eq!(pair.model.as_deref(), Some("gateway-model"));
+        assert_eq!(pair.thought_level.as_deref(), Some("high"));
+    }
+
+    /// The C1 residual windows (a session whose composer is unmounted, a
+    /// resumed session) ride this gate: a pair picked on ANOTHER endpoint --
+    /// or under another protocol on the same host -- injects neither half.
+    #[test]
+    fn an_out_of_scope_pair_injects_neither_half() {
+        let other_endpoint = facts(Protocol::Anthropic, "https://moved.example.test");
+        assert_eq!(
+            held().scoped_to(Some(&other_endpoint)),
+            PosturePair::default()
+        );
+        let other_protocol = facts(Protocol::Openai, GATEWAY);
+        assert_eq!(
+            held().scoped_to(Some(&other_protocol)),
+            PosturePair::default()
+        );
+    }
+
+    /// An unstamped pair has no known provenance (a recipe persisted before
+    /// the scope, or an external pair restored onto a degraded built-in
+    /// start): never in scope, even on the endpoint it happens to sit on.
+    #[test]
+    fn an_unstamped_pair_is_never_in_scope() {
+        let unstamped = StampedPosture::unscoped(PosturePair {
+            model: Some("legacy-model".into()),
+            thought_level: Some("high".into()),
+        });
+        assert_eq!(
+            unstamped.scoped_to(Some(&facts(Protocol::Anthropic, GATEWAY))),
+            PosturePair::default()
+        );
+    }
+
+    /// A facts-less provider (the scripted test fakes, bridged with no
+    /// endpoint) takes the pair as held -- nothing to scope it to.
+    #[test]
+    fn a_facts_less_turn_takes_the_pair_as_held() {
+        assert_eq!(
+            held().scoped_to(None),
+            PosturePair {
+                model: Some("gateway-model".into()),
+                thought_level: Some("high".into())
+            }
+        );
+    }
+    /// The scope rides the recipe header like the pair itself (ADR-0154):
+    /// written beside it on every persist, restored verbatim by a resume --
+    /// the storage half behind the turn gate's resume window.
+    #[test]
+    fn the_posture_scope_rides_the_recipe_header_through_resume() {
+        const SCOPE: &str = "builtin:anthropic|https://gateway.example.test";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recipe = dir.path().join("recipe.json");
+        let mut session = crate::session::Session::with_provider(Box::new(crate::UnwiredProvider))
+            .expect("session");
+        session
+            .bind_recipe(recipe.clone(), "s".into())
+            .expect("bind");
+        session.set_external_model_config(StampedPosture::scoped(
+            PosturePair {
+                model: Some("resumed-model".into()),
+                thought_level: Some("high".into()),
+            },
+            SCOPE,
+        ));
+        assert_eq!(
+            session.build_recipe().posture_endpoint.as_deref(),
+            Some(SCOPE),
+            "the persister layers the scope onto the header"
+        );
+        session.persist_if_bound();
+        drop(session);
+        let resumed = crate::session::Session::open_recipe(
+            &recipe,
+            std::sync::Arc::new(crate::cancel::CancelToken::new()),
+            Box::new(crate::UnwiredProvider),
+            Default::default(),
+            |_| {},
+            |_| panic!("no source issues expected"),
+        )
+        .expect("resume");
+        let facts = resumed.runtime_facts();
+        assert_eq!(
+            facts.posture_endpoint.as_deref(),
+            Some(SCOPE),
+            "the resume restores the scope verbatim"
+        );
+        assert_eq!(facts.model.as_deref(), Some("resumed-model"));
     }
 }

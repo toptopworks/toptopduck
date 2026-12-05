@@ -4,12 +4,12 @@ import { IntlProvider } from "react-intl";
 import type { ReactElement } from "react";
 
 import { LiveRow } from "../TraceView";
-import { TraceStepFold } from "../TraceRow";
+import { TraceRow, TraceStepFold } from "../TraceRow";
 import type { LiveRoundRow } from "../../../session/useTurnFlow";
-import type { FileAttachment } from "../../../types/approval";
+import type { ParamValue } from "../../../types/approval";
 import type { TraceEntry } from "../../../types/thread";
 
-// LiveRow's pending approval card (ADR-0083) + the file-delivery
+// LiveRow's pending approval card (ADR-0083) + the param-value
 // expand-on-demand view (issue #672, ADR-0109 Decision 8): the snapshot
 // rides the pending card only -- collapsed by default, a deliberate
 // low-frequency action; the settled trace keeps just the argv summary.
@@ -34,7 +34,7 @@ function rowWith(over: Partial<LiveRoundRow> = {}): LiveRoundRow {
     approval: {
       requestId: "req-1",
       response: null,
-      fileAttachments: [{ param: "code", content: "print(1)" }],
+      paramValues: [{ param: "code", content: "print(1)" }],
     },
     running: false,
     success: null,
@@ -49,7 +49,15 @@ const SUMMARY = "/bin/py cli-code-runner-code-tu_7.tmp";
 
 // The uncut full view the loader resolves with (issue #1009): the same
 // literal anchors the replace, refetch, and in-flight assertions.
-const UNCUT_FILES = [{ param: "code", content: "print(1); print(2)" }];
+const UNCUT_VALUES = [{ param: "code", content: "print(1); print(2)" }];
+
+// A three-value snapshot for the fold-stack posture (issue #1681): the
+// same literal anchors the default-open and single-open assertions.
+const THREE_VALUES: ParamValue[] = [
+  { param: "arg0", content: "v0" },
+  { param: "arg1", content: "v1" },
+  { param: "arg2", content: "v2" },
+];
 
 // Fold recovery (issue #826): the WHOLE line is the click target -- one
 // click grows an expand block under the line (whitespace-pre-wrap keeps a
@@ -108,18 +116,89 @@ describe("LiveRow summary fold recovery (issue #826)", () => {
     expect(foldBlock(container)?.textContent).toBe(SUMMARY);
   });
 
-  it("expands an approval-card summary the same way", () => {
+  it("expands an approval-card summary in place, never a duplicate block", () => {
+    // The decision face's summary is the card's body (the block posture):
+    // a rest-state clamped mono block -- NOT the trace family's inline
+    // truncate row -- with the whole block the click / keyboard target.
+    // Expand unclamps THE SAME block (or swaps in the #1636 detail): the
+    // bounded text is never rendered twice.
     const { container } = renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
-    expect(screen.getByText(SUMMARY)).toHaveClass("approval-summary", "truncate");
+    expect(screen.getByText(SUMMARY)).toHaveClass("approval-summary", "line-clamp-2");
+    const toggle = summaryFoldToggle(container);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByText(SUMMARY));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const block = foldBlock(container);
+    expect(block).not.toBeNull();
+    expect(block?.textContent).toBe(SUMMARY);
+    expect(block).toHaveClass("whitespace-pre-wrap", "max-h-48");
+    // The #1363 keyboard scroll region rides the unclamped face: tabbable
+    // and named as a region, never a bare text dump.
+    expect(block).toHaveAttribute("tabindex", "0");
+    expect(block).toHaveAttribute("role", "region");
+    expect(block).toHaveAttribute("aria-label");
+    // In-place: exactly one copy of the summary on the page.
+    expect(screen.getAllByText(SUMMARY)).toHaveLength(1);
+    fireEvent.click(toggle);
+    expect(foldBlock(container)).toBeNull();
+    expect(screen.getByText(SUMMARY)).toHaveClass("line-clamp-2");
+  });
+
+  it("keeps the fold open while the expanded text carries a selection", () => {
+    // The block posture's expanded body sits inside the click target (the
+    // line variant keeps its block outside), so a drag-select or double-click
+    // word-select over the full command ends with mouseup on the block and
+    // fires click. An active selection never toggles: the guard reads the
+    // live selection, so selecting the command the approver is vetting
+    // cannot collapse the fold it was made in.
+    const { container } = renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
     fireEvent.click(summaryFoldToggle(container));
-    expect(foldBlock(container)?.textContent).toBe(SUMMARY);
+    const toggle = summaryFoldToggle(container);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const selSpy = vi.spyOn(document, "getSelection").mockReturnValue({
+      isCollapsed: false,
+    } as Selection);
+    fireEvent.click(screen.getByText(SUMMARY));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    selSpy.mockRestore();
+    // Collapsed selection: the plain click-to-collapse stands.
+    fireEvent.click(screen.getByText(SUMMARY));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps the head row outside the block's click target", () => {
+    // The branch comment states the contract: the head's chrome (tool name,
+    // badge, hint) rides above the block as a plain row, never part of the
+    // fold toggle. Clicking the tool name must not expand.
+    const { container } = renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
+    const toggle = summaryFoldToggle(container);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByText("code-runner"));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByText(SUMMARY));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("expands the approval-card summary to the carried detail (issue #1636)", () => {
+    // The merged row's full text behind a cut summary upgrades the expand
+    // block's column; the rest block stays the bounded head.
+    const DETAIL = "python C:\\very\\long\\path\\cli-script.tmp --flag value";
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith({ summaryDetail: DETAIL })} onRespond={vi.fn()} />,
+    );
+    fireEvent.click(summaryFoldToggle(container));
+    expect(foldBlock(container)?.textContent).toBe(DETAIL);
   });
 });
 
 describe("LiveRow caption tokens (issue #826)", () => {
-  it("sizes the summary and badge chrome at the caption token", () => {
-    renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
-    expect(screen.getByText(SUMMARY)).toHaveClass("text-xs");
+  it("sizes the decision block on the code token and the badge on the caption token", () => {
+    // The card's summary is the body surface (the block posture): it
+    // rides the 13px code token; the badge chrome stays caption-sized.
+    const { container } = renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
+    // The code token rides the block surface (the summary span inherits it).
+    expect(summaryFoldToggle(container).parentElement).toHaveClass("font-mono", "text-[13px]");
+    expect(screen.getByText(SUMMARY)).toHaveClass("approval-summary", "line-clamp-2");
     expect(screen.getByText("execute")).toHaveClass("text-xs");
   });
 
@@ -143,7 +222,7 @@ describe("LiveRow caption tokens (issue #826)", () => {
     const resolved = renderWithProviders(
       <LiveRow
         row={rowWith({
-          approval: { requestId: "req-1", response: "deny", fileAttachments: [] },
+          approval: { requestId: "req-1", response: "deny", paramValues: [] },
           running: false,
           success: null,
         })}
@@ -160,7 +239,7 @@ describe("LiveRow caption tokens (issue #826)", () => {
     const abandoned = renderWithProviders(
       <LiveRow
         row={rowWith({
-          approval: { requestId: "req-1", response: "abandoned", fileAttachments: [] },
+          approval: { requestId: "req-1", response: "abandoned", paramValues: [] },
           running: false,
           success: null,
         })}
@@ -257,6 +336,31 @@ describe("LiveRow excerpt gate (issue #1047, #1604)", () => {
     expect(anchor).toHaveAttribute("aria-label", "Error excerpt");
   });
 
+  it("expands the cut argument's full text over the summary head (issue #1636)", () => {
+    // The live row's fold upgrade (#1636): a call whose summary was cut
+    // renders the model's original argument in the expand block while the
+    // line keeps the bounded head -- the wiring must hand the row's
+    // summaryDetail down, or the running row degrades to the head. The
+    // no-detail fallback face is the un-folded tests above (the block
+    // shows the summary itself).
+    const fullText = "SELECT * FROM people WHERE name = 'ada' ORDER BY id";
+    const withDetail = renderWithProviders(
+      <LiveRow
+        row={rowWith({
+          approval: null,
+          running: false,
+          success: true,
+          resultExcerpt: "",
+          summaryDetail: fullText,
+        })}
+        onRespond={vi.fn()}
+      />,
+    );
+    fireEvent.click(summaryFoldToggle(withDetail.container));
+    expect(foldBlock(withDetail.container)).toHaveTextContent(fullText);
+    expect(foldBlock(withDetail.container)).not.toHaveTextContent(SUMMARY);
+  });
+
   it("renders neither excerpt face for a clean success row", () => {
     const clean = renderWithProviders(
       <LiveRow
@@ -272,6 +376,30 @@ describe("LiveRow excerpt gate (issue #1047, #1604)", () => {
     expect(clean.container.querySelector(".trace-excerpt")).toBeNull();
     fireEvent.click(summaryFoldToggle(clean.container));
     expect(foldBlock(clean.container)).toHaveTextContent(SUMMARY);
+  });
+});
+
+// The settled row's fold upgrade (#1636): the persisted entry's
+// summary_detail must reach the fold, or a reopened session's cut rows
+// expand the bounded head again -- the live face above carries the same
+// upgrade through the running row's wiring.
+describe("TraceRow fold upgrade (issue #1636)", () => {
+  it("expands the settled row's cut argument full text over the head", () => {
+    const fullText = "SELECT * FROM people WHERE name = 'ada' ORDER BY id";
+    const settled = renderWithProviders(
+      <TraceRow
+        entry={{
+          name: "sandbox_sql",
+          operation_kind: "execute",
+          summary: "SELECT * FROM people WHERE…",
+          summary_detail: fullText,
+          success: true,
+          result_excerpt: "",
+        }}
+      />,
+    );
+    fireEvent.click(summaryFoldToggle(settled.container));
+    expect(foldBlock(settled.container)).toHaveTextContent(fullText);
   });
 });
 
@@ -336,19 +464,26 @@ describe("TraceStepFold fold label (issue #1604)", () => {
 });
 
 describe("LiveRow approval action row wrap (issue #862)", () => {
-  it("wraps the action row so the trailing hint stays reachable in a narrow column", () => {
-    // The Button base class carries whitespace-nowrap (button-variants.ts),
-    // so each action button's min-content is its full label; three buttons
-    // plus the ml-auto awaiting hint outrun the narrow rail's content box
-    // and the rail's overflow-x crop eats the tail. flex-wrap drops the
-    // hint to a second line and wraps button pairs if the labels alone
-    // still outrun the column.
+  it("keeps the awaiting hint on the head row's status slot; the action row keeps the wrap", () => {
+    // The hint moved to the head row (the card's status slot): the tool
+    // name is min-w-0 truncate, so the hint can never be pushed out --
+    // stronger than the wrap it retires. The action row keeps flex-wrap
+    // (#862): the Button base class carries whitespace-nowrap, so the
+    // labels alone can still outrun a narrow column and the pairs wrap
+    // instead of being cropped.
     const { container } = renderWithProviders(
       <LiveRow row={rowWith()} onRespond={vi.fn()} />,
     );
     const hint = container.querySelector(".approval-pending-hint");
     expect(hint).not.toBeNull();
-    expect(hint?.parentElement).toHaveClass("flex", "flex-wrap");
+    expect(hint).toHaveClass("ml-auto", "shrink-0");
+    // The decision ask reads amber (the warning tint role), not the muted
+    // gray the hint wore in the action-row era.
+    expect(hint).toHaveClass("text-warning");
+    expect(hint?.parentElement).toHaveClass("flex", "min-w-0", "items-center");
+    // The action row still carries the wrap: the deny button's parent.
+    const deny = container.querySelector(".approval-deny");
+    expect(deny?.parentElement).toHaveClass("flex", "flex-wrap");
   });
 });
 
@@ -369,9 +504,10 @@ describe("LiveRow approval decision surface (issue #1368)", () => {
     );
     const note = container.querySelector(".approval-scope-note");
     expect(note).not.toBeNull();
-    expect(note).toHaveClass("m-0", "mt-1", "text-xs", "text-muted-foreground");
+    expect(note).toHaveClass("m-0", "mt-2", "text-xs", "text-muted-foreground");
     expect(note).toHaveTextContent("no longer ask for the rest of the session");
-    // Sits directly under the action row, ahead of the file-delivery section.
+    // Sits directly under the action row, after the param-value section
+    // (the delivery renders between the summary block and the action row).
     expect(note?.previousElementSibling).toHaveClass("flex", "flex-wrap");
   });
 
@@ -470,7 +606,7 @@ describe("LiveRow approval resolved badge shrink (issue #876)", () => {
     // which would otherwise pin the badge wide and silently defeat
     // min-w-0. The remaining single-word chrome stays shrink-0 by the
     // ticket's locked scope (rationale, not an assertion this test makes).
-    const approval = { requestId: "req-1", response: "deny" as const, fileAttachments: [] };
+    const approval = { requestId: "req-1", response: "deny" as const, paramValues: [] };
     // Branch discriminator: each sub-case pins the branch it walks (the
     // settled case renders the success glyph, the running case the
     // spinner), so a fixture-state regression cannot silently swap sites
@@ -495,62 +631,138 @@ describe("LiveRow approval resolved badge shrink (issue #876)", () => {
   });
 });
 
-describe("LiveRow approval card file values", () => {
-  it("hides the file contents until the approver expands them", () => {
-    renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
+describe("LiveRow approval card param values", () => {
+  // The value delivery rides the summary expand (one disclosure for the
+  // call's full inputs): the one-shot #1009 pull fires on the first
+  // expand, the capped preview is the load-gap / rejection face. The
+  // expanded stack is a per-param
+  // fold accordion, first block open by default, single-open (issue
+  // #1681): the answer row stays reachable no matter how many values a
+  // call carries. At rest the card carries no param signal -- the
+  // summary expand is the one reveal (ruled on the ticket).
+  const expandSummary = (container: HTMLElement) =>
+    fireEvent.click(summaryFoldToggle(container));
+
+  const paramFoldHeads = (container: HTMLElement) =>
+    container.querySelectorAll(".approval-param-toggle");
+
+  it("hides the value contents until the summary expands", () => {
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith()} onRespond={vi.fn()} />,
+    );
     // The argv summary (with the temp path) is the default face.
     expect(screen.getByText(SUMMARY)).toBeInTheDocument();
     expect(screen.queryByText("print(1)")).not.toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: "View file values (1)" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("expands the approval-time snapshot and collapses it again", () => {
-    renderWithProviders(<LiveRow row={rowWith()} onRespond={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
-    // The snapshot names its parameter and carries the captured value.
-    expect(screen.getByText("code")).toBeInTheDocument();
+    expect(container.querySelector(".approval-param")).toBeNull();
+    // No at-rest param signal (ruled on the ticket): the retired
+    // paperclip figure and attached-file sentence must stay gone -- the
+    // figure is aria-hidden decoration the catalog guard cannot see.
+    expect(container.querySelector(".lucide-paperclip")).toBeNull();
+    expect(screen.queryByText(/attached file/)).not.toBeInTheDocument();
+    expandSummary(container);
+    // The first block is open by default: the captured value shows under
+    // its fold head. (The param name itself carries no text assertion:
+    // it lives inside the toggle button, whose textContent equals the
+    // span's, so getByText would match both and throw.)
     expect(screen.getByText("print(1)")).toBeInTheDocument();
-    const hide = screen.getByRole("button", { name: "Hide file values" });
-    expect(hide).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(hide);
+    // The per-param fold collapses independently of the summary.
+    fireEvent.click(paramFoldHeads(container)[0]);
     expect(screen.queryByText("print(1)")).not.toBeInTheDocument();
+    // Collapse the summary -- the whole stack goes with it.
+    expandSummary(container);
+    expect(container.querySelector(".approval-param")).toBeNull();
   });
 
-  it("renders no expand toggle for a card without file values", () => {
-    renderWithProviders(
+  it("opens the first block by default and keeps the rest collapsed", () => {
+    const { container } = renderWithProviders(
       <LiveRow
-        row={rowWith({ approval: { requestId: "req-1", response: null } })}
+        row={rowWith({ approval: { requestId: "req-1", response: null, paramValues: THREE_VALUES } })}
         onRespond={vi.fn()}
       />,
     );
-    expect(
-      screen.queryByRole("button", { name: /file values/i }),
-    ).not.toBeInTheDocument();
+    expandSummary(container);
+    const heads = paramFoldHeads(container);
+    expect(heads).toHaveLength(3);
+    expect(heads[0]).toHaveAttribute("aria-expanded", "true");
+    expect(heads[1]).toHaveAttribute("aria-expanded", "false");
+    expect(heads[2]).toHaveAttribute("aria-expanded", "false");
+    // Every head names its param, open or collapsed.
+    expect(heads[1]).toHaveTextContent("arg1");
+    expect(heads[2]).toHaveTextContent("arg2");
+    // Only the first block's content is mounted.
+    expect(screen.getByText("v0")).toBeInTheDocument();
+    expect(screen.queryByText("v1")).not.toBeInTheDocument();
+    expect(screen.queryByText("v2")).not.toBeInTheDocument();
+    // The open block keeps the capped scroll posture: the stack itself
+    // never grows a second scroll context (single-open).
+    expect(container.querySelector(".approval-param-content")).toHaveClass(
+      "max-h-40",
+      "overflow-auto",
+    );
+  });
+
+  it("collapses the open block when another opens (single-open)", () => {
+    const { container } = renderWithProviders(
+      <LiveRow
+        row={rowWith({ approval: { requestId: "req-1", response: null, paramValues: THREE_VALUES } })}
+        onRespond={vi.fn()}
+      />,
+    );
+    expandSummary(container);
+    const heads = paramFoldHeads(container);
+    // Opening the second collapses the first: at most one expanded block
+    // at any moment, so the answers stay reachable.
+    fireEvent.click(heads[1]);
+    expect(heads[0]).toHaveAttribute("aria-expanded", "false");
+    expect(heads[1]).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByText("v0")).not.toBeInTheDocument();
+    expect(screen.getByText("v1")).toBeInTheDocument();
+    // Clicking the open head collapses it too -- all closed is a state.
+    fireEvent.click(heads[1]);
+    expect(heads[1]).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("v1")).not.toBeInTheDocument();
   });
 
   // Issue #1009: expanding pulls the FULL pre-truncation contents through
   // the loader (the broadcast snapshot is a 4 KiB budget, not the content
   // boundary) and replaces the capped preview in place -- arrival alone is
   // not replacement, so the capped text must be gone once the full text
-  // lands.
-  it("pulls the uncut contents when expanded and replaces the capped preview", async () => {
-    const onLoad = vi.fn().mockResolvedValue(UNCUT_FILES);
-    renderWithProviders(
-      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadAttachments={onLoad} />,
+  // lands. Three values with the second block opened by hand: the swap
+  // must keep the user-opened block open across the face change, not
+  // replay the first-block seed.
+  it("pulls the uncut contents when the summary expands and replaces the capped preview", async () => {
+    const onLoad = vi.fn().mockResolvedValue([
+      { param: "arg0", content: "v0-full" },
+      { param: "arg1", content: "v1-full" },
+      { param: "arg2", content: "v2-full" },
+    ]);
+    const { container } = renderWithProviders(
+      <LiveRow
+        row={rowWith({ approval: { requestId: "req-1", response: null, paramValues: THREE_VALUES } })}
+        onRespond={vi.fn()}
+        onLoadParamValues={onLoad}
+      />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
+    expandSummary(container);
+    fireEvent.click(paramFoldHeads(container)[1]);
     expect(onLoad).toHaveBeenCalledWith("req-1");
-    expect(await screen.findByText("print(1); print(2)")).toBeInTheDocument();
-    expect(screen.queryByText("print(1)")).not.toBeInTheDocument();
+    expect(await screen.findByText("v1-full")).toBeInTheDocument();
+    // The capped text is gone and the hand-opened second block stayed
+    // open through the swap.
+    expect(screen.queryByText("v1")).not.toBeInTheDocument();
+    expect(paramFoldHeads(container)[1]).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.queryByText("v0-full")).not.toBeInTheDocument();
   });
 
   it("falls back to the capped preview with an error note when the pull rejects", async () => {
     const onLoad = vi.fn().mockRejectedValue(new Error("slot released"));
-    renderWithProviders(
-      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadAttachments={onLoad} />,
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadParamValues={onLoad} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
+    expandSummary(container);
     // The async fallback note is a live note (role="status") -- found by
     // text, since the pending hint carries role="status" too (issue #1368)
     // and a role finder would reject the two matches; the attribute assert
@@ -564,15 +776,15 @@ describe("LiveRow approval card file values", () => {
   // One fetch per card: the pending-window snapshot is immutable while the
   // card is up, so collapsing and re-expanding reuses the settled full view.
   it("does not refetch when collapsing and re-expanding", async () => {
-    const onLoad = vi.fn().mockResolvedValue(UNCUT_FILES);
-    renderWithProviders(
-      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadAttachments={onLoad} />,
+    const onLoad = vi.fn().mockResolvedValue(UNCUT_VALUES);
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadParamValues={onLoad} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
+    expandSummary(container);
     await screen.findByText("print(1); print(2)");
-    fireEvent.click(screen.getByRole("button", { name: "Hide file values" }));
+    expandSummary(container);
     expect(screen.queryByText("print(1); print(2)")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
+    expandSummary(container);
     expect(await screen.findByText("print(1); print(2)")).toBeInTheDocument();
     expect(onLoad).toHaveBeenCalledTimes(1);
   });
@@ -582,24 +794,38 @@ describe("LiveRow approval card file values", () => {
   // fetch, and the capped preview stays the load-gap face until the pull
   // lands.
   it("keeps the capped preview and one call while the pull is in flight", async () => {
-    let resolvePull!: (files: FileAttachment[]) => void;
+    let resolvePull!: (values: ParamValue[]) => void;
     const onLoad = vi.fn().mockImplementation(
-      () => new Promise<FileAttachment[]>((resolve) => { resolvePull = resolve; }),
+      () => new Promise<ParamValue[]>((resolve) => { resolvePull = resolve; }),
     );
-    renderWithProviders(
-      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadAttachments={onLoad} />,
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith()} onRespond={vi.fn()} onLoadParamValues={onLoad} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
+    expandSummary(container);
     // Load gap: the capped broadcast snapshot is the visible face.
     expect(screen.getByText("print(1)")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Hide file values" }));
-    fireEvent.click(screen.getByRole("button", { name: "View file values (1)" }));
+    expandSummary(container);
+    expandSummary(container);
     expect(onLoad).toHaveBeenCalledTimes(1);
     await act(async () => {
-      resolvePull(UNCUT_FILES);
+      resolvePull(UNCUT_VALUES);
     });
     expect(await screen.findByText("print(1); print(2)")).toBeInTheDocument();
     expect(screen.queryByText("print(1)")).not.toBeInTheDocument();
+  });
+
+  it("fetches nothing when expanding a card without param values", () => {
+    const onLoad = vi.fn().mockResolvedValue(UNCUT_VALUES);
+    const { container } = renderWithProviders(
+      <LiveRow
+        row={rowWith({ approval: { requestId: "req-1", response: null } })}
+        onRespond={vi.fn()}
+        onLoadParamValues={onLoad}
+      />,
+    );
+    expandSummary(container);
+    expect(onLoad).not.toHaveBeenCalled();
+    expect(container.querySelector(".approval-param")).toBeNull();
   });
 });
 
@@ -614,7 +840,7 @@ describe("LiveRow approval originator annotation (issue #934)", () => {
           approval: {
             requestId: "req-1",
             response: null,
-            fileAttachments: undefined,
+            paramValues: undefined,
             originAgent: "analyst",
           },
         })}

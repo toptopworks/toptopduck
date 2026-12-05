@@ -3,6 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DeleteImpactList } from "../DeleteImpactList";
 import type { DeleteImpactEntry } from "../../../types/dataset";
+import { catalogFor } from "../../../i18n";
 import { renderI18n } from "../../common/__tests__/helpers";
 
 // Runs offline via vi.mock on the api entry (the partial-mock pattern from
@@ -27,6 +28,7 @@ function renderImpact(ui: React.ReactElement) {
 const entry = (reference_name: string, display_name: string): DeleteImpactEntry => ({
   reference_name,
   display_name,
+  conservative: false,
 });
 
 describe("DeleteImpactList (issue #1063)", () => {
@@ -45,6 +47,35 @@ describe("DeleteImpactList (issue #1063)", () => {
     await waitFor(() => expect(screen.getByText("受影响的结果")).toBeInTheDocument());
     expect(screen.getByText("销量汇总")).toBeInTheDocument();
     expect(screen.getByText("Orders by month")).toBeInTheDocument();
+  });
+
+  it("labels a conservative result as an inference, not a certain dependency", async () => {
+    // ADR-0159 D3: a parse-failed result has no named dependencies; the
+    // preview must say the entry is inferred rather than present it as known.
+    vi.mocked(previewDeleteImpact).mockResolvedValue([
+      { reference_name: "result_1", display_name: "销量汇总", conservative: true },
+    ]);
+    renderImpact(<DeleteImpactList sessionId="s1" referenceName="people" />);
+
+    expect(await screen.findByText("销量汇总")).toBeInTheDocument();
+    expect(
+      screen.getByText(catalogFor("zh-CN")["workingSet.delete.impactConservative"]),
+    ).toBeInTheDocument();
+  });
+
+  it("does not label a precise entry as an inference", async () => {
+    // ADR-0159 D3: the inference label is conditional -- a precise entry
+    // must render as a certain dependency, never with the
+    // dependencies-unknown copy.
+    vi.mocked(previewDeleteImpact).mockResolvedValue([
+      { reference_name: "result_1", display_name: "销量汇总", conservative: false },
+    ]);
+    renderImpact(<DeleteImpactList sessionId="s1" referenceName="people" />);
+
+    expect(await screen.findByText("销量汇总")).toBeInTheDocument();
+    expect(
+      screen.queryByText(catalogFor("zh-CN")["workingSet.delete.impactConservative"]),
+    ).not.toBeInTheDocument();
   });
 
   it("renders nothing when the removal affects no results", async () => {

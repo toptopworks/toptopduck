@@ -13,15 +13,16 @@ import { withIntl } from "../../common/__tests__/helpers";
 // tests can drive the picker without the native bridge.
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
-// Runs offline: the delete dialog's impact list (issue #1063) is the only api
-// consumer in this component tree (partial mock, useWorkingSet.test pattern).
+// Runs offline: the delete and discard impact previews (issues #1063/#1712)
+// are the only api consumers in this component tree (partial mock,
+// useWorkingSet.test pattern).
 vi.mock("../../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../api")>();
-  return { ...actual, previewDeleteImpact: vi.fn() };
+  return { ...actual, previewDeleteImpact: vi.fn(), previewDiscardImpact: vi.fn() };
 });
 
 import { open } from "@tauri-apps/plugin-dialog";
-import { previewDeleteImpact } from "../../../api";
+import { previewDeleteImpact, previewDiscardImpact } from "../../../api";
 
 // The delete dialog mounts DeleteImpactList (issue #1063), a useQuery
 // consumer -- every render gets a QueryClient ancestor (retry:false keeps a
@@ -51,6 +52,10 @@ describe("WorkingSetList", () => {
   // error branch (owned by DeleteImpactList.test).
   beforeEach(() => {
     vi.mocked(previewDeleteImpact).mockResolvedValue([]);
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [],
+      next_active: null,
+    });
   });
 
   it("lists the datasets as selectable rows", () => {
@@ -72,15 +77,15 @@ describe("WorkingSetList", () => {
     expect(screen.getByRole("button", { name: /^people/ })).toBeInTheDocument();
   });
 
-  it("bands the selected row and bolds the active row -- the band follows the pick, not the active dataset", () => {
+  it("bands the selected row -- the band follows the pick, not the active dataset", () => {
     // The accent band is the SELECTION state (which row's detail the right
     // pane shows) and must move with a management click; before this split
     // it was keyed to the active dataset, so picking another row left the
-    // highlight stranded on the active one. The active dataset keeps the
-    // in-list font-semibold label -- its authoritative identity is the tab
-    // header's Targets chip, and since #793 retired the " · current table"
-    // suffix, bold is the row's only visual in-list active marker (the
-    // .active hook stays a pure selector anchor).
+    // highlight stranded on the active one. The active dataset's leading
+    // icon carries the teal -- since #793 retired the " · current table"
+    // suffix and #1696 retired the header's Targets chip and then the label
+    // weight, the icon's tint is the in-list active marker (the .active hook
+    // stays a pure selector anchor).
     const orders: DatasetDescriptor = {
       ...mockDataset,
       reference_name: "orders",
@@ -99,15 +104,9 @@ describe("WorkingSetList", () => {
     const ordersRow = screen.getByRole("button", { name: /^orders/ }).closest("li")!;
     expect(ordersRow.className.split(/\s+/)).toContain("bg-accent");
     expect(ordersRow.className.split(/\s+/)).toContain("selected");
-    expect(
-      screen.getByRole("button", { name: /^orders/ }).className.split(/\s+/),
-    ).not.toContain("font-semibold");
     const peopleRow = screen.getByRole("button", { name: /^people/ }).closest("li")!;
     expect(peopleRow.className.split(/\s+/)).not.toContain("bg-accent");
     expect(peopleRow.className.split(/\s+/)).toContain("active");
-    expect(
-      screen.getByRole("button", { name: /^people/ }).className.split(/\s+/),
-    ).toContain("font-semibold");
 
     // The band follows the pick across rerenders (rows keep their keys, so
     // the li references stay live).
@@ -144,10 +143,10 @@ describe("WorkingSetList", () => {
     expect(peopleRow.className.split(/\s+/)).toContain("active");
   });
 
-  // The empty-set face is no longer this list's concern: RightSidebarWorkingSet
-  // renders the single empty-state card instead (issue #792), so the list
-  // mounts only for a non-empty set -- its empty-branch test moved to the
-  // WorkingSetEmptyState suite.
+  // The empty-set face is no longer this list's concern: the start section
+  // renders the single empty-state card instead (the working-set tab
+  // retired, #1689), so the list mounts only for a non-empty set -- its
+  // empty-branch test moved to the WorkingSetEmptyState suite.
 
   it("pins the row-count annotation to the 12px caption token (issue #864)", () => {
     // The right-sidebar body's 14px baseline (issue #864) inherits into the
@@ -520,6 +519,56 @@ describe("WorkingSetList", () => {
     expect(dialog).toHaveTextContent(/不可撤销/);
   });
 
+  it("wording for a directory dataset says only the reference is removed (ADR-0156 D6)", () => {
+    const directoryDataset: typeof mockDataset = {
+      ...mockDataset,
+      source_kind: "directory_view",
+    };
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[directoryDataset]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    const dialog = screen.getByRole("alertdialog");
+    // The directory description (workingSet.delete.directoryDescription):
+    // the external directory is untouched, and the copy-in re-upload wording
+    // must NOT render.
+    expect(dialog).toHaveTextContent(/移除的只是引用/);
+    expect(dialog).toHaveTextContent(/外部目录/);
+    expect(dialog).not.toHaveTextContent(/不可撤销/);
+  });
+
+  it("shows the external-directory origin badge for a directory row (ADR-0156 D1)", () => {
+    // The badge face rides the provenance axis (the #1062 pattern: the
+    // label lives in the row's sr-only carrier, the badge shows the D
+    // monogram); a flipped face mapping would leave the directory row
+    // unbadged with no red.
+    const directoryDataset: WorkingSetRow = {
+      ...mockDataset,
+      source_kind: "directory_view",
+      provenance: "directory_view",
+    };
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[directoryDataset]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(screen.getByText("外部目录")).toBeInTheDocument();
+  });
+
   it("confirms the delete and forwards the stable reference name (issue #38, #759)", () => {
     const onDelete = vi.fn();
     renderList(
@@ -659,7 +708,7 @@ describe("WorkingSetList", () => {
   });
 
   it("Escape does not close the delete dialog (AlertDialog semantics, issue #759)", () => {
-    // Mirrors the ActiveSourceDeleteDialog ESC pin: the destructive confirm
+    // Mirrors the dataset delete confirm ESC pin: the destructive confirm
     // intentionally blocks ESC dismiss -- ESC on the content is inert, so
     // onDelete never fires (no accidental dismiss of an irreversible removal).
     const onDelete = vi.fn();
@@ -714,7 +763,7 @@ describe("WorkingSetList", () => {
     // confirm stays executable with the list shown (the preview never
     // blocks the delete).
     vi.mocked(previewDeleteImpact).mockResolvedValue([
-      { reference_name: "result_1", display_name: "销量汇总" },
+      { reference_name: "result_1", display_name: "销量汇总", conservative: false },
     ]);
     renderList(
       <WorkingSetList
@@ -1142,8 +1191,9 @@ describe("WorkingSetList", () => {
     const arms: Record<StaleReason, true> = {
       Deleted: true,
       Replaced: true,
+      Discarded: true,
     };
-    expect(Object.keys(arms).sort()).toEqual(["Deleted", "Replaced"]);
+    expect(Object.keys(arms).sort()).toEqual(["Deleted", "Discarded", "Replaced"]);
   });
 
   // --- Row layout (issue #790): each dataset renders as ONE horizontal row --
@@ -1288,13 +1338,13 @@ describe("WorkingSetList", () => {
     );
     const select = screen.getByRole("button", { name: /^people/ });
     const rowClasses = select.closest("li")!.className.split(/\s+/);
-    expect(rowClasses).toContain("hover:bg-transit");
+    expect(rowClasses).toContain("hover:bg-accent");
     // bg-clip-content keeps a py-gutter between adjacent rows' bands (padding
     // carries the gap, not margin -- a margin gap is a hover dead zone).
     expect(rowClasses).toContain("bg-clip-content");
     expect(rowClasses).not.toContain("transition-colors");
     expect(rowClasses).toContain("rounded-md");
-    expect(select.className.split(/\s+/)).not.toContain("hover:bg-transit");
+    expect(select.className.split(/\s+/)).not.toContain("hover:bg-accent");
   });
 
   it("rests the icon glyphs muted, highlights the hot icon, and stays clear of per-site cursor classes", () => {
@@ -1333,7 +1383,7 @@ describe("WorkingSetList", () => {
       // would be a per-site cursor-default class, so absence is pinned both
       // ways (the base rule is the hand, not any local class).
       expect(classes).not.toContain("cursor-default");
-      expect(classes).not.toContain("hover:bg-transit");
+      expect(classes).not.toContain("hover:bg-accent");
     }
     // The select button takes the same base hand as the strip -- its click
     // is the row's selection. The label's truncation-recovery affordance is
@@ -1448,7 +1498,7 @@ describe("WorkingSetList", () => {
     );
     // jsdom has no layout engine, so the guard pins the DOM order and the
     // class contract the single-line layout depends on: the label-tail
-    // wrapper (select button + the overlay pill with the three icon actions
+    // wrapper (select button + the overlay pill with the icon actions
     // anchored inside it) is the row's only flow child, and the row's info
     // group (origin badge / stale chip / row count) rides INSIDE the select
     // button after the label -- the count is the group's last member and the
@@ -1476,6 +1526,8 @@ describe("WorkingSetList", () => {
     expect(pill.tagName).toBe("DIV");
     // The pill's hook class is what the count's has() hide leg scopes to.
     expect(pill.className.split(/\s+/)).toContain("working-set-row-actions");
+    // This fixture carries no provenance (the manifest-face shape), so the
+    // action matrix keeps its pre-#1712 set: rename + replace + delete.
     expect(pill.querySelectorAll("button")).toHaveLength(3);
     const badge = button.querySelector(".stale-badge")!;
     const badgeClasses = badge.className.split(/\s+/);
@@ -1496,14 +1548,15 @@ describe("WorkingSetList", () => {
     expect(order.indexOf(count)).toBeGreaterThan(order.indexOf(badge));
   });
 
-  it("retires the ' · current table' suffix; the active fact rides the bold label alone (issue #793)", () => {
+  it("retires the ' · current table' suffix; the active fact rides the row icon's tint (issue #793)", () => {
     // AC2: active was stated three ways (row suffix + tab-row Targets badge +
-    // row highlight). The suffix is deleted, and since the band moved to the
-    // selection, the bold label and the Targets badge keep the two remaining
-    // surfaces. The label pins to exactly the display name so a restored
-    // suffix fails in either locale: the zh catalog supplies the zh word when
-    // the key exists, and the en defaultMessage covers the partial revert
-    // where only the source hunk comes back and the catalog keys stay
+    // row highlight). The suffix is deleted, the band moved to the selection,
+    // and #1696 retired the header badge and then the label weight -- the
+    // row icon's tint is the surface standing. The label pins to exactly the
+    // display name so a
+    // restored suffix fails in either locale: the zh catalog supplies the zh
+    // word when the key exists, and the en defaultMessage covers the partial
+    // revert where only the source hunk comes back and the catalog keys stay
     // deleted.
     renderList(
       <WorkingSetList
@@ -1518,14 +1571,39 @@ describe("WorkingSetList", () => {
     const select = screen.getByRole("button", { name: /^people/ });
     expect(select.querySelector(".truncate")).toHaveTextContent(/^people$/);
     // No selection here, so no band: active alone carries NO accent -- the
-    // in-list active fact is the font-semibold label (+ the li's .active
-    // hook), the band is the selection's.
+    // in-list active fact is the leading icon's teal (+ the li's .active
+    // hook); the band is the selection's.
     const rowClasses = select.closest("li")!.className.split(/\s+/);
     expect(rowClasses).toContain("active");
     expect(rowClasses).not.toContain("bg-accent");
     const classes = select.className.split(/\s+/);
-    expect(classes).toContain("font-semibold");
+    expect(classes).not.toContain("font-semibold");
     expect(classes).not.toContain("bg-accent");
+  });
+
+  it("tints the active row's leading icon and carries aria-current; inactive rows stay muted (#1696)", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[
+          mockDataset,
+          { ...mockDataset, reference_name: "result_1", display_name: "derivative" },
+        ]}
+        activeName="people"
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    // The active row's leading table icon carries the teal; the inactive
+    // row's stays muted. The button's aria-current is the assistive-tech
+    // half of the same active fact.
+    const active = screen.getByRole("button", { name: /^people/ });
+    expect(active.querySelector("svg")).toHaveClass("text-primary");
+    expect(active).toHaveAttribute("aria-current", "true");
+    const inactive = screen.getByRole("button", { name: /^derivative/ });
+    expect(inactive.querySelector("svg")).toHaveClass("text-muted-foreground");
+    expect(inactive).not.toHaveAttribute("aria-current");
   });
 });
 
@@ -1539,6 +1617,10 @@ describe("WorkingSetList context menu", () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.mocked(previewDeleteImpact).mockResolvedValue([]);
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [],
+      next_active: null,
+    });
   });
 
   const ordersDataset = { ...mockDataset, reference_name: "orders", display_name: "orders" };
@@ -1657,11 +1739,222 @@ describe("WorkingSetList context menu", () => {
         onRename={() => {}}
         onReplace={() => {}}
         onDelete={() => {}}
+        onOpenDetails={() => {}}
       />,
     );
     rightClickRow(/^people/);
-    for (const name of ["重命名", "换源", "删除"]) {
+    for (const name of ["详情", "重命名", "换源", "删除"]) {
       expect(screen.getByRole("menuitem", { name })).toHaveAttribute("data-disabled");
     }
+  });
+});
+
+describe("WorkingSetList action matrix (issue #1712)", () => {
+  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.mocked(previewDeleteImpact).mockResolvedValue([]);
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [],
+      next_active: null,
+    });
+  });
+
+  const materialized: WorkingSetRow = {
+    ...mockDataset,
+    reference_name: "result_1",
+    display_name: "result_1",
+    provenance: "materialized",
+  };
+
+  it("offers discard instead of replace/delete on a live materialized row", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "弃用 result_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除 result_1" })).not.toBeInTheDocument();
+  });
+
+  it("leaves only rename on a stale materialized row", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[
+          {
+            ...materialized,
+            stale: {
+              reference_name: "result_1",
+              display_name: "result_1",
+              reason: "Deleted",
+            },
+          },
+        ]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "重命名 result_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "弃用 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源 result_1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除 result_1" })).not.toBeInTheDocument();
+  });
+
+  it("offers the details action on the pill and the context menu when onOpenDetails is passed", () => {
+    const onOpenDetails = vi.fn();
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onOpenDetails={onOpenDetails}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "打开 result_1 的详情" }));
+    expect(onOpenDetails).toHaveBeenCalledWith("result_1");
+    // The menu leg wires the same callback: pill + menu = two activations.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "详情" }));
+    expect(onOpenDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it("omits the details action when onOpenDetails is absent", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /的详情/ })).not.toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    expect(screen.queryByRole("menuitem", { name: "详情" })).not.toBeInTheDocument();
+  });
+
+  it.each(["directory_view", "shared"] as const)(
+    "keeps delete but drops replace/discard on a live %s row",
+    (provenance) => {
+      renderList(
+        <WorkingSetList
+          sessionId="s1"
+          datasets={[{ ...mockDataset, provenance }]}
+          activeName={null}
+          selectedName={null}
+          onSelect={() => {}}
+          onRename={() => {}}
+          onReplace={() => {}}
+          onDelete={() => {}}
+          onDiscard={() => {}}
+        />,
+      );
+      expect(screen.getByRole("button", { name: "删除 people" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "换源 people" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "弃用 people" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("opening discard shows the handoff target and confirms via onDiscard", async () => {
+    vi.mocked(previewDiscardImpact).mockResolvedValue({
+      downstream: [{ reference_name: "result_2", display_name: "销量汇总", conservative: false }],
+      next_active: { reference_name: "result_0", display_name: "上一个结果", conservative: false },
+    });
+    const onDiscard = vi.fn();
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={onDiscard}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "弃用 result_1" }));
+
+    expect(screen.getByText("弃用「result_1」？")).toBeInTheDocument();
+    expect(
+      await screen.findByText("下一个问题将默认使用「上一个结果」。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("销量汇总")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "弃用" }));
+    expect(onDiscard).toHaveBeenCalledWith("result_1");
+  });
+
+  it("the materialized context menu offers discard, never replace or delete", () => {
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[materialized]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    expect(screen.getByRole("menuitem", { name: "弃用" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
+  });
+
+  it("the stale materialized context menu offers rename only", () => {
+    // Review #1714 Important 4: the pill test alone left the menu's three
+    // action conditionals unpinned for the stale-materialized cell -- a stale
+    // result row must offer rename and nothing else.
+    renderList(
+      <WorkingSetList
+        sessionId="s1"
+        datasets={[
+          {
+            ...materialized,
+            stale: {
+              reference_name: "result_1",
+              display_name: "result_1",
+              reason: "Deleted",
+            },
+          },
+        ]}
+        activeName={null}
+        selectedName={null}
+        onSelect={() => {}}
+        onRename={() => {}}
+        onReplace={() => {}}
+        onDelete={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "弃用" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
   });
 });

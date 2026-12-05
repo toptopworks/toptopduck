@@ -1,4 +1,8 @@
 {
+  "DiscardResultError": [
+    "NotFound",
+    "NotMaterialized"
+  ],
   "MigrationError": [
     "Field",
     "NoTransform"
@@ -10,9 +14,7 @@
     "VersionMismatch"
   ],
   "RemoveSourceError": [
-    "InvalidContinueWith",
-    "IsActive",
-    "NotActive",
+    "Materialized",
     "NotFound"
   ],
   "RenameError": [
@@ -25,7 +27,6 @@
   ],
   "ResumeError": [
     "Aborted",
-    "ActiveMissing",
     "AlreadyOpen",
     "Cancelled",
     "Load",
@@ -46,6 +47,7 @@
     "Serialize"
   ],
   "SessionError": [
+    "DiscardResult",
     "Engine",
     "InFlight",
     "InvalidId",
@@ -81,6 +83,7 @@
   "TurnFailure": [
     "Execute",
     "InvalidConfig",
+    "NoModel",
     "NotWired",
     "Resource",
     "Runtime",

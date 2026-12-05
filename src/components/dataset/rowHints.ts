@@ -2,7 +2,7 @@ import { useRef, useState, type RefObject } from "react";
 
 // The working-set row-hint protocol (issues #865 and #759, converged into
 // this one owner by issue #1073): every tooltip on a working-set row -- the
-// three action hints (rename / replace / delete), the stale chip, and the
+// action hints (rename / replace / delete / discard), the stale chip, and the
 // provenance badge -- is a
 // controlled Radix Tooltip driven by ONE open slot keyed by row + kind.
 // This module is the protocol's sole owner: the pure
@@ -25,9 +25,11 @@ import { useRef, useState, type RefObject } from "react";
 //    never emits it), and the single-source key is what excludes those. The
 //    pointermove path is also transit-gated by the provider
 //    (isPointerInTransit, set while the pointer crosses a HOVERABLE
-//    tooltip's exit grace area -- the stale chip's or the provenance
-//    badge's, the row tooltips without disableHoverableContent), so a sweep can silently swallow a
-//    Radix-side open; the direct handlers are what actually open the hints.
+//    tooltip's exit grace area), so a sweep can silently swallow a
+//    Radix-side open; the direct handlers are what actually open the
+//    hints. No row tooltip is a transit source anymore -- the shared
+//    Tooltip default is disableHoverableContent -- but the direct
+//    handlers stay the canonical open path regardless.
 //    Opens take the slot unconditionally: Radix's own opens arrive on an
 //    empty slot anyway (the broadcast has already closed the mounted peers),
 //    and the hints' direct opens are ordered pointer-leave-then-enter by the
@@ -81,7 +83,14 @@ import { useRef, useState, type RefObject } from "react";
 
 // The row-tooltip slot identity: which tooltip (kind) on which row owns the
 // mutex.
-export type RowTipKind = "rename" | "replace" | "delete" | "stale" | "provenance";
+export type RowTipKind =
+  | "details"
+  | "rename"
+  | "replace"
+  | "delete"
+  | "discard"
+  | "stale"
+  | "provenance";
 export interface TipKey {
   row: string;
   kind: RowTipKind;

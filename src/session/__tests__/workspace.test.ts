@@ -1,12 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
+  INITIAL_TAB_GROUP,
   artifactRenderKind,
+  closeOtherTabs,
+  closeRightTabs,
+  closeTab,
   deriveRightSidebarContent,
+  dragDropIndex,
   findArtifact,
   findLatestMaterializedPrimary,
   findMaterializedPayload,
   latestArtifactCandidate,
+  moveTab,
+  openTab,
+  pruneTabs,
   resolveWorkingSetDetail,
+  resultDisplayName,
+  stripRevealDelta,
+  STRIP_FADE_PX,
+  tabKey,
+  tabResolves,
+  tabTitle,
 } from "../workspace";
 import { artifactTurn, materialized, src, textual } from "./fixtures";
 import type { DatasetDescriptor } from "../../types/dataset";
@@ -71,7 +85,7 @@ describe("findMaterializedPayload", () => {
   });
 });
 
-describe("findLatestMaterializedPrimary (issue #757)", () => {
+describe("findLatestMaterializedPrimary (latest-primary landing policy)", () => {
   it("returns the last Materialized turn's primary (promotion chain tail)", () => {
     expect(
       findLatestMaterializedPrimary([materialized("result_1"), materialized("result_2")]),
@@ -98,40 +112,325 @@ describe("findLatestMaterializedPrimary (issue #757)", () => {
   });
 });
 
-describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
-  it("shows hero when there is no viewed result", () => {
-    expect(deriveRightSidebarContent([], null, new Map())).toEqual({ kind: "hero" });
-    // A last Materialized turn with viewedResult null also -> hero (the user
-    // has not opened the result pane).
-    expect(deriveRightSidebarContent([materialized("result_1")], null, new Map())).toEqual({
-      kind: "hero",
+describe("tabKey (the identity contract)", () => {
+  it("same kind + same key is the same tab; kinds stay apart", () => {
+    expect(tabKey({ kind: "result", referenceName: "r1" })).toBe("result:r1");
+    expect(tabKey({ kind: "dataset", referenceName: "r1" })).toBe("dataset:r1");
+    expect(tabKey({ kind: "file", path: "/a.pdf" })).toBe("file:/a.pdf");
+    expect(tabKey({ kind: "start" })).toBe("start");
+    // A result tab and a dataset tab for the SAME reference are distinct
+    // instances (#1689): different views of one name coexist.
+    expect(tabKey({ kind: "result", referenceName: "r1" })).not.toBe(
+      tabKey({ kind: "dataset", referenceName: "r1" }),
+    );
+  });
+});
+
+describe("openTab / closeTab / pruneTabs (the #1689 instance strip)", () => {
+  const result1 = { kind: "result" as const, referenceName: "result_1" };
+  const result2 = { kind: "result" as const, referenceName: "result_2" };
+  const dataset1 = { kind: "dataset" as const, referenceName: "people" };
+
+  it("openTab appends a fresh identity at the tail and activates it", () => {
+    const t = openTab(INITIAL_TAB_GROUP, result1);
+    expect(t.group.open).toEqual([result1]);
+    expect(t.group.active).toBe(result1);
+    expect(t.focus).toBe(result1);
+    // A second open sits BESIDE the first -- parallel tabs, old one stays.
+    const t2 = openTab(t.group, result2);
+    expect(t2.group.open).toEqual([result1, result2]);
+    expect(t2.group.active).toBe(result2);
+  });
+
+  it("openTab on an open identity focuses it in place (no reopen, no reorder)", () => {
+    const g = openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group;
+    const t = openTab(g, result1);
+    expect(t.group.open).toEqual([result1, result2]);
+    expect(t.group.active).toBe(result1);
+  });
+
+  it("openTab joins the start identity like any tab; re-opening focuses it in place", () => {
+    // The guide model (#1690 follow-up): the start tab is openable and
+    // closable -- the strip's "+" pin is its entry, drawn only while it is
+    // not open.
+    const g = openTab(INITIAL_TAB_GROUP, result1).group;
+    const t = openTab(g, { kind: "start" });
+    expect(t.group.open).toEqual([result1, { kind: "start" }]);
+    expect(t.group.active).toEqual({ kind: "start" });
+    expect(t.focus).toEqual({ kind: "start" });
+    // A second open is the same identity: focus in place, no duplicate.
+    const t2 = openTab(t.group, { kind: "start" });
+    expect(t2.group.open).toEqual([result1, { kind: "start" }]);
+    expect(t2.group.active).toEqual({ kind: "start" });
+  });
+
+  it("closeTab drops the tab; an inactive close never moves the pointer", () => {
+    const g = openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group;
+    const t = closeTab(g, result1);
+    expect(t.group.open).toEqual([result2]);
+    expect(t.group.active).toBe(result2);
+    expect(t.focus).toBe(result2);
+  });
+
+  it("closeTab's active close follows the neighbor chain: right, then left, then start", () => {
+    const g = openTab(
+      openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group,
+      dataset1,
+    ).group;
+    // Active result_2 (middle): right neighbor wins.
+    expect(closeTab(g, result2).group.active).toBe(dataset1);
+    // Active dataset1 (tail): no right neighbor -> left neighbor.
+    expect(closeTab(g, dataset1).group.active).toBe(result2);
+    // Head, sole remaining tab: closing it empties the strip -> start.
+    const last = closeTab(closeTab(closeTab(g, result2).group, dataset1).group, result1);
+    expect(last.group.open).toEqual([]);
+    expect(last.group.active).toBeNull();
+    expect(last.focus).toBeNull();
+  });
+
+  it("pruneTabs drops every dead tab; a dead active follows the neighbor chain, a live pointer stays", () => {
+    const g = openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group;
+    // Active result_2 dies: no right neighbor -> left neighbor result_1.
+    const t = pruneTabs(g, (id) => tabKey(id) === tabKey(result2));
+    expect(t.group.open).toEqual([result1]);
+    expect(t.group.active).toBe(result1);
+    expect(t.focus).toBe(result1);
+    // The pointer is on a SURVIVOR (a background tab dies): it never moves.
+    const t2 = pruneTabs(openTab(g, result2).group, (id) => tabKey(id) === tabKey(result1));
+    expect(t2.group.active).toBe(result2);
+    expect(t2.focus).toBe(result2);
+  });
+});
+
+describe("moveTab / closeOtherTabs / closeRightTabs / dragDropIndex (#1698)", () => {
+  const result1 = { kind: "result" as const, referenceName: "result_1" };
+  const result2 = { kind: "result" as const, referenceName: "result_2" };
+  const dataset1 = { kind: "dataset" as const, referenceName: "people" };
+  const foreign = { kind: "viz" as const, spec: "{}" };
+  // [result1, result2, dataset1], active dataset1.
+  const three = () =>
+    openTab(
+      openTab(openTab(INITIAL_TAB_GROUP, result1).group, result2).group,
+      dataset1,
+    ).group;
+
+  it("moveTab reorders; the insertion slot counts the list WITHOUT the dragged tab, and the pointer never moves", () => {
+    const g = three();
+    // Drag result1 to the tail: rest is [result2, dataset1], slot 2 appends.
+    const m = moveTab(g, result1, 2);
+    expect(m.open).toEqual([result2, dataset1, result1]);
+    expect(m.active).toBe(dataset1);
+    // Drag dataset1 to the head.
+    expect(moveTab(g, dataset1, 0).open).toEqual([dataset1, result1, result2]);
+    // Its own slot folds back to the same order.
+    expect(moveTab(g, result2, 1).open).toEqual([result1, result2, dataset1]);
+  });
+
+  it("moveTab clamps an out-of-range slot and returns the group untouched on a foreign id", () => {
+    const g = three();
+    expect(moveTab(g, result1, 99).open).toEqual([result2, dataset1, result1]);
+    expect(moveTab(g, dataset1, -5).open).toEqual([dataset1, result1, result2]);
+    // Same-reference miss: layout is a no-op, the group object survives.
+    expect(moveTab(g, foreign, 0)).toBe(g);
+  });
+
+  it("closeOtherTabs keeps only the anchor; the pointer lands on it", () => {
+    const t = closeOtherTabs(three(), result2);
+    expect(t.group.open).toEqual([result2]);
+    expect(t.group.active).toBe(result2);
+    expect(t.focus).toBe(result2);
+    // Foreign anchor: untouched.
+    const g = three();
+    const t2 = closeOtherTabs(g, foreign);
+    expect(t2.group).toBe(g);
+    expect(t2.focus).toBe(g.active);
+  });
+
+  it("closeRightTabs keeps the anchor's left side; a survivor pointer stays, a closed pointer lands on the anchor", () => {
+    const g = three();
+    // Anchor result2 keeps [result1, result2]; the pointer sat on the tail
+    // (dataset1), which the closure took -- it lands on the anchor.
+    const t = closeRightTabs(g, result2);
+    expect(t.group.open).toEqual([result1, result2]);
+    expect(t.group.active).toBe(result2);
+    expect(t.focus).toBe(result2);
+    // Pointer on a survivor (the head) never moves.
+    const headActive = { ...g, active: result1 };
+    const t2 = closeRightTabs(headActive, result2);
+    expect(t2.group.open).toEqual([result1, result2]);
+    expect(t2.group.active).toBe(result1);
+    expect(t2.focus).toBe(result1);
+  });
+
+  it("closeRightTabs on the tail keeps everything; a foreign anchor is untouched", () => {
+    const g = three();
+    const t = closeRightTabs(g, dataset1);
+    expect(t.group.open).toEqual([result1, result2, dataset1]);
+    expect(t.group.active).toBe(dataset1);
+    const t2 = closeRightTabs(g, foreign);
+    expect(t2.group).toBe(g);
+    expect(t2.focus).toBe(g.active);
+  });
+
+  it("dragDropIndex: the first sibling midpoint right of the pointer claims the slot before it", () => {
+    const rects = [
+      { left: 0, right: 100 },
+      { left: 100, right: 200 },
+      { left: 200, right: 300 },
+    ];
+    // Drag the tail over the head's left half: it lands before the head.
+    expect(dragDropIndex(rects, 2, 40)).toBe(0);
+    // Drag the head between the others (past the first midpoint): it lands
+    // after the first sibling -- the slot shifts once for its own removal.
+    expect(dragDropIndex(rects, 0, 150)).toBe(1);
+    // Clearing every midpoint folds to the tail.
+    expect(dragDropIndex(rects, 0, 299)).toBe(2);
+    // The dragged chip's own slot is skipped, so hovering it is a no-op.
+    expect(dragDropIndex(rects, 1, 150)).toBe(1);
+    // A sole chip has nothing to compare: its own slot.
+    expect(dragDropIndex([{ left: 0, right: 100 }], 0, 50)).toBe(0);
+  });
+});
+
+describe("tabResolves / tabTitle (liveness + label)", () => {
+  function detailDataset(reference_name: string): DatasetDescriptor {
+    return {
+      reference_name,
+      display_name: reference_name,
+      source_path: `/x/${reference_name}.csv`,
+      row_count: 1,
+      fingerprint: "0".repeat(64),
+      size_bytes: 0,
+      source_kind: "file",
+      columns: [],
+      sample: [],
+      rectify: { kind: "NotApplicable" },
+      privacy: { send_samples: true, type_only_columns: [] },
+    };
+  }
+
+  it("liveness: result lives with its producing turn, dataset with its descriptor, file with its manifest entry, viz always", () => {
+    const thread = [materialized("result_1"), artifactTurn(["/a/x.pdf"])];
+    const datasets = [detailDataset("people")];
+    expect(tabResolves(thread, datasets, { kind: "result", referenceName: "result_1" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "result", referenceName: "result_9" })).toBe(false);
+    expect(tabResolves(thread, datasets, { kind: "dataset", referenceName: "people" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "dataset", referenceName: "ghost" })).toBe(false);
+    expect(tabResolves(thread, datasets, { kind: "file", path: "/a/x.pdf" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "file", path: "/a/gone.pdf" })).toBe(false);
+    expect(tabResolves(thread, datasets, { kind: "viz", spec: "{}" })).toBe(true);
+    expect(tabResolves(thread, datasets, { kind: "start" })).toBe(true);
+  });
+
+  it("labels: result takes the display name (question rides along), dataset the display name, file the file name, viz the generic word", () => {
+    const thread = [materialized("result_1"), artifactTurn(["/a/notes.md"])];
+    const datasets = [detailDataset("people"), detailDataset("result_1")];
+    datasets[0].display_name = "People";
+    datasets[1].display_name = "Revenue";
+    expect(tabTitle(thread, datasets, { kind: "result", referenceName: "result_1" })).toEqual({
+      title: "Revenue",
+      question: "q:result_1",
     });
+    // A result no longer in the working set (discarded, still resolvable from
+    // the thread) keeps its stable reference name as the label.
+    expect(tabTitle(thread, [datasets[0]], { kind: "result", referenceName: "result_1" }).title).toBe(
+      "result_1",
+    );
+    expect(tabTitle(thread, datasets, { kind: "dataset", referenceName: "people" }).title).toBe("People");
+    expect(tabTitle(thread, datasets, { kind: "file", path: "/a/notes.md" }).title).toBe("notes.md");
+    // A viz spec has no title to take -- the strip renders the generic word.
+    expect(tabTitle(thread, datasets, { kind: "viz", spec: "{}" }).title).toBeNull();
+  });
+
+  it("distinguishes same-turn siblings by display name (#1719)", () => {
+    // ADR-0084: one turn promotes several results that share one question.
+    // The labels must still tell the nodes apart -- the question alone cannot.
+    const multiPromotion: ThreadEntry = {
+      entry: "Turn",
+      data: {
+        question: "q",
+        outcome: {
+          kind: "Materialized",
+          data: {
+            promotions: [
+              { dataset: src("scratch_1"), sql: "SELECT 1" },
+              { dataset: src("result_1"), sql: "SELECT 2" },
+            ],
+            viz: null,
+            body: null,
+            assumption: null,
+          },
+        },
+        trace: [], provenance: { skills: [] },
+      },
+    };
+    const datasets = [detailDataset("scratch_1"), detailDataset("result_1")];
+    datasets[0].display_name = "Scratch";
+    datasets[1].display_name = "Revenue";
+    expect(tabTitle([multiPromotion], datasets, { kind: "result", referenceName: "scratch_1" })).toEqual({
+      title: "Scratch",
+      question: "q",
+    });
+    expect(tabTitle([multiPromotion], datasets, { kind: "result", referenceName: "result_1" })).toEqual({
+      title: "Revenue",
+      question: "q",
+    });
+  });
+
+  it("resultDisplayName: the live display name, falling back to the stable reference name", () => {
+    const datasets = [detailDataset("result_1")];
+    // Empty display name is an unlabelled descriptor (#1623): the stable name
+    // is the honest label, never a blank heading.
+    datasets[0].display_name = "";
+    expect(resultDisplayName(datasets, "result_1")).toBe("result_1");
+    // Whitespace-only is the same unlabelled form -- the trim guard makes
+    // the fallback fire (dropping .trim() turns this into a blank label).
+    datasets[0].display_name = "   ";
+    expect(resultDisplayName(datasets, "result_1")).toBe("result_1");
+    datasets[0].display_name = "Revenue";
+    expect(resultDisplayName(datasets, "result_1")).toBe("Revenue");
+    expect(resultDisplayName(datasets, "result_9")).toBe("result_9");
+  });
+
+  it("labels are robust against transient races: they fall back to the raw key, never blink", () => {
+    // A result payload / descriptor not yet landed degrades to the identity
+    // key -- real disappearances close the tab via pruneTabs, not a label flip.
+    expect(tabTitle([], [], { kind: "result", referenceName: "result_1" }).title).toBe("result_1");
+    expect(tabTitle([], [], { kind: "dataset", referenceName: "people" }).title).toBe("people");
+    expect(tabTitle([], [], { kind: "file", path: "/a/notes.md" }).title).toBe("notes.md");
+  });
+});
+
+describe("deriveRightSidebarContent (ADR-0062 R2, ADR-0114; hero retired by ADR-0155)", () => {
+  it("resolves to null when there is no viewed result (nothing viewable)", () => {
+    expect(deriveRightSidebarContent([], null, new Map())).toBeNull();
+    // A last Materialized turn with viewedResult null also -> null (the user
+    // has not opened the result pane; the library indexes it instead).
+    expect(deriveRightSidebarContent([materialized("result_1")], null, new Map())).toBeNull();
   });
 
   it("is inert to a non-materialized last turn (B/C/D never reach the right sidebar)", () => {
     // ADR-0114: the rail is the full read surface for turn content. A B/C/D
-    // last turn produces no right-sidebar content -- no viewedResult, hero.
-    expect(deriveRightSidebarContent([textual("which?")], null, new Map())).toEqual({
-      kind: "hero",
-    });
+    // last turn produces no right-sidebar content -- no viewedResult, null.
+    expect(deriveRightSidebarContent([textual("which?")], null, new Map())).toBeNull();
   });
 
   it("keeps showing the viewed result when the last turn goes B/C/D", () => {
     // ADR-0114: non-materialized turns do not disturb the current view; the
     // result stays until a new Materialized or another selection moves it.
     const thread = [materialized("result_1"), textual("which name?")];
-    const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, new Map());
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") {
+    const content = deriveRightSidebarContent(thread, { kind: "result", referenceName: "result_1" }, new Map());
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") {
       expect(content.referenceName).toBe("result_1");
     }
   });
 
   it("shows the viewed result chart + table for a history selection", () => {
     const thread = [materialized("result_1"), materialized("result_2")];
-    const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, new Map());
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") {
+    const content = deriveRightSidebarContent(thread, { kind: "result", referenceName: "result_1" }, new Map());
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") {
       expect(content.referenceName).toBe("result_1");
       expect(content.assumption).toBeNull();
       expect(content.viz).toBeNull();
@@ -143,11 +442,11 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
     // never re-scans the thread itself (one scan, ADR-0051).
     const content = deriveRightSidebarContent(
       [materialized("result_1")],
-      { kind: "dataset", referenceName: "result_1" },
+      { kind: "result", referenceName: "result_1" },
       new Map(),
     );
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") expect(content.question).toBe("q:result_1");
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") expect(content.question).toBe("q:result_1");
   });
 
   it("carries the stale anchor from the working-set map (runtime truth)", () => {
@@ -155,95 +454,17 @@ describe("deriveRightSidebarContent (ADR-0062 R2 two-state, ADR-0114)", () => {
     const staleByReference = new Map([
       ["result_1", { reference_name: "orders", display_name: "orders", reason: "Deleted" as const }],
     ]);
-    const content = deriveRightSidebarContent(thread, { kind: "dataset", referenceName: "result_1" }, staleByReference);
-    expect(content.kind).toBe("result");
-    if (content.kind === "result") {
+    const content = deriveRightSidebarContent(thread, { kind: "result", referenceName: "result_1" }, staleByReference);
+    expect(content?.kind).toBe("result");
+    if (content?.kind === "result") {
       expect(content.staleAnchor?.reason).toBe("Deleted");
       expect(content.staleAnchor?.display_name).toBe("orders");
     }
   });
 
-  it("falls back to hero when viewedResult points at a turn not in the thread", () => {
+  it("falls back to null when viewedResult points at a turn not in the thread", () => {
     // viewedResult set but the producing turn was GC'd / not yet appended.
-    expect(deriveRightSidebarContent([], { kind: "dataset", referenceName: "result_1" }, new Map()).kind).toBe("hero");
-  });
-
-  describe("viewingHistory (issue #757 derived fact)", () => {
-    it("is false when the viewed result is the latest Materialized primary", () => {
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), materialized("result_2")],
-        { kind: "dataset", referenceName: "result_2" },
-        new Map(),
-      );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(false);
-    });
-
-    it("is true when the viewed result is an older result", () => {
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), materialized("result_2")],
-        { kind: "dataset", referenceName: "result_1" },
-        new Map(),
-      );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(true);
-    });
-
-    it("stays false when a non-materialized turn trails the viewed latest primary", () => {
-      // The comparison target is the latest MATERIALIZED turn -- a trailing
-      // B/C/D turn leaves the view on the latest result (ADR-0114).
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), textual("which name?")],
-        { kind: "dataset", referenceName: "result_1" },
-        new Map(),
-      );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(false);
-    });
-
-    it("stays false when the latest Materialized turn carries no primary", () => {
-      // The promotion-less tail must not flag the still-latest view: the scan
-      // skips it and resolves the older turn's primary as the comparison
-      // target (pinned here at the derivation level, not just the helper).
-      const content = deriveRightSidebarContent(
-        [materialized("result_1"), noPrimaryTurn],
-        { kind: "dataset", referenceName: "result_1" },
-        new Map(),
-      );
-      expect(content.kind).toBe("result");
-      if (content.kind === "result") expect(content.viewingHistory).toBe(false);
-    });
-
-    it("is true when viewing a non-tail promotion of the latest turn", () => {
-      // ADR-0084: the viewed result matches ANY promotion of a turn, but the
-      // "latest" target is strictly the chain TAIL (the primary). A mid-chain
-      // antecedent counts as history.
-      const multiPromotion: ThreadEntry = {
-        entry: "Turn",
-        data: {
-          question: "q",
-          outcome: {
-            kind: "Materialized",
-            data: {
-              promotions: [
-                { dataset: src("scratch_1"), sql: "SELECT 1" },
-                { dataset: src("result_1"), sql: "SELECT 2" },
-              ],
-              viz: null,
-              body: null,
-              assumption: null,
-            },
-          },
-          trace: [], provenance: { skills: [] },
-        },
-      };
-      const antecedent = deriveRightSidebarContent([multiPromotion], { kind: "dataset", referenceName: "scratch_1" }, new Map());
-      expect(antecedent.kind).toBe("result");
-      if (antecedent.kind === "result") expect(antecedent.viewingHistory).toBe(true);
-      const tail = deriveRightSidebarContent([multiPromotion], { kind: "dataset", referenceName: "result_1" }, new Map());
-      expect(tail.kind).toBe("result");
-      if (tail.kind === "result") expect(tail.viewingHistory).toBe(false);
-    });
+    expect(deriveRightSidebarContent([], { kind: "result", referenceName: "result_1" }, new Map())).toBeNull();
   });
 });
 
@@ -258,6 +479,7 @@ describe("resolveWorkingSetDetail (issue #792)", () => {
       row_count: 1,
       fingerprint: "0".repeat(64),
       size_bytes: 0,
+      source_kind: "file",
       columns: [],
       sample: [],
       rectify: { kind: "NotApplicable" },
@@ -338,7 +560,6 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       // The owning turn's thread position leads the paths (the delivery
       // identity -- see the same-path re-arm test below).
       expect(candidate?.signature).toBe("1:/a/page.html\n/a/report.pdf");
-      expect(candidate?.turnMaterialized).toBe(false);
     });
 
     it("a new turn re-delivering the same paths yields a fresh signature (re-arms)", () => {
@@ -350,9 +571,12 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       expect(second?.signature).not.toBe(first?.signature);
     });
 
-    it("flags a both-present turn (no stage steal) and skips artifact-less tails", () => {
+    it("treats a both-present turn as a plain candidate and skips artifact-less tails", () => {
+      // #1724: the artifact takes the stage even when the turn also
+      // materialized a result -- the candidate carries no stage-ownership
+      // verdict, just the primary to open.
       const both = artifactTurn(["/a/x.pdf"], (materialized("result_1").data as TurnRecord).outcome);
-      expect(latestArtifactCandidate([both])?.turnMaterialized).toBe(true);
+      expect(latestArtifactCandidate([both])?.primaryPath).toBe("/a/x.pdf");
       // A trailing artifact-less turn is skipped, not a re-arm: the candidate
       // stays the older delivery (its signature already consumed -- the
       // one-shot does not re-fire on it).
@@ -380,26 +604,26 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       });
     });
 
-    it("a dataset view and a file view are the same selection domain -- last wins", () => {
+    it("a result view and a file view are the same selection domain -- last wins", () => {
       const thread = [artifactTurn([HTML]), materialized("result_1")];
       const filePick = deriveRightSidebarContent(thread, { kind: "file", path: HTML }, new Map());
       expect(filePick?.kind).toBe("file");
-      // Re-selecting the dataset moves the SAME slot back -- no tabs, no stack.
-      const datasetPick = deriveRightSidebarContent(
+      // Re-selecting the result moves the SAME slot back -- no tabs, no stack.
+      const resultPick = deriveRightSidebarContent(
         thread,
-        { kind: "dataset", referenceName: "result_1" },
+        { kind: "result", referenceName: "result_1" },
         new Map(),
       );
-      expect(datasetPick?.kind).toBe("result");
+      expect(resultPick?.kind).toBe("result");
     });
 
-    it("a file view naming a path no turn carries degrades to hero", () => {
+    it("a file view naming a path no turn carries degrades to null", () => {
       const content = deriveRightSidebarContent(
         [artifactTurn([HTML])],
         { kind: "file", path: "/a/foreign.pdf" },
         new Map(),
       );
-      expect(content).toEqual({ kind: "hero" });
+      expect(content).toBeNull();
     });
   });
 
@@ -415,5 +639,27 @@ describe("artifact derivation (ADR-0124, issue #1088)", () => {
       );
       expect(content).toEqual({ kind: "viz", spec: "{\"mark\":\"bar\"}" });
     });
+  });
+});
+
+describe("stripRevealDelta (the scroll-fade reveal, #1690 follow-up)", () => {
+  const FADE = STRIP_FADE_PX;
+
+  it("pulls a right-edge overhang back in with the band cleared", () => {
+    // The chip's right overhangs the box by 10px: bring it in plus the band.
+    expect(stripRevealDelta({ left: 0, right: 100 }, { left: 60, right: 110 }, FADE)).toBe(
+      10 + FADE,
+    );
+  });
+
+  it("backs a chip out from under the left fade band", () => {
+    // The chip starts 8px under the left edge: back off by the band.
+    expect(stripRevealDelta({ left: 8, right: 108 }, { left: 0, right: 50 }, FADE)).toBe(
+      -8 - FADE,
+    );
+  });
+
+  it("leaves a chip already clear of both edges alone", () => {
+    expect(stripRevealDelta({ left: 0, right: 100 }, { left: 20, right: 80 }, FADE)).toBe(0);
   });
 });

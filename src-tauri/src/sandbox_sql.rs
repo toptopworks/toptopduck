@@ -286,6 +286,9 @@ pub(crate) struct PreflightAnalysis {
     /// intersected with the live working set). Recorded on a successful
     /// materialize via `WorkingSet::record_provenance`; unused by explore.
     pub refs: HashSet<String>,
+    /// How the dependency set was determined (ADR-0159 D3): precise on a
+    /// successful parse, conservative when the SQL could not be parsed.
+    pub precision: crate::model::LineagePrecision,
     /// ADR-0150: the explicit `INSTALL` / `LOAD` statements, verbatim, that
     /// the caller runs one by one on the sandbox BEFORE the CTAS-wrapped
     /// SELECT -- the only boundary at which the network may act.
@@ -430,6 +433,7 @@ pub(crate) fn preflight_read_sql(
     }
     Ok(PreflightAnalysis {
         refs: analyzed.refs,
+        precision: analyzed.precision,
         prelude,
         select_sql,
     })
@@ -651,8 +655,8 @@ fn lift_exec_error(e: ExecError) -> SandboxExecError {
 mod tests {
     use super::*;
     use crate::model::{
-        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, StaleAnchor,
-        StaleReason,
+        ColumnSchema, DatasetDescriptor, DatasetPrivacy, RectifyProvenance, SourceKind,
+        StaleAnchor, StaleReason,
     };
     use crate::workingset::WorkingSet;
     use std::fs;
@@ -712,6 +716,7 @@ mod tests {
             privacy: DatasetPrivacy::default(),
             size_bytes: 0,
             stale: None,
+            source_kind: SourceKind::File,
         });
         ws
     }
@@ -739,8 +744,82 @@ mod tests {
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
             }),
+            source_kind: SourceKind::File,
         });
         ws
+    }
+
+    /// A working set where the attached source `people` landed stale at
+    /// restore (mount failure / fingerprint mismatch / entry gone) with NO
+    /// `source_files` entry -- the restore arms never write the map; its only
+    /// restore-side write point is the attach success path.
+    fn ws_with_stale_attached_source() -> WorkingSet {
+        let mut ws = WorkingSet::default();
+        ws.register(DatasetDescriptor {
+            reference_name: "people".into(),
+            display_name: "people".into(),
+            source_path: String::new(),
+            columns: vec![ColumnSchema {
+                name: "c".into(),
+                canonical_type: "INTEGER".into(),
+            }],
+            row_count: 0,
+            sample: vec![],
+            fingerprint: String::new(),
+            rectify: RectifyProvenance::NotApplicable,
+            privacy: DatasetPrivacy::default(),
+            size_bytes: 0,
+            stale: Some(StaleAnchor {
+                reference_name: "people".into(),
+                display_name: "people".into(),
+                reason: StaleReason::Replaced,
+            }),
+            source_kind: SourceKind::File,
+        });
+        ws
+    }
+
+    /// Issue #1702: a restore-staled shared attach carries no `source_files`
+    /// entry, so its descriptor must not bind in the sandbox. Arm 1: SQL not
+    /// naming the stale attach runs the full sandboxed read path (pre-fix:
+    /// every production SQL died at assembly with a missing-file runtime
+    /// error). Arm 2: SQL naming it is refused at the preflight with the
+    /// stale wording (D9 honesty), never reaching the sandbox.
+    #[test]
+    fn stale_attached_source_skips_sandbox_binding_but_refuses_reference() {
+        let ws = ws_with_stale_attached_source();
+        let admin = Connection::open_in_memory().unwrap();
+        let snapshot = crate::app_config::model::EngineDefaults {
+            memory_limit: "256MB".to_string(),
+            threads: 2,
+            row_cap: 500,
+            extension_channel: crate::app_config::ExtensionChannel::default(),
+        };
+        let deps = SandboxDeps {
+            admin_conn: &admin,
+            source_files: &HashMap::new(),
+            working_set: &ws,
+            result_row_cap: 500,
+            engine_defaults: &snapshot,
+            prelude: &[],
+        };
+        let table = run_sandboxed_read("SELECT 42 AS v", "_probe", &deps, &CancelToken::new())
+            .expect("unrelated SQL still runs after a stale landing");
+        let v: i64 = table
+            .conn
+            .query_row("SELECT v FROM _probe", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 42);
+
+        let temp = TempDir::new().unwrap();
+        let err = preflight_read_sql(
+            r#"SELECT COUNT(*) AS n FROM "people".data"#,
+            &ws,
+            temp.path(),
+            crate::app_config::ExtensionChannel::Off,
+        )
+        .unwrap_err();
+        assert_eq!(err, PreflightError::StaleReference("people".into()));
     }
 
     /// A stale reference is refused BEFORE an out-of-bounds `read_*` path: the

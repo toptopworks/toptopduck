@@ -1,5 +1,7 @@
 # Resume & concurrency failure contract: per-source content fingerprint, honest degradation + re-link, in-process single-writer, external change detection
 
+> 部分被 [ADR-0158](./0158-source-selection-ownership.md) 取代：Decision「active 源被放弃时不自动回落」与「显式续选 / 中止」**退役**——续选与显式中止分支删除，resume 不再因主源缺失中止；逐源 re-link / rebuild 与诚实降级保留。详见 ADR-0158。
+
 ## Decision
 
 1. **resume 完整性校验**（接 ADR-0034 的 resume 管线，重放前对每个源校验**存在性 + 内容指纹**——recipe 已记每源 hash）：

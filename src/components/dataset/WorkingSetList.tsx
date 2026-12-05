@@ -1,25 +1,16 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useIntl, FormattedMessage } from "react-intl";
-import { Pencil, RefreshCw, Trash2, X } from "lucide-react";
+import { ArchiveX, Pencil, RefreshCw, SquareText, Table2, Trash2, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../ui/context-menu";
-import { Button } from "../ui/button";
-import { buttonVariants } from "../ui/button-variants";
-import { DeleteImpactList } from "./DeleteImpactList";
-import { Input } from "../ui/input";
-import { Label } from "../ui/label";
-import { Dialog, DialogContent, DialogFooter, DialogTitle } from "../ui/dialog";
+import { provenanceFace } from "./provenanceFace";
+import { rowActions } from "./rowActions";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
+  WorkingSetDeleteDialog,
+  WorkingSetDiscardDialog,
+  WorkingSetRenameDialog,
+} from "./WorkingSetDialogs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import {
   sameTipKey,
@@ -44,8 +35,7 @@ import type { DatasetDescriptor, WorkingSetRow } from "../../types/dataset";
 const BUTTON_CHROME = "appearance-none border-0 rounded-md";
 // The select button: fills the row's leftover width (flex-1 + min-w-0 so the
 // label can truncate inside), compact padding, left alignment (UA button text
-// is centered). The active dataset's font-semibold emphasis layers on via
-// cn() at the call site. The selection band and the hover tint are NOT here:
+// is centered). The selection band and the hover tint are NOT here:
 // both live on the row <li> (see DatasetRow) so the pointer anywhere on the
 // row -- the action pill included -- lights the same full-height band. The
 // row's content splits left/right inside the button: the label plus its
@@ -53,7 +43,9 @@ const BUTTON_CHROME = "appearance-none border-0 rounded-md";
 // grow), the row count pins to the far right (ml-auto) and is the pill's
 // only cover target on hover -- the session sidebar row's
 // actions-over-timestamp posture.
-const SELECT_BUTTON_BASE = `${BUTTON_CHROME} p-[0.4rem_0.5rem] flex-1 min-w-0 flex items-center gap-1 text-left`;
+// Spacing rides the recent-results row template (px-2 py-1.5 + gap-2, #1696):
+// the two start-page sections read as one row rhythm.
+const SELECT_BUTTON_BASE = `${BUTTON_CHROME} px-2 py-1.5 flex-1 min-w-0 flex items-center gap-2 text-left`;
 // The row-actions overlay: the rename/replace/delete actions sit in an
 // absolutely-positioned pill anchored inside the label-tail wrapper (the
 // flow child holding the select button, see DatasetRow), floating ABOVE the
@@ -68,7 +60,7 @@ const SELECT_BUTTON_BASE = `${BUTTON_CHROME} p-[0.4rem_0.5rem] flex-1 min-w-0 fl
 // areas). The wrapper spans exactly the row's bg-clip-content band (the li's
 // py frames it), so inset-y-0 puts hover band, selected band and action
 // strip all at one height. The pill carries NO ground of its own: the
-// hover band underneath (the li's transit tint) shows straight through, so
+// hover band underneath (the li's accent tint) shows straight through, so
 // the strip reads as part of the row rather than a floating widget -- a
 // translucent pill would double-tint over the band, and an opaque one can
 // never match an alpha band. When the count is narrower than the strip
@@ -96,8 +88,8 @@ const ROW_ACTIONS_OVERLAY = `working-set-row-actions absolute inset-y-0 right-1 
 // wrapping a 14px glyph -- the #774 header-chrome spec. Visibility is owned
 // by the ROW_ACTIONS_OVERLAY container (see above); the buttons carry only
 // the per-icon emphasis: the glyph rests muted and highlights to foreground
-// on hover / keyboard focus -- on the pill's transit ground there is no
-// further background tint to layer (a hover:bg-transit would be invisible
+// on hover / keyboard focus -- on the pill's accent ground there is no
+// further background tint to layer (a hover:bg-accent would be invisible
 // against it), so color alone marks the hot icon. The hand rides the
 // app.css base rule; the loading state dims like every
 // other action surface (disabled:opacity-50, the sidebar / result forms) --
@@ -109,9 +101,9 @@ const ICON_BUTTON_BASE = `${BUTTON_CHROME} h-7 w-7 flex items-center justify-cen
 // of rename / replace / delete): the pointer / focus / Radix entries below
 // are the guarded open paths of the row-hint protocol (rowHints.ts sequences
 // 2-3), pointer-leave / blur / activation close the hint, and activation
-// hands to the caller on a clean slot. disableHoverableContent: terse
-// non-copyable labels -- Radix's invisible hover bridge would hold the
-// tooltip open after the pointer has left the icon and shadow the row above.
+// hands to the caller on a clean slot. The hover bridge is off app-wide (the
+// shared Tooltip default), so the terse non-copyable labels cannot shadow the
+// row above once the pointer has left the icon.
 function RowActionButton({
   hintKey,
   open,
@@ -138,7 +130,6 @@ function RowActionButton({
     <Tooltip
       open={open}
       onOpenChange={(next) => hintOpenChange(hintKey, next)}
-      disableHoverableContent
     >
       <TooltipTrigger asChild>
         <button
@@ -181,14 +172,16 @@ function DatasetRow({
   tip,
   extraBadge,
   onSelect,
+  onOpenDetails,
   onOpenRename,
   onOpenDelete,
+  onOpenDiscard,
   onPickReplace,
 }: {
   d: WorkingSetRow;
-  // The ACTIVE dataset (server truth): bolds the label. The accent band is
-  // NOT this state's -- it follows the selection (see isSelected), since a
-  // management click must move the highlight with the detail pane.
+  // The ACTIVE dataset (server truth): tints the leading icon. The accent
+  // band is NOT this state's -- it follows the selection (see isSelected),
+  // since a management click must move the highlight with the detail pane.
   isActive: boolean;
   // The detail pick: which row's detail the right pane shows. Puts the
   // accent band on the row -- the same element that carries the hover band,
@@ -201,71 +194,56 @@ function DatasetRow({
   // private face passes none.
   extraBadge?: ReactNode;
   onSelect: (referenceName: string) => void;
+  // The dataset-details entry (#1717): the start page's results section
+  // points it at the dataset tab, since that section's select button opens
+  // the result tab instead. Optional -- hosts whose select button already
+  // opens the dataset tab (the sources section, the workspace dialog) pass
+  // nothing and render no extra action.
+  onOpenDetails?: (referenceName: string) => void;
   // The trigger argument is the focus-restorable opener element: the pill
   // button on the pointer path, the row <li> on the context-menu path.
   onOpenRename: (d: DatasetDescriptor, trigger: HTMLElement) => void;
   onOpenDelete?: (d: DatasetDescriptor, trigger: HTMLElement) => void;
+  onOpenDiscard?: (d: DatasetDescriptor, trigger: HTMLElement) => void;
   onPickReplace?: (d: DatasetDescriptor) => void;
 }) {
   const { openKey, setTip } = tip;
   const intl = useIntl();
   const key = (kind: RowTipKind): TipKey => ({ row: d.reference_name, kind });
   const isTipOpen = (kind: RowTipKind) => openKey !== null && sameTipKey(openKey, key(kind));
+  // The action matrix (issue #1712): one pure mapping feeds the pill and the
+  // context menu, so the two surfaces never diverge.
+  const actions = rowActions(d);
   // The stale causal sentence, formatted once for both consumers (#1062):
   // the tooltip's copy and the sr-only described-by carrier stay one
   // source, so the keyboard/AT path and the visual hover path can never
-  // drift apart.
+  // drift apart. A discarded result carries itself as the anchor; the
+  // self-case reads as a plain "Discarded" instead of the circular
+  // "because result_N was discarded".
   const staleCause = d.stale
-    ? intl.formatMessage(
-        {
-          id: "workingSet.staleRow.hint",
-          defaultMessage:
-            "Invalidated because {name} was {reason, select, Deleted {deleted} Replaced {updated} other {changed}}",
-        },
-        { name: d.stale.display_name, reason: d.stale.reason },
-      )
+    ? d.stale.reason === "Discarded" &&
+    d.stale.reference_name === d.reference_name
+      ? intl.formatMessage({
+          id: "workingSet.staleRow.discardedSelf",
+          defaultMessage: "Discarded",
+        })
+      : intl.formatMessage(
+          {
+            id: "workingSet.staleRow.hint",
+            defaultMessage:
+              "Invalidated because {name} was {reason, select, Deleted {deleted} Replaced {updated} Discarded {discarded} other {changed}}",
+          },
+          { name: d.stale.display_name, reason: d.stale.reason },
+        )
     : undefined;
-  // The origin face (issue #1597): the badge's short tooltip label and its
-  // locale-neutral monogram letter as ONE mapping, so a future provenance
-  // variant can never render a stale letter -- the two axes move together.
-  // The label is formatted once for the tooltip AND the keyboard carrier
-  // (the #1062 one-source pattern: the sr-only aria-describedby node at the
-  // row level; the badge itself carries no aria-label). The long
-  // cross-reference sentence (the de-conflicted alias arm) retired with the
-  // letter swap -- the full origin stays on the detail face. An uploaded row
-  // derives null -- no badge, the quiet default.
-  const provenanceFace = (() => {
-    switch (d.provenance) {
-      case "shared":
-        return {
-          letter: "S",
-          label: intl.formatMessage({
-            id: "workingSet.provenance.sharedShort",
-            defaultMessage: "Shared dataset",
-          }),
-        };
-      case "materialized":
-        return {
-          letter: "M",
-          label: intl.formatMessage({
-            id: "workingSet.provenance.materializedShort",
-            defaultMessage: "Materialized result",
-          }),
-        };
-      case "uploaded":
-      case undefined:
-        // An uploaded row and the manifest face (a plain descriptor): no
-        // badge, the quiet default.
-        return null;
-      default: {
-        // Exhaustiveness guard: `d.provenance` narrows to never here, so a
-        // future provenance variant is a compile error instead of a silent
-        // badge gap (the ResumeProgress issue #205 posture).
-        const unhandled: never = d.provenance;
-        throw new Error(`Unhandled DatasetProvenance: ${JSON.stringify(unhandled)}`);
-      }
-    }
-  })();
+  // The origin face: the shared letter + message-id mapping in the
+  // provenanceFace module; the label is formatted once for the tooltip AND
+  // the keyboard carrier (the
+  // #1062 one-source pattern: the sr-only aria-describedby node at the row
+  // level; the badge itself carries no label). An uploaded row derives null
+  // -- no badge, the quiet default.
+  const face = provenanceFace(d.provenance, intl);
+  const provenanceLabel = face?.label ?? null;
   // The keyboard/a11y carriers (#1062): the sentences live in sr-only nodes
   // at the row level and ride the select button's aria-describedby -- the
   // badges sit INSIDE the button (phrasing content, hugging the label), and
@@ -274,7 +252,7 @@ function DatasetRow({
   // stop -- and without polluting the button's accessible name: the carriers
   // are button SIBLINGS, not button content.
   const originDescIds = [
-    provenanceFace !== null ? `${d.reference_name}-origin-desc` : null,
+    face !== null ? `${d.reference_name}-origin-desc` : null,
     d.stale ? `${d.reference_name}-stale-desc` : null,
   ].filter((id): id is string => id !== null);
   // The context menu captures its target from the row it opens on (#1570):
@@ -290,9 +268,9 @@ function DatasetRow({
           ref={rowRef}
           tabIndex={-1}
           className={cn(
-            "group relative flex items-center gap-1 rounded-md py-[0.1rem] bg-clip-content hover:bg-transit",
+            "group relative flex items-center gap-2 rounded-md py-[0.1rem] bg-clip-content hover:bg-accent",
             isActive && "active",
-            isSelected && "selected bg-accent hover:bg-accent",
+            isSelected && "selected bg-accent",
             d.stale && "stale",
           )}
         >
@@ -305,7 +283,8 @@ function DatasetRow({
           <div className="relative flex-1 min-w-0 flex">
             <button
               type="button"
-              className={cn(SELECT_BUTTON_BASE, isActive && "font-semibold")}
+              className={SELECT_BUTTON_BASE}
+              aria-current={isActive ? true : undefined}
               onClick={() => onSelect(d.reference_name)}
               aria-describedby={originDescIds.length > 0 ? originDescIds.join(" ") : undefined}
             >
@@ -317,10 +296,17 @@ function DatasetRow({
             surfaces only its own text, so the OS chrome costs nothing. The
             hand cursor on the button below no longer flips when the
             affordance surfaces -- a native title never touches the cursor. */}
+              <Table2
+                className={cn(
+                  "size-4 shrink-0",
+                  isActive ? "text-primary" : "text-muted-foreground",
+                )}
+                aria-hidden
+              />
               <span className="min-w-0 truncate" title={d.display_name}>
                 {d.display_name}
               </span>
-              {provenanceFace !== null && (
+              {face !== null && (
               // The origin badge (issue #1597): the single-letter S/M monogram
               // pill riding right after the label (never the row tail -- a
               // tail-side chip collides with the hover pill over narrow
@@ -342,14 +328,14 @@ function DatasetRow({
                       className="provenance-badge"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {provenanceFace.letter}
+                      {face.letter}
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent
                     data-hit-transparent
                     className="pointer-events-none data-[state=closed]:animate-none!"
                   >
-                    {provenanceFace.label}
+                    {provenanceLabel}
                   </TooltipContent>
                 </Tooltip>
               )}
@@ -381,8 +367,8 @@ function DatasetRow({
                   </TooltipContent>
                 </Tooltip>
               )}
-              {/* font-normal overrides the active button's font-semibold so the
-            row-count annotation stays muted-weight in either state;
+              {/* font-normal keeps the row-count annotation at the base
+            weight no matter what emphasis its ancestors carry;
             shrink-0 + nowrap keep truncation from ever eliding the note.
             text-xs pins the caption token: the preflight small rule (80%)
             would resolve an unsized small at 11.2px under the panel's 14px
@@ -423,7 +409,26 @@ function DatasetRow({
                 disabled={loading}
                 onActivate={(e) => onOpenRename(d, e.currentTarget)}
               />
-              {onPickReplace && (
+              {onOpenDetails && (
+                <RowActionButton
+                  hintKey={key("details")}
+                  open={isTipOpen("details")}
+                  tip={tip}
+                  title={intl.formatMessage({
+                    id: "workingSet.openDetails.hint",
+                    defaultMessage: "Details",
+                  })}
+                  ariaLabel={intl.formatMessage(
+                    { id: "workingSet.openDetails.ariaLabel", defaultMessage: "Open details for {name}" },
+                    { name: d.display_name },
+                  )}
+                  actionClass="details"
+                  icon={<SquareText className="h-3.5 w-3.5" aria-hidden="true" />}
+                  disabled={loading}
+                  onActivate={() => onOpenDetails(d.reference_name)}
+                />
+              )}
+              {actions.replace && onPickReplace && (
                 <RowActionButton
                   hintKey={key("replace")}
                   open={isTipOpen("replace")}
@@ -442,7 +447,7 @@ function DatasetRow({
                   onActivate={() => onPickReplace(d)}
                 />
               )}
-              {onOpenDelete && (
+              {actions.delete && onOpenDelete && (
                 <RowActionButton
                   hintKey={key("delete")}
                   open={isTipOpen("delete")}
@@ -461,6 +466,25 @@ function DatasetRow({
                   onActivate={(e) => onOpenDelete(d, e.currentTarget)}
                 />
               )}
+              {actions.discard && onOpenDiscard && (
+                <RowActionButton
+                  hintKey={key("discard")}
+                  open={isTipOpen("discard")}
+                  tip={tip}
+                  title={intl.formatMessage({
+                    id: "workingSet.discard.hint",
+                    defaultMessage: "Discard",
+                  })}
+                  ariaLabel={intl.formatMessage(
+                    { id: "workingSet.discard.ariaLabel", defaultMessage: "Discard {name}" },
+                    { name: d.display_name },
+                  )}
+                  actionClass="discard"
+                  icon={<ArchiveX className="h-3.5 w-3.5" aria-hidden="true" />}
+                  disabled={loading}
+                  onActivate={(e) => onOpenDiscard(d, e.currentTarget)}
+                />
+              )}
             </div>
           </div>
           {extraBadge}
@@ -468,9 +492,9 @@ function DatasetRow({
           by the select button's aria-describedby (see originDescIds). Row
           SIBLINGS, not button content -- a described-by target inside the
           button would join its accessible-name computation. */}
-          {provenanceFace !== null && (
+          {face !== null && (
             <span id={`${d.reference_name}-origin-desc`} className="sr-only">
-              {provenanceFace.label}
+              {provenanceLabel}
             </span>
           )}
           {d.stale && (
@@ -493,13 +517,19 @@ function DatasetRow({
           <Pencil aria-hidden />
           <FormattedMessage id="common.rename" defaultMessage="Rename" />
         </ContextMenuItem>
-        {onPickReplace && (
+        {onOpenDetails && (
+          <ContextMenuItem disabled={loading} onSelect={() => onOpenDetails(d.reference_name)}>
+            <SquareText aria-hidden />
+            <FormattedMessage id="workingSet.openDetails.hint" defaultMessage="Details" />
+          </ContextMenuItem>
+        )}
+        {actions.replace && onPickReplace && (
           <ContextMenuItem disabled={loading} onSelect={() => onPickReplace(d)}>
             <RefreshCw aria-hidden />
             <FormattedMessage id="workingSet.replace.hint" defaultMessage="Replace" />
           </ContextMenuItem>
         )}
-        {onOpenDelete && (
+        {actions.delete && onOpenDelete && (
           <ContextMenuItem
             disabled={loading}
             variant="destructive"
@@ -511,157 +541,19 @@ function DatasetRow({
             <FormattedMessage id="common.delete" defaultMessage="Delete" />
           </ContextMenuItem>
         )}
+        {actions.discard && onOpenDiscard && (
+          <ContextMenuItem
+            disabled={loading}
+            onSelect={() => {
+              if (rowRef.current) onOpenDiscard(d, rowRef.current);
+            }}
+          >
+            <ArchiveX aria-hidden />
+            <FormattedMessage id="workingSet.discard.hint" defaultMessage="Discard" />
+          </ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
-  );
-}
-
-// Rename dialog (issue #759, ADR-0037): display label only -- the reference
-// name is never touched, so selection / SQL / active references all stay
-// valid. The shell is a Radix Dialog (issue #105 lineage): portal + focus-trap
-// + scroll-lock + ESC + overlay-click dismiss come from the primitive, and ESC
-// / overlay-click route to onCancel via onOpenChange. showCloseButton={false}
-// lets Radix auto-focus the Input (the RenameSessionDialog pattern);
-// aria-describedby={undefined} opts out of a Description (the visible Label
-// already names the field), which also silences Radix's missing-description
-// warning. The submit guard expresses the old window.prompt's blank / no-change
-// ignore: Save stays disabled while the trimmed draft is blank or still the
-// current display name, so onSubmit can only fire with a real, trimmed label.
-// Submit closes immediately (the parent's async rename runs after; a backend
-// rejection -- display-label collision -- surfaces via the existing error
-// channel, same as the native prompt's "dialog gone, async after" shape).
-function WorkingSetRenameDialog({
-  target,
-  onCancel,
-  onSubmit,
-}: {
-  target: DatasetDescriptor;
-  onCancel: () => void;
-  onSubmit: (newDisplay: string) => void;
-}) {
-  const [value, setValue] = useState(target.display_name);
-  const trimmed = value.trim();
-  const canSubmit = trimmed !== "" && trimmed !== target.display_name;
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => {
-        if (!o) onCancel();
-      }}
-    >
-      <DialogContent showCloseButton={false} aria-describedby={undefined}>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (canSubmit) onSubmit(trimmed);
-          }}
-          className="grid gap-4"
-        >
-          <DialogTitle>
-            <FormattedMessage id="common.rename" defaultMessage="Rename" />
-          </DialogTitle>
-          <div className="grid gap-2">
-            <Label htmlFor="working-set-rename-input">
-              <FormattedMessage id="common.displayName" defaultMessage="Display name" />
-            </Label>
-            <Input
-              id="working-set-rename-input"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" type="button" onClick={onCancel}>
-              <FormattedMessage id="common.cancel" defaultMessage="Cancel" />
-            </Button>
-            <Button type="submit" disabled={!canSubmit}>
-              <FormattedMessage id="common.save" defaultMessage="Save" />
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// Delete dialog (issue #759, ADR-0040): the AlertDialog shell keeps the old
-// window.confirm's semantics -- the title names the display name, confirm
-// removes, cancel is a no-op -- and adds the irreversibility description
-// (deletion drops the reference name from the shared namespace; any SQL FROM
-// it will fail, and the file must be re-uploaded). Dismiss is explicit-only
-// (issue #105 destructive-confirm intent, same as ActiveSourceDeleteDialog):
-// the AlertDialog primitive blocks pointer-outside interactions itself, and
-// the onEscapeKeyDown guard below blocks ESC too (the primitive does NOT --
-// an unguarded AlertDialog still closes on ESC). An irreversible removal must
-// go through 取消 / 删除. The Action closes on click (Radix auto-close, NO
-// preventDefault -- the deferred-close retry pattern stays with
-// ActiveSourceDeleteDialog's candidate flow): the parent's async remove runs
-// after the dialog is gone, and a backend refusal (active source, results
-// exist) surfaces via the existing error channel. The destructive variant
-// marks the irreversible action (DESIGN.md).
-function WorkingSetDeleteDialog({
-  sessionId,
-  target,
-  titleFor,
-  onCancel,
-  onConfirm,
-}: {
-  // Session addressing for the impact preview (issue #1063); the right-sidebar
-  // panel has no session, and its confirm renders without the preview.
-  sessionId?: string;
-  target: DatasetDescriptor;
-  // The confirm title's copy slot: the private face names the working set,
-  // the right-sidebar panel overrides with its own neutral wording. A renderer
-  // over the display name -- NOT a {id, defaultMessage} data shape, whose
-  // dynamic id is invisible to the formatjs extractor and would leave the
-  // catalog entry dangling as `extra` in the CI guard. Both faces therefore
-  // spell their title as a static <FormattedMessage> literal at their own
-  // call site.
-  titleFor?: (name: string) => ReactNode;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog defaultOpen>
-      <AlertDialogContent onEscapeKeyDown={(e) => e.preventDefault()}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {titleFor !== undefined ? (
-              titleFor(target.display_name)
-            ) : (
-              <FormattedMessage
-                id="workingSet.delete.confirm"
-                defaultMessage="Remove {name} from the working set?"
-                values={{ name: target.display_name }}
-              />
-            )}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            <FormattedMessage
-              id="workingSet.delete.description"
-              defaultMessage="The dataset is removed and its name is released — any SQL reading from it will fail. This cannot be undone; the file must be re-uploaded to restore it."
-            />
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {/* The pre-delete impact preview (issue #1063); DeleteImpactList
-            owns the rendering contract. Session-scoped: the right-sidebar
-            panel's confirm (no session) renders without it. */}
-        {sessionId !== undefined && (
-          <DeleteImpactList sessionId={sessionId} referenceName={target.reference_name} />
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>
-            <FormattedMessage id="common.cancel" defaultMessage="Cancel" />
-          </AlertDialogCancel>
-          <AlertDialogAction
-            className={buttonVariants({ variant: "destructive" })}
-            onClick={onConfirm}
-          >
-            <FormattedMessage id="common.delete" defaultMessage="Delete" />
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }
 
@@ -671,9 +563,11 @@ export function WorkingSetList({
   activeName,
   selectedName,
   onSelect,
+  onOpenDetails,
   onRename,
   onReplace,
   onDelete,
+  onDiscard,
   onPickError,
   badgeFor,
   deleteTitleFor,
@@ -685,21 +579,25 @@ export function WorkingSetList({
   // renders without the impact preview.
   sessionId?: string;
   datasets: WorkingSetRow[];
-  // The ACTIVE dataset (server truth, ADR-0051): bolds the row's label. The
-  // authoritative naming is the tab header's Targets chip; bold is the row's
-  // only VISUAL in-list active marker (since #793 retired the " · current
-  // table" suffix, the label weight is the sole visual carrier -- the
-  // .active hook stays a pure selector anchor, and the accent band moved to
-  // the selection with it).
+  // The ACTIVE dataset (server truth, ADR-0051): tints the row's leading
+  // icon. Since #793 retired the " · current table" suffix, #1696 retired
+  // the header's Targets chip and then the label weight, the icon's teal is
+  // the in-list active carrier (the .active hook stays a pure selector
+  // anchor, and the accent band moved to the selection with it).
   activeName: string | null;
-  // The detail pick (which row's detail the right pane shows): drives the
-  // accent band. The session face passes the RESOLVED pick
-  // (resolveWorkingSetDetail output), so the band rides the deleted-pick
-  // fallbacks (active, then first) with the pane and never diverges from
-  // what is shown; the right-sidebar panel resolves its own pick-then-first
-  // chain inline (no active pointer), under the same contract.
-  selectedName: string | null;
+  // The detail pick (which row's detail the pane shows): drives the accent
+  // band. Optional -- the only surviving host is the workspace dialog's
+  // list+detail pair (the session start page's tab-ization made its band
+  // unreachable: the start tab being active means no dataset tab is, so the
+  // pick is permanently null there, #1696). The resolved detail itself rides
+  // the seam's single pick-then-active-then-first chain.
+  selectedName?: string | null;
   onSelect: (referenceName: string) => void;
+  // The dataset-details entry (#1717): renders the pill / menu action only
+  // when supplied. The start page's results section points it at the dataset
+  // tab (its select button opens the result tab); the sources section and
+  // the workspace dialog leave it out.
+  onOpenDetails?: (referenceName: string) => void;
   // Display-only rename (ADR-0037, issue #8): the reference name is never
   // touched, so selection / SQL / active references all stay valid.
   onRename: (referenceName: string, newDisplay: string) => void;
@@ -719,6 +617,10 @@ export function WorkingSetList({
   // delete can skip it; App always supplies it, and the button is hidden
   // when it is absent (no silent no-op).
   onDelete?: (referenceName: string) => void;
+  // Soft-invalidate a materialized result (issue #1712, ADR-0158). Offered
+  // only on live materialized rows; the session face supplies it, the
+  // workspace manifest face (no provenance) never shows it.
+  onDiscard?: (referenceName: string) => void;
   // A picker-open failure's error channel: the right-sidebar panel routes it to
   // its banner. Absent, the rejection is dropped (the private face's
   // long-standing posture).
@@ -741,6 +643,7 @@ export function WorkingSetList({
   // mount/unmount on these targets, so each open starts from fresh draft state.
   const [renameTarget, setRenameTarget] = useState<DatasetDescriptor | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DatasetDescriptor | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<DatasetDescriptor | null>(null);
   // The row-tooltip protocol -- mutex, suppression window, focus-restore
   // gate, and the dialog-close handoff -- lives in useRowHints (rowHints.ts
   // carries the narrative): this list captures the opening trigger, mounts
@@ -749,6 +652,7 @@ export function WorkingSetList({
   const { tip, listRef, captureTrigger, closeDialog } = useRowHints();
   const closeRename = () => closeDialog(() => setRenameTarget(null));
   const closeDelete = () => closeDialog(() => setDeleteTarget(null));
+  const closeDiscard = () => closeDialog(() => setDiscardTarget(null));
   const openRename = (d: DatasetDescriptor, trigger: HTMLElement) => {
     captureTrigger(trigger);
     setRenameTarget(d);
@@ -757,10 +661,15 @@ export function WorkingSetList({
     captureTrigger(trigger);
     setDeleteTarget(d);
   };
+  const openDiscard = (d: DatasetDescriptor, trigger: HTMLElement) => {
+    captureTrigger(trigger);
+    setDiscardTarget(d);
+  };
 
-  // The empty set never reaches this list: RightSidebarWorkingSet renders the
-  // single empty-state card instead (issue #792), so the two-column shell and
-  // this list mount only for a non-empty set.
+  // The empty set never reaches this list: the working-set tab itself mounts
+  // only while datasets exist (ADR-0155's content gate), and the all-empty
+  // face lives on the start tab's add-data card (issue #792's card re-homed)
+  // -- so the two-column shell and this list always see a non-empty set.
 
   // Pick a structured file to swap in under this dataset's reference name. The
   // picker excludes .xlsx on purpose: the backend's replace path is structured-
@@ -789,14 +698,17 @@ export function WorkingSetList({
     // small visuals ride Tailwind utility on each element below + the
     // BUTTON_CHROME-derived constants above (select + icon actions, issue
     // #790). Two row states layer via cn(): the SELECTION puts the accent
-    // band on the row <li> (see DatasetRow's isSelected for the band
-    // contract), and the ACTIVE dataset bolds the select button's label.
+    // band on the row <li> -- alive only in hosts whose detail face follows
+    // the pick (the workspace dialog; the start page's tab-ization made the
+    // band unreachable there, #1696) -- and the ACTIVE dataset tints the
+    // row's leading icon (the button's aria-current carries the
+    // assistive-tech half).
     // The class hooks (.working-set
-    // / .rename / .replace / .delete / .active / .selected / .stale) stay on
-    // the elements as anchor points for selector queries and future
-    // migration slices.
+    // / .details / .rename / .replace / .delete / .discard / .active /
+    // .selected / .stale) stay on the elements as anchor points for selector
+    // queries and future migration slices.
     <>
-      <ul ref={listRef} tabIndex={-1} className="working-set list-none m-0 p-0 outline-none">
+      <ul ref={listRef} tabIndex={-1} className="working-set flex list-none flex-col gap-0.5 m-0 p-0 outline-none">
         {datasets.map((d) => (
           <DatasetRow
             key={d.reference_name}
@@ -807,9 +719,11 @@ export function WorkingSetList({
             tip={tip}
             extraBadge={badgeFor?.(d)}
             onSelect={onSelect}
+            onOpenDetails={onOpenDetails}
             onOpenRename={openRename}
             onPickReplace={onReplace ? pickReplace : undefined}
             onOpenDelete={onDelete ? openDelete : undefined}
+            onOpenDiscard={onDiscard ? openDiscard : undefined}
           />
         ))}
       </ul>
@@ -832,6 +746,17 @@ export function WorkingSetList({
           onConfirm={() => {
             onDelete?.(deleteTarget.reference_name);
             closeDelete();
+          }}
+        />
+      )}
+      {discardTarget && (
+        <WorkingSetDiscardDialog
+          sessionId={sessionId}
+          target={discardTarget}
+          onCancel={closeDiscard}
+          onConfirm={() => {
+            onDiscard?.(discardTarget.reference_name);
+            closeDiscard();
           }}
         />
       )}

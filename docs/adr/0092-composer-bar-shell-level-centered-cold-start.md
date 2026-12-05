@@ -1,5 +1,7 @@
 # Composer bar 上提 shell 级：居中冷启动 bar + 首次提交创建会话
 
+> 部分被 [ADR-0157](./0157-composer-unified-staging.md) 取代：Decision 2「空态主区域（bar 周围空白）接受文件拖放，触发 `createSession` + 加源（ADR-0061 拖放路径不变，载体从 hero 换成空态区域）；bar 本身不响应拖放」**退役**——拖拽一律挂 composer 暂存、不铸会话，bar 与空态主区域同响应；首次提交创建会话与 bar 上提 shell 级**保留**。详见 ADR-0157。
+
 ## Decision
 
 1. **`QuestionBar` 从 `SessionPane` 上提到 shell（`App.tsx`）级。** bar 成为 shell 级组件，单实例永不 unmount/remount；`SessionPane` 不再拥有自己的 bar，收窄为 thread rail + workspace 渲染器。bar 的位置由 `activeSessionId` 驱动——`null`（无活跃会话）时居中于主区域，非 `null` 时在 conversation 列底部。CSS transition 驱动位置过渡，无组件替换。
@@ -56,3 +58,4 @@ ADR-0087 把 DuckDB 从唯一引擎降为默认工具——一个会话可能全
 - **校准（bar overlay 化）**：bar 的布局语义从「与 pane host 相邻的布局条带」改为「浮于主区域之上的 absolute 浮层」——rail 滚动容器全高延伸至窗口底缘（滚动条贴 app 底缘），thread 尾部内容从 bar 背后滚过，rail 底部以 bar 实测高度（ResizeObserver 发布 `--shell-bar-h` 于 `.main-area`）的动态 padding 保滚到底时末元素完整可见。Decision 1 的转场机制相应精确化：双锚点插值（centered 态 `bottom:50%` + `translateY(50%)` ↔ bottom 态 `bottom:0` + `translateY(0)`，280ms 同曲线，轨迹精确线性），pane host 高度在滑轨中恒定，`.cold-start-mode .session-pane-host { flex: 0 }` 退役。strip 交互模型：会话列由不透明 backdrop 遮蔽（右缘透口仅剩滚动条本身——宽度启动时一次性实测，overflow 出阅读列的内容画进 rail padding 也不漏），bar 底态整体 `pointer-events: none` 使透口内的滚动条可直接拖拽——卡片、backdrop、workspace 列填充重启 pointer-events，滚轮转发经事件冒泡保留。
 - **校准（workspace 列退出 strip）**：上条校准引入的 workspace 列填充（`.shell-bar-track` 的 `::before`，col 3）退役——strip 在 workspace 列上方透明且不参与命中，workspace 列的内容、滚动条与 sticky 分页条直达 app 底缘，可见可点；该列上的滚轮原生滚动 workspace，不经 bar 的转发。重启 pointer-events 的面收敛为卡片与 backdrop 两面。
 - **被 ADR-0118 校准**：冷启动 bar 的 pending 技能挂载流程退役——启用全集自动种子后，新会话起步即全量可发现，pending 挂载列表失去存在理由；bar 的 pending 运行时 / 模型姿势通道不受影响。
+- **被 ADR-0157 校准**：Decision 2 的 bar 拖放惰性退役——bar 与空态主区域同为 composer 暂存落点，拖拽不铸会话故无误铸特例；Decision 6 的冷启动 pending 文件清单退役——计数 chip 与积攒列表由四类 chips 同构的暂存态（具名数据 chips）取代，铸会话转交载荷携带暂存全体（目录随同一 pending 通道）。pending 运行时 / 姿势通道不受影响。见 ADR-0157。

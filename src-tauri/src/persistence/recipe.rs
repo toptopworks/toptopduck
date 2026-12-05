@@ -24,7 +24,7 @@ use crate::approval::OperationKind;
 use crate::model::ThinkingTrace;
 use crate::model::{
     CancelledReason, RectifyProvenance, SkillLifecycleEvent, SkillLifecycleKind, SkillProvenance,
-    SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, TextKind, TurnFailure,
+    SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, TextKind, TurnFailure,
 };
 
 /// Recipe format version (ADR-0036). Opening routes on this value: equal
@@ -162,7 +162,7 @@ pub const LEGACY_RECIPE_FILE_NAME: &str = "session.duck";
 /// read-only, fixed by re-upload; a pre-v2 bare hash resumes through the
 /// algorithm-upgrade allow). The display label rides
 /// along so a user rename survives resume (ADR-0037 display-layer only -- the
-/// reference name is the stable identity SQL / the chain / the active pointer
+/// reference name is the stable identity SQL / the chain
 /// use).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRef {
@@ -192,6 +192,14 @@ pub struct SourceRef {
     /// file's extension-dispatched reader (the #433 fallback posture).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader: Option<String>,
+    /// The static source-form axis (ADR-0156 D1): a copy-in file source vs
+    /// a reference-form directory dataset. Decides the resume split -- a
+    /// directory source rebuilds its view instead of re-reading a snapshot,
+    /// and probes skip the tree-snapshot check (no snapshot exists).
+    /// `#[serde(default)]` keeps older recipes deserializing to the copy-in
+    /// form.
+    #[serde(default)]
+    pub source_kind: SourceKind,
 }
 
 /// One productive turn in the replayable chain (ADR-0034): the `result_N`
@@ -269,6 +277,17 @@ pub struct RecipeTraceEntry {
     pub operation_kind: OperationKind,
     /// Short argument summary (the SQL or reference_name), NOT the full args.
     pub summary: String,
+    /// The FULL text behind a cut summary (issue #1636): the model's original
+    /// argument (the SQL verbatim from `call.input`, not the executed
+    /// transform), carried ONLY when the summary cap actually cut it -- the
+    /// audit face that survives the session. Bounded at the summary-detail
+    /// cap (same 4KB scale as the failure-detail budget) with the shared
+    /// truncation marker. Absent when the summary was not cut (short
+    /// arguments duplicate nothing), on the fallback arm, and on pre-#1636
+    /// sessions (serde degrade, zero migration) -- the render falls back to
+    /// `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_detail: Option<String>,
     /// Whether the call succeeded. A tool-level error routes back to the agent
     /// (ADR-0077); the trace records the failure for audit + cross-turn
     /// debugging.
@@ -289,7 +308,7 @@ pub struct RecipeTraceEntry {
     pub result_excerpt: String,
     /// The model-visible error text of a FAILED call (issue #1610), bounded
     /// at the failure-detail cap (same 4KB scale as the approval surface's
-    /// attachment budget): the durable audit record that upgrades the
+    /// param-value budget): the durable audit record that upgrades the
     /// ADR-0078 failure anchor from its bounded head to the full text the
     /// model self-corrected from. Absent on every success entry and on every
     /// arm that produced no real text; absent on pre-#1610 sessions (serde
@@ -459,6 +478,14 @@ impl TurnProvenance {
 /// persisted trace stays bounded.
 const TRACE_SUMMARY_MAX: usize = 512;
 
+/// Maximum length of a cut summary's persisted full text (issue #1636): the
+/// summary-detail budget, sharing the 4KB scale of the failure-detail cap
+/// (`TRACE_FAILURE_DETAIL_MAX`) -- two constants, one scale: kinship, not a
+/// contract (either budget may drift if its face ever needs its own). An
+/// argument longer than this still cuts -- honestly marked, same as the
+/// summary head.
+const TRACE_SUMMARY_DETAIL_MAX: usize = 4 * 1024;
+
 /// Synthesize the single-call execution trace for a Materialized turn's SQL
 /// (ADR-0078). v1-era turns ran exactly one productive SQL under the single-SQL
 /// contract, so their trajectory is one `materialize` call -- the v1->v2
@@ -466,12 +493,15 @@ const TRACE_SUMMARY_MAX: usize = 512;
 /// trajectory it produced live. Live agent-loop turns persist the loop's
 /// recorded multi-call trace instead (issue #319), so this helper's sole
 /// remaining caller is the migration path. The summary is the verbatim SQL
-/// truncated to [`TRACE_SUMMARY_MAX`].
+/// truncated to [`TRACE_SUMMARY_MAX`]; a cut summary carries the full text in
+/// [`RecipeTraceEntry::summary_detail`] (issue #1636), same predicate as the
+/// live classification.
 pub(crate) fn synthetic_materialize_trace(sql: &str) -> Vec<RecipeTraceEntry> {
     let entry = RecipeTraceEntry {
         name: crate::analysis_tools::definitions::TOOL_MATERIALIZE.to_string(),
         operation_kind: OperationKind::Write,
         summary: truncate_trace_summary(sql),
+        summary_detail: summary_detail_for(sql),
         success: true,
         result_excerpt: String::new(),
         failure_detail: None,
@@ -498,6 +528,24 @@ pub(crate) fn synthetic_materialize_trace(sql: &str) -> Vec<RecipeTraceEntry> {
 /// persisted trace never bloats the `recipe.json` file while staying recognizable.
 pub(crate) fn truncate_trace_summary(s: &str) -> String {
     crate::util::truncate_chars_with_ellipsis(s, TRACE_SUMMARY_MAX)
+}
+
+/// The full text behind a cut summary (issue #1636): `Some` only when the
+/// argument actually exceeded [`TRACE_SUMMARY_MAX`] (the cut predicate
+/// mirrors the approval surface's on-cut param-value rule), bounded at
+/// [`TRACE_SUMMARY_DETAIL_MAX`] with the shared truncation marker -- an
+/// uncut argument duplicates nothing, so the detail stays honestly absent.
+/// Shared by [`synthetic_materialize_trace`] and the live classification's
+/// `summarize_field` so both construction sites land the same predicate.
+pub(crate) fn summary_detail_for(s: &str) -> Option<String> {
+    if s.chars().count() > TRACE_SUMMARY_MAX {
+        Some(crate::util::truncate_chars_with_ellipsis(
+            s,
+            TRACE_SUMMARY_DETAIL_MAX,
+        ))
+    } else {
+        None
+    }
 }
 
 /// One turn in the recipe timeline (ADR-0028): the verbatim question paired
@@ -741,20 +789,6 @@ pub struct Recipe {
     /// productive replay chain is derived from this at resume time
     /// ([`Self::productive_chain`]).
     pub history: Vec<RecipeEntry>,
-    /// The active-SOURCE pointer as a reference name (ADR-0035/0037): the
-    /// source the user last focused on at the source layer, stable across
-    /// renames. This is distinct from `Session::active()` -- the user's
-    /// current focus, derived by `turn_window::resolve_active` as the latest result
-    /// if any, else the active source. Resume rebuilds the working set + turn
-    /// timeline deterministically, so `resolve_active` reproduces the same
-    /// focus without persisting it. The source pointer is persisted because it
-    /// can diverge from "most-recently-registered source" once the user
-    /// explicitly picks a continuation source after deleting the active one
-    /// (issue #39, ADR-0035 no-silent-fallback); that choice must survive
-    /// resume. `None` when the working set is empty (the last source was
-    /// removed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active: Option<String>,
     /// The session-level external-runtime model choice (ADR-0095 Decision 6).
     /// NOT a replay input -- the model shapes HOW a turn is answered, not the
     /// deterministic data chain, so it lives in the header beside the other
@@ -785,6 +819,15 @@ pub struct Recipe {
     /// the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_runtime: Option<LastRuntime>,
+    /// The endpoint identity the posture pair was selected under
+    /// (ADR-0154): the scope half of the session's posture, so a resume
+    /// restores it and the built-in turn's scope gate reads the restored
+    /// value. `None` for an external runtime's pair and for recipes
+    /// persisted before the field (such a pair carries no provenance).
+    /// NOT a replay input. No format_version bump -- strictly additive with
+    /// a serde default, the `last_runtime` precedent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posture_endpoint: Option<String>,
     /// The session's discovery snapshot (ADR-0119 Decision 3, issue #983):
     /// the enabled set at session creation, immutable within the session.
     /// The metadata index lists it wholesale every turn; skills enabled
@@ -816,11 +859,6 @@ pub struct Recipe {
 /// logic bug or a hand-edited recipe fed back through the constructor.
 #[derive(Debug)]
 pub enum RecipeError {
-    /// `active` names a reference that is not in `sources` (and is not
-    /// `None`). A live [`Session::build_recipe`] cannot produce this -- the
-    /// active pointer always tracks a registered source -- so it signals a
-    /// bug or external tampering.
-    ActiveNotInSources { active: String },
     /// Two `Materialized` turns in `history` share a `reference_name`.
     /// `result_N` numbering is never-reused (ADR-0022), so a duplicate is
     /// always corrupt and must not silently reach the replay chain (one turn
@@ -853,10 +891,6 @@ pub enum RecipeError {
 impl std::fmt::Display for RecipeError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Self::ActiveNotInSources { active } => write!(
-                f,
-                "活跃指针指向未注册的源「{active}」（active 必须为 None 或 sources 内的名字）"
-            ),
             Self::DuplicateResultReference { reference_name } => write!(
                 f,
                 "history 中存在重复的 Materialized 引用名「{reference_name}」（result_N 不可复用）"
@@ -890,7 +924,6 @@ impl Recipe {
     /// literal could otherwise mis-set.
     ///
     /// Validated:
-    /// - `active` is `None` or names an entry in `sources`.
     /// - Every `Materialized` turn's `reference_name` is unique in `history`
     ///   (ADR-0022 result_N never-reused).
     /// - Every source-lifecycle event in `history` carries a non-empty
@@ -902,15 +935,7 @@ impl Recipe {
         session_name: String,
         sources: Vec<SourceRef>,
         history: Vec<RecipeEntry>,
-        active: Option<String>,
     ) -> Result<Recipe, RecipeError> {
-        if let Some(name) = active.as_deref() {
-            if !sources.iter().any(|s| s.reference_name == name) {
-                return Err(RecipeError::ActiveNotInSources {
-                    active: name.to_string(),
-                });
-            }
-        }
         let mut seen_results: HashSet<String> = HashSet::new();
         for (index, entry) in history.iter().enumerate() {
             match entry {
@@ -953,7 +978,6 @@ impl Recipe {
             session_name,
             sources,
             history,
-            active,
             // ADR-0095/0102 header facts: Recipe::build constructs the replay
             // projection; the caller (RecipePersister::build_recipe) layers
             // the session-level facts on top via
@@ -962,6 +986,7 @@ impl Recipe {
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         })
     }
@@ -1002,6 +1027,15 @@ impl Recipe {
     /// binding reaches the next persist without a second storage to drift.
     pub fn with_workspace(mut self, workspace: Option<PathBuf>) -> Recipe {
         self.workspace = workspace;
+        self
+    }
+
+    /// Layer the posture pair's endpoint scope onto the recipe header
+    /// (ADR-0154): the same layering posture as [`Self::with_workspace`] --
+    /// the session holds the single truth (its runtime facts), and the
+    /// persister layers it at build time.
+    pub fn with_posture_endpoint(mut self, posture_endpoint: Option<String>) -> Recipe {
+        self.posture_endpoint = posture_endpoint;
         self
     }
 
@@ -1085,6 +1119,7 @@ mod tests {
             rectify: RectifyProvenance::NotApplicable,
             fingerprint: fp.to_string(),
             reader: None,
+            source_kind: SourceKind::File,
         }
     }
 
@@ -1125,12 +1160,11 @@ mod tests {
                     },
                 )),
             ],
-            // active points at a SOURCE name (ADR-0035), never a result_N.
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         }
     }
@@ -1188,6 +1222,7 @@ mod tests {
         // a pre-#1621 entry (none of the three keys) degrades to absent --
         // zero migration, the resumed row simply renders no badge.
         let entry = RecipeTraceEntry {
+            summary_detail: None,
             name: "edit".into(),
             operation_kind: OperationKind::Write,
             summary: "s.py".into(),
@@ -1219,6 +1254,47 @@ mod tests {
             (old.lines_added, old.lines_removed, old.replacements),
             (None, None, None),
             "a pre-#1621 entry degrades to absent stats"
+        );
+    }
+
+    #[test]
+    fn trace_entry_summary_detail_round_trips_with_pre_1636_degrade() {
+        // Issue #1636: a cut summary's full text rides the wire as an
+        // optional key and survives a serialize -> deserialize cycle; a
+        // pre-#1636 entry (no key) degrades to absent -- zero migration,
+        // the render falls back to `summary`.
+        let entry = RecipeTraceEntry {
+            name: "explore".into(),
+            operation_kind: OperationKind::Read,
+            summary: "SELECT …".into(),
+            summary_detail: Some("SELECT * FROM people".into()),
+            success: true,
+            result_excerpt: String::new(),
+            failure_detail: None,
+            lines_added: None,
+            lines_removed: None,
+            replacements: None,
+            sub_rounds: None,
+        };
+        let value = serde_json::to_value(&entry).expect("serialize");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "name": "explore", "operation_kind": "read", "summary": "SELECT …",
+                "summary_detail": "SELECT * FROM people",
+                "success": true, "result_excerpt": "",
+            }),
+        );
+        let back: RecipeTraceEntry = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back, entry);
+        let old: RecipeTraceEntry = serde_json::from_value(serde_json::json!({
+            "name": "explore", "operation_kind": "read", "summary": "SELECT …",
+            "success": true, "result_excerpt": "",
+        }))
+        .expect("deserialize pre-#1636 form");
+        assert_eq!(
+            old.summary_detail, None,
+            "a pre-#1636 entry degrades to absent detail"
         );
     }
 
@@ -1271,11 +1347,11 @@ mod tests {
                     },
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let chain = recipe.productive_chain();
@@ -1313,19 +1389,19 @@ mod tests {
     #[test]
     fn recipe_accepts_empty_working_set() {
         // ADR-0035: the last source can be removed to an empty working set,
-        // and that state must persist + resume. Empty sources + None active +
-        // empty history is a valid recipe.
+        // and that state must persist + resume. Empty sources + empty history
+        // is a valid recipe.
         let recipe = Recipe {
             format_version: RECIPE_FORMAT_VERSION,
             discovery_snapshot: Vec::new(),
             session_name: "空".into(),
             sources: Vec::new(),
             history: Vec::new(),
-            active: None,
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let json = serde_json::to_string(&recipe).expect("serialize");
@@ -1391,11 +1467,11 @@ mod tests {
                     ),
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let chain = recipe.productive_chain();
@@ -1537,11 +1613,11 @@ mod tests {
                     },
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let chain = recipe.productive_chain();
@@ -1566,9 +1642,8 @@ mod tests {
 
     #[test]
     fn build_accepts_a_valid_recipe_and_pins_format_version() {
-        // The minimal valid shape: one source, the active pointer inside it,
-        // one productive turn. format_version comes from the constant -- the
-        // caller does not pass it.
+        // The minimal valid shape: one source + one productive turn.
+        // format_version comes from the constant -- the caller does not pass it.
         let recipe = Recipe::build(
             "valid".into(),
             vec![csv_source("people", "fp")],
@@ -1585,42 +1660,39 @@ mod tests {
                     assumption: None,
                 },
             ))],
-            Some("people".into()),
         )
         .expect("valid recipe builds");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
-        assert_eq!(recipe.active.as_deref(), Some("people"));
     }
 
     #[test]
-    fn build_accepts_none_active_for_an_empty_working_set() {
-        // ADR-0035: empty sources + None active is a valid recipe (the last
-        // source was removed). build must not reject it.
-        let recipe = Recipe::build("空".into(), Vec::new(), Vec::new(), None)
-            .expect("empty working set builds");
+    fn a_legacy_recipe_with_an_active_key_still_deserializes() {
+        // ADR-0158: the field is gone, but old files still carry it. The
+        // struct has no deny_unknown_fields, so serde ignores the key --
+        // old recipes open without a migration or format_version bump.
+        let json = serde_json::json!({
+            "format_version": RECIPE_FORMAT_VERSION,
+            "session_name": "legacy",
+            "sources": [],
+            "history": [],
+            "active": "people",
+        });
+        let recipe: Recipe = serde_json::from_value(json).expect("legacy recipe reads");
+        assert_eq!(recipe.session_name, "legacy");
         assert!(recipe.sources.is_empty());
-        assert!(recipe.active.is_none());
+        // New writes carry no `active` key.
+        let fresh = Recipe::build("new".into(), Vec::new(), Vec::new()).expect("build");
+        let wire = serde_json::to_value(&fresh).expect("serialize");
+        assert!(wire.get("active").is_none());
     }
 
     #[test]
-    fn build_rejects_active_pointing_at_an_unregistered_source() {
-        // active must be None or name a source in `sources`. A name that is
-        // neither -- here a result_N mistaken for a source -- is the exact
-        // corruption struct-literal construction used to allow (the in-module
-        // helpers above were corrected for it). build closes the hole.
-        let err = Recipe::build(
-            "bad-active".into(),
-            vec![csv_source("people", "fp")],
-            Vec::new(),
-            Some("result_1".into()),
-        )
-        .unwrap_err();
-        match err {
-            RecipeError::ActiveNotInSources { active } => {
-                assert_eq!(active, "result_1");
-            }
-            other => panic!("expected ActiveNotInSources, got {other:?}"),
-        }
+    fn build_accepts_an_empty_working_set() {
+        // Empty sources is a valid recipe (the last source was removed).
+        // build must not reject it.
+        let recipe =
+            Recipe::build("空".into(), Vec::new(), Vec::new()).expect("empty working set builds");
+        assert!(recipe.sources.is_empty());
     }
 
     #[test]
@@ -1647,7 +1719,6 @@ mod tests {
                 RecipeEntry::Turn(dup_turn.clone()),
                 RecipeEntry::Turn(dup_turn),
             ],
-            Some("people".into()),
         )
         .unwrap_err();
         match err {
@@ -1674,7 +1745,6 @@ mod tests {
                 reference_name: String::new(),
                 display_name: "people".into(),
             })],
-            Some("people".into()),
         )
         .unwrap_err();
         // The event is history[0]; its kind is the Added constructed above.
@@ -1696,7 +1766,7 @@ mod tests {
     /// that left format_version at its `u32::default()` would fail here.
     #[test]
     fn build_format_version_is_the_current_constant_not_default() {
-        let recipe = Recipe::build("v".into(), Vec::new(), Vec::new(), None).expect("build");
+        let recipe = Recipe::build("v".into(), Vec::new(), Vec::new()).expect("build");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
         assert_ne!(
             RECIPE_FORMAT_VERSION, 0,
@@ -1733,10 +1803,41 @@ mod tests {
         let trace = synthetic_materialize_trace(&fits);
         assert_eq!(trace[0].summary.chars().count(), 512);
         assert!(!trace[0].summary.ends_with('…'), "uncut at the bound");
+        assert_eq!(trace[0].summary_detail, None, "uncut carries no detail");
         let long_sql = "x".repeat(513);
         let trace = synthetic_materialize_trace(&long_sql);
         assert_eq!(trace[0].summary.chars().count(), 512);
         assert!(trace[0].summary.ends_with('…'), "cut with ellipsis");
+        // Issue #1636: a cut summary carries the full text as the detail --
+        // the audit face survives the session, same predicate as the live
+        // classification.
+        assert_eq!(
+            trace[0].summary_detail.as_deref(),
+            Some(long_sql.as_str()),
+            "a 513-char SQL fits the detail budget uncut"
+        );
+    }
+
+    /// The summary-detail predicate (issue #1636): `Some` only past the
+    /// summary cap, bounded at the detail budget with the shared marker --
+    /// an uncut argument duplicates nothing.
+    #[test]
+    fn summary_detail_for_cut_predicate_and_detail_cap() {
+        assert_eq!(summary_detail_for("SELECT 1"), None, "uncut stays absent");
+        assert_eq!(
+            summary_detail_for(&"y".repeat(512)),
+            None,
+            "exactly at the cap is not cut"
+        );
+        let cut = summary_detail_for(&"x".repeat(513)).expect("513 is cut");
+        assert_eq!(cut.chars().count(), 513, "past the cap, under the budget");
+        let huge = summary_detail_for(&"z".repeat(4 * 1024 + 100)).expect("over-cap still lands");
+        assert_eq!(
+            huge.chars().count(),
+            4 * 1024,
+            "capped at the detail budget"
+        );
+        assert!(huge.ends_with('…'), "cut carries the shared marker");
     }
 
     #[test]
@@ -2140,11 +2241,11 @@ mod tests {
                     actor: None,
                 }),
             ],
-            active: None,
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let json = serde_json::to_string(&recipe).expect("serialize");
@@ -2198,11 +2299,11 @@ mod tests {
                     actor: Some(SkillLifecycleActor::User),
                 }),
             ],
-            active: None,
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let json = serde_json::to_string(&recipe).expect("serialize");
@@ -2232,7 +2333,6 @@ mod tests {
                 name: String::new(),
                 actor: None,
             })],
-            None,
         )
         .unwrap_err();
         assert!(
@@ -2277,11 +2377,11 @@ mod tests {
                     },
                 )),
             ],
-            active: Some("people".into()),
             model: None,
             thought_level: None,
             cached_discovered: None,
             last_runtime: None,
+            posture_endpoint: None,
             workspace: None,
         };
         let chain = recipe.productive_chain();
@@ -2373,6 +2473,29 @@ mod tests {
         // The built-in variant serializes contentless, same as the wire form.
         let v = serde_json::to_value(LastRuntime::BuiltIn).expect("serialize");
         assert_eq!(v, serde_json::json!({"kind": "built_in"}));
+    }
+
+    /// ADR-0154: the posture pair's endpoint scope rides the header like
+    /// the pair itself -- a recipe persisted before the field deserializes
+    /// with `None`, and a scoped value round-trips verbatim (the key is
+    /// absent while None, so a stored scope is unmistakable).
+    #[test]
+    fn recipe_posture_endpoint_defaults_none_and_round_trips() {
+        let mut recipe = build_recipe();
+        assert_eq!(recipe.posture_endpoint, None);
+        let unscoped = serde_json::to_value(&recipe).expect("serialize");
+        assert!(
+            unscoped.get("posture_endpoint").is_none(),
+            "an absent scope leaves no key: {unscoped}"
+        );
+        recipe.posture_endpoint = Some("builtin:anthropic|https://gateway.example.test".into());
+        let back: Recipe =
+            serde_json::from_value(serde_json::to_value(&recipe).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(
+            back.posture_endpoint,
+            Some("builtin:anthropic|https://gateway.example.test".into())
+        );
     }
 
     /// Issue #529: a recipe persisted before the adapter-id stamp carries no
