@@ -356,10 +356,11 @@ export function ResultView({
 
       {/* ADR-0159 D6: the result face's two peer views -- the table (data
           page) and the lineage graph (upstream dependencies). A pressed-button
-          group, not a second tablist: the pane already owns a tab strip, and
-          a nested tablist would pollute that strip's semantics for consumers.
-          Both panels stay mounted so a page turn's offset and the graph's
-          layout survive the switch; the inactive one is hidden. */}
+          group is the form (the issue leaves it to implementation): this is a
+          view switch, not panel navigation, and a second tablist nested in the
+          pane's strip would double the tab role for no navigation gain. Both
+          panels stay mounted so a page turn's offset and the graph's layout
+          survive the switch; the inactive one is hidden. */}
       <div
         className="mb-2 inline-flex items-center gap-1 rounded-lg bg-muted p-0.5"
         role="group"
@@ -671,6 +672,7 @@ export function ResultView({
           referenceName={referenceName}
           displayName={nodeTitle}
           view={lineage.error !== null ? null : lineage.view}
+          loading={lineage.error === null && lineage.isPending}
           stale={staleAnchor !== null}
           onOpenResult={onOpenResult ?? null}
         />

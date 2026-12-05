@@ -44,6 +44,10 @@ export type ResultLineageProps = {
   /** The read-only upstream view; null degrades to the root-alone empty
    *  state (a failed read is auxiliary, never a result datum). */
   view: LineageView | null;
+  /** The read's first load is still in flight: the empty state says
+   *  "loading", never "no dependencies" for a result we have not heard
+   *  back on. A refetch over cached data keeps rendering the graph. */
+  loading?: boolean;
   /** The root result's own stale state (its anchor renders in the shared
    *  stale disclosure; the card only carries the marker). */
   stale?: boolean;
@@ -56,14 +60,14 @@ export type ResultLineageProps = {
 interface GraphNode {
   key: string;
   parentKey: string | null;
-  depth: number;
-  siblingIndex: number;
   referenceName: string;
   displayName: string;
   kind: LineageKind;
   precision: LineagePrecision | null;
   invalidatedBy: StaleAnchor | null;
   isRoot: boolean;
+  /** Root only: its own stale state (an upstream node's staleness is its
+   *  invalidating anchor, rendered by `invalidatedBy`). */
   stale: boolean;
   children: GraphNode[];
 }
@@ -72,23 +76,19 @@ function buildUpstreamNode(
   node: LineageNode,
   key: string,
   parentKey: string,
-  depth: number,
-  siblingIndex: number,
 ): GraphNode {
   return {
     key,
     parentKey,
-    depth,
-    siblingIndex,
     referenceName: node.reference_name,
     displayName: node.display_name,
     kind: node.kind,
     precision: node.precision,
     invalidatedBy: node.invalidated_by ?? null,
     isRoot: false,
-    stale: node.invalidated_by !== undefined,
+    stale: false,
     children: node.upstream.map((child, index) =>
-      buildUpstreamNode(child, `${key}.${index}`, key, depth + 1, index),
+      buildUpstreamNode(child, `${key}.${index}`, key),
     ),
   };
 }
@@ -102,8 +102,6 @@ function buildGraph(
   return {
     key: "0",
     parentKey: null,
-    depth: 0,
-    siblingIndex: 0,
     referenceName,
     displayName: displayName.trim() || referenceName,
     kind: "result",
@@ -112,7 +110,7 @@ function buildGraph(
     isRoot: true,
     stale,
     children: (view?.upstream ?? []).map((node, index) =>
-      buildUpstreamNode(node, `0.${index}`, "0", 1, index),
+      buildUpstreamNode(node, `0.${index}`, "0"),
     ),
   };
 }
@@ -154,6 +152,7 @@ export function ResultLineage({
   referenceName,
   displayName,
   view,
+  loading = false,
   stale = false,
   onOpenResult = null,
 }: ResultLineageProps) {
@@ -190,9 +189,12 @@ export function ResultLineage({
   );
 
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  // A refetch can replace the closure while a node is hovered/focused; a key
+  // that no longer exists must not dim the whole graph.
+  const liveKey = activeKey !== null && byKey.has(activeKey) ? activeKey : null;
   const highlighted = useMemo(
-    () => (activeKey === null ? null : pathSet(activeKey, byKey)),
-    [activeKey, byKey],
+    () => (liveKey === null ? null : pathSet(liveKey, byKey)),
+    [liveKey, byKey],
   );
 
   // SVG url(#id) fragments choke on React's useId colons; strip them.
@@ -236,7 +238,7 @@ export function ResultLineage({
                 markerHeight="6"
                 orient="auto"
               >
-                <path d="M 0 0 L 8 4 L 0 8 Z" className="fill-primary" />
+                <path d="M 0 0 L 8 4 L 0 8 Z" className="fill-foreground" />
               </marker>
             </defs>
             {layout.edges.map((edge) => {
@@ -247,13 +249,14 @@ export function ResultLineage({
               return (
                 <path
                   key={edgeKey}
+                  data-edge={edgeKey}
                   d={edge.d}
                   className={cn(
                     "fill-none transition-opacity motion-reduce:transition-none",
                     onPath === null
                       ? "stroke-border"
                       : onPath
-                        ? "stroke-primary"
+                        ? "stroke-foreground"
                         : "stroke-border opacity-25",
                   )}
                   markerEnd={`url(#${onPath === true ? `${markerId}-lit` : markerId})`}
@@ -270,7 +273,7 @@ export function ResultLineage({
                 node={node}
                 left={position.x}
                 top={position.y}
-                active={activeKey === node.key}
+                active={liveKey === node.key}
                 dimmed={highlighted !== null && !highlighted.has(node.key)}
                 onActivate={() => setActiveKey(node.key)}
                 onDeactivate={() => setActiveKey(null)}
@@ -281,7 +284,12 @@ export function ResultLineage({
         </div>
       </div>
 
-      {empty && (
+      {empty && loading && (
+        <p className="text-xs text-muted-foreground">
+          <FormattedMessage id="result.lineage.loading" defaultMessage="Loading upstream dependencies…" />
+        </p>
+      )}
+      {empty && !loading && (
         <p className="text-xs text-muted-foreground">
           <FormattedMessage id="result.lineage.empty" defaultMessage="No upstream dependencies." />
         </p>
@@ -294,9 +302,11 @@ export function ResultLineage({
           />
         </p>
       )}
-      {invalidated.map((node) => (
-        <InvalidatedBy key={node.key} anchor={node.invalidatedBy as StaleAnchor} />
-      ))}
+      {invalidated.map((node) =>
+        node.invalidatedBy !== null ? (
+          <InvalidatedBy key={node.key} anchor={node.invalidatedBy} />
+        ) : null,
+      )}
     </section>
   );
 }
@@ -341,8 +351,8 @@ function NodeCard({
         : node.kind === "source"
           ? "border-border bg-muted/40"
           : "border-border bg-card",
-    navigable && "cursor-pointer hover:border-primary/60 hover:bg-muted/60",
-    active && "ring-1 ring-primary",
+    navigable && "cursor-pointer hover:bg-transit",
+    active && "outline-1 outline-offset-1 outline-foreground",
     dimmed && "opacity-40",
   );
   const style = { left, top, width: LINEAGE_CARD_WIDTH, height: LINEAGE_CARD_HEIGHT };

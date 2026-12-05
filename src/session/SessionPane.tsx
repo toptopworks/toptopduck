@@ -283,12 +283,6 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   const handleResultViewMode = useCallback((referenceName: string, mode: ResultViewMode) => {
     setResultViewModes((modes) => ({ ...modes, [referenceName]: mode }));
   }, []);
-  // ADR-0159 D6: a lineage result node opens (or focuses) that result's tab.
-  // The pane is already open -- the graph is inside it -- so this only moves
-  // the tab group, never the fold.
-  const handleOpenResultTab = useCallback((referenceName: string) => {
-    setTabGroup((group) => openTab(group, { kind: "result", referenceName }).group);
-  }, []);
   const s = useSessionState(
     sessionId,
     sessionApprovals,
@@ -1767,7 +1761,10 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                       : "table"
                   }
                   onResultViewModeChange={handleResultViewMode}
-                  onOpenResult={handleOpenResultTab}
+                  // ADR-0159 D6: a lineage result node opens (or focuses)
+                  // that result's tab -- the same open + activate path the
+                  // produced-tab continuation uses.
+                  onOpenResult={handleProduced}
                 />
               </div>
             )}

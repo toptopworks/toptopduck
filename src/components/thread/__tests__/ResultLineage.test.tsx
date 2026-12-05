@@ -81,6 +81,28 @@ describe("ResultLineage", () => {
     expect(screen.getAllByText(catalog["result.lineage.precise"]).length).toBeGreaterThan(0);
   });
 
+  it("draws one DOM edge per dependency link", () => {
+    // root -> 汇总, 汇总 -> 员工表, root -> 订单表. The layout unit suite
+    // owns the geometry; this pins that every edge reaches the DOM.
+    const { container } = renderGraph();
+    expect(container.querySelectorAll("[data-edge]")).toHaveLength(3);
+  });
+
+  it("makes every node card reachable by keyboard", () => {
+    renderGraph();
+    const cards = document.querySelectorAll("[data-node-key]");
+    expect(cards).toHaveLength(4);
+    for (const card of cards) {
+      expect((card as HTMLElement).tabIndex).toBe(0);
+    }
+  });
+
+  it("says the read is loading instead of claiming no dependencies", () => {
+    renderGraph({ view: null, loading: true });
+    expect(screen.getByText(catalog["result.lineage.loading"])).toBeInTheDocument();
+    expect(screen.queryByText(catalog["result.lineage.empty"])).not.toBeInTheDocument();
+  });
+
   it("navigates from a result node's card to its tab", () => {
     const onOpenResult = vi.fn();
     renderGraph({ onOpenResult });

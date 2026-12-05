@@ -259,6 +259,7 @@
   "result.lineage.ghost": "unavailable",
   "result.lineage.invalidatedBy": "Invalidated by \"{name}\" ({reason, select, Deleted {deleted} Replaced {updated} Discarded {discarded} other {invalidated}})",
   "result.lineage.kind.result": "result",
+  "result.lineage.loading": "Loading upstream dependencies…",
   "result.lineage.openResult": "Open result \"{name}\"",
   "result.lineage.precise": "precise",
   "result.lineage.sentinel": "Exact dependencies could not be parsed (conservative inference): any source deletion or update may affect this result.",

@@ -498,6 +498,9 @@ export function useResultLineage(
 ): {
   view: LineageView | null;
   error: unknown;
+  /** True while the first load is in flight (no data yet); a refetch over
+   *  cached data stays false, so the graph renders through it. */
+  isPending: boolean;
 } {
   const query = useQuery<LineageView, unknown>({
     queryKey: sessionKeys.lineage(sessionId, referenceName),
@@ -516,5 +519,6 @@ export function useResultLineage(
   return {
     view: query.data ?? null,
     error: query.error,
+    isPending: query.isPending,
   };
 }
