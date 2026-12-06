@@ -6,7 +6,7 @@
 //! and the wiring seam (`Session::ask_with_phase`) consumes exactly one
 //! shape regardless of runtime (the producer contract, ADR-0107's
 //! replaceability review inherited by ADR-0116). The module is deliberately dependency-
-//! light: pure data shapes, their persisted / display projections, and the
+//! light: pure data shapes, their display projection, and the
 //! shared trace-container operations -- the execution machinery lives in
 //! [`crate::session::turn_dispatch`].
 //!
@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use crate::approval::OperationKind;
 use crate::model::{Promotion, ThinkingTrace, TraceEntryView, TraceRound};
-use crate::persistence::recipe::{RecipeTraceEntry, RecipeTraceRound};
 
 /// Default step cap (ADR-0081, windowed by ADR-0128): one WINDOW of a turn
 /// may make up to this many tool-call round-trips before the built-in loop
@@ -163,7 +162,7 @@ pub enum Termination {
 /// One entry in the execution trace (ADR-0078). The trace is the persisted,
 /// collapsible substructure of a turn; the far window carries only a summary
 /// (call count + failure summary), never the full trace verbatim. Mapped to
-/// its persisted recipe form ([`RecipeTraceEntry`]) when the turn is recorded
+/// its persisted recipe form (`RecipeTraceEntry`) when the turn is recorded
 /// (issue #319) -- the mapping drops the ephemeral [`tool_use_id`](Self::tool_use_id).
 /// Construction convention: every production producer builds the entry
 /// through the [`TraceEntry::succeeded`] / [`TraceEntry::failed`] pair, which
@@ -197,7 +196,7 @@ pub struct TraceEntry {
     /// message), captured for BOTH success and failure at dispatch time. The
     /// FAILED-call excerpt survives the persisted mapping; a success excerpt
     /// is emptied -- the capped-report notice excepted, [`output_truncated`],
-    /// issue #1047 -- see [`RecipeTraceEntry::result_excerpt`]; the
+    /// issue #1047 -- see the persisted form's `result_excerpt`; the
     /// in-memory form keeps the success payload for the loop's own
     /// next-turn context.
     pub result_excerpt: String,
@@ -235,7 +234,7 @@ pub struct TraceEntry {
     /// 1 (the sub-face excludes every delegation tool, ADR-0117 Decision 4),
     /// so a nested entry never itself carries one. Projects through the same
     /// slim projection the main rounds take
-    /// ([`RecipeTraceRound::from_live_round`] / `TraceRound::from`).
+    /// (`RecipeTraceRound::from_live_round` / `TraceRound::from`).
     pub sub_trace: Option<Vec<LoopRound>>,
 }
 
@@ -386,13 +385,13 @@ impl TraceEntry {
 /// cut short ([`TraceEntry::output_truncated`]) keeps its marker-bearing
 /// excerpt -- the truncation notice is a status fact every trace surface
 /// must render, not the payload the emptying exists to drop. ONE mapping
-/// feeds the persisted [`RecipeTraceEntry`], the display [`TraceEntryView`],
+/// feeds the persisted `RecipeTraceEntry`, the display [`TraceEntryView`],
 /// and the live `turn-progress` event -- a live row, the recorded trace, and
 /// the resumed trace all render the same. The failure-message guard (issue
 /// #316) fires once here for both projections: the excerpt is the cross-turn
 /// retrospection anchor, so a silent failure panics in debug builds rather
 /// than persisting an empty anchor.
-fn reduced_trace(entry: &TraceEntry) -> TraceEntryView {
+pub(crate) fn reduced_trace(entry: &TraceEntry) -> TraceEntryView {
     debug_assert!(
         entry.success || !entry.result_excerpt.is_empty(),
         "a failed trace entry keeps its result message (ADR-0078 failure anchor)"
@@ -453,67 +452,6 @@ fn reduced_trace(entry: &TraceEntry) -> TraceEntryView {
             .sub_trace
             .as_ref()
             .map(|rounds| rounds.iter().map(TraceRound::from).collect()),
-    }
-}
-
-impl RecipeTraceRound {
-    /// Map a live in-memory [`LoopRound`] to its persisted recipe form
-    /// (ADR-0103, issue #608): the thinking block + connective prose carry
-    /// verbatim (no lossy projection -- neither has a `tool_use_id` to drop
-    /// or a success payload to empty), and each call maps through
-    /// [`RecipeTraceEntry::from_live_trace`]. Named (not `From`) to match
-    /// `from_live_trace`'s explicit-lossy-projection convention. Takes the
-    /// round by value: the audit is the rounds' last consumer, so the
-    /// unbounded thinking/prose texts move instead of cloning (issue #617).
-    pub(crate) fn from_live_round(round: LoopRound) -> Self {
-        Self {
-            thinking: round.thinking,
-            text: round.text,
-            calls: round
-                .calls
-                .into_iter()
-                .map(|entry| RecipeTraceEntry::from_live_trace(&entry))
-                .collect(),
-        }
-    }
-}
-
-impl RecipeTraceEntry {
-    /// Map a live in-memory [`TraceEntry`] to its persisted recipe form
-    /// (ADR-0078, issue #319): the reduced projection (drop the in-memory
-    /// `tool_use_id`, empty a success call's excerpt -- the cap-stamped
-    /// delegation entry excepted, issue #1047 -- and keep a failure's message)
-    /// is the persisted shape verbatim -- the surviving strings stay bounded at
-    /// capture time (`summarize_field` / `TRACE_EXCERPT_MAX`), so no
-    /// re-truncation. Named (not `From`) to make the lossy + conditional
-    /// projection explicit at the call site (issue #325).
-    pub(crate) fn from_live_trace(entry: &TraceEntry) -> Self {
-        let v = reduced_trace(entry);
-        Self {
-            name: v.name,
-            operation_kind: v.operation_kind,
-            summary: v.summary,
-            summary_detail: v.summary_detail,
-            success: v.success,
-            result_excerpt: v.result_excerpt,
-            failure_detail: v.failure_detail,
-            lines_added: v.lines_added,
-            lines_removed: v.lines_removed,
-            replacements: v.replacements,
-            // The nested sub-trace persists under the same slim projection
-            // the main rounds take (ADR-0117 Decision 6): each sub-round maps
-            // through `RecipeTraceRound::from_live_round`, so a successful
-            // sub-call's excerpt empties and a failed one keeps its bounded
-            // message. `from_live_round` takes the round by value (it is the
-            // rounds' last consumer), so the borrowed sub-rounds clone once
-            // here -- the persisted form never re-visits them.
-            sub_rounds: entry.sub_trace.as_ref().map(|rounds| {
-                rounds
-                    .iter()
-                    .map(|round| RecipeTraceRound::from_live_round(round.clone()))
-                    .collect()
-            }),
-        }
     }
 }
 
@@ -724,7 +662,7 @@ pub struct LoopOutcome {
     /// Collapsible; never enters the far window verbatim -- only its summary
     /// (call count + failure summary) does. The wiring seam persists it on
     /// the turn's recipe entry (issue #319): the real multi-round trajectory,
-    /// mapped to [`crate::persistence::recipe::RecipeTraceRound`].
+    /// mapped to the recipe module's `RecipeTraceRound`.
     pub trace: Vec<LoopRound>,
     /// The external runtime's discovered model / thought-level catalog
     /// (ADR-0095). `Some` only on the ACP path (handshake config_options
@@ -749,75 +687,6 @@ pub struct LoopOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The persisted-trace mapping (ADR-0078, issue #319): the success
-    /// payload is dropped (emptied excerpt), the failure message rides
-    /// verbatim -- the excerpt is the cross-turn failure anchor.
-    #[test]
-    fn persisted_trace_mapping_empties_success_and_carries_failure_messages() {
-        let base = |success: bool, excerpt: &str| TraceEntry {
-            summary_detail: None,
-            tool_use_id: "tu_1".into(),
-            name: "materialize".into(),
-            operation_kind: OperationKind::Write,
-            summary: "SELECT 1".into(),
-            success,
-            output_truncated: false,
-            result_excerpt: excerpt.into(),
-            failure_detail: None,
-            lines_added: None,
-            lines_removed: None,
-            replacements: None,
-            sub_trace: None,
-        };
-        let ok = RecipeTraceEntry::from_live_trace(&base(true, "42 rows"));
-        assert!(ok.success);
-        assert!(ok.result_excerpt.is_empty(), "success payload dropped");
-        let failed = RecipeTraceEntry::from_live_trace(&base(false, "no such table"));
-        assert!(!failed.success);
-        assert_eq!(
-            failed.result_excerpt, "no such table",
-            "the failure message rides verbatim"
-        );
-    }
-
-    /// The write/edit landed stats (issue #1621) ride the projections on a
-    /// success and clear on a failure: the persisted recipe, the display
-    /// view, and the live event carry the same Some/None the resolver
-    /// computed, and a failed entry never carries counts (the projections'
-    /// defensive clearing, the failure-detail clearing's mirror).
-    #[test]
-    fn write_stats_ride_the_projections_success_only() {
-        let ok = TraceEntry::succeeded("tu_1", "write", OperationKind::Write, "notes.txt", "")
-            .with_write_stats(Some(3), None, None);
-        let persisted = RecipeTraceEntry::from_live_trace(&ok);
-        assert_eq!(persisted.lines_added, Some(3));
-        assert_eq!(persisted.lines_removed, None);
-        assert_eq!(persisted.replacements, None);
-        let view = TraceEntryView::from(&ok);
-        assert_eq!(view.lines_added, Some(3));
-        assert_eq!(view.lines_removed, None);
-        assert_eq!(view.replacements, None);
-
-        // A failed entry clears the stats even when a construction site
-        // handed them in.
-        let failed = TraceEntry::failed(
-            "tu_1",
-            "write",
-            OperationKind::Write,
-            "notes.txt",
-            "io error",
-        )
-        .with_write_stats(Some(3), Some(1), Some(1));
-        let persisted = RecipeTraceEntry::from_live_trace(&failed);
-        assert_eq!(persisted.lines_added, None);
-        assert_eq!(persisted.lines_removed, None);
-        assert_eq!(persisted.replacements, None);
-        let view = TraceEntryView::from(&failed);
-        assert_eq!(view.lines_added, None);
-        assert_eq!(view.lines_removed, None);
-        assert_eq!(view.replacements, None);
-    }
 
     /// The display-trace mapping (issue #297) mirrors the persisted one: the
     /// success payload is dropped, the failure message rides verbatim -- a
@@ -848,87 +717,6 @@ mod tests {
             failed.result_excerpt, "no such table",
             "the failure message rides verbatim"
         );
-    }
-
-    /// The capped-report exception (issue #1047): a delegation entry whose
-    /// successful outcome the cap cut short keeps its marker-bearing excerpt
-    /// through BOTH reduced projections -- the truncation notice is a status
-    /// fact every trace surface must render, not the data-bearing payload
-    /// the success-emptying exists to drop. An unflagged success still
-    /// empties (the two mapping tests above pin that arm).
-    #[test]
-    fn a_capped_success_keeps_its_excerpt_through_both_reduced_projections() {
-        // The marker's wording pinned literally (the wording-pin convention
-        // for unit tests; the wiring pins reference the const): the
-        // projection keeps the excerpt verbatim, marker and all.
-        let excerpt = "report head…\n\n[output truncated at the token cap]".to_string();
-        let mut entry = TraceEntry::succeeded(
-            "tu_1",
-            "analyst",
-            OperationKind::Execute,
-            "count the rows",
-            excerpt.clone(),
-        );
-        entry.output_truncated = true;
-        assert_eq!(
-            TraceEntryView::from(&entry).result_excerpt,
-            excerpt,
-            "the display mapping keeps the capped report's notice"
-        );
-        assert_eq!(
-            RecipeTraceEntry::from_live_trace(&entry).result_excerpt,
-            excerpt,
-            "the persisted mapping keeps the capped report's notice"
-        );
-    }
-
-    /// The persisted half of the same exception (issue #1047): the recipe
-    /// form carries no flag, so a capped success's non-empty excerpt IS the
-    /// notice -- the resume projection copies it verbatim. This pins that
-    /// convention where a future rehydration through the in-memory form
-    /// (flag defaulting false) would otherwise silently empty it.
-    #[test]
-    fn a_persisted_capped_row_keeps_its_excerpt_through_the_resume_projection() {
-        let excerpt = "report head…\n\n[output truncated at the token cap]".to_string();
-        let mut entry = TraceEntry::succeeded(
-            "tu_1",
-            "analyst",
-            OperationKind::Execute,
-            "count the rows",
-            excerpt.clone(),
-        );
-        entry.output_truncated = true;
-        let persisted = RecipeTraceEntry::from_live_trace(&entry);
-        assert_eq!(
-            TraceEntryView::from(&persisted).result_excerpt,
-            excerpt,
-            "the resumed mapping keeps the persisted notice verbatim"
-        );
-    }
-
-    /// The failure-message guard (issue #316): the persisted excerpt is the
-    /// cross-turn failure retrospection anchor (ADR-0078), so a failed call
-    /// with no message panics in debug builds rather than persisting an
-    /// empty anchor.
-    #[test]
-    #[should_panic(expected = "a failed trace entry keeps its result message")]
-    fn persisted_trace_mapping_rejects_a_silent_failure() {
-        let entry = TraceEntry {
-            summary_detail: None,
-            tool_use_id: "tu_1".into(),
-            name: "explore".into(),
-            operation_kind: OperationKind::Read,
-            summary: "SELECT 1".into(),
-            success: false,
-            output_truncated: false,
-            result_excerpt: String::new(),
-            failure_detail: None,
-            lines_added: None,
-            lines_removed: None,
-            replacements: None,
-            sub_trace: None,
-        };
-        let _ = RecipeTraceEntry::from_live_trace(&entry);
     }
 
     #[test]
@@ -972,117 +760,6 @@ mod tests {
         assert!(cut.ends_with('…'), "cut carries the shared marker");
     }
 
-    /// The detail is failure-only through BOTH reduced projections (issue
-    /// #1610): a failed entry's detail rides the persisted recipe + the wire
-    /// view verbatim, while a success entry -- even one a construction site
-    /// mistakenly stamped -- projects the field away, same as the success
-    /// excerpt empties.
-    #[test]
-    fn failure_detail_rides_both_reduced_projections_failure_only() {
-        let failed = TraceEntry::failed(
-            "tu_1",
-            "explore",
-            OperationKind::Read,
-            "SELECT 1",
-            "no such table",
-        )
-        .with_failure_detail("boom: relation not found");
-        let persisted = RecipeTraceEntry::from_live_trace(&failed);
-        assert_eq!(
-            persisted.failure_detail.as_deref(),
-            Some("boom: relation not found"),
-            "the persisted form carries the full text"
-        );
-        let view = TraceEntryView::from(&failed);
-        assert_eq!(
-            view.failure_detail.as_deref(),
-            Some("boom: relation not found"),
-            "the wire form carries the full text"
-        );
-        // The success-side clearing: a detail stamped on a success entry (a
-        // construction-site mistake the projections must survive) never
-        // reaches the persisted or wire shape.
-        let mut ok = TraceEntry::succeeded(
-            "tu_2",
-            "explore",
-            OperationKind::Read,
-            "SELECT 2",
-            "42 rows",
-        );
-        ok.failure_detail = Some("leaky".into());
-        assert_eq!(
-            RecipeTraceEntry::from_live_trace(&ok).failure_detail,
-            None,
-            "success persists no detail"
-        );
-        assert_eq!(
-            TraceEntryView::from(&ok).failure_detail,
-            None,
-            "success wires no detail"
-        );
-    }
-
-    /// The summary detail rides BOTH outcome arms (issue #1636) -- the
-    /// argument text belongs to the call, not to its outcome, the mirror
-    /// image of the failure detail's success-side clearing above.
-    #[test]
-    fn summary_detail_rides_both_reduced_projections_on_both_arms() {
-        let full = "SELECT * FROM people";
-        for entry in [
-            TraceEntry::succeeded(
-                "tu_1",
-                "explore",
-                OperationKind::Read,
-                "SELECT …",
-                "42 rows",
-            ),
-            TraceEntry::failed(
-                "tu_2",
-                "explore",
-                OperationKind::Read,
-                "SELECT …",
-                "no such table",
-            ),
-        ] {
-            let entry = entry.with_summary_detail(Some(full.to_string()));
-            assert_eq!(
-                RecipeTraceEntry::from_live_trace(&entry)
-                    .summary_detail
-                    .as_deref(),
-                Some(full),
-                "the persisted form carries the full text on both arms"
-            );
-            assert_eq!(
-                TraceEntryView::from(&entry).summary_detail.as_deref(),
-                Some(full),
-                "the wire form carries the full text on both arms"
-            );
-        }
-    }
-
-    /// Pre-#1610 records carry no `failure_detail` key (issue #1610): the
-    /// field degrades to absent on deserialize -- zero migration -- and the
-    /// key is absent on the wire when unset, so old recipe.json files stay
-    /// byte-compatible.
-    #[test]
-    fn failure_detail_degrades_absent_on_pre_1610_records() {
-        let legacy = serde_json::json!({
-            "name": "explore",
-            "operation_kind": "read",
-            "summary": "SELECT 1",
-            "success": false,
-            "result_excerpt": "no such table"
-        });
-        let entry: RecipeTraceEntry =
-            serde_json::from_value(legacy).expect("a pre-#1610 record deserializes");
-        assert_eq!(entry.failure_detail, None, "absent key degrades to None");
-        let wire = serde_json::to_value(&entry).expect("re-serializes");
-        assert!(
-            wire.get("failure_detail").is_none(),
-            "the unset field stays off the wire"
-        );
-    }
-
     /// The windowed ceiling is the derived product every windowed runtime
     /// lands (ADR-0128): `cap * (1 + MAX_WINDOW_RESUMES)` -- the one helper,
     /// so the built-in loop and the three external families cannot drift.
@@ -1090,78 +767,5 @@ mod tests {
     fn derived_step_ceiling_is_the_resume_budget_product() {
         assert_eq!(derived_step_ceiling(24), 96);
         assert_eq!(derived_step_ceiling(1), 1 + MAX_WINDOW_RESUMES);
-    }
-
-    /// The nested sub-trace projection (ADR-0117 Decision 6, issue #934): a
-    /// delegation entry's sub-rounds ride BOTH reductions under the SAME slim
-    /// projection the main rounds take -- a successful sub-call's excerpt is
-    /// emptied, a failed sub-call keeps its bounded message -- so the
-    /// persisted recipe, the IPC view, and the live event carry the sub-trace
-    /// identically. An entry with no sub-trace projects it as absent (None,
-    /// never an empty placeholder -- the round convention).
-    #[test]
-    fn sub_trace_projects_through_both_reductions() {
-        let sub_round = LoopRound {
-            thinking: Some(ThinkingTrace {
-                duration_ms: 12,
-                text: "child thinking".into(),
-            }),
-            text: Some("child prose".into()),
-            calls: vec![
-                TraceEntry::succeeded(
-                    "tu_c1",
-                    "explore",
-                    OperationKind::Read,
-                    "SELECT 2",
-                    "leaky payload",
-                ),
-                TraceEntry::failed(
-                    "tu_c2",
-                    "materialize",
-                    OperationKind::Write,
-                    "SELECT 3",
-                    "no such table",
-                ),
-            ],
-        };
-        let delegation = TraceEntry {
-            summary_detail: None,
-            tool_use_id: "tu_d".into(),
-            name: "analyst".into(),
-            operation_kind: OperationKind::Execute,
-            summary: "clean the sheet".into(),
-            success: true,
-            output_truncated: false,
-            result_excerpt: "done".into(),
-            failure_detail: None,
-            lines_added: None,
-            lines_removed: None,
-            replacements: None,
-            sub_trace: Some(vec![sub_round]),
-        };
-
-        let persisted = RecipeTraceEntry::from_live_trace(&delegation);
-        let rounds = persisted.sub_rounds.expect("sub-rounds persist");
-        assert_eq!(rounds.len(), 1);
-        let round = &rounds[0];
-        assert_eq!(round.text.as_deref(), Some("child prose"));
-        assert!(
-            round.calls[0].success && round.calls[0].result_excerpt.is_empty(),
-            "a successful sub-call's payload drops (the main-round slim projection)"
-        );
-        assert!(!round.calls[1].success);
-        assert_eq!(round.calls[1].result_excerpt, "no such table");
-
-        let view = TraceEntryView::from(&delegation);
-        let v_rounds = view.sub_rounds.expect("sub-rounds cross IPC");
-        assert_eq!(v_rounds.len(), 1);
-        assert_eq!(v_rounds[0].calls[1].result_excerpt, "no such table");
-
-        // No sub-trace -> absent on both projections.
-        let plain = TraceEntry::succeeded("tu_p", "explore", OperationKind::Read, "SELECT 1", "x");
-        assert!(RecipeTraceEntry::from_live_trace(&plain)
-            .sub_rounds
-            .is_none());
-        assert!(TraceEntryView::from(&plain).sub_rounds.is_none());
     }
 }
