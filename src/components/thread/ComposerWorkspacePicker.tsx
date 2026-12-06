@@ -18,6 +18,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { LABEL_HIDE_NARROW } from "./composer-visual";
 
 // The session-creation workspace selector (ADR-0137/0138, issue #1384): the
@@ -34,15 +35,18 @@ import { LABEL_HIDE_NARROW } from "./composer-visual";
 // registry's LRU head.
 //
 // The recent list is the registry's LRU view, client-filtered on `exists`
-// (the backend listing is unfiltered since issue #1392); unfiltered this
-// surface slices the top 10 (older workspaces
-// resurface through the browse). Each popover open refetches -- every session
-// bind or mint changes the LRU order.
+// and `explicit` (the backend listing is unfiltered since issue #1392);
+// unfiltered this surface slices the top 10 (older workspaces resurface
+// through the browse). The `explicit` filter drops the App's lazily-minted
+// default workspaces -- their directory tail is a machine timestamp, not a
+// face a user ever picked (the same filter the sidebar section and the tray
+// suffix use). Each popover open refetches -- every session bind or mint
+// changes the LRU order.
 //
 // The floating layer's content (issue #1393): a search box riding the same
-// scroll band as the list (typing widens the data face to the FULL registry
-// -- the second recall channel for older workspaces; the untyped view keeps
-// the top 10 cap), row faces aligned to the reference product (folder icon
+// scroll band as the list (typing widens the data face to the full explicit
+// registry -- the second recall channel for older workspaces; the untyped
+// view keeps the top 10 cap), row faces aligned to the reference product (folder icon
 // leading, accent check trailing, the selected row on the accent pair), and
 // a "New workspace" entry that closes the layer and opens a naming MODAL
 // (the reference product's create flow): creating mints the named directory
@@ -81,6 +85,25 @@ function workspaceTail(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** The verbatim UNC prefix: `\\?\UNC\` drops to the plain `\\server\share`
+ *  spelling; any other `\\?\` prefix drops to its naked drive path. */
+const VERBATIM_UNC_PREFIX = "\\\\?\\UNC\\";
+
+/** The display face of a canonical registry path: Windows canonicalize
+ *  prefixes verbatim paths with `\\?\`, which is a machine spelling, not
+ *  something to show. Display-only -- the wire path stays the binding
+ *  identity. The UNC check is case-insensitive: Win32 emits the segment
+ *  uppercase, but the display layer should not depend on that. */
+function workspaceDisplayPath(path: string): string {
+  if (
+    path.slice(0, VERBATIM_UNC_PREFIX.length).toLowerCase() ===
+    VERBATIM_UNC_PREFIX.toLowerCase()
+  ) {
+    return `\\\\${path.slice(VERBATIM_UNC_PREFIX.length)}`;
+  }
+  return path.replace(/^\\\\\?\\/, "");
+}
+
 /** The search matcher (issue #1393): the display label (the record's title
  *  or the derived tail) or the path's tail segment, case-insensitive. */
 function rowMatches(w: { path: string; label: string }, needle: string): boolean {
@@ -117,9 +140,12 @@ export function ComposerWorkspacePicker({
     enabled: openState,
     staleTime: 0,
   });
-  const recent = (data?.workspaces ?? []).filter((w) => w.exists);
-  // The typed view widens to the full registry (issue #1393's second recall
-  // channel); the untyped view keeps the top-10 cap.
+  const recent = (data?.workspaces ?? []).filter(
+    (w) => w.exists && w.explicit,
+  );
+  // The typed view widens to the full EXPLICIT registry (issue #1393's
+  // second recall channel -- the implicit date workspaces stay out of both
+  // views); the untyped view keeps the top-10 cap.
   const trimmedQuery = query.trim().toLowerCase();
   const visible = trimmedQuery
     ? recent.filter((w) => rowMatches(w, trimmedQuery))
@@ -263,36 +289,57 @@ export function ComposerWorkspacePicker({
                       const selected = value?.path === w.path;
                       return (
                         <li key={w.path}>
-                          <button
-                            type="button"
-                            aria-pressed={selected}
-                            // A row click commits the pending selection and
-                            // closes the layer -- one consumption per open
-                            // (issue #1384). The selected row rides the accent
-                            // token pair (DESIGN.md badge-accent -- the
-                            // GuidedLoadDialog selected-row face); the check
-                            // mark leads the row's tail.
-                            onClick={() => {
-                              onChange(w);
-                              handleOpenChange(false);
-                            }}
-                            className={cn(
-                              ENTRY_CLASS,
-                              selected && "bg-accent text-accent-foreground",
-                            )}
-                          >
-                            <FolderClosed
-                              className={cn(
-                                "size-4 shrink-0",
-                                !selected && "text-muted-foreground",
-                              )}
-                              aria-hidden
-                            />
-                            <span className="truncate">{w.label}</span>
-                            {selected && (
-                              <Check className="ml-auto mr-1 size-4 shrink-0" aria-hidden />
-                            )}
-                          </button>
+                          {/* Hover recovery (issue #1384 follow-up): the row
+                              face is the label, so the full path surfaces in
+                              a tooltip on hover -- the picker's one place a
+                              workspace's directory is visible. */}
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-pressed={selected}
+                                // A row click commits the pending selection and
+                                // closes the layer -- one consumption per open
+                                // (issue #1384). The selected row rides the accent
+                                // token pair (DESIGN.md badge-accent -- the
+                                // GuidedLoadDialog selected-row face); the check
+                                // mark leads the row's tail.
+                                onClick={() => {
+                                  onChange(w);
+                                  handleOpenChange(false);
+                                }}
+                                className={cn(
+                                  ENTRY_CLASS,
+                                  selected && "bg-accent text-accent-foreground",
+                                )}
+                              >
+                                <FolderClosed
+                                  className={cn(
+                                    "size-4 shrink-0",
+                                    !selected && "text-muted-foreground",
+                                  )}
+                                  aria-hidden
+                                />
+                                <span className="truncate">{w.label}</span>
+                                {selected && (
+                                  <Check className="ml-auto mr-1 size-4 shrink-0" aria-hidden />
+                                )}
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent
+                              side="right"
+                              sideOffset={4}
+                              // text-wrap overrides the base text-balance:
+                              // balance shortens every wrapped line equally,
+                              // which leaves a long path's tooltip with an
+                              // empty right band inside its max-w cap. The
+                              // path rides {typography.code} (DESIGN.md: file
+                              // paths are monospace).
+                              className="max-w-xs break-all text-wrap font-mono text-[13px]"
+                            >
+                              {workspaceDisplayPath(w.path)}
+                            </TooltipContent>
+                          </Tooltip>
                         </li>
                       );
                     })}

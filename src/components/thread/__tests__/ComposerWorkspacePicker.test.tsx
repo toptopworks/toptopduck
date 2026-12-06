@@ -8,6 +8,7 @@ import {
   ComposerWorkspacePicker,
   type PendingWorkspace,
 } from "../ComposerWorkspacePicker";
+import { TooltipProvider } from "../../ui/tooltip";
 import { createWorkspace, listWorkspaces } from "../../../api";
 
 // ComposerWorkspacePicker tests (issues #1384 + #1393): the session-creation
@@ -40,7 +41,11 @@ function renderPicker(
   return render(
     <IntlProvider locale="en">
       <QueryClientProvider client={queryClient}>
-        <ComposerWorkspacePicker value={value} onChange={onChange} />
+        {/* App mounts the one app-wide provider; the rows' path tooltips
+            need it here too. */}
+        <TooltipProvider>
+          <ComposerWorkspacePicker value={value} onChange={onChange} />
+        </TooltipProvider>
       </QueryClientProvider>
     </IntlProvider>,
   );
@@ -57,8 +62,8 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
 
   it("the unbound face prompts and the popover offers recent + browse only", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
-      { path: "/w/beta", label: "beta", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+      { path: "/w/beta", label: "beta", explicit: true, exists: true },
     ], degraded: false });
     renderPicker(null);
     expect(
@@ -89,6 +94,66 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("lazily-minted default workspaces never surface (explicit filter)", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      // The App's auto-minted date workspace: implicit, never a user pick.
+      { path: "/w/2026-12-06-10-30-28", label: "2026-12-06-10-30-28", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+    ], degraded: false });
+    renderPicker(null);
+    openPopover();
+    expect(
+      await screen.findByRole("button", { name: "alpha" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "2026-12-06-10-30-28" }),
+    ).not.toBeInTheDocument();
+    // The typed view widens to the full registry but stays on the explicit
+    // set -- the date workspace never surfaces there either.
+    const search = screen.getByPlaceholderText("Search workspaces");
+    fireEvent.change(search, { target: { value: "2026" } });
+    expect(
+      await screen.findByText("No matching workspaces"),
+    ).toBeInTheDocument();
+  });
+
+  it("hovering a row surfaces the workspace's full path, verbatim prefix stripped", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      // The canonical spelling Windows writes: the `\\?\` prefix is a machine
+      // face the tooltip must not show.
+      {
+        path: "\\\\?\\C:\\Users\\me\\WorkBuddy\\test1",
+        label: "test1",
+        explicit: true,
+        exists: true,
+      },
+    ], degraded: false });
+    renderPicker(null);
+    openPopover();
+    const row = await screen.findByRole("button", { name: "test1" });
+    fireEvent.pointerMove(row);
+    expect(
+      await screen.findByText("C:\\Users\\me\\WorkBuddy\\test1"),
+    ).toBeInTheDocument();
+  });
+
+  it("a UNC workspace keeps the share spelling when the verbatim prefix strips", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      {
+        path: "\\\\?\\UNC\\srv\\share\\data",
+        label: "data",
+        explicit: true,
+        exists: true,
+      },
+    ], degraded: false });
+    renderPicker(null);
+    openPopover();
+    fireEvent.pointerMove(await screen.findByRole("button", { name: "data" }));
+    expect(
+      await screen.findByText("\\\\srv\\share\\data"),
+    ).toBeInTheDocument();
+  });
+
   it("the bound face shows the label and the undo row clears the pending value", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [], degraded: false });
     const onChange = vi.fn();
@@ -103,15 +168,15 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
 
   it("a recent row commits once and closes the popover", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
-      { path: "/w/beta", label: "beta", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+      { path: "/w/beta", label: "beta", explicit: true, exists: true },
     ], degraded: false });
     const onChange = vi.fn();
     renderPicker(null, onChange);
     openPopover();
     fireEvent.click(await screen.findByRole("button", { name: "beta" }));
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith({ path: "/w/beta", label: "beta", explicit: false, exists: true });
+    expect(onChange).toHaveBeenCalledWith({ path: "/w/beta", label: "beta", explicit: true, exists: true });
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: "Open local folder" }),
@@ -124,7 +189,7 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
       workspaces: Array.from({ length: 12 }, (_, i) => ({
         path: `/w/ws-${i + 1}`,
         label: `ws-${i + 1}`,
-        explicit: false,
+        explicit: true,
         exists: true,
       })),
       degraded: false,
@@ -171,7 +236,7 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
     // of the run; the query opts out itself. Riding the same Infinity
     // default here pins the opt-out: reopen must fetch again.
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
     ], degraded: false });
     renderPicker(null, vi.fn(), Infinity);
     openPopover();
@@ -198,11 +263,11 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
       ...Array.from({ length: 12 }, (_, i) => ({
         path: `/w/ws-${i + 1}`,
         label: `ws-${i + 1}`,
-        explicit: false,
+        explicit: true,
         exists: true,
       })),
       // A row whose label does not carry the term but whose path tail does.
-      { path: "/w/somewhere/tail-hit", label: "Different Label", explicit: false, exists: true },
+      { path: "/w/somewhere/tail-hit", label: "Different Label", explicit: true, exists: true },
     ], degraded: false });
     renderPicker(null);
     openPopover();
@@ -225,7 +290,7 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("a zero-match term shows the empty state; clearing restores the cap", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
     ], degraded: false });
     renderPicker(null);
     openPopover();
@@ -245,8 +310,8 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("dangling records never surface in the capped or the typed view (issue #1392)", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
-      { path: "/w/gone", label: "gone", explicit: false, exists: false },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+      { path: "/w/gone", label: "gone", explicit: true, exists: false },
     ], degraded: false });
     renderPicker(null);
     openPopover();
@@ -272,8 +337,8 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("a layer close resets the search term for the next open", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
-      { path: "/w/beta", label: "beta", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+      { path: "/w/beta", label: "beta", explicit: true, exists: true },
     ], degraded: false });
     renderPicker(null);
     openPopover();
@@ -314,8 +379,8 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("the selected row rides the accent pair with the folder icon leading and the check trailing", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
-      { path: "/w/beta", label: "beta", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+      { path: "/w/beta", label: "beta", explicit: true, exists: true },
     ], degraded: false });
     renderPicker({ path: "/w/alpha", label: "alpha" });
     openPopover();
@@ -333,7 +398,7 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("the naming modal guards the name and cancels without invoking", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
     ], degraded: false });
     renderPicker(null);
     openPopover();
@@ -376,7 +441,7 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("creating from the modal mints immediately and seats the reply as the pending selection", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
     ], degraded: false });
     vi.mocked(createWorkspace).mockResolvedValue({
       path: "/w/my-analysis",
@@ -413,7 +478,7 @@ describe("search, row faces, and the naming subview (issue #1393)", () => {
 
   it("a backend refusal surfaces inline and keeps the modal open", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/alpha", label: "alpha", explicit: false, exists: true },
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
     ], degraded: false });
     vi.mocked(createWorkspace).mockRejectedValueOnce(
       new Error("workspace name contains a path-illegal character"),
