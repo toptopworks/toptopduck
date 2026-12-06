@@ -12,6 +12,11 @@
 //! runtimes bring their own equivalents); external MCP tools surface through
 //! the fixed meta-tool trio (ADR-0105).
 //!
+//! The pure call classification ([`classify_call`]) lives here too: it maps a
+//! model-emitted call to the approval key, operation badge, and summary, so a
+//! runtime trace adapter can classify without depending on the dispatch
+//! execution machinery (which stays in the session dispatch core).
+//!
 //! The [`Materializer`] trait the `materialize` tool delegates to is the SAME
 //! trait the turn runtimes' shared dispatch core ([`crate::session::turn_dispatch`],
 //! ADR-0081) and the resume replay drive, so numbering, caps, provenance, and
@@ -23,12 +28,16 @@
 //! `explore` runs on a scratch sandbox that is dropped per call, so a scratch
 //! table can never reach the working set. There is no raw-DDL tool.
 
+mod classify;
+
 pub mod definitions;
 pub mod describe;
 pub mod explore;
 pub mod materialize;
 pub mod read_paths;
 pub mod sample;
+
+pub(crate) use classify::{classify_call, ARGS_PREVIEW_MAX_CHARS};
 
 use crate::cancel::CancelToken;
 use crate::model::Promotion;

@@ -50,6 +50,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::analysis_tools::classify_call;
 use crate::approval::OperationKind;
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::{
@@ -62,10 +63,6 @@ use crate::provider::tool_calling::ToolUse;
 use crate::runtime::acp::adapter::AdapterSpec;
 use crate::runtime::acp::turn_io::{build_model_flags, flatten_prompt};
 use crate::runtime::acp::wire::McpServer;
-// Intentional residue: classification lives in the session dispatch core; this
-// adapter keeps the edge rather than dragging the dispatch machinery into the
-// contract layer.
-use crate::session::turn_dispatch::classify_call;
 
 use super::engine::{RoundTracker, RowEnd, UNOBSERVED_EXCERPT};
 
