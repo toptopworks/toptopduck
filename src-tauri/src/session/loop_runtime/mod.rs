@@ -54,6 +54,7 @@ use rig_agent::completion::PromptError;
 use rig_core::completion::Message;
 use std::future::IntoFuture;
 
+use crate::analysis_tools::classify_call;
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::{
     derived_step_ceiling, retain_landed_rounds, truncate_trace_excerpt, LoopOutcome, Termination,
@@ -66,7 +67,7 @@ use crate::model::TurnPhase;
 use crate::provider::tool_calling::ToolTurnRequest;
 use crate::session::materializer::{DispatchDeps, Materializer};
 use crate::session::turn_dispatch::{
-    classify_call, dispatch_gated_call, panic_to_transient, CallFace, DispatchAbort, GateCtx,
+    dispatch_gated_call, panic_to_transient, CallFace, DispatchAbort, GateCtx,
 };
 
 use adapter::{DispatchOutcome, DispatchRequest, PhaseSink, SharedTurnState};
