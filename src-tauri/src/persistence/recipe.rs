@@ -2659,7 +2659,8 @@ mod tests {
     /// through BOTH reduced projections -- the truncation notice is a status
     /// fact every trace surface must render, not the data-bearing payload
     /// the success-emptying exists to drop. An unflagged success still
-    /// empties (the two mapping tests above pin that arm).
+    /// empties (the persisted-mapping test above and the display-mapping
+    /// test in loop_contract pin that arm).
     #[test]
     fn a_capped_success_keeps_its_excerpt_through_both_reduced_projections() {
         // The marker's wording pinned literally (the wording-pin convention
