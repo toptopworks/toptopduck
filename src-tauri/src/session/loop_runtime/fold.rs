@@ -39,8 +39,8 @@ use rig_core::message::{ReasoningContent, ToolResult, ToolResultContent};
 use rig_core::streaming::{StreamedAssistantContent, StreamedUserContent};
 
 use crate::approval::OperationKind;
+use crate::contracts::loop_contract::{push_call, LoopRound, TraceEntry};
 use crate::model::{Protocol, ThinkingTrace, TokenUsage, TurnPhase};
-use crate::session::loop_contract::{push_call, LoopRound, TraceEntry};
 use crate::util::{is_latched, push_capped, push_capped_emit};
 
 use super::adapter::{emit_phase, CompletionChannel, PhaseSink};
@@ -1313,7 +1313,7 @@ mod tests {
     /// finish seam (where the stamp lives), not the pump helpers.
     #[test]
     fn finish_stamps_the_denominator_off_the_serving_model() {
-        use crate::session::loop_contract::Termination;
+        use crate::contracts::loop_contract::Termination;
         use crate::session::loop_runtime::adapter::SharedTurnState;
 
         let stamped = |model: Option<&str>| {

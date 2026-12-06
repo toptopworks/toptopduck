@@ -315,7 +315,7 @@ pub struct SessionHandle {
     /// last ACP turn. Lets the frontend render the selector immediately on
     /// session open / resume cold-start (before any turn re-discovers). None
     /// until the first ACP turn; persisted alongside the two selections.
-    cached_discovered: Mutex<Option<crate::session::loop_contract::DiscoveredRuntime>>,
+    cached_discovered: Mutex<Option<crate::contracts::loop_contract::DiscoveredRuntime>>,
 }
 
 impl SessionHandle {
@@ -504,7 +504,7 @@ impl SessionHandle {
     }
 
     /// The cached discovered catalog (ADR-0095). Lock-light read.
-    pub fn cached_discovered(&self) -> Option<crate::session::loop_contract::DiscoveredRuntime> {
+    pub fn cached_discovered(&self) -> Option<crate::contracts::loop_contract::DiscoveredRuntime> {
         self.cached_discovered
             .lock()
             .expect("cached_discovered lock poisoned")
@@ -590,7 +590,7 @@ impl SessionHandle {
     /// unreachable no-op arm from the setter).
     pub fn set_cached_discovered(
         &self,
-        discovered: crate::session::loop_contract::DiscoveredRuntime,
+        discovered: crate::contracts::loop_contract::DiscoveredRuntime,
     ) {
         *self
             .cached_discovered
@@ -612,7 +612,7 @@ impl SessionHandle {
     pub fn restore_runtime_model_config(
         &self,
         posture: StampedPosture,
-        cached_discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
+        cached_discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     ) {
         self.set_external_model_config(posture);
         *self
@@ -1506,7 +1506,7 @@ mod tests {
             }
         );
 
-        let catalog = crate::session::loop_contract::DiscoveredRuntime {
+        let catalog = crate::contracts::loop_contract::DiscoveredRuntime {
             models: vec!["fake-opus".into(), "fake-sonnet".into()],
             current_model: Some("fake-opus".into()),
             thought_levels: vec!["low".into()],
@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(handle.cached_discovered(), Some(catalog.clone()));
         // A built-in / CodexEventStream turn never calls the setter (its None
         // means "no discovery"); a second ACP catalog replaces the first.
-        let empty_catalog = crate::session::loop_contract::DiscoveredRuntime::empty();
+        let empty_catalog = crate::contracts::loop_contract::DiscoveredRuntime::empty();
         handle.set_cached_discovered(empty_catalog.clone());
         assert_eq!(handle.cached_discovered(), Some(empty_catalog));
 

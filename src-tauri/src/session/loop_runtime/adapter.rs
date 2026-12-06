@@ -27,9 +27,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
+use crate::contracts::loop_contract::Termination;
 use crate::model::{Promotion, TurnPhase};
 use crate::provider::tool_calling::{ToolDefinition, ToolUse};
-use crate::session::loop_contract::Termination;
 
 /// One dispatch request crossing from the driver thread to the caller
 /// thread's dispatch server: the call to route, plus the response channel
@@ -91,7 +91,7 @@ pub(crate) enum DispatchOutcome {
 /// the main trace lost a row while another wore its identity.
 pub(crate) struct CompletionChannel {
     /// Completed calls' trace entries, completion order.
-    pub(crate) completed: Mutex<VecDeque<crate::session::loop_contract::TraceEntry>>,
+    pub(crate) completed: Mutex<VecDeque<crate::contracts::loop_contract::TraceEntry>>,
     /// Count of trace entries recorded for executed calls (incremented at
     /// the record-before-send site). The accounting side of the
     /// exactly-once pairing the family's finish asserts against its

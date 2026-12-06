@@ -31,7 +31,7 @@
 //! gateway-routed: the driver lands an engine-side trace row under the bare
 //! name -- the row is the in-place-replacement anchor the settle merge pairs
 //! the gateway's authoritative record against (ADR-0085 single enforcement
-//! point; [`crate::session::outcome_merge::merge_outcomes`] replaces a paired
+//! point; [`crate::contracts::outcome::merge_outcomes`] replaces a paired
 //! echo with the gateway row -- per-name quota with built-ins included, or
 //! the `mcp_invoke` pool (issues #820 + #817)) -- but emits NOTHING live
 //! (issue #1242): the gateway serve's direct emission is the row's only
@@ -52,16 +52,19 @@ use serde_json::Value;
 
 use crate::approval::OperationKind;
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{
+    derived_step_ceiling, truncate_trace_excerpt, LoopOutcome, LoopRound, Termination, TraceEntry,
+    MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX, WINDOW_CONVERGENCE_NUDGE,
+};
+use crate::contracts::progress::ProgressClock;
 use crate::model::{TraceEntryView, TurnPhase};
 use crate::provider::tool_calling::ToolUse;
 use crate::runtime::acp::adapter::AdapterSpec;
 use crate::runtime::acp::turn_io::{build_model_flags, flatten_prompt};
 use crate::runtime::acp::wire::McpServer;
-use crate::session::loop_contract::{
-    derived_step_ceiling, truncate_trace_excerpt, LoopOutcome, LoopRound, Termination, TraceEntry,
-    MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX, WINDOW_CONVERGENCE_NUDGE,
-};
-use crate::session::progress::ProgressClock;
+// Intentional residue: classification lives in the session dispatch core; this
+// adapter keeps the edge rather than dragging the dispatch machinery into the
+// contract layer.
 use crate::session::turn_dispatch::classify_call;
 
 use super::engine::{RoundTracker, RowEnd, UNOBSERVED_EXCERPT};
@@ -656,7 +659,7 @@ pub(super) fn run_claude_stream_json(
     let usage = pump.settle_usage();
     let occupancy = pump.occupancy();
     let discovered = pump.current_model.map(|model| {
-        let mut d = crate::session::loop_contract::DiscoveredRuntime::empty();
+        let mut d = crate::contracts::loop_contract::DiscoveredRuntime::empty();
         d.current_model = Some(model);
         // Issue #529 semantics: the wire carries no adapter identity.
         d.adapter_id = Some(adapter.id.to_string());
@@ -1051,7 +1054,7 @@ impl ClaudePump {
 fn outcome(
     termination: Termination,
     rounds: Vec<LoopRound>,
-    discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
+    discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     usage: Option<crate::model::TurnUsage>,
     occupancy: Option<crate::model::OccupancySnapshot>,
 ) -> LoopOutcome {

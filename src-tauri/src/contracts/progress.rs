@@ -15,7 +15,7 @@
 //! deadline while frozen); expiry fires the shared token generation-guarded
 //! (the ADR-0021 timeout -> cancel mapping) and latches `timed_out` so the
 //! termination derivation can land the turn as
-//! [`Termination::NoProgress`](crate::session::loop_contract::Termination::NoProgress)
+//! [`Termination::NoProgress`](super::loop_contract::Termination::NoProgress)
 //! instead of a bare `Cancelled`.
 //!
 //! Liveness calibration (#1653, amending ADR-0115's "inbound stream
@@ -36,6 +36,10 @@
 //! guard's drop clears the slot, the last strong reference dies, and the
 //! poll loop exits on its next upgrade failure. No explicit disarm signal,
 //! and the thread cannot outlive its turn by more than one poll interval.
+//!
+//! The watchdog's two error logs keep the pre-move target `toptopduck::session`
+//! so log filtering stays continuous across the lift (same rationale as the
+//! panic renderer's dispatch target).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -44,7 +48,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cancel::{CancelToken, TurnGeneration};
-use crate::session::loop_contract::{NoProgressDetail, Termination};
+
+use super::loop_contract::{NoProgressDetail, Termination};
+use super::panic::panic_detail;
 
 /// The watchdog's poll granularity. Same order as the cancel watcher's
 /// 25 ms loop (the UI cancel round-trip); kill latency past the cap is one
@@ -192,10 +198,7 @@ impl ProgressClock {
                     log::error!(
                         target: "toptopduck::session",
                         "no-progress watchdog panicked: {}; the timeout path may be impaired",
-                        crate::session::turn_dispatch::panic_detail(
-                            "no-progress watchdog",
-                            &*payload
-                        ),
+                        panic_detail("no-progress watchdog", &*payload),
                     );
                 }
             });

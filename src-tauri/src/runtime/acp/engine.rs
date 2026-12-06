@@ -25,7 +25,7 @@
 //! agent that does not return within [`CANCEL_GRACE`] is killed (cancel =
 //! 整轮中止, ADR-0081). The watchdog times only the generation segment --
 //! inbound stream lines re-arm it, external-wait segments freeze it
-//! (`crate::session::progress`). Cancel is responsive via a stdout-reader
+//! (`crate::contracts::progress`). Cancel is responsive via a stdout-reader
 //! thread + a recv-timeout pump (a blocking `read_line` would not notice
 //! cancel).
 //!
@@ -47,6 +47,12 @@ use crate::approval::{
     classify, ApprovalResponse, ApprovalSink, Classification, OperationKind, ToolKey,
 };
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{
+    derived_step_ceiling, truncate_trace_excerpt, DiscoveredRuntime, LoopOutcome, LoopRound,
+    Termination, TraceEntry, DEFAULT_NO_PROGRESS_CAP, DEFAULT_STEP_CAP, MAX_WINDOW_RESUMES,
+    TRACE_EXCERPT_MAX, TRACE_FAILURE_DETAIL_MAX, WINDOW_CONVERGENCE_NUDGE,
+};
+use crate::contracts::progress::ProgressClock;
 use crate::model::{ThinkingTrace, TraceEntryView, TurnPhase};
 use crate::runtime::acp::adapter::{
     extract_discovered_runtime, AdapterSpec, StreamFormat, MODEL_CATEGORY, THOUGHT_LEVEL_CATEGORY,
@@ -56,12 +62,6 @@ use crate::runtime::acp::wire::{
     Request, RequestId, RequestPermissionOutcome, RequestPermissionParams, RequestPermissionResult,
     Response, SessionUpdate, SessionUpdateParams, StopReason, ToolCallContent, ToolCallStatus,
 };
-use crate::session::loop_contract::{
-    derived_step_ceiling, truncate_trace_excerpt, DiscoveredRuntime, LoopOutcome, LoopRound,
-    Termination, TraceEntry, DEFAULT_NO_PROGRESS_CAP, DEFAULT_STEP_CAP, MAX_WINDOW_RESUMES,
-    TRACE_EXCERPT_MAX, TRACE_FAILURE_DETAIL_MAX, WINDOW_CONVERGENCE_NUDGE,
-};
-use crate::session::progress::ProgressClock;
 use crate::util::{push_capped, push_capped_emit};
 
 /// Grace period after the engine sends `session/cancel` for the agent to return
@@ -977,7 +977,7 @@ struct Pump {
     /// to the gateway's freeze.
     clock: Option<Arc<ProgressClock>>,
     /// Held while `pending` is non-empty (the open tool-call window).
-    open_freeze: Option<crate::session::progress::FreezeGuard>,
+    open_freeze: Option<crate::contracts::progress::FreezeGuard>,
     /// The last occupancy snapshot seen on `usage_update` (ADR-0130): the
     /// occupancy channel's pickup -- the freshest reading wins, settle takes
     /// the last. Never touches the billing channel (Decision 3).
@@ -1549,7 +1549,7 @@ fn name_summary(title: Option<&str>, id: &str) -> (String, String) {
 fn strip_gateway_rename(title: &str) -> Option<&str> {
     let rest = title.strip_prefix(GATEWAY_TOOL_PREFIX).or_else(|| {
         title
-            .strip_prefix(crate::session::GATEWAY_SERVER_NAME)
+            .strip_prefix(crate::contracts::GATEWAY_SERVER_NAME)
             .and_then(|rest| rest.strip_prefix('_'))
     })?;
     (!rest.is_empty()).then_some(rest)
@@ -1565,7 +1565,7 @@ fn strip_gateway_rename(title: &str) -> Option<&str> {
 pub(super) fn gateway_tool_badge(name: &str) -> OperationKind {
     if let Some(spec) = crate::analysis_tools::definitions::builtin_metadata(name) {
         spec.operation_kind
-    } else if crate::mcp::aggregator::is_namespaced(name) {
+    } else if crate::contracts::naming::is_namespaced(name) {
         OperationKind::Network
     } else {
         OperationKind::Execute
@@ -1611,7 +1611,7 @@ fn row_identity(
 /// real-machine AC — a miss degrades to the external fail-fast lane (warned
 /// in `decide_permission`), never an over-allow. Kept a literal (argv
 /// constants cannot concatenate) with a drift-guard test against
-/// [`crate::session::GATEWAY_SERVER_NAME`].
+/// [`crate::contracts::GATEWAY_SERVER_NAME`].
 const GATEWAY_TOOL_PREFIX: &str = "mcp__toptopduck-gateway__";
 
 /// Decide the response to an agent's `session/request_permission` (ADR-0081).
@@ -1665,7 +1665,7 @@ fn decide_permission(
             // returning. Fail-fast below is the safe direction; the warn
             // keeps the degradation observable (the in-band reject is
             // otherwise indistinguishable from a genuine foreign tool).
-            if tool_name.contains(crate::session::GATEWAY_SERVER_NAME) {
+            if tool_name.contains(crate::contracts::GATEWAY_SERVER_NAME) {
                 log::warn!(
                     target: "toptopduck::acp",
                     "gateway-shaped permission request '{}' missed the gateway \
@@ -2946,13 +2946,14 @@ mod tests {
     }
 
     /// The prefix literal tracks the canonical gateway server name (the
-    /// bridge descriptor's name in session/mod.rs) — a rename there must fail
-    /// here instead of silently unmapping the gateway lane.
+    /// bridge descriptor's constant, `crate::contracts::GATEWAY_SERVER_NAME`)
+    /// — a rename there must fail here instead of silently unmapping the
+    /// gateway lane.
     #[test]
     fn gateway_tool_prefix_tracks_gateway_server_name() {
         assert_eq!(
             GATEWAY_TOOL_PREFIX,
-            format!("mcp__{}__", crate::session::GATEWAY_SERVER_NAME)
+            format!("mcp__{}__", crate::contracts::GATEWAY_SERVER_NAME)
         );
     }
 

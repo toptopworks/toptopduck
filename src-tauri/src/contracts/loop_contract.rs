@@ -7,8 +7,8 @@
 //! shape regardless of runtime (the producer contract, ADR-0107's
 //! replaceability review inherited by ADR-0116). The module is deliberately dependency-
 //! light: pure data shapes, their display projection, and the
-//! shared trace-container operations -- the execution machinery lives in
-//! [`crate::session::turn_dispatch`].
+//! shared trace-container operations -- the execution machinery lives in the
+//! session domain's dispatch core (`turn_dispatch`).
 //!
 //! Migrated out of the retired built-in loop by the retirement slice
 //! (ADR-0107 Decision 1, issue #670); the loop itself is gone, the contract
@@ -560,7 +560,7 @@ pub(crate) fn retain_landed_rounds(rounds: &mut Vec<LoopRound>) {
 }
 
 /// Shared trace-excerpt truncation (ADR-0078). Exposed `pub(crate)` so the ACP
-/// adapter engine ([`crate::runtime::acp`], ADR-0081) bounds a tool-call's
+/// adapter engine (the `runtime::acp` face, ADR-0081) bounds a tool-call's
 /// result excerpt with the SAME rule every runtime uses -- a trace row from
 /// any runtime renders identically (the badge + the failure anchor are the
 /// cross-runtime trace contract). The implementation is the one char-level
@@ -639,7 +639,7 @@ impl DiscoveredRuntime {
 }
 
 /// The structured outcome a turn runtime returns. Pure data -- the wiring seam
-/// ([`crate::session::Session::ask_with_phase`], issue #318) maps the four-way
+/// (`Session::ask_with_phase`, issue #318) maps the four-way
 /// termination + promotions onto `TurnOutcome`, and carries the trace
 /// alongside to the turn's persisted audit (issue #319, ADR-0078).
 #[derive(Debug, Clone)]

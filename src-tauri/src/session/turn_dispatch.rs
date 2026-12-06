@@ -27,10 +27,11 @@
 //! the loop face consumes the flattened result) -- one decision, two
 //! renderings.
 //!
-//! The panic-detail helpers are runtime-agnostic (ADR-0107's replaceability
-//! review): they hold no loop-specific state and survive a runtime swap
-//! as-is. (The whole-turn wall-clock timeout helper that once lived here was
-//! replaced by the no-progress clock, `crate::session::progress` -- ADR-0115.)
+//! The panic-detail helpers live in the contract layer (`contracts::panic`,
+//! ADR-0107's replaceability review): they hold no loop-specific state and
+//! survive a runtime swap as-is. (The whole-turn wall-clock timeout helper
+//! that once lived here was replaced by the no-progress clock,
+//! `crate::contracts::progress` -- ADR-0115.)
 //!
 //! Migrated out of the retired built-in loop by the retirement slice
 //! (ADR-0107 Decision 1, issue #670); the loop is gone, the shared core
@@ -50,43 +51,25 @@ use crate::approval::{
     ToolKey,
 };
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{
+    truncate_trace_excerpt, Termination, TraceEntry, DENIED_BY_GATEWAY_CONTENT, TRACE_EXCERPT_MAX,
+};
+use crate::contracts::naming::{is_namespaced, parse_namespaced, NAMESPACED_PREFIX};
 use crate::ingest::schema::quote_ident;
 use crate::mcp::aggregator::{self, McpAggregator, RouteError};
 use crate::mcp::meta_tools;
 use crate::model::{Promotion, TraceEntryView, TurnPhase};
 use crate::persistence::recipe::{summary_detail_for, truncate_trace_summary};
 use crate::provider::tool_calling::{ToolResult, ToolUse};
-use crate::session::loop_contract::{
-    truncate_trace_excerpt, Termination, TraceEntry, DENIED_BY_GATEWAY_CONTENT, TRACE_EXCERPT_MAX,
-};
 use crate::session::materializer::{DispatchDeps, Materializer};
 
-/// Extract a human-readable message from a panic payload (the `Err` variant of
-/// `catch_unwind`, issue #321). Covers `&str` and `String` — the two common
-/// payload types; anything else degrades to a placeholder so the detail string
-/// is never empty. MSRV 1.80 precludes `std::panic::panic_message` (1.81+).
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        s.to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "<non-string panic payload>".to_string()
-    }
-}
+// The panic-detail renderer lives in the contract layer; the dispatch guard and
+// the no-progress watchdog share it (issue #321).
+use crate::contracts::panic::panic_detail;
 
 /// Build the `Transient` termination for a caught panic (issue #321):
 /// single-sources the detail format + the log target so the two guard
 /// sites stay consistent.
-/// The "panicked in ..." detail line both panic consumers render: logged at
-/// error level and returned so the caller picks the envelope (a
-/// `Termination` on the loop paths, a tool-error result on the gateway).
-pub(crate) fn panic_detail(site: &str, payload: &(dyn std::any::Any + Send)) -> String {
-    let detail = format!("panicked in {site}: {}", panic_message(payload));
-    log::error!(target: "toptopduck::turn_dispatch", "{detail}");
-    detail
-}
-
 pub(crate) fn panic_to_transient(site: &str, payload: &(dyn std::any::Any + Send)) -> Termination {
     Termination::Transient(panic_detail(site, payload))
 }
@@ -658,7 +641,7 @@ fn dispatch_gated_call_inner(
     // error) plus the side effect the executor reported. The external path
     // never promotes (external tools do not materialize a working-set
     // result), so `promotion` is always `None` there.
-    let (outcome, envelope) = if aggregator::is_namespaced(&call.name) {
+    let (outcome, envelope) = if is_namespaced(&call.name) {
         route_external_dual(call, face, mcp, deps.temp_path)
     } else if let Some(tool) = cli_tool {
         // The registered-CLI dispatch arm (issue #671, ADR-0108 Decision 3):
@@ -853,7 +836,7 @@ fn route_external_dual(
             // family, one data-plane switch across both transports.
             let stem = call
                 .name
-                .strip_prefix(aggregator::NAMESPACED_PREFIX)
+                .strip_prefix(NAMESPACED_PREFIX)
                 .unwrap_or(&call.name);
             let spill =
                 crate::cli_tools::executor::SpillPlan::new(session_temp_dir, stem, &call.id);
@@ -1112,9 +1095,7 @@ fn spill_text_over_cap(
     session_temp_dir: &Path,
     cap: usize,
 ) -> String {
-    let stem = name
-        .strip_prefix(aggregator::NAMESPACED_PREFIX)
-        .unwrap_or(name);
+    let stem = name.strip_prefix(NAMESPACED_PREFIX).unwrap_or(name);
     let spill = crate::cli_tools::executor::SpillPlan::new(session_temp_dir, stem, call_id);
     let extension = crate::cli_tools::executor::spill_extension(text.bytes());
     let head = String::from_utf8_lossy(&text.as_bytes()[..cap]).into_owned();
@@ -1326,7 +1307,7 @@ pub(crate) fn classify_call(
             // `RESERVED_SPOOF_SERVER` so classify returns `NeedsApproval`
             // (card surfaces) and routing finds no server (graceful failure).
             let other = call.name.as_str();
-            let server = aggregator::parse_namespaced(other)
+            let server = parse_namespaced(other)
                 .map(|(slug, _)| slug)
                 .unwrap_or_else(|| "unknown".to_string());
             let key = match ToolKey::try_external(server, other.to_string()) {
@@ -3816,24 +3797,6 @@ mod tests {
             table_count, 0,
             "physical result_1 table dropped by ghost rollback"
         );
-    }
-
-    // --- panic_message unit tests ------------------------------------------
-
-    #[test]
-    fn panic_message_extracts_str_payload() {
-        assert_eq!(panic_message(&"boom"), "boom");
-    }
-
-    #[test]
-    fn panic_message_extracts_string_payload() {
-        assert_eq!(panic_message(&String::from("owned boom")), "owned boom");
-    }
-
-    #[test]
-    fn panic_message_fallback_for_non_string_payload() {
-        let payload: Box<dyn std::any::Any + Send> = Box::new(42i32);
-        assert_eq!(panic_message(&*payload), "<non-string panic payload>");
     }
 
     #[test]

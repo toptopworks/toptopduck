@@ -34,12 +34,15 @@ use crate::analysis_tools::builtin_table;
 use crate::approval::{ApprovalSink, ApprovalState};
 use crate::bounded_line::{BoundedLineReader, LineRead, LINE_MAX_BYTES};
 use crate::cancel::CancelToken;
-use crate::mcp::aggregator::McpAggregator;
-use crate::model::{Promotion, TraceEntryView, TurnPhase, TurnPhaseSink};
-use crate::provider::tool_calling::{ToolDefinition, ToolResult, ToolUse};
-use crate::session::loop_contract::{
+use crate::contracts::loop_contract::{
     truncate_trace_excerpt, Termination, TraceEntry, TRACE_EXCERPT_MAX,
 };
+use crate::contracts::outcome::GatewayOutcome;
+use crate::mcp::aggregator::McpAggregator;
+use crate::model::{TraceEntryView, TurnPhase, TurnPhaseSink};
+use crate::provider::tool_calling::{ToolDefinition, ToolResult, ToolUse};
+// Intentional residue: the gateway executes session-owned dispatch machinery
+// (materializer / turn_dispatch) by design; the contract layer stays free of it.
 use crate::session::materializer::{DispatchDeps, Materializer};
 use crate::session::turn_dispatch::{
     classify_with_cli_tool, dispatch_gated_call, CallFace, DispatchAbort, GateCtx,
@@ -137,15 +140,6 @@ pub struct GatewayCtx<'a> {
     /// like `mcp` (the serve runs on the session thread), and never a second
     /// read of the config store.
     pub cli: &'a [crate::cli_tools::config::CliToolConfig],
-}
-
-/// The trace + promotions a serve collected from the bridge's tool calls
-/// (ADR-0078 cross-runtime trace contract). The turn assembler (slice 9c)
-/// merges this with the built-in loop's output shape verbatim.
-#[derive(Debug, Default)]
-pub struct GatewayOutcome {
-    pub trace: Vec<TraceEntry>,
-    pub promotions: Vec<Promotion>,
 }
 
 /// Max wall-clock wait for a bridge to connect after [`serve_connection`] starts
@@ -4328,7 +4322,7 @@ mod tests {
     /// dispatch and the token carries the request.
     #[test]
     fn tools_call_running_past_the_cap_does_not_fire_the_clock() {
-        use crate::session::progress::ProgressClock;
+        use crate::contracts::progress::ProgressClock;
 
         let approval: &'static ApprovalState = Box::leak(Box::new(ApprovalState::new()));
         let sink: &'static NoopSink = Box::leak(Box::new(NoopSink));
@@ -4799,7 +4793,7 @@ mod tests {
             !outcome
                 .trace
                 .iter()
-                .any(|r| r.name == meta_tools::META_INVOKE),
+                .any(|r| r.name == crate::contracts::naming::META_INVOKE),
             "no mcp_invoke shell row"
         );
     }

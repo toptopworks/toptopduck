@@ -68,7 +68,7 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// Truncate a string to `max` chars, appending an ellipsis when cut. The ONE
 /// char-level implementation shared by the trace surfaces -- the persisted
 /// summary (`persistence::recipe::truncate_trace_summary`) and the live
-/// excerpt (`session::loop_contract::truncate_trace_excerpt`) -- so a cut
+/// excerpt (`contracts::loop_contract::truncate_trace_excerpt`) -- so a cut
 /// renders identically everywhere. (The byte-level UTF-8-boundary truncator
 /// in `provider::http` serves a different contract -- panic-free slicing on
 /// untrusted bodies at a byte cap -- and stays separate.)

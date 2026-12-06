@@ -22,9 +22,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::contracts::loop_contract::DiscoveredRuntime;
 use crate::persistence::io::{write_str_atomic, WritePerms};
 use crate::runtime::acp::probe::{CatalogModel, ModelCatalogOutcome};
-use crate::session::loop_contract::DiscoveredRuntime;
 
 /// The file name under the OS app-data directory.
 pub const CATALOGS_FILE_NAME: &str = "adapter-catalogs.json";

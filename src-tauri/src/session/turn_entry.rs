@@ -240,8 +240,8 @@ mod tests {
 
     use crate::approval::{ApprovalRequestBody, ApprovalResponse};
     use crate::cancel::CancelToken;
+    use crate::contracts::loop_contract::DiscoveredRuntime;
     use crate::provider::keychain::KeychainStore;
-    use crate::session::loop_contract::DiscoveredRuntime;
     use crate::session::store::SessionStore;
     use crate::session::{PosturePair, StampedPosture};
     use crate::{Provider, ProviderError, UnwiredProvider};

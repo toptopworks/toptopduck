@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use crate::session::loop_contract::DiscoveredRuntime;
+use crate::contracts::loop_contract::DiscoveredRuntime;
 
 // ---------------------------------------------------------------------------
 // Stream format (ADR-0094)
@@ -963,7 +963,7 @@ mod tests {
     #[test]
     fn claude_code_allows_the_gateway_mcp_surface() {
         let spec = claude_code();
-        let expected = format!("mcp__{}", crate::session::GATEWAY_SERVER_NAME);
+        let expected = format!("mcp__{}", crate::contracts::GATEWAY_SERVER_NAME);
         let position = spec
             .argv
             .iter()

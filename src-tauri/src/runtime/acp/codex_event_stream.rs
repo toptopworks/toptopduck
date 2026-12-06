@@ -33,15 +33,15 @@ use serde_json::Value;
 use super::engine::RoundTracker;
 use crate::approval::OperationKind;
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{
+    derived_step_ceiling, truncate_trace_excerpt, LoopOutcome, LoopRound, Termination, TraceEntry,
+    MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX, WINDOW_CONVERGENCE_NUDGE,
+};
+use crate::contracts::progress::ProgressClock;
 use crate::model::{CumulativeUsageDelta, TokenUsage, TraceEntryView, TurnPhase, TurnUsage};
 use crate::runtime::acp::adapter::AdapterSpec;
 use crate::runtime::acp::turn_io::{build_model_flags, flatten_prompt};
 use crate::runtime::acp::wire::McpServer;
-use crate::session::loop_contract::{
-    derived_step_ceiling, truncate_trace_excerpt, LoopOutcome, LoopRound, Termination, TraceEntry,
-    MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX, WINDOW_CONVERGENCE_NUDGE,
-};
-use crate::session::progress::ProgressClock;
 
 // ---------------------------------------------------------------------------
 // Event parser (pure)
@@ -443,7 +443,7 @@ pub(crate) fn build_config_overrides(mcp_servers: &[McpServer]) -> Vec<String> {
             // non-gateway Stdio entry in this slice cannot silently inherit
             // the exemption; the shell approval policy and the read-only
             // sandbox posture (ADR-0094) are untouched.
-            if name.as_str() == crate::session::GATEWAY_SERVER_NAME {
+            if name.as_str() == crate::contracts::GATEWAY_SERVER_NAME {
                 flags.push("-c".to_string());
                 flags.push(format!(
                     "mcp_servers.{name}.default_tools_approval_mode={}",
@@ -754,7 +754,7 @@ struct JsonPump {
     /// `None` until the first report (fail-closed, no zero reading).
     last_window_usage: Option<crate::model::TokenUsage>,
     /// Held while `exec_depth` > 0 (the open execution window).
-    exec_freeze: Option<crate::session::progress::FreezeGuard>,
+    exec_freeze: Option<crate::contracts::progress::FreezeGuard>,
     /// The session's model id (ADR-0130 Decision 4, #1290): the
     /// occupancy denominator's catalog
     /// key. `None` when the turn input carried no model (the CLI's own
@@ -971,7 +971,7 @@ impl JsonPump {
                 // live-silent (issue #1242): the gateway serve emits the
                 // row's authoritative phases itself, so this fold only
                 // accumulates the settle merge's anchor.
-                let gateway_routed = !crate::mcp::aggregator::is_namespaced(&name);
+                let gateway_routed = !crate::contracts::naming::is_namespaced(&name);
                 // The badge + digest replay the gateway's dispatch row
                 // where the stream layer can (issue #816). The settle-time
                 // merge (`merge_outcomes`) replaces this echo in place with
@@ -1066,8 +1066,8 @@ fn outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::loop_contract::TRACE_FAILURE_DETAIL_MAX;
     use crate::runtime::acp::wire::McpServer;
-    use crate::session::loop_contract::TRACE_FAILURE_DETAIL_MAX;
     use serde_json::json;
     use std::collections::BTreeMap;
 

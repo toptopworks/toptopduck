@@ -55,16 +55,16 @@ use rig_core::completion::Message;
 use std::future::IntoFuture;
 
 use crate::cancel::CancelToken;
-use crate::mcp::aggregator::McpAggregator;
-use crate::model::TurnPhase;
-use crate::provider::tool_calling::ToolTurnRequest;
-use crate::session::loop_contract::{
+use crate::contracts::loop_contract::{
     derived_step_ceiling, retain_landed_rounds, truncate_trace_excerpt, LoopOutcome, Termination,
     TraceEntry, DEFAULT_NO_PROGRESS_CAP, DEFAULT_STEP_CAP, MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX,
     WINDOW_CONVERGENCE_NUDGE,
 };
+use crate::contracts::progress::{ProgressClock, TransportLiveness};
+use crate::mcp::aggregator::McpAggregator;
+use crate::model::TurnPhase;
+use crate::provider::tool_calling::ToolTurnRequest;
 use crate::session::materializer::{DispatchDeps, Materializer};
-use crate::session::progress::{ProgressClock, TransportLiveness};
 use crate::session::turn_dispatch::{
     classify_call, dispatch_gated_call, panic_to_transient, CallFace, DispatchAbort, GateCtx,
 };

@@ -17,12 +17,12 @@ use std::sync::Arc;
 
 use toptopduck_lib::approval::{ApprovalResponse, ApprovalSink, ApprovalState, OperationKind};
 use toptopduck_lib::cancel::CancelToken;
+use toptopduck_lib::contracts::loop_contract::{LoopOutcome, Termination, TraceEntry};
+use toptopduck_lib::contracts::outcome::{merge_outcomes, GatewayOutcome};
 use toptopduck_lib::model::{OccupancySnapshot, TurnPhase};
 use toptopduck_lib::runtime::acp::adapter::codex;
 use toptopduck_lib::runtime::acp::engine::{AcpEngine, AcpTurnInput};
 use toptopduck_lib::runtime::acp::wire::{ContentBlock, McpServer};
-use toptopduck_lib::session::loop_contract::{LoopOutcome, Termination, TraceEntry};
-use toptopduck_lib::session::outcome_merge::{merge_outcomes, GatewayOutcome};
 
 /// Resolve the codex fake-CLI binary path.
 fn fake_cli() -> PathBuf {
