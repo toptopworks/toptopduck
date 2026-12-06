@@ -156,11 +156,12 @@ export function ApprovalCard({
                 being asked for -- polite, the SessionPane alert convention
                 (issue #1368). The head row is the card's status slot: the
                 tool name is min-w-0 truncate, so the hint can never be
-                pushed out of the row. The "only" rides two facts outside
-                this card's tree -- the isRoundTripWait predicate and the
-                wait line it gates away; if the gate ever keeps a live
-                region up during suspension, this comment and the LiveRow
-                pin move together. */}
+                pushed out of the row. The activity line's phase mirror
+                (role="status", issue #1614) also stays mounted through
+                suspension, but its content is the phase text alone and stays
+                unchanged for the hold's duration (only the hold's entry may
+                announce the face's change) -- semantically disjoint: the
+                "waiting for a decision" ask remains this hint's alone. */}
             <span
               role="status"
               className="approval-pending-hint ml-auto shrink-0 text-xs text-warning"

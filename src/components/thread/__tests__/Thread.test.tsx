@@ -1525,7 +1525,9 @@ describe("Thread", () => {
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
       expect(screen.getByText("统计一下")).toBeInTheDocument();
-      expect(screen.getByText("思考中")).toBeInTheDocument();
+      // Scope to the visual line: the #1614 live region mirror carries the
+      // same phase word as its own text node (screen.getByText sees two).
+      expect(container.querySelector(".process-toggle")).toHaveTextContent("思考中");
       // The bubble is the settled chat form's own component (#610): the full
       // question + the ask stamp + copy, mounted before any progress event.
       const bubble = container.querySelector(".user-bubble");
@@ -1546,10 +1548,34 @@ describe("Thread", () => {
         step: 2,
         rounds: [],
       };
-      renderThread(
+      const { container } = renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
-      expect(screen.getByText("思考中（第 2 步）")).toBeInTheDocument();
+      // Scope to the visual line: the #1614 live region mirror carries the
+      // same phase words as its own text node (screen.getByText sees two).
+      expect(container.querySelector(".process-toggle")).toHaveTextContent(
+        "思考中（第 2 步）",
+      );
+    });
+
+    it("retires the live region mirror with the live exchange on settle", () => {
+      const liveTurn: LiveTurn = {
+        question: "q",
+        askedAt: ASKED_AT,
+        pausedSince: null,
+        invocationNames: [],
+        step: 1,
+        rounds: [],
+      };
+      const { container, rerender } = renderThread(
+        <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
+      );
+      expect(container.querySelector("[role='status'].activity-announcer")).not.toBeNull();
+      // The settle swap: the live turn retires (liveTurn null) and the
+      // activity line -- the mirror's only host -- leaves the tree, so no
+      // live region lingers over the settled content (#1614).
+      rerender(threadTree({ entries: [], liveTurn: null }));
+      expect(container.querySelector("[role='status'].activity-announcer")).toBeNull();
     });
 
     it("streams round prose, the thinking fold and rows grouped by round", async () => {
