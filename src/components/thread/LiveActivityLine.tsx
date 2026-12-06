@@ -311,9 +311,20 @@ export function LiveActivityLine({
   // decoration riding the status row's own announcement (the
   // WaitElapsedSuffix doctrine), never a stream of its own.
   let activityRow: ReactNode = null;
+  // The activity row's words as ONE string (issue #1614): the live region
+  // mirror's activity half, written by the tool-phase branch and the
+  // between-calls linger branch alike. The thinking-excerpt branch
+  // deliberately leaves it empty -- that row is aria-hidden per-line
+  // decoration (the phase word already carries the state), so its excerpt
+  // never enters the mirror.
+  let activityAnnouncement = "";
   if (!expanded && !pendingHold) {
     const subjectSummary = subject?.summary ?? "";
     if (faceKind !== undefined) {
+      activityAnnouncement =
+        subjectSummary === ""
+          ? liveVerbLabel(intl, faceKind)
+          : `${liveVerbLabel(intl, faceKind)} · ${subjectSummary}`;
       activityRow = (
         <div className="activity-preview-row flex items-center text-[13px] text-muted-foreground">
           <span
@@ -323,8 +334,7 @@ export function LiveActivityLine({
                 : "activity-shimmer"
             }
           >
-            {liveVerbLabel(intl, faceKind)}
-            {subjectSummary !== "" && <>{" · "}{subjectSummary}</>}
+            {activityAnnouncement}
           </span>
         </div>
       );
@@ -342,12 +352,11 @@ export function LiveActivityLine({
         </div>
       );
     } else if (subject !== undefined && !streaming) {
+      activityAnnouncement = `${liveVerbLabel(intl, subject.operationKind)} · ${subject.summary}`;
       activityRow = (
         <div className="activity-preview-row flex items-center text-[13px] text-muted-foreground">
           <span className="activity-shimmer thinking-head-excerpt">
-            {liveVerbLabel(intl, subject.operationKind)}
-            {" · "}
-            {subject.summary}
+            {activityAnnouncement}
           </span>
         </div>
       );
@@ -363,35 +372,73 @@ export function LiveActivityLine({
   // ask stamp derives the elapsed seconds, so the clock never resets across
   // a face rotation or a posture flip (the #1612 re-host of the #1264 turn
   // clock).
+  // The phase text as ONE string: it feeds both the visual status face and
+  // the live region mirror below, so the two can never drift (issue #1614).
+  // The step reads the shared null-as-round-one convention every other
+  // LiveTurn consumer rides (the ?? 1 in useTurnFlow's readers).
+  const step = liveTurn.step ?? 1;
+  const phaseText = runningPhase
+    ? step > 1
+      ? intl.formatMessage(
+          {
+            id: "thread.live.runningStepLead",
+            defaultMessage: "Running (step {step})",
+          },
+          { step },
+        )
+      : intl.formatMessage({ id: "thread.live.runningLead", defaultMessage: "Running" })
+    : step > 1
+      ? intl.formatMessage(
+          {
+            id: "thread.live.thinkingStepLead",
+            defaultMessage: "Thinking (step {step})",
+          },
+          { step },
+        )
+      : intl.formatMessage({ id: "thread.live.thinkingLead", defaultMessage: "Thinking" });
   const face = (
     <>
       <span aria-hidden="true" className="activity-live-dot shrink-0" />
       <span className="activity-shimmer">
-        {runningPhase ? (
-          liveTurn.step !== null && liveTurn.step > 1 ? (
-            <FormattedMessage
-              id="thread.live.runningStepLead"
-              defaultMessage="Running (step {step})"
-              values={{ step: liveTurn.step }}
-            />
-          ) : (
-            <FormattedMessage id="thread.live.runningLead" defaultMessage="Running" />
-          )
-        ) : liveTurn.step !== null && liveTurn.step > 1 ? (
-          <FormattedMessage
-            id="thread.live.thinkingStepLead"
-            defaultMessage="Thinking (step {step})"
-            values={{ step: liveTurn.step }}
-          />
-        ) : (
-          <FormattedMessage id="thread.live.thinkingLead" defaultMessage="Thinking" />
-        )}
+        {phaseText}
         <WaitElapsedSuffix startedAt={liveTurn.askedAt} pausedSince={liveTurn.pausedSince} />
       </span>
     </>
   );
+  // The live region mirror (issue #1614): after #1612 re-hosted the phase
+  // rotation and turn clock here, neither posture's head is a live region
+  // (the fold posture is a disclosure button, the plain posture a bare div),
+  // so the rotation went silent for assistive technology. The mirror mounts
+  // UNCONDITIONALLY beside them -- both postures, expanded included -- as a
+  // role="status" sr-only node carrying the face's words projected to one
+  // text node: the phase text plus, while a tool-phase or linger activity
+  // row shows, its verb + summary. It survives the button/div swap a
+  // canExpand flip makes (the cheapest way both postures announce
+  // identically).
+  //
+  // The elapsed figure never enters (a per-second text change would
+  // announce every tick -- the clock is decoration riding this face), and
+  // the thinking excerpt never enters (aria-hidden per-line churn; the
+  // phase word already names that state). The pending-gate hold empties
+  // the activity half (pendingHold) and the ask's liveness holds the phase
+  // steady -- the gateway pausing on the ask, not any code freeze, is what
+  // keeps the mirror quiet through it (an abandoned ask riding the turn,
+  // #1267, may bump the step and rotate the phase mid-hold); only the
+  // hold's entry changes its text, alongside the card hint mounting; no
+  // separate "awaiting approval" prompt is added,
+  // that ask stays the ApprovalCard's own role="status" hint, and there is no
+  // gate special case. On the settle swap the whole line unmounts and the
+  // region leaves with it. role="status" alone (no aria-live double-write),
+  // the politeness form the triage ruling fixed.
+  const mirrorText =
+    activityAnnouncement === ""
+      ? phaseText
+      : `${activityAnnouncement} · ${phaseText}`;
   return (
     <>
+      <span role="status" className="activity-announcer sr-only">
+        {mirrorText}
+      </span>
       {canExpand ? (
         <FoldToggle
           hookClass="process-toggle"
