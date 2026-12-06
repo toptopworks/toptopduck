@@ -159,7 +159,8 @@ export function ApprovalCard({
                 pushed out of the row. The activity line's phase mirror
                 (role="status", issue #1614) also stays mounted through
                 suspension, but its content is the phase text alone and stays
-                unchanged for the hold's duration (only the hold's entry may
+                unchanged while the gateway pauses on the ask (an abandoned
+                ask may still rotate the phase; only the hold's entry may
                 announce the face's change) -- semantically disjoint: the
                 "waiting for a decision" ask remains this hint's alone. */}
             <span

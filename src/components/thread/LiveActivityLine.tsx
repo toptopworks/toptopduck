@@ -311,10 +311,12 @@ export function LiveActivityLine({
   // decoration riding the status row's own announcement (the
   // WaitElapsedSuffix doctrine), never a stream of its own.
   let activityRow: ReactNode = null;
-  // The tool-form row's words as ONE string (issue #1614): the live region
-  // mirror's activity half. The thinking-excerpt branch deliberately leaves
-  // it empty -- that row is aria-hidden per-line decoration (the phase word
-  // already carries the state), so its excerpt never enters the mirror.
+  // The activity row's words as ONE string (issue #1614): the live region
+  // mirror's activity half, written by the tool-phase branch and the
+  // between-calls linger branch alike. The thinking-excerpt branch
+  // deliberately leaves it empty -- that row is aria-hidden per-line
+  // decoration (the phase word already carries the state), so its excerpt
+  // never enters the mirror.
   let activityAnnouncement = "";
   if (!expanded && !pendingHold) {
     const subjectSummary = subject?.summary ?? "";
@@ -372,23 +374,26 @@ export function LiveActivityLine({
   // clock).
   // The phase text as ONE string: it feeds both the visual status face and
   // the live region mirror below, so the two can never drift (issue #1614).
+  // The step reads the shared null-as-round-one convention every other
+  // LiveTurn consumer rides (the ?? 1 in useTurnFlow's readers).
+  const step = liveTurn.step ?? 1;
   const phaseText = runningPhase
-    ? liveTurn.step !== null && liveTurn.step > 1
+    ? step > 1
       ? intl.formatMessage(
           {
             id: "thread.live.runningStepLead",
             defaultMessage: "Running (step {step})",
           },
-          { step: liveTurn.step },
+          { step },
         )
       : intl.formatMessage({ id: "thread.live.runningLead", defaultMessage: "Running" })
-    : liveTurn.step !== null && liveTurn.step > 1
+    : step > 1
       ? intl.formatMessage(
           {
             id: "thread.live.thinkingStepLead",
             defaultMessage: "Thinking (step {step})",
           },
-          { step: liveTurn.step },
+          { step },
         )
       : intl.formatMessage({ id: "thread.live.thinkingLead", defaultMessage: "Thinking" });
   const face = (
@@ -406,17 +411,21 @@ export function LiveActivityLine({
   // so the rotation went silent for assistive technology. The mirror mounts
   // UNCONDITIONALLY beside them -- both postures, expanded included -- as a
   // role="status" sr-only node carrying the face's words projected to one
-  // text node: the phase text plus, while a tool-form activity row shows,
-  // its verb + summary. It survives the button/div swap a canExpand flip
-  // makes (the cheapest way both postures announce identically).
+  // text node: the phase text plus, while a tool-phase or linger activity
+  // row shows, its verb + summary. It survives the button/div swap a
+  // canExpand flip makes (the cheapest way both postures announce
+  // identically).
   //
   // The elapsed figure never enters (a per-second text change would
   // announce every tick -- the clock is decoration riding this face), and
   // the thinking excerpt never enters (aria-hidden per-line churn; the
-  // phase word already names that state). A gate hold holds the phase steady
-  // and empties the activity half (pendingHold), so the mirror is silent for
-  // the hold's duration -- only the hold's entry changes its text, alongside
-  // the card hint mounting; no separate "awaiting approval" prompt is added,
+  // phase word already names that state). The pending-gate hold empties
+  // the activity half (pendingHold) and the ask's liveness holds the phase
+  // steady -- the gateway pausing on the ask, not any code freeze, is what
+  // keeps the mirror quiet through it (an abandoned ask riding the turn,
+  // #1267, may bump the step and rotate the phase mid-hold); only the
+  // hold's entry changes its text, alongside the card hint mounting; no
+  // separate "awaiting approval" prompt is added,
   // that ask stays the ApprovalCard's own role="status" hint, and there is no
   // gate special case. On the settle swap the whole line unmounts and the
   // region leaves with it. role="status" alone (no aria-live double-write),

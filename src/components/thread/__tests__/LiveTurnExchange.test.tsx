@@ -1744,10 +1744,35 @@ describe("LiveTurnExchange activity line live region mirror (issue #1614)", () =
     );
   });
 
-  it("unmounts the mirror with the activity line on the settle swap", () => {
-    const view = renderExchange(runningTurn());
-    expect(announcer(view.container)).not.toBeNull();
-    view.unmount();
-    expect(announcer(view.container)).toBeNull();
+  it("keeps the mirror's DOM node alive across a canExpand posture flip", () => {
+    // The unconditional mount's whole point: the plain status div becomes
+    // the fold button when the first evidence lands behind the fold, and
+    // the mirror must ride that swap as the SAME DOM node -- a remount
+    // would drop the live-region registration between announcements.
+    const plain = liveTurnWith(undefined);
+    plain.step = 1;
+    plain.rounds = [];
+    const view = renderExchange(plain);
+    expect(view.container.querySelector("button.process-toggle")).toBeNull();
+    const node = announcer(view.container);
+    expect(node).not.toBeNull();
+    const fold = liveTurnWith(undefined);
+    fold.step = 1;
+    fold.rounds = [{ rows: [settledRow()] }];
+    view.rerender(exchangeEl(fold));
+    expect(view.container.querySelector("button.process-toggle")).not.toBeNull();
+    expect(announcer(view.container)).toBe(node);
+  });
+
+  it("reads phase-only while expanded (the activity half is gated away)", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 1;
+    turn.rounds = [{ text: "第一轮已收口。", rows: [settledRow()] }];
+    const view = renderExchange(turn);
+    expect(announcer(view.container)?.textContent).toBe("读取 · SELECT 1 · 思考中");
+    fireEvent.click(view.container.querySelector("button.process-toggle")!);
+    // The expand face owns both signals at full width: the linger's words
+    // leave the mirror with the visual row, the phase stays announced.
+    expect(announcer(view.container)?.textContent).toBe("思考中");
   });
 });
