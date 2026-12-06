@@ -91,10 +91,11 @@ export interface CreateSessionReply {
 // One recent-workspace row from the registry's LRU view (ADR-0138, issue
 // #1384): the canonical path (the create_session binding value) + the
 // display label (the record's title, defaulting to the directory tail -- a
-// full path is never the display face). `explicit` marks the sidebar's
-// workspace-section members (issue #1392); `exists` lets the selector keep
-// its existence filter on the now-unfiltered listing. Mirrors
-// `commands::RecentWorkspace`.
+// full path is never the display face). `explicit` gates the three
+// user-facing surfaces that list registry records -- the sidebar's
+// workspace section, the tray suffix, and the session-creation picker
+// (issue #1392); `exists` lets the selector keep its existence filter on
+// the now-unfiltered listing. Mirrors `commands::RecentWorkspace`.
 export interface RecentWorkspace {
   path: string;
   label: string;

@@ -315,7 +315,7 @@ describe("App cold-start workspace selector wiring (issue #1384)", () => {
     vi.clearAllMocks();
     vi.mocked(listLiveSessions).mockResolvedValue([]);
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
-      { path: "/w/demo", label: "demo", explicit: false, exists: true },
+      { path: "/w/demo", label: "demo", explicit: true, exists: true },
     ], degraded: false });
     vi.mocked(createSession).mockResolvedValue({
       session_id: "sess-1",
@@ -336,7 +336,13 @@ describe("App cold-start workspace selector wiring (issue #1384)", () => {
 
     // Stage the pick through the popover; the pill flips to the bound face.
     fireEvent.click(screen.getByRole("button", { name: "Select workspace" }));
-    fireEvent.click(await screen.findByRole("button", { name: "demo" }));
+    // The explicit record also rides the sidebar's workspace section, so
+    // scope the row query to the picker's popover dialog.
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "demo",
+      }),
+    );
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Workspace: demo" }),
