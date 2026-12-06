@@ -11,11 +11,9 @@ pub mod derived_source;
 pub(crate) mod engine;
 pub mod ingest;
 pub mod inline_materialize;
-pub mod loop_contract;
 pub mod loop_runtime;
 pub mod materializer;
-pub mod outcome_merge;
-pub(crate) mod progress;
+pub(crate) mod outcome_projection;
 pub mod recipe_persister;
 pub mod resume;
 mod rows_io;
@@ -42,6 +40,7 @@ use engine::AdminEngine;
 
 use crate::approval::{ApprovalRequestBody, ApprovalResponse, ApprovalSink, ApprovalState};
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::LoopRound;
 use crate::ingest::schema::quote_ident;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DatasetProvenance, DeleteImpactEntry, ExportRowsError,
@@ -57,7 +56,6 @@ use crate::persistence::SaveError;
 use crate::provider::keychain::KeychainStore;
 use crate::provider::{Provider, UnwiredProvider};
 use crate::runtime::acp::adapter::AdapterSpec;
-use crate::session::loop_contract::LoopRound;
 use crate::session::materializer::{CachedDerivedRef, Materializer, RealMaterializer};
 use crate::session::store::ClosingFlag;
 use crate::turn_window;
@@ -488,7 +486,7 @@ pub struct SessionRuntimeFacts {
     /// a resume restores it. `None` for an external runtime's pair and for
     /// recipes persisted before the field.
     pub posture_endpoint: Option<String>,
-    pub cached_discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
+    pub cached_discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     pub last_runtime: Option<LastRuntime>,
     /// The session's workspace binding (ADR-0137, issue #1381): the canonical
     /// directory agent-authored processes work in, fixed at creation
@@ -686,7 +684,7 @@ pub struct Session {
     external_runtime: Option<AdapterSpec>,
     /// The last external turn's discovered model / thought-level catalog
     /// (ADR-0095). See [`Self::last_discovered_runtime`].
-    last_discovered_runtime: Option<crate::session::loop_contract::DiscoveredRuntime>,
+    last_discovered_runtime: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     /// The single source of truth for the session-level model / thought-level
     /// selections + the discovery cache (ADR-0095). Mirrored from the handle
     /// at each turn top (the same pattern as [`Self::external_runtime`]) and
@@ -1009,7 +1007,7 @@ impl Session {
     /// idempotent.
     pub fn last_discovered_runtime(
         &self,
-    ) -> Option<crate::session::loop_contract::DiscoveredRuntime> {
+    ) -> Option<crate::contracts::loop_contract::DiscoveredRuntime> {
         self.last_discovered_runtime.clone()
     }
 
@@ -1023,7 +1021,7 @@ impl Session {
     /// (issue #530).
     pub fn set_last_discovered_runtime(
         &mut self,
-        discovered: crate::session::loop_contract::DiscoveredRuntime,
+        discovered: crate::contracts::loop_contract::DiscoveredRuntime,
     ) {
         self.runtime_facts.cached_discovered = Some(discovered.clone());
         self.last_discovered_runtime = Some(discovered);
@@ -1892,7 +1890,8 @@ impl Session {
     }
 }
 
-// The gateway/ACP outcome merge family lives in `outcome_merge` (#1106;
+// The gateway/ACP outcome merge lives in the contract layer (`contracts::outcome`);
+// the turn-record projection remains here as `outcome_projection` (#1106;
 // ADR-0085 trace merge, #299 slice 9c).
 
 /// Current Unix epoch time in milliseconds (ADR-0103, issue #608): the
@@ -1930,13 +1929,6 @@ fn clamp_settle(now: Option<u64>, asked: Option<u64>) -> Option<u64> {
 /// literal -- a rename caught by those tests failing loudly, the same
 /// drift guard `ENV_PORT` in `turn_runner` documents.
 pub(crate) const ACP_BRIDGE_BIN_ENV: &str = "TOPTOPDUCK_ACP_BRIDGE_BIN";
-
-/// The MCP server name advertised in the bridge descriptor (the CLI sees this
-/// as the MCP server's `name`). Load-bearing beyond trace clarity: the
-/// claude-code adapter's `--allowedTools` value and the ACP engine's gateway
-/// tool-name prefix both derive from it (issue #800) — literal copies guarded
-/// by tests.
-pub(crate) const GATEWAY_SERVER_NAME: &str = "toptopduck-gateway";
 
 /// A no-op [`ApprovalSink`] for the [`Session::ask`] facade (tests and other
 /// callers outside the command boundary). Built-in tools classify Allow at the

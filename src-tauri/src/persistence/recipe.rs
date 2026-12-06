@@ -21,12 +21,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::OperationKind;
+use crate::contracts::loop_contract::{reduced_trace, LoopRound, TraceEntry};
 use crate::model::ThinkingTrace;
 use crate::model::{
     CancelledReason, RectifyProvenance, SkillLifecycleEvent, SkillLifecycleKind, SkillProvenance,
     SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, TextKind, TurnFailure,
 };
-use crate::session::loop_contract::{reduced_trace, LoopRound, TraceEntry};
 
 /// Recipe format version (ADR-0036). Opening routes on this value: equal
 /// -> normal; lower -> forward-migrate; higher -> honest refuse. v1's
@@ -867,7 +867,7 @@ pub struct Recipe {
     /// the selector immediately instead of waiting for the next turn's
     /// handshake re-discovery. Optional for old-recipe compatibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
+    pub cached_discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     /// The runtime the session's last effective segment header names
     /// (ADR-0102 Decision 1): stamped at the segment's two effective points
     /// -- turn end, from the turn's attribution snapshot, and a posture
@@ -1062,7 +1062,7 @@ impl Recipe {
         mut self,
         model: Option<String>,
         thought_level: Option<String>,
-        cached_discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
+        cached_discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
         last_runtime: Option<LastRuntime>,
     ) -> Recipe {
         self.model = model;
@@ -2472,7 +2472,7 @@ mod tests {
         let layered = recipe.with_session_runtime_facts(
             Some("fake-opus".into()),
             Some("high".into()),
-            Some(crate::session::loop_contract::DiscoveredRuntime {
+            Some(crate::contracts::loop_contract::DiscoveredRuntime {
                 models: vec!["fake-opus".into()],
                 current_model: Some("fake-opus".into()),
                 thought_levels: vec!["low".into(), "high".into()],

@@ -32,6 +32,7 @@ use crate::approval::{
     ApprovalRequestBody, ApprovalResponse, ApprovalSink, AuthMode, ParamValue, ToolKey,
 };
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::DiscoveredRuntime;
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use crate::mcp::McpClient;
 use crate::model::{
@@ -55,7 +56,6 @@ use crate::runtime::acp::catalog_store::{
 use crate::runtime::acp::user_adapter_store::{
     is_valid_command_token, mint_user_adapter_id, UserAdapterRow, UserAdapterStore,
 };
-use crate::session::loop_contract::DiscoveredRuntime;
 use crate::session::store::{SessionError, SessionHandle, SessionId, SessionStore};
 use crate::session::{
     PosturePair, RenameSessionError, ResumeEvent, ResumeProgress, Session, SessionRuntimeFacts,

@@ -66,6 +66,7 @@ pub mod analysis_tools;
 pub mod app_config;
 pub mod approval;
 pub mod cli_tools;
+pub mod contracts;
 pub mod ingest;
 pub mod mcp;
 pub mod model;

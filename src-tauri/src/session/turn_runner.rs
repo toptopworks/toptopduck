@@ -16,7 +16,7 @@
 //!
 //! The shape is an `impl super::Session` block, not the standalone TurnRunner
 //! struct ADR-0053 Decision 1 drew: that struct's roles evolved into the
-//! materializer / loop_runtime / outcome_merge species with the session
+//! materializer / loop_runtime / outcome_projection species with the session
 //! state borrowed per turn through `DispatchDeps` (Decision 2/4) -- the
 //! boundary, not the struct, is what this file holds.
 
@@ -25,6 +25,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::approval::{ApprovalSink, ApprovalState};
+use crate::contracts::loop_contract::{LoopOutcome, LoopRound};
+use crate::contracts::outcome::merge_outcomes;
+use crate::contracts::GATEWAY_SERVER_NAME;
 use crate::mcp::config::McpServerConfig;
 use crate::model::{TurnFailure, TurnOutcome, TurnPhase, TurnPhaseSink, TurnRecord, TurnRuntime};
 use crate::provider::keychain::KeychainStore;
@@ -33,15 +36,14 @@ use crate::runtime::acp::adapter::{detect_adapter, AdapterSpec};
 use crate::runtime::acp::engine::{AcpEngine, AcpTurnInput};
 use crate::runtime::acp::wire::McpServer;
 use crate::runtime::gateway::server::{bind_gateway, serve_connection, GatewayCtx};
-use crate::session::loop_contract::{LoopOutcome, LoopRound};
 use crate::session::loop_runtime;
 use crate::session::materializer::DispatchDeps;
-use crate::session::outcome_merge::{merge_outcomes, turn_outcome_from_loop};
+use crate::session::outcome_projection::turn_outcome_from_loop;
 use crate::session::skills::SkillTurnState;
 use crate::skills::SkillPromptFragment;
 use crate::turn_window;
 
-use super::{now_epoch_ms, TimelineEntry, ACP_BRIDGE_BIN_ENV, GATEWAY_SERVER_NAME};
+use super::{now_epoch_ms, TimelineEntry, ACP_BRIDGE_BIN_ENV};
 
 /// The per-turn borrowed data inputs for [`super::Session::ask_with_phase`] (issue
 /// #378): the effective MCP servers, the keychain for secret env resolution,

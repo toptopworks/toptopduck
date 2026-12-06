@@ -41,11 +41,11 @@ use rig_core::completion::CompletionModel as _;
 use rig_core::providers::{anthropic, openai};
 
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::Termination;
 use crate::model::Protocol;
 use crate::provider::http::validate_http_base_url;
 use crate::provider::output_cap;
 use crate::provider::{Provider, TurnModelFacts};
-use crate::session::loop_contract::Termination;
 
 use super::transport::LivenessClient;
 use super::LoopRuntime;

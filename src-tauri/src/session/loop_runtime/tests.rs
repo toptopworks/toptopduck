@@ -29,6 +29,7 @@ use crate::analysis_tools::builtin_table;
 use crate::analysis_tools::test_support::inert_deps_with_temp;
 use crate::approval::{ApprovalResponse, ApprovalSink, ApprovalState};
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{LoopOutcome, Termination, MAX_WINDOW_RESUMES};
 use crate::mcp::aggregator::McpAggregator;
 use crate::model::{SourceKind, TurnPhase};
 use crate::provider::tool_calling::{
@@ -36,7 +37,6 @@ use crate::provider::tool_calling::{
 };
 use crate::provider::{Provider, ProviderError};
 use crate::session::engine::AdminEngine;
-use crate::session::loop_contract::{LoopOutcome, Termination, MAX_WINDOW_RESUMES};
 use crate::session::loop_runtime::LoopRuntime;
 use crate::session::materializer::RealMaterializer;
 use crate::util::ACCUM_MAX_BYTES;
@@ -1716,7 +1716,7 @@ fn loop_detection_refuses_identical_arguments_then_aborts() {
     // Trace-side: every model-issued call keeps an honest row -- the first
     // two succeed, the refused pair land as failed entries carrying the
     // refusal.
-    let calls: Vec<&crate::session::loop_contract::TraceEntry> =
+    let calls: Vec<&crate::contracts::loop_contract::TraceEntry> =
         outcome.trace.iter().flat_map(|r| r.calls.iter()).collect();
     assert_eq!(calls.len(), 4, "one row per model-issued call");
     assert_eq!(
@@ -1884,7 +1884,7 @@ fn mixed_batch_repetitions_accumulate_across_rounds() {
     // the abort -- its sibling lands gate-cancelled at the loop top (the
     // run is over; the mid-batch check precedes the screen), owing no
     // row of its own.
-    let calls: Vec<&crate::session::loop_contract::TraceEntry> =
+    let calls: Vec<&crate::contracts::loop_contract::TraceEntry> =
         outcome.trace.iter().flat_map(|r| r.calls.iter()).collect();
     assert_eq!(calls.len(), 7, "one row per screened call");
     assert_eq!(
