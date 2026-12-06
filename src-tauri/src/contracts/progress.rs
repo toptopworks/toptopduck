@@ -36,6 +36,10 @@
 //! guard's drop clears the slot, the last strong reference dies, and the
 //! poll loop exits on its next upgrade failure. No explicit disarm signal,
 //! and the thread cannot outlive its turn by more than one poll interval.
+//!
+//! The watchdog's two error logs keep the pre-move target `toptopduck::session`
+//! so log filtering stays continuous across the lift (same rationale as the
+//! panic renderer's dispatch target).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

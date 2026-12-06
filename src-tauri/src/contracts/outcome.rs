@@ -6,7 +6,10 @@
 //! rows with engine echoes (by name or through the `mcp_invoke` pool) so one
 //! call is one audited row. Deterministic functions only -- no row reads,
 //! persistence, or turn driving. The projection onto the turn-record outcome
-//! stays in the session domain (`session::outcome_projection`).
+//! stays in the session domain (`session::outcome_projection`). The two merge
+//! warnings keep the pre-move target `toptopduck::session` so log filtering
+//! stays continuous across the lift (same rationale as the panic renderer's
+//! dispatch target).
 
 use std::collections::{HashMap, VecDeque};
 

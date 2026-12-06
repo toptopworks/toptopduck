@@ -1890,10 +1890,6 @@ impl Session {
     }
 }
 
-// The gateway/ACP outcome merge lives in the contract layer (`contracts::outcome`);
-// the turn-record projection remains here as `outcome_projection` (#1106;
-// ADR-0085 trace merge, #299 slice 9c).
-
 /// Current Unix epoch time in milliseconds (ADR-0103, issue #608): the
 /// clock the turn's `asked_at` / `settled_at` timestamps read. Millisecond
 /// precision matches the timestamp grain the chat projection renders. A

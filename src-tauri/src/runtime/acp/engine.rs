@@ -2946,8 +2946,9 @@ mod tests {
     }
 
     /// The prefix literal tracks the canonical gateway server name (the
-    /// bridge descriptor's name in session/mod.rs) — a rename there must fail
-    /// here instead of silently unmapping the gateway lane.
+    /// bridge descriptor's constant, `crate::contracts::GATEWAY_SERVER_NAME`)
+    /// — a rename there must fail here instead of silently unmapping the
+    /// gateway lane.
     #[test]
     fn gateway_tool_prefix_tracks_gateway_server_name() {
         assert_eq!(
