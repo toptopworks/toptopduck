@@ -154,6 +154,18 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
     ).toBeInTheDocument();
   });
 
+  it("a plain-path row shows its path verbatim, no prefix to strip", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      { path: "/w/alpha", label: "alpha", explicit: true, exists: true },
+    ], degraded: false });
+    renderPicker(null);
+    openPopover();
+    fireEvent.pointerMove(await screen.findByRole("button", { name: "alpha" }));
+    expect(
+      await screen.findByText("/w/alpha"),
+    ).toBeInTheDocument();
+  });
+
   it("the bound face shows the label and the undo row clears the pending value", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [], degraded: false });
     const onChange = vi.fn();
@@ -186,12 +198,18 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
 
   it("the recent list shows the freshest 10 only", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({
-      workspaces: Array.from({ length: 12 }, (_, i) => ({
-        path: `/w/ws-${i + 1}`,
-        label: `ws-${i + 1}`,
-        explicit: true,
-        exists: true,
-      })),
+      workspaces: [
+        // The lazily-minted date workspace rides the LRU head in the real
+        // registry: the cap must slice the explicit set, not the raw
+        // listing, or the tenth explicit row falls off the capped view.
+        { path: "/w/2026-12-06-10-30-28", label: "2026-12-06-10-30-28", explicit: false, exists: true },
+        ...Array.from({ length: 12 }, (_, i) => ({
+          path: `/w/ws-${i + 1}`,
+          label: `ws-${i + 1}`,
+          explicit: true,
+          exists: true,
+        })),
+      ],
       degraded: false,
     });
     renderPicker(null);
@@ -204,6 +222,9 @@ describe("ComposerWorkspacePicker (issue #1384)", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "ws-12" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "2026-12-06-10-30-28" }),
     ).not.toBeInTheDocument();
   });
 

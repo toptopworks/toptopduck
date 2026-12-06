@@ -44,9 +44,9 @@ import { LABEL_HIDE_NARROW } from "./composer-visual";
 // changes the LRU order.
 //
 // The floating layer's content (issue #1393): a search box riding the same
-// scroll band as the list (typing widens the data face to the full explicit
-// registry -- the second recall channel for older workspaces; the untyped
-// view keeps the top 10 cap), row faces aligned to the reference product (folder icon
+// scroll band as the list (typing widens the data face to the full explicit,
+// still-existing set -- the second recall channel for older workspaces; the
+// untyped view keeps the top 10 cap), row faces aligned to the reference product (folder icon
 // leading, accent check trailing, the selected row on the accent pair), and
 // a "New workspace" entry that closes the layer and opens a naming MODAL
 // (the reference product's create flow): creating mints the named directory
@@ -143,9 +143,10 @@ export function ComposerWorkspacePicker({
   const recent = (data?.workspaces ?? []).filter(
     (w) => w.exists && w.explicit,
   );
-  // The typed view widens to the full EXPLICIT registry (issue #1393's
-  // second recall channel -- the implicit date workspaces stay out of both
-  // views); the untyped view keeps the top-10 cap.
+  // The typed view widens to the full explicit, still-existing set (issue
+  // #1393's second recall channel -- the implicit date workspaces stay out
+  // of both views, and so do dangling records); the untyped view keeps the
+  // top-10 cap.
   const trimmedQuery = query.trim().toLowerCase();
   const visible = trimmedQuery
     ? recent.filter((w) => rowMatches(w, trimmedQuery))

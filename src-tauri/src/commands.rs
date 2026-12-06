@@ -432,9 +432,11 @@ pub fn create_session(
 /// One recent-workspace row for the session-creation selector (ADR-0138,
 /// issue #1384): the canonical path (the `create_session` binding value)
 /// and the display label (the record's title, defaulting to the directory
-/// tail -- a full path is never the display face). `explicit` marks the
-/// sidebar section's members (issue #1392); `exists` lets the frontend keep
-/// the selector's existence filter on the now-unfiltered listing.
+/// tail -- a full path is never the display face). `explicit` gates the
+/// three user-facing surfaces that list registry records -- the sidebar's
+/// workspace section, the tray suffix, and the session-creation picker
+/// (issue #1392); `exists` lets the frontend keep the selector's existence
+/// filter on the now-unfiltered listing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RecentWorkspace {
     pub path: String,
