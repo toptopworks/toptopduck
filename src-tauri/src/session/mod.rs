@@ -9,6 +9,7 @@ pub mod artifacts;
 mod companion;
 pub mod derived_source;
 pub(crate) mod engine;
+pub(crate) mod gateway;
 pub mod ingest;
 pub mod inline_materialize;
 pub mod loop_runtime;

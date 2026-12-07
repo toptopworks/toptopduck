@@ -1,7 +1,7 @@
 //! User-configured external MCP servers (ADR-0076, issue #301).
 //!
 //! This module is the domain layer for the app's MCP concerns. The gateway
-//! (`crate::runtime::gateway`) is the single enforcement point for tool-call
+//! (`crate::session::gateway`) is the single enforcement point for tool-call
 //! trust (ADR-0076/0080); this module owns the connection descriptors + the
 //! secrets contract that gateway consumes to aggregate an enabled server's
 //! tools into the advertised table.
@@ -23,7 +23,7 @@
 
 /// The MCP protocol version the gateway speaks on both ends (ADR-0076). The
 /// client ([`client`]) advertises it at `initialize`; the server-side initialize
-/// response ([`crate::runtime::gateway`]) echoes it. Pinned in one place so the
+/// response ([`crate::session::gateway`]) echoes it. Pinned in one place so the
 /// gateway's two ends never diverge; the server may negotiate via its
 /// initialize result, which the gateway logs but does not otherwise act on in
 /// slice C1. The `mcp-fake-server` test fixture mirrors this literal (see

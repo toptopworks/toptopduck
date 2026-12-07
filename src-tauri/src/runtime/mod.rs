@@ -10,16 +10,12 @@
 //! ([`acp::adapter::AdapterSpec`]); the engine does detection / launch / parse
 //! with zero per-CLI code branches.
 //!
-//! This first slice (9a) lands the adapter engine + the ACP wire subset + a
-//! fake-CLI fixture (test seam C) + engine integration tests. The thin bridge
-//! process that the CLI launches to reach the app-side MCP gateway, the gateway
-//! stdio server, and the live `Session::ask` wiring are subsequent slices
-//! (9b / 9c) -- they depend on the still-open transport decision
-//! (ADR-0076/0081 未决: bridge distribution shape, gateway process boundary).
+//! The app-side MCP gateway the bridge connects back to lives in
+//! [`crate::session::gateway`]: it borrows the session's live resources, so it
+//! belongs to the session domain rather than the adapter layer.
 //!
 //! Statelessness (ADR-0076): each turn is `session/new` + `session/prompt` with
 //! the full windowed context. `session/load` (upstream-persistent sessions) is
 //! deliberately NOT used -- the app owns all authoritative state.
 
 pub mod acp;
-pub(crate) mod gateway;

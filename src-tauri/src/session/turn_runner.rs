@@ -35,7 +35,7 @@ use crate::provider::prompt::ResponseLocale;
 use crate::runtime::acp::adapter::{detect_adapter, AdapterSpec};
 use crate::runtime::acp::engine::{AcpEngine, AcpTurnInput};
 use crate::runtime::acp::wire::McpServer;
-use crate::runtime::gateway::server::{bind_gateway, serve_connection, GatewayCtx};
+use crate::session::gateway::server::{bind_gateway, serve_connection, GatewayCtx};
 use crate::session::loop_runtime;
 use crate::session::materializer::DispatchDeps;
 use crate::session::outcome_projection::turn_outcome_from_loop;

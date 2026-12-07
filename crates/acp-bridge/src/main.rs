@@ -10,7 +10,7 @@
 //! (ADR-0085: the bridge is transport only). The MCP stdio transport already
 //! carries one JSON-RPC message per line; the bridge forwards that identical
 //! framing on both sides, so it has nothing to parse. All semantics live in the
-//! gateway (`toptopduck_lib::runtime::gateway::server::serve_connection`):
+//! gateway (`toptopduck_lib::session::gateway::server::serve_connection`):
 //! approval, dispatch, materialization. Keeping this binary protocol-blind is
 //! what lets the gateway stay the single enforcement point. (The bounded-line
 //! handshake reader below is the one shared piece -- it lives in the
