@@ -388,6 +388,26 @@ pub struct WorkingSetRow {
     pub shared_entry_name: Option<String>,
 }
 
+/// One candidate row of the composer's `@` dataset picker (ADR-0160 D3): the
+/// reference name the insertion writes plus the display label, origin, and
+/// liveness a row renders. Shared rows carry the session-side authoritative
+/// name -- the pre-assigned alias when private history forced a de-conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MentionDatasetRow {
+    /// The name the `@` token spells: the working-set reference name, or the
+    /// shared entry's session-side alias.
+    pub reference_name: String,
+    /// The row's display label (ADR-0037).
+    pub display_name: String,
+    /// Derived origin, same derivation as [`WorkingSetRow::provenance`].
+    pub provenance: DatasetProvenance,
+    /// True for the dataset the next question would default to.
+    pub is_active: bool,
+    /// Shared rows only: the manifest's store file is gone (ADR-0141 D8 --
+    /// kept and flagged, never hidden).
+    pub file_missing: bool,
+}
+
 /// Why auto-tidy couldn't confidently rectify one sheet (issue #750). The
 /// variants mirror `auto_tidy`'s [`NeedsGuidance`](crate::ingest::tidy::TidyOutcome)
 /// discrimination points one for one, so the guided-load dialog can name under

@@ -4,13 +4,10 @@ import { cn } from "@/lib/utils";
 import { useEffect, useRef } from "react";
 
 import { fmtError } from "../../lib/error-presentation";
-import {
-  findQueryMatches,
-  normalizeSearchQuery,
-} from "../../lib/searchMatcher";
-import type { ReactNode } from "react";
+import { highlightMatches } from "../../lib/highlightMatches";
+import { normalizeSearchQuery } from "../../lib/searchMatcher";
 import type { SkillEntry } from "../../types/skills";
-import { skillPickerOptionId, type SkillPickerMode } from "./skillPickerLogic";
+import { pickerOptionId, type SkillPickerMode } from "./skillPickerLogic";
 
 // The floating picker surface of the composer (ADR-0112, issue #716). One
 // component, two presentation modes: mode "global" ("/") renders the group
@@ -120,7 +117,7 @@ export function SkillPickerPanel({
         {skills.map((skill, index) => (
           <li
             key={skill.name}
-            id={skillPickerOptionId(id, index)}
+            id={pickerOptionId(id, index)}
             ref={index === highlightIndex ? activeOptionRef : undefined}
             role="option"
             aria-selected={index === highlightIndex}
@@ -190,27 +187,4 @@ export function SkillPickerPanel({
       )}
     </div>
   );
-}
-
-/** Split `text` around every case-insensitive occurrence of the trimmed
- *  query, wrapping each hit in a foreground span. An empty query returns the
- *  plain string -- no spans, no dimming. The needle and the haystack-side
- *  case folding are the shared search core's, so highlighting moves with
- *  matching if the core ever changes. */
-function highlightMatches(text: string, query: string): ReactNode {
-  const q = normalizeSearchQuery(query);
-  if (q === null) return text;
-  const parts: ReactNode[] = [];
-  let cursor = 0;
-  for (const at of findQueryMatches(text, q)) {
-    if (at > cursor) parts.push(text.slice(cursor, at));
-    parts.push(
-      <span key={at} className="text-foreground">
-        {text.slice(at, at + q.length)}
-      </span>,
-    );
-    cursor = at + q.length;
-  }
-  parts.push(text.slice(cursor));
-  return parts;
 }

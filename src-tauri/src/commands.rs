@@ -1356,6 +1356,21 @@ pub async fn list_working_set(
     with_session_lock_off_thread(&handle, |s| Ok(s.list_rows())).await
 }
 
+/// The composer `@` picker's candidate list (ADR-0160 D3): the session's
+/// non-stale working-set rows (active first) plus the bound workspace's
+/// shared entries not attached here, each carrying its session-side
+/// authoritative name. Pre-assigns those names (the dead-card reservation),
+/// so this read face is not side-effect free -- the alias it shows is the
+/// alias the first SQL reference resolves to.
+#[tauri::command]
+pub async fn list_mention_datasets(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+) -> Result<Vec<crate::model::MentionDatasetRow>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, |s| Ok(s.mention_datasets())).await
+}
+
 #[tauri::command]
 pub async fn active_dataset(
     store: State<'_, Arc<SessionStore>>,

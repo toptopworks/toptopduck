@@ -671,6 +671,7 @@ pub fn run() {
             commands::guidance_window,
             commands::discard_guided_retention,
             commands::list_working_set,
+            commands::list_mention_datasets,
             commands::active_dataset,
             commands::get_dataset,
             commands::rename_dataset,
