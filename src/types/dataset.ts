@@ -105,6 +105,20 @@ export type WorkingSetRow = DatasetDescriptor & {
   shared_entry_name?: string;
 };
 
+// One candidate row of the composer's "@" dataset picker (ADR-0160 D3): the
+// reference name the insertion writes (a shared row carries its session-side
+// authoritative alias) plus the display label, origin, and liveness a row
+// renders. Mirrors the Rust `MentionDatasetRow`.
+export interface MentionDatasetRow {
+  reference_name: string;
+  display_name: string;
+  provenance: DatasetProvenance;
+  is_active: boolean;
+  // Shared rows only: the manifest's store file is gone (kept and flagged,
+  // never hidden -- ADR-0141 D8).
+  file_missing: boolean;
+}
+
 // Why a result_N went stale (issue #40/#41/#1712, mirrors the Rust
 // StaleReason). Independent of SourceLifecycleKind: a result can also be
 // invalidated by its own discard, which is not a source event and appends no

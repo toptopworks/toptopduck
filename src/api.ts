@@ -12,6 +12,7 @@ import type {
   GuidanceRequest,
   LineageView,
   LoadOutcome,
+  MentionDatasetRow,
   RowPage,
   SheetGuidance,
   WorkingSetRow,
@@ -505,6 +506,13 @@ export async function discardGuidedRetention(sessionId: string): Promise<void> {
 // materialized result_N, read from the backend's runtime truth at list time.
 export async function listWorkingSet(sessionId: string): Promise<WorkingSetRow[]> {
   return invoke<WorkingSetRow[]>("list_working_set", { sessionId });
+}
+
+// The composer "@" picker's candidate list (ADR-0160 D3). Pre-assigns the
+// unmounted shared entries' session aliases (dead-card reservation) -- the
+// call is read-plus-reserve, not pure read.
+export async function listMentionDatasets(sessionId: string): Promise<MentionDatasetRow[]> {
+  return invoke<MentionDatasetRow[]>("list_mention_datasets", { sessionId });
 }
 
 export async function activeDataset(sessionId: string): Promise<DatasetDescriptor | null> {

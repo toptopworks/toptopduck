@@ -389,6 +389,12 @@ pub fn build_tool_system_prompt(
     out
 }
 
+/// The dataset-reference note (ADR-0160 D5): the question's `@<reference
+/// name>` is free text; the tool's `sql` argument still uses the dataset's
+/// `sql_ref` verbatim. One constant inside [`render_schema_context`], so the
+/// built-in and ACP surfaces cannot drift.
+const DATASET_MENTION_NOTE: &str = "提问中的 `@引用名` 只是点名下面的数据集（提示词自由文本）；工具调用的 sql 参数仍须原样使用该数据集的 sql_ref。\n";
+
 /// Render the per-turn data context block appended to the system prompt: each
 /// working-set dataset's reference name, its `sql_ref` FROM fragment, columns
 /// (name hidden when type-only per ADR-0011), row count, and sample rows when
@@ -400,6 +406,10 @@ pub fn build_tool_system_prompt(
 pub fn render_schema_context(request: &ProviderRequest) -> String {
     let mut out = String::new();
     out.push_str("\n\n【数据上下文】\n");
+    // ADR-0160 D5: the @ reference note rides the heading, so both assembly
+    // surfaces (built-in and ACP) carry the identical sentence by
+    // construction.
+    out.push_str(DATASET_MENTION_NOTE);
     if request.datasets.is_empty() {
         out.push_str("（当前没有已加载的数据集。）\n");
         return out;
@@ -641,6 +651,23 @@ mod tests {
 
         let empty = render_schema_context(&request(Vec::new(), None));
         assert!(empty.contains("没有已加载的数据集"));
+    }
+
+    /// ADR-0160 D5: the dataset-reference note rides the data-context heading
+    /// in BOTH assembly surfaces, verbatim -- one constant inside
+    /// `render_schema_context`, so the built-in and ACP prompts cannot drift.
+    #[test]
+    fn both_assembly_surfaces_carry_the_dataset_mention_note() {
+        let req = request(vec![ds("sales", r#""sales".data"#)], None);
+        let builtin = build_tool_system_prompt(&req, ResponseLocale::ZhCN, &[], &[]);
+        let acp = build_acp_context_block(&req, ResponseLocale::ZhCN);
+        let heading = format!("【数据上下文】\n{DATASET_MENTION_NOTE}");
+        assert!(builtin.contains(&heading), "built-in surface note missing");
+        assert!(acp.contains(&heading), "ACP surface note missing");
+        // The empty-datasets face carries it too (the note precedes the
+        // early return).
+        let empty = render_schema_context(&request(Vec::new(), None));
+        assert!(empty.contains(&heading), "empty-context note missing");
     }
 
     // --- i18n locale directive (ADR-0052, issue #78) ------------------------

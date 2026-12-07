@@ -1497,6 +1497,22 @@ export default function App() {
                             onBackspace: handleChipBackspace,
                           },
                         }}
+                        mention={{
+                          // ADR-0160 D3: an active session lists the
+                          // session-side authoritative names; the cold start
+                          // lists the staged workspace's shared manifest.
+                          // No source (no session, no staged workspace) keeps
+                          // "@" inert.
+                          source:
+                            activeSessionId !== null
+                              ? { kind: "session", sessionId: activeSessionId }
+                              : pendingWorkspace !== null
+                                ? {
+                                    kind: "workspace",
+                                    workspace: pendingWorkspace.path,
+                                  }
+                                : null,
+                        }}
                         dataChips={{
                           // The data chips (ADR-0157) seat first in the
                           // input row -- the staging is the question's

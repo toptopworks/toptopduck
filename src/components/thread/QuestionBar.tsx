@@ -1,10 +1,12 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useIntl } from "react-intl";
 import { ArrowUp, Square } from "lucide-react";
 import { materializeQuotes } from "../../lib/quoteText";
 import { Button } from "../ui/button";
+import { MentionPickerPanel } from "./MentionPickerPanel";
 import { SkillPickerPanel } from "./SkillPickerPanel";
-import { skillPickerOptionId } from "./skillPickerLogic";
+import { pickerOptionId } from "./skillPickerLogic";
+import { useMentionPicker, type MentionSource } from "./useMentionPicker";
 import { useSkillPicker } from "./useSkillPicker";
 
 type QuestionBarProps = {
@@ -79,6 +81,16 @@ type QuestionBarProps = {
   dataChips?: {
     node: ReactNode;
   };
+  /** Dataset "@" reference channel (ADR-0160 D3): the candidate source --
+   *  an active session's session-side list, or the cold start's staged
+   *  workspace manifest. Omitted by embedders / tests that exercise no
+   *  mention behavior (the surface is then fully inert). A `null` source
+   *  keeps the surface mounted but never opens it (no data source). The
+   *  panel and the skill picker are mutually exclusive: only one is ever
+   *  open. */
+  mention?: {
+    source: MentionSource;
+  };
 } & {
   /** Controlled draft pair (ADR-0092 useComposerState). Both must be provided
    *  together so the parent owns the draft state. When omitted, QuestionBar
@@ -112,10 +124,13 @@ type QuestionBarProps = {
 // from it for the aria-activedescendant hand-off (focus never leaves the
 // textarea).
 const SKILL_PICKER_PANEL_ID = "question-bar-skill-picker";
+// The dataset "@" panel's DOM id (ADR-0160 D3): the two pickers are
+// mutually exclusive, and the open one owns the textarea's combobox ARIA.
+const MENTION_PICKER_PANEL_ID = "question-bar-mention-picker";
 /** The textarea's DOM id -- the shell's one anchor for seating focus on the
  *  composer (the create exit's focus hand-off, issue #1040). */
 export const COMPOSER_INPUT_ID = "question-bar-input";
-export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft, setDraft, children, trailing, skillPicker, quoteChips, dataChips }: QuestionBarProps) {
+export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft, setDraft, children, trailing, skillPicker, mention, quoteChips, dataChips }: QuestionBarProps) {
   const intl = useIntl();
   const [localDraft, setLocalDraft] = useState("");
   const value = draft ?? localDraft;
@@ -126,10 +141,39 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
     setValue,
     enabled: skillPicker !== undefined,
   });
-  // The single narrowing point (issue #718): the snapshot's status is the
-  // one judge of the panel's posture -- everything panel-shaped reads
-  // `panel`, never a re-check of its own.
+  const mentionPicker = useMentionPicker({
+    source: mention?.source ?? null,
+    setValue,
+  });
+  // The single narrowing point (issue #718): each snapshot's status is the
+  // one judge of that panel's posture -- everything panel-shaped reads the
+  // snapshot, never a re-check of its own. The two pickers are mutually
+  // exclusive by construction (each handler is gated on the other being
+  // closed), so at most one is non-null.
   const panel = picker.state.status === "open" ? picker.state : null;
+  const mentionPanel =
+    mentionPicker.state.status === "open" ? mentionPicker.state : null;
+  // The open panel owns the textarea's combobox ARIA (ADR-0160 D6): one
+  // hand-off, whichever picker is showing.
+  const openPanelId = panel
+    ? SKILL_PICKER_PANEL_ID
+    : mentionPanel
+      ? MENTION_PICKER_PANEL_ID
+      : null;
+  const openPanelHighlight = panel
+    ? panel.highlightIndex
+    : mentionPanel?.highlightIndex ?? null;
+
+  // A mention selection rewrites the draft through `setValue`; the caret
+  // must land after the inserted token, so the hook reports it and the
+  // effect applies it against the committed DOM value.
+  const { caret } = mentionPicker;
+  const clearMentionCaret = mentionPicker.clearCaret;
+  useEffect(() => {
+    if (caret === null) return;
+    textareaRef.current?.setSelectionRange(caret, caret);
+    clearMentionCaret();
+  }, [caret, clearMentionCaret]);
 
   function submit() {
     // Submit materialization (#1573): the staged quotes serialize into the
@@ -142,6 +186,7 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
     // A submit is a turn boundary: close an open picker panel first (its
     // trigger char + query ride along as plain text, the same as Esc).
     picker.close();
+    mentionPicker.close();
     // ADR-0021 single in-flight: a second submit while a turn runs is
     // ignored client-side (the input is also disabled, this is the
     // belt-and-suspenders guard). The queued posture joins the same guard
@@ -182,7 +227,13 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
             const next = e.target.value;
             const cursor = e.target.selectionStart ?? next.length;
             setValue(next);
-            picker.handleChange(next, cursor);
+            // Mutual exclusion: only the already-open panel (or, when none
+            // is open, both detectors) sees the change -- a "/" typed inside
+            // a mention query never opens the skill panel, and vice versa.
+            // The two panels are mutually exclusive, so each handler only
+            // defers to a panel that is actually open.
+            if (mentionPanel === null) picker.handleChange(next, cursor);
+            if (panel === null) mentionPicker.handleChange(next, cursor);
           }}
           placeholder={intl.formatMessage({ id: "questionBar.placeholder", defaultMessage: "Ask in natural language…" })}
           aria-label={intl.formatMessage({ id: "questionBar.ariaLabel", defaultMessage: "Question" })}
@@ -191,16 +242,16 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
           // active-option hand-off rides aria-activedescendant HERE -- on
           // the focused element, where AT actually tracks it. Closed, the
           // textarea is a plain textbox again (no role override).
-          role={panel ? "combobox" : undefined}
-          aria-expanded={panel ? true : undefined}
-          aria-controls={panel ? SKILL_PICKER_PANEL_ID : undefined}
-          aria-haspopup={panel ? "listbox" : undefined}
-          aria-autocomplete={panel ? "list" : undefined}
+          role={openPanelId ? "combobox" : undefined}
+          aria-expanded={openPanelId ? true : undefined}
+          aria-controls={openPanelId ?? undefined}
+          aria-haspopup={openPanelId ? "listbox" : undefined}
+          aria-autocomplete={openPanelId ? "list" : undefined}
           aria-activedescendant={
             // The null highlight (empty filtered list) names no option --
             // the guard is the sentinel itself, not a row-count re-check.
-            panel && panel.highlightIndex !== null
-              ? skillPickerOptionId(SKILL_PICKER_PANEL_ID, panel.highlightIndex)
+            openPanelId && openPanelHighlight !== null
+              ? pickerOptionId(openPanelId, openPanelHighlight)
               : undefined
           }
           disabled={loading || queued}
@@ -217,6 +268,7 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
             if (
               e.key === "Backspace" &&
               !panel &&
+              !mentionPanel &&
               !e.nativeEvent.isComposing &&
               e.currentTarget.selectionStart === 0 &&
               e.currentTarget.selectionEnd === 0
@@ -228,6 +280,9 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
             // textarea keeps focus; it carries the combobox semantics and
             // names the highlighted row via aria-activedescendant.
             if (picker.handleKeyDown(e)) return;
+            // Same contract for the dataset panel: arrows / Enter / Esc are
+            // consumed only while it is open.
+            if (mentionPicker.handleKeyDown(e)) return;
             // Enter submits; Shift+Enter inserts a newline (standard chat
             // composer behavior). The form onSubmit is the belt-and-suspenders
             // guard for test-driven submit events.
@@ -243,7 +298,10 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
           // Blur closes an open panel; the draft is untouched (the trigger
           // span stays plain text) and a re-focus does not reopen (ADR-0112
           // Decision 5).
-          onBlur={picker.close}
+          onBlur={() => {
+            picker.close();
+            mentionPicker.close();
+          }}
         />
       </div>
       {/* The panel anchors to the bar itself (the form is the positioned
@@ -262,6 +320,22 @@ export function QuestionBar({ onSubmit, onCancel, loading, queued = false, draft
           onSelect={(skill) =>
             picker.select(
               skill,
+              value,
+              textareaRef.current?.selectionStart ?? value.length,
+            )}
+        />
+      )}
+      {mentionPanel && (
+        <MentionPickerPanel
+          id={MENTION_PICKER_PANEL_ID}
+          rows={mentionPanel.rows}
+          query={mentionPanel.query}
+          loading={mentionPanel.loading}
+          highlightIndex={mentionPanel.highlightIndex}
+          onHoverIndex={mentionPicker.setHighlight}
+          onSelect={(row) =>
+            mentionPicker.select(
+              row,
               value,
               textareaRef.current?.selectionStart ?? value.length,
             )}

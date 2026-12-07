@@ -45,9 +45,9 @@ use crate::contracts::loop_contract::LoopRound;
 use crate::ingest::schema::quote_ident;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DatasetProvenance, DeleteImpactEntry, ExportRowsError,
-    RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance, SourceKind,
-    SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord,
-    TurnRuntime, WorkingSetRow,
+    MentionDatasetRow, RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance,
+    SourceKind, SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance,
+    TurnRecord, TurnRuntime, WorkingSetRow,
 };
 use crate::persistence::recipe::{
     LastRuntime, Recipe, RecipeTraceRound, RecipeTurn, RuntimeKind,
@@ -1336,6 +1336,77 @@ impl Session {
                 }
             })
             .collect()
+    }
+
+    /// The composer `@` candidate list (ADR-0160 D3): non-stale working-set
+    /// rows with the active target first (then registration order), followed
+    /// by the bound workspace's shared entries not attached in this session
+    /// (alphabetical by display name). Each unmounted entry's alias is
+    /// pre-assigned into the sticky attach table -- the card-time dead-card
+    /// reservation (ADR-0141 D3) -- so the name the picker inserts is the name
+    /// the first SQL reference resolves to. The engine and workspace stay
+    /// untouched; a missing workspace or unreadable manifest just drops the
+    /// shared half (degraded, never a failed read, the `shared_reserved_names`
+    /// posture).
+    pub fn mention_datasets(&mut self) -> Vec<MentionDatasetRow> {
+        let active = self.active().map(|d| d.reference_name);
+        let rows = self.list_rows();
+        let mut out: Vec<MentionDatasetRow> = rows
+            .iter()
+            .filter(|r| r.descriptor.stale.is_none())
+            .map(|r| MentionDatasetRow {
+                reference_name: r.descriptor.reference_name.clone(),
+                display_name: r.descriptor.display_name.clone(),
+                provenance: r.provenance,
+                is_active: active.as_deref() == Some(r.descriptor.reference_name.as_str()),
+                file_missing: false,
+            })
+            .collect();
+        if let Some(pos) = out.iter().position(|r| r.is_active) {
+            let active_row = out.remove(pos);
+            out.insert(0, active_row);
+        }
+
+        let Some(workspace) = self.workspace().map(Path::to_path_buf) else {
+            return out;
+        };
+        let mounted: std::collections::HashSet<&str> = rows
+            .iter()
+            .filter_map(|r| r.shared_entry_name.as_deref())
+            .collect();
+        let mut shared: Vec<crate::workspace::ListedDataset> =
+            match crate::workspace::datasets::list(&workspace) {
+                Ok(list) => list
+                    .into_iter()
+                    .filter(|e| !mounted.contains(e.entry.reference_name.as_str()))
+                    .collect(),
+                Err(e) => {
+                    log::warn!(
+                        target: "toptopduck::session",
+                        "mention candidates degraded (manifest unreadable): {e}"
+                    );
+                    return out;
+                }
+            };
+        shared.sort_by(|a, b| {
+            a.entry
+                .display_name
+                .cmp(&b.entry.display_name)
+                .then_with(|| a.entry.reference_name.cmp(&b.entry.reference_name))
+        });
+        for entry in shared {
+            let name = self
+                .shared_attaches
+                .resolve_or_assign(&entry.entry.reference_name, &self.working_set);
+            out.push(MentionDatasetRow {
+                reference_name: name,
+                display_name: entry.entry.display_name,
+                provenance: DatasetProvenance::Shared,
+                is_active: false,
+                file_missing: entry.file_missing,
+            });
+        }
+        out
     }
 
     /// The delete-impact preview (issue #1063): the live results a source
@@ -4767,6 +4838,136 @@ mod tests {
             "stale never rewrites the origin"
         );
         assert_eq!(row.shared_entry_name.as_deref(), Some("people"));
+    }
+
+    /// ADR-0160 D3: the `@` candidate list puts the active target first, then
+    /// the working set in registration order, then the bound workspace's
+    /// unmounted shared entries by display name. A private name occupying a
+    /// manifest entry's name makes that entry's session alias de-conflict, and
+    /// the alias is pre-assigned into the attach table -- the dead-card
+    /// reservation, so the inserted name is the one SQL will resolve.
+    #[test]
+    fn mention_datasets_orders_rows_and_preassigns_shared_aliases() {
+        let ws_dir = tempfile::tempdir().expect("workspace");
+        let orders = ws_dir.path().join("orders.csv");
+        std::fs::write(&orders, "id\n1\n").expect("write orders");
+        crate::workspace::datasets::add(ws_dir.path(), &orders).expect("add orders");
+        let people = ws_dir.path().join("people.csv");
+        std::fs::write(&people, "name\nAda\n").expect("write people");
+        crate::workspace::datasets::add(ws_dir.path(), &people).expect("add people");
+
+        let mut session = Session::new().expect("session");
+        session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
+        // Private history already occupies "people" before the manifest
+        // entry ever existed, so the shared alias must de-conflict.
+        session
+            .working_set
+            .register(provenance_descriptor("people"));
+        session
+            .working_set
+            .register_result(provenance_descriptor("result_1"));
+        // Seed a materialized turn so `active()` resolves to result_1.
+        session.timeline.push(super::TimelineEntry::Turn {
+            record: crate::model::TurnRecord {
+                question: "q".into(),
+                outcome: crate::model::TurnOutcome::Materialized {
+                    promotions: vec![crate::model::Promotion {
+                        dataset: provenance_descriptor("result_1"),
+                        sql: String::new(),
+                    }],
+                    viz: None,
+                    body: None,
+                    assumption: None,
+                },
+                trace: vec![],
+                provenance: Default::default(),
+                asked_at: None,
+                settled_at: None,
+                invocations: vec![],
+                artifacts: vec![],
+                usage: None,
+                occupancy: None,
+            },
+            audit: super::TurnAudit {
+                trace: vec![],
+                usage: None,
+                occupancy: None,
+                provenance: Default::default(),
+            },
+            preserved: None,
+        });
+
+        let rows = session.mention_datasets();
+        let names: Vec<&str> = rows.iter().map(|r| r.reference_name.as_str()).collect();
+        assert_eq!(names, vec!["result_1", "people", "orders", "people_2"]);
+        assert!(rows[0].is_active, "the active target leads");
+        assert!(rows.iter().skip(1).all(|r| !r.is_active));
+
+        let shared = rows
+            .iter()
+            .find(|r| r.reference_name == "people_2")
+            .expect("the de-conflicted shared row");
+        assert_eq!(shared.provenance, crate::model::DatasetProvenance::Shared);
+        assert_eq!(shared.display_name, "people");
+        assert!(!shared.file_missing);
+        assert_eq!(
+            session
+                .shared_attaches
+                .record("people_2")
+                .map(|r| r.entry_name.as_str()),
+            Some("people"),
+            "the shown alias is pre-assigned (dead-card reservation)"
+        );
+        let orders_row = rows
+            .iter()
+            .find(|r| r.reference_name == "orders")
+            .expect("the unmounted shared row");
+        assert_eq!(
+            orders_row.provenance,
+            crate::model::DatasetProvenance::Shared
+        );
+        assert_eq!(orders_row.display_name, "orders");
+    }
+
+    /// Stale working-set rows are absent from the `@` list, and an unmounted
+    /// shared entry whose store file vanished stays listed with its
+    /// `file_missing` flag (ADR-0141 D8 -- flag, never hide).
+    #[test]
+    fn mention_datasets_drops_stale_rows_and_flags_missing_shared_files() {
+        let ws_dir = tempfile::tempdir().expect("workspace");
+        let orders = ws_dir.path().join("orders.csv");
+        std::fs::write(&orders, "id\n1\n").expect("write orders");
+        let entry = crate::workspace::datasets::add(ws_dir.path(), &orders).expect("add orders");
+
+        let mut session = Session::new().expect("session");
+        session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
+        let mut stale = provenance_descriptor("result_2");
+        stale.stale = Some(crate::model::StaleAnchor {
+            reference_name: "result_2".into(),
+            display_name: "result_2".into(),
+            reason: crate::model::StaleReason::Deleted,
+        });
+        session.working_set.register(stale);
+        session.working_set.register(provenance_descriptor("live"));
+
+        // Remove the store file behind the manifest entry.
+        let store = ws_dir
+            .path()
+            .join(".toptopduck")
+            .join("snapshots")
+            .join(format!("{}.duckdb", entry.fingerprint));
+        std::fs::remove_file(&store).expect("remove store file");
+
+        let rows = session.mention_datasets();
+        assert!(
+            rows.iter().all(|r| r.reference_name != "result_2"),
+            "stale rows never list"
+        );
+        let shared = rows
+            .iter()
+            .find(|r| r.reference_name == "orders")
+            .expect("missing-file shared row stays listed");
+        assert!(shared.file_missing, "the vanished store file is flagged");
     }
 }
 

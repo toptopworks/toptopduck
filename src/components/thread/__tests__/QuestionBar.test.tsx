@@ -1,14 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 
 import { catalogFor } from "../../../i18n";
-import { listSkills } from "../../../api";
+import {
+  listMentionDatasets,
+  listSkills,
+  listWorkspaceDatasets,
+} from "../../../api";
 import { ComposerSkillChips } from "../ComposerSkillChips";
 import { QuestionBar } from "../QuestionBar";
 import { skillEntry } from "../../../test-fixtures";
+import type { MentionDatasetRow } from "../../../types/dataset";
 
 // QuestionBar routes all of its chrome (placeholder / aria-label / button
 // labels / phase feedback) through react-intl (ADR-0052), so its tests render
@@ -33,6 +45,8 @@ vi.mock("../../../api", async (importOriginal) => {
   return {
     ...actual,
     listSkills: vi.fn(),
+    listMentionDatasets: vi.fn(),
+    listWorkspaceDatasets: vi.fn(),
   };
 });
 
@@ -754,5 +768,200 @@ describe("QuestionBar data chips (ADR-0157)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "提问" }));
     expect(onSubmit).toHaveBeenCalledWith("分析这批数据");
+  });
+});
+
+// The dataset "@" picker (ADR-0160 D3/D6): free-text insertion, token
+// boundary trigger, no-match close, failure close, and mutual exclusion with
+// the skill picker. The candidate read is mocked at the api module.
+function mentionRow(over: Partial<MentionDatasetRow> = {}): MentionDatasetRow {
+  return {
+    reference_name: "sales",
+    display_name: "Sales 2024",
+    provenance: "uploaded",
+    is_active: false,
+    file_missing: false,
+    ...over,
+  };
+}
+
+describe("QuestionBar dataset @ picker (ADR-0160)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listMentionDatasets).mockResolvedValue([
+      mentionRow(),
+      mentionRow({ reference_name: "orders", display_name: "Orders", provenance: "shared" }),
+    ]);
+    vi.mocked(listWorkspaceDatasets).mockResolvedValue([
+      {
+        reference_name: "people",
+        display_name: "People",
+        fingerprint: "f",
+        size_bytes: 0,
+        columns: [],
+        row_count: 1,
+        sample: [],
+        privacy: { send_samples: true, type_only_columns: [] },
+        source_path: "/src/people.csv",
+        file_missing: false,
+      },
+    ]);
+    vi.mocked(listSkills).mockResolvedValue({
+      skills: [skillEntry("charting")],
+      ignored: [],
+      root_error: null,
+    });
+  });
+
+  function renderMention(opts: {
+    onSubmit?: (question: string) => void;
+    source?:
+      | { kind: "session"; sessionId: string }
+      | { kind: "workspace"; workspace: string }
+      | null;
+    withSkillPicker?: boolean;
+  } = {}) {
+    return renderQuestionBar(
+      <QuestionBar
+        onSubmit={opts.onSubmit ?? (() => {})}
+        onCancel={() => {}}
+        loading={false}
+        mention={{
+          source:
+            opts.source === undefined
+              ? { kind: "session", sessionId: "s1" }
+              : opts.source,
+        }}
+        skillPicker={
+          opts.withSkillPicker
+            ? {
+                onPick: () => {},
+                chips: { node: null, onBackspace: () => {} },
+              }
+            : undefined
+        }
+      />,
+    );
+  }
+
+  /** Type through the "@": one change lands the trigger (the caret sits
+   *  right after it), the next supplies the query -- the real keystroke
+   *  order the trigger detector reads. */
+  function typeMention(text: string) {
+    const textarea = screen.getByLabelText<HTMLTextAreaElement>("提问");
+    const at = text.lastIndexOf("@");
+    const opened = text.slice(0, at + 1);
+    fireEvent.change(textarea, {
+      target: { value: opened, selectionStart: opened.length },
+    });
+    fireEvent.change(textarea, {
+      target: { value: text, selectionStart: text.length },
+    });
+    return textarea;
+  }
+
+  it("opens at a token-boundary @, filters, and inserts free text on Enter", async () => {
+    const onSubmit = vi.fn();
+    renderMention({ onSubmit });
+    const textarea = typeMention("对比 @sa");
+    expect(
+      await screen.findByRole("listbox", { name: "数据集引用" }),
+    ).toBeInTheDocument();
+    // Combobox semantics move to the mention panel while it is open.
+    expect(textarea).toHaveAttribute("role", "combobox");
+    expect(textarea).toHaveAttribute(
+      "aria-controls",
+      "question-bar-mention-picker",
+    );
+    expect(await screen.findByRole("option", { name: /Sales/ })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: /Orders/ }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(textarea).toHaveValue("对比 @sales"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    // The caret lands right after the inserted token.
+    await waitFor(() => expect(textarea.selectionStart).toBe(9));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("Esc closes the panel and keeps the raw trigger text", async () => {
+    renderMention();
+    const textarea = typeMention("@sa");
+    await screen.findByRole("option", { name: /Sales/ });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("@sa");
+  });
+
+  it("closes on no match and lets the next Enter submit normally", async () => {
+    const onSubmit = vi.fn();
+    renderMention({ onSubmit });
+    const textarea = typeMention("@zzz");
+    await waitFor(() =>
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument(),
+    );
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith("@zzz");
+  });
+
+  it("never selects on an IME-composition Enter", async () => {
+    const onSubmit = vi.fn();
+    renderMention({ onSubmit });
+    const textarea = typeMention("@sa");
+    await screen.findByRole("option", { name: /Sales/ });
+    fireEvent.keyDown(textarea, { key: "Enter", isComposing: true });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("@sa");
+  });
+
+  it("closes when the candidate read fails", async () => {
+    let reject!: (reason: unknown) => void;
+    vi.mocked(listMentionDatasets).mockReturnValueOnce(
+      new Promise<never>((_, rej) => {
+        reject = rej;
+      }),
+    );
+    renderMention();
+    typeMention("@");
+    // The panel mounts on its loading face, then the failure closes it.
+    expect(await screen.findByText("正在加载数据集…")).toBeInTheDocument();
+    await act(async () => {
+      reject(new Error("ipc down"));
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("stays inert without a data source", async () => {
+    renderMention({ source: null });
+    typeMention("@");
+    await waitFor(() => expect(listMentionDatasets).not.toHaveBeenCalled());
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("reads the staged workspace manifest at cold start", async () => {
+    renderMention({ source: { kind: "workspace", workspace: "/ws" } });
+    typeMention("@");
+    expect(
+      await screen.findByRole("option", { name: /People/ }),
+    ).toBeInTheDocument();
+    expect(listWorkspaceDatasets).toHaveBeenCalledWith("/ws");
+    expect(listMentionDatasets).not.toHaveBeenCalled();
+  });
+
+  it("does not open while the skill picker is open", async () => {
+    renderMention({ withSkillPicker: true });
+    const textarea = typeMention("/");
+    await screen.findByRole("listbox");
+    fireEvent.change(textarea, {
+      target: { value: "/@", selectionStart: 2 },
+    });
+    expect(listMentionDatasets).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("listbox", { name: "数据集引用" }),
+    ).not.toBeInTheDocument();
   });
 });

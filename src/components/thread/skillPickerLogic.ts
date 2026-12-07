@@ -104,6 +104,6 @@ function charFor(mode: SkillPickerMode): string {
  *  in the textarea (the combobox pattern), so the id shape is contract --
  *  shared by the panel that renders the rows and the bar that names the
  *  active one. */
-export function skillPickerOptionId(panelId: string, index: number): string {
+export function pickerOptionId(panelId: string, index: number): string {
   return `${panelId}-option-${index}`;
 }
