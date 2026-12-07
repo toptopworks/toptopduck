@@ -17,7 +17,3 @@
 //! no gateway state, so it belongs to the MCP protocol domain.
 
 pub mod server;
-
-// No re-exports: [`server::bind_gateway`] / [`server::serve_connection`] have
-// real callers (the turn runner), so call paths are pinned and consumers import
-// them directly from [`server`].

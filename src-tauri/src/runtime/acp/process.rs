@@ -20,7 +20,7 @@
 //! adapter surface's reader -- the NDJSON channel and both native stream
 //! drivers -- is the same line-capped, bounded-channel loop, so it lives once.
 //! The bounded line reader itself lives in [`crate::bounded_line`] (issue
-//! #643): the gateway framing and the bridge handshake read untrusted peer
+//! #643): the MCP framing and the bridge handshake read untrusted peer
 //! output through the same cap, so the primitive is cross-domain.
 
 use std::io::{BufReader, Write};

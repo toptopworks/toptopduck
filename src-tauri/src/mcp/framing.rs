@@ -9,6 +9,10 @@
 //!
 //! Read returns `None` at clean EOF (the peer closed the stream), letting the
 //! caller distinguish "stream ended" from "malformed line".
+//!
+//! The over-long-line warnings keep the `toptopduck::gateway` log target both
+//! faces historically shared -- the move is byte-for-byte, so log consumers
+//! keep their filters (`contracts/panic.rs` makes the same call).
 
 use std::io::{self, BufRead, Write};
 
