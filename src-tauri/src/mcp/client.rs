@@ -68,11 +68,11 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use super::framing;
 use crate::bounded_line::{LineRead, LINE_MAX_BYTES};
 use crate::mcp::config::{McpServerConfig, McpTransport};
 use crate::mcp::MCP_PROTOCOL_VERSION;
 use crate::process_tree::{self, TreeGuard};
-use crate::runtime::gateway::framing;
 
 /// HTTP per-read timeout (issue #392; async carry, #1455): every body-chunk
 /// read on a streamable-HTTP response must progress within this bound, so a

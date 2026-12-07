@@ -2,9 +2,10 @@
 //!
 //! The MCP stdio transport carries one JSON-RPC message per line. The bridge
 //! is a byte-stream proxy because it forwards the same framing on both sides
-//! (stdio + TCP), so it never parses JSON. The gateway, however, must parse +
-//! emit these frames to drive MCP `initialize` / `tools/list` / `tools/call`
-//! -- this module is its read/write pair.
+//! (stdio + TCP), so it never parses JSON. Both ends of the MCP wire -- the
+//! stdio client and the gateway server -- must parse + emit these frames to
+//! drive MCP `initialize` / `tools/list` / `tools/call`; this module is their
+//! shared read/write pair.
 //!
 //! Read returns `None` at clean EOF (the peer closed the stream), letting the
 //! caller distinguish "stream ended" from "malformed line".
@@ -43,6 +44,9 @@ use crate::bounded_line::{BoundedLineReader, LineRead, LINE_MAX_BYTES};
 /// time out (the MCP client); the gateway serve loop, which retries on read
 /// timeouts, reads through [`FrameReader`] so the partial frame survives the
 /// retry.
+// Sync codec twins: exercised by in-crate unit tests; the async twins are the
+// production path for both the stdio client and the gateway server (#1741).
+#[allow(dead_code)]
 pub fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     FrameReader::new(reader).read_message()
 }
@@ -68,6 +72,7 @@ impl<R> FrameReader<R> {
 impl<R: BufRead> FrameReader<R> {
     /// Same contract as [`read_message`]; a read timeout propagates as `Err`
     /// with the partial frame retained -- call again to resume it.
+    #[allow(dead_code)]
     pub fn read_message(&mut self) -> io::Result<Option<Value>> {
         loop {
             match self.lines.read_line_bounded(LINE_MAX_BYTES)? {
@@ -133,6 +138,7 @@ impl<R: tokio::io::AsyncBufRead + Unpin> FrameReader<R> {
 /// Write one newline-delimited JSON-RPC message. Serializes `msg` as compact
 /// JSON + a trailing `\n`; serde_json's compact emitter produces no embedded
 /// newlines, so the whole message stays on one line.
+#[allow(dead_code)]
 pub fn write_message(writer: &mut impl Write, msg: &Value) -> io::Result<()> {
     serde_json::to_writer(&mut *writer, msg)?;
     writer.write_all(b"\n")

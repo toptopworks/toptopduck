@@ -13,6 +13,8 @@
 //!   (slice B, issue #301).
 //! - [`client`]: the stdio JSON-RPC client the gateway drives per turn (slice
 //!   C1, issue #301).
+//! - [`framing`]: newline-delimited JSON-RPC read/write (MCP stdio framing),
+//!   shared by the stdio client and the gateway server.
 //! - [`aggregator`]: the merged tool-surface view + `tools/call` router over
 //!   connected external servers (slice C-gw, issue #301).
 //! - [`meta_tools`]: the fixed discovery trio (`mcp_list_servers` /
@@ -33,6 +35,7 @@ pub(crate) const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub mod aggregator;
 pub mod client;
 pub mod config;
+pub(crate) mod framing;
 pub mod import;
 pub mod meta_tools;
 pub mod secrets;
