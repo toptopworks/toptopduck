@@ -5,8 +5,10 @@
 //! `grep` / `glob`, ADR-0137), never ingested. The domain rules mirror the
 //! discovery walk where they overlap -- hidden directories and build/VCS
 //! trees are pruned, symlinks are never followed, and the 10 MB read ceiling
-//! applies -- with one deliberate difference: hidden FILES are listed (the
-//! user may want to name a `.env`), hidden directories are not traversed.
+//! applies -- with two deliberate differences: hidden FILES are listed (the
+//! user may want to name a `.env`) while hidden directories are not
+//! traversed, and the binary check sniffs only the first 8 KB instead of
+//! scanning the whole file.
 //! Data formats stay on the composer's "+" ingest path (ADR-0157), so they
 //! never appear here.
 
@@ -21,7 +23,8 @@ use crate::session::workspace_tools::discovery::{EXCLUDED_DIRS, FILE_MAX_BYTES};
 const DATA_EXTENSIONS: &[&str] = &["csv", "parquet", "json", "jsonl", "ndjson", "xlsx", "xls"];
 
 /// How many leading bytes are sniffed for a NUL to classify a file binary --
-/// the same heuristic `grep` / `read` use, without loading the whole file.
+/// the same NUL criterion `grep` / `read` apply to the whole file,
+/// approximated on a prefix without loading it all.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
 /// Hard cap on the requested limit: the picker asks for a few dozen rows; a
@@ -55,6 +58,11 @@ pub fn search(
             root.display()
         ));
     }
+    // The root must open (the discovery walk's contract): a listing
+    // failure on the root itself is an error, never an empty result that
+    // reads as "no files here".
+    std::fs::read_dir(root)
+        .map_err(|e| format!("cannot read the workspace `{}`: {e}", root.display()))?;
     let query = query.trim().to_lowercase();
     let mut rows = Vec::new();
     // None = the empty-query face: direct children only, no recursion.
@@ -119,7 +127,10 @@ fn visit(dir: &Path, prefix: &str, filter: Option<&str>, out: &mut Vec<Workspace
     }
 }
 
-/// A file that can be consumed by the workspace read tools.
+/// A file the picker may name: non-data, within the read ceiling, and
+/// text-looking by the 8 KB NUL sniff. The sniff is a prefix approximation,
+/// not parity -- `read` and `grep` scan the whole file, so a NUL past the
+/// window is still listed here and refused there (a graceful degrade).
 fn is_reference_file(entry: &std::fs::DirEntry, name: &str) -> bool {
     if is_data_file(name) {
         return false;
@@ -300,6 +311,20 @@ mod tests {
             10,
         );
         assert!(err.is_err(), "a missing root must not read as empty");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_root_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, root) = ws();
+        std::fs::write(root.join("keep.txt"), "x").unwrap();
+        let perm = std::fs::metadata(&root).unwrap().permissions();
+        std::fs::set_permissions(&root, PermissionsExt::from_mode(0o000)).unwrap();
+        let err = search(&root, "", 10);
+        // Restore before the assert so TempDir cleanup can still delete.
+        std::fs::set_permissions(&root, perm).unwrap();
+        assert!(err.is_err(), "an unreadable root must not read as empty");
     }
 
     #[cfg(unix)]

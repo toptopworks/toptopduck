@@ -97,6 +97,19 @@ describe("useMentionPicker", () => {
     expect(view.result.current.state.status).toBe("closed");
   });
 
+  it("collapses keystrokes inside the debounce window into one search", async () => {
+    const view = setup();
+    await open(view);
+    // The open search has fired once; two edits land inside one window.
+    act(() => view.result.current.handleChange("@m", 2));
+    act(() => view.result.current.handleChange("@ma", 3));
+    // One debounced call for the last query, not one per keystroke.
+    await waitFor(() =>
+      expect(searchWorkspaceReferences).toHaveBeenCalledTimes(2),
+    );
+    expect(searchWorkspaceReferences).toHaveBeenLastCalledWith("/ws", "ma", 50);
+  });
+
   it("merges dataset and file rows with datasets first", async () => {
     vi.mocked(searchWorkspaceReferences).mockResolvedValue(FILES);
     const view = setup();
@@ -309,6 +322,43 @@ describe("useMentionPicker", () => {
       resolve(ROWS);
     });
     expect(view.result.current.state.status).toBe("closed");
+  });
+
+  it("refetches and drops old rows when the source switches mid-open", async () => {
+    vi.mocked(searchWorkspaceReferences).mockResolvedValueOnce([
+      { path: "ws1/only.txt", name: "only.txt", is_dir: false },
+    ]);
+    const setValue = vi.fn();
+    let source: MentionSource = {
+      kind: "session",
+      sessionId: "s1",
+      workspaceRoot: "/ws1",
+    };
+    const view = renderHook(() => useMentionPicker({ source, setValue }));
+    act(() => view.result.current.handleChange("@", 1));
+    await waitFor(() =>
+      expect(view.result.current.state).toMatchObject({
+        status: "open",
+        rows: [
+          { kind: "dataset", reference_name: "sales" },
+          { kind: "file", path: "ws1/only.txt" },
+        ],
+      }),
+    );
+    source = { kind: "session", sessionId: "s2", workspaceRoot: "/ws2" };
+    act(() => view.rerender());
+    // The switch refetches both sources against the new session and root.
+    await waitFor(() => {
+      expect(listMentionDatasets).toHaveBeenCalledWith("s2");
+      expect(searchWorkspaceReferences).toHaveBeenCalledWith("/ws2", "", 50);
+    });
+    const rows =
+      view.result.current.state.status === "open"
+        ? view.result.current.state.rows
+        : [];
+    expect(
+      rows.some((row) => row.kind === "file" && row.path === "ws1/only.txt"),
+    ).toBe(false);
   });
 
   it("maps the cold-start workspace manifest to shared rows", async () => {
