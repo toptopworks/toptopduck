@@ -773,6 +773,23 @@ pub fn list_workspace_datasets(
     crate::workspace::datasets::list(std::path::Path::new(&workspace)).map_err(Into::into)
 }
 
+/// Composer "@" file-reference candidates (ADR-0160 D4): non-data files and
+/// directories inside a workspace, ranked and capped. Read-only -- the walk
+/// writes nothing and follows no symlink. Runs off the async/UI thread
+/// because a large tree walk reads directory entries synchronously.
+#[tauri::command]
+pub async fn search_workspace_references(
+    root: String,
+    query: String,
+    limit: usize,
+) -> Result<Vec<crate::workspace::WorkspaceReferenceRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::references::search(std::path::Path::new(&root), &query, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Add a source file to the workspace store (ADR-0141 D2): runs the DuckDB
 /// copy-in off the async/UI thread (a large first-time source converts for
 /// minutes, the same AC the session ingest has).

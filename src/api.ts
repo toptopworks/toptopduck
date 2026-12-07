@@ -34,6 +34,7 @@ import type {
   ListedWorkspaceDataset,
   WorkspaceDatasetEntry,
 } from "./types/workspace-datasets";
+import type { WorkspaceReferenceRow } from "./types/workspace-reference";
 import type {
   ExtractionStatus,
   ListedMemorySection,
@@ -513,6 +514,21 @@ export async function listWorkingSet(sessionId: string): Promise<WorkingSetRow[]
 // call is read-plus-reserve, not pure read.
 export async function listMentionDatasets(sessionId: string): Promise<MentionDatasetRow[]> {
   return invoke<MentionDatasetRow[]>("list_mention_datasets", { sessionId });
+}
+
+// Composer "@" file-reference candidates (ADR-0160 D4): non-data files and
+// directories inside a workspace. `root` is the workspace root; an empty
+// `query` lists the root's direct children. The backend ranks and caps.
+export async function searchWorkspaceReferences(
+  root: string,
+  query: string,
+  limit: number,
+): Promise<WorkspaceReferenceRow[]> {
+  return invoke<WorkspaceReferenceRow[]>("search_workspace_references", {
+    root,
+    query,
+    limit,
+  });
 }
 
 export async function activeDataset(sessionId: string): Promise<DatasetDescriptor | null> {

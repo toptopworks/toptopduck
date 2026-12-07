@@ -9,7 +9,9 @@
 pub mod datasets;
 pub mod extract;
 pub mod extract_runtime;
+pub mod references;
 pub mod registry;
 
 pub use datasets::{DatasetEntry, ListedDataset, StoreError};
+pub use references::WorkspaceReferenceRow;
 pub use registry::{WorkspaceRecord, WorkspaceRegistry, WORKSPACES_FILE_NAME};

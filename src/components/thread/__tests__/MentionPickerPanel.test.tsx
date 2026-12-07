@@ -5,6 +5,11 @@ import type { ReactElement } from "react";
 
 import { catalogFor } from "../../../i18n";
 import type { MentionDatasetRow } from "../../../types/dataset";
+import {
+  datasetCandidate,
+  fileCandidate,
+  type MentionRow,
+} from "../mentionPickerLogic";
 import { MentionPickerPanel } from "../MentionPickerPanel";
 
 function renderPanel(ui: ReactElement) {
@@ -15,23 +20,31 @@ function renderPanel(ui: ReactElement) {
   );
 }
 
-function row(over: Partial<MentionDatasetRow> = {}): MentionDatasetRow {
-  return {
+function dataset(over: Partial<MentionDatasetRow> = {}): MentionRow {
+  return datasetCandidate({
     reference_name: "sales",
     display_name: "Sales 2024",
     provenance: "uploaded",
     is_active: false,
     file_missing: false,
     ...over,
-  };
+  });
 }
 
-describe("MentionPickerPanel (ADR-0160 D3)", () => {
+function file(
+  path: string,
+  name = path,
+  is_dir = false,
+): MentionRow {
+  return fileCandidate({ path, name, is_dir });
+}
+
+describe("MentionPickerPanel (ADR-0160 D3/D4)", () => {
   it("renders one flat list -- no group header for the single dataset group", () => {
     renderPanel(
       <MentionPickerPanel
         id="mention-panel"
-        rows={[row()]}
+        rows={[dataset()]}
         query=""
         loading={false}
         highlightIndex={0}
@@ -39,9 +52,7 @@ describe("MentionPickerPanel (ADR-0160 D3)", () => {
         onSelect={vi.fn()}
       />,
     );
-    expect(
-      screen.getByRole("listbox", { name: "数据集引用" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("listbox", { name: "引用" })).toBeInTheDocument();
     expect(screen.getByRole("option")).toHaveAttribute(
       "id",
       "mention-panel-option-0",
@@ -51,6 +62,7 @@ describe("MentionPickerPanel (ADR-0160 D3)", () => {
     expect(screen.getByText("Sales 2024")).toBeInTheDocument();
     expect(screen.getByText("sales")).toBeInTheDocument();
     expect(screen.getByText(/· 已上传/)).toBeInTheDocument();
+    expect(screen.queryByText("数据集")).not.toBeInTheDocument();
   });
 
   it("marks the active target and the missing shared file", () => {
@@ -58,8 +70,17 @@ describe("MentionPickerPanel (ADR-0160 D3)", () => {
       <MentionPickerPanel
         id="mention-panel"
         rows={[
-          row({ reference_name: "result_1", display_name: "Result", provenance: "materialized", is_active: true }),
-          row({ reference_name: "people_2", provenance: "shared", file_missing: true }),
+          dataset({
+            reference_name: "result_1",
+            display_name: "Result",
+            provenance: "materialized",
+            is_active: true,
+          }),
+          dataset({
+            reference_name: "people_2",
+            provenance: "shared",
+            file_missing: true,
+          }),
         ]}
         query=""
         loading={false}
@@ -75,6 +96,53 @@ describe("MentionPickerPanel (ADR-0160 D3)", () => {
     expect(screen.getByText(/共享数据集/)).toBeInTheDocument();
   });
 
+  it("renders both groups with headers and a shared option index space", () => {
+    renderPanel(
+      <MentionPickerPanel
+        id="mention-panel"
+        rows={[
+          dataset(),
+          file("src", "src", true),
+          file("src/main.ts", "main.ts"),
+        ]}
+        query=""
+        loading={false}
+        highlightIndex={1}
+        onHoverIndex={vi.fn()}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("数据集")).toBeInTheDocument();
+    expect(screen.getByText("文件与目录")).toBeInTheDocument();
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.id)).toEqual([
+      "mention-panel-option-0",
+      "mention-panel-option-1",
+      "mention-panel-option-2",
+    ]);
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+    // File row anatomy: basename + the relative path, directories with the
+    // insertion's trailing slash.
+    expect(screen.getByText("main.ts")).toBeInTheDocument();
+    expect(screen.getByText("src/main.ts")).toBeInTheDocument();
+    expect(screen.getByText("src/")).toBeInTheDocument();
+  });
+
+  it("omits the header when only the file group has candidates", () => {
+    renderPanel(
+      <MentionPickerPanel
+        id="mention-panel"
+        rows={[file("src/main.ts", "main.ts")]}
+        query=""
+        loading={false}
+        highlightIndex={0}
+        onHoverIndex={vi.fn()}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("文件与目录")).not.toBeInTheDocument();
+  });
+
   it("shows the loading face without options", () => {
     renderPanel(
       <MentionPickerPanel
@@ -87,13 +155,13 @@ describe("MentionPickerPanel (ADR-0160 D3)", () => {
         onSelect={vi.fn()}
       />,
     );
-    expect(screen.getByText("正在加载数据集…")).toBeInTheDocument();
+    expect(screen.getByText("正在加载引用…")).toBeInTheDocument();
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
   });
 
   it("reports the clicked row", () => {
     const onSelect = vi.fn();
-    const first = row();
+    const first = dataset();
     renderPanel(
       <MentionPickerPanel
         id="mention-panel"

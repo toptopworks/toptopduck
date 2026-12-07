@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { MentionDatasetRow } from "../../../types/dataset";
 import {
+  datasetCandidate,
   detectMentionTrigger,
+  fileCandidate,
   filterMentionRows,
   insertMention,
+  mentionRowInsertion,
   readMentionQuery,
+  type MentionRow,
 } from "../mentionPickerLogic";
 
 function row(
@@ -19,6 +23,14 @@ function row(
     is_active: false,
     file_missing: false,
   };
+}
+
+function dataset(reference_name: string, display_name = reference_name): MentionRow {
+  return datasetCandidate(row(reference_name, display_name));
+}
+
+function file(path: string, name = path, is_dir = false): MentionRow {
+  return fileCandidate({ path, name, is_dir });
 }
 
 describe("detectMentionTrigger (ADR-0160 D6: token boundary)", () => {
@@ -52,6 +64,10 @@ describe("readMentionQuery", () => {
     expect(readMentionQuery("对比 @sa", trigger, 6)).toBe("sa");
   });
 
+  it("keeps spaces (a path query may name a directory)", () => {
+    expect(readMentionQuery("对比 @my notes", trigger, 12)).toBe("my notes");
+  });
+
   it("closes when the trigger is deleted or the caret moves before it", () => {
     expect(readMentionQuery("对比 xsa", trigger, 6)).toBeNull();
     expect(readMentionQuery("对比 @sa", trigger, 3)).toBeNull();
@@ -62,12 +78,43 @@ describe("readMentionQuery", () => {
   });
 });
 
-describe("filterMentionRows", () => {
-  const rows = [row("sales", "Sales 2024"), row("orders", "Orders")];
+describe("mentionRowInsertion (ADR-0160 D4)", () => {
+  it("inserts a dataset's reference name verbatim", () => {
+    expect(mentionRowInsertion(dataset("sales"))).toBe("sales");
+  });
 
-  it("matches the display label and the reference name, case-insensitively", () => {
+  it("inserts a relative file path, quoting whitespace", () => {
+    expect(mentionRowInsertion(file("src/main.ts", "main.ts"))).toBe(
+      "src/main.ts",
+    );
+    expect(mentionRowInsertion(file("docs/My Notes.md", "My Notes.md"))).toBe(
+      "\"docs/My Notes.md\"",
+    );
+  });
+
+  it("appends a trailing slash to directories, inside the quotes", () => {
+    expect(mentionRowInsertion(file("src", "src", true))).toBe("src/");
+    expect(mentionRowInsertion(file("my dir", "my dir", true))).toBe(
+      "\"my dir/\"",
+    );
+  });
+});
+
+describe("filterMentionRows", () => {
+  const rows = [
+    dataset("sales", "Sales 2024"),
+    file("src/main.ts", "main.ts"),
+    file("docs/My Notes.md", "My Notes.md"),
+  ];
+
+  it("matches dataset display labels and reference names, case-insensitively", () => {
     expect(filterMentionRows(rows, "2024")).toEqual([rows[0]]);
-    expect(filterMentionRows(rows, "ORD")).toEqual([rows[1]]);
+    expect(filterMentionRows(rows, "SAL")).toEqual([rows[0]]);
+  });
+
+  it("matches file basenames and relative paths, case-insensitively", () => {
+    expect(filterMentionRows(rows, "MAIN")).toEqual([rows[1]]);
+    expect(filterMentionRows(rows, "docs/")).toEqual([rows[2]]);
   });
 
   it("matches everything on an empty query", () => {
@@ -76,14 +123,30 @@ describe("filterMentionRows", () => {
 });
 
 describe("insertMention", () => {
-  it("replaces the trigger span and lands the caret after the token", () => {
-    expect(insertMention("对比 @sa", 3, 6, "sales")).toEqual({
-      value: "对比 @sales",
-      cursor: 9,
+  it("replaces the trigger span and lands the caret after the token and space", () => {
+    expect(
+      insertMention("对比 @sa", 3, 6, mentionRowInsertion(dataset("sales"))),
+    ).toEqual({
+      value: "对比 @sales ",
+      cursor: 10,
     });
   });
 
-  it("adds a space only when further text follows", () => {
+  it("inserts a quoted path with spaces", () => {
+    expect(
+      insertMention(
+        "看 @ma",
+        2,
+        5,
+        mentionRowInsertion(file("docs/My Notes.md", "My Notes.md")),
+      ),
+    ).toEqual({
+      value: "看 @\"docs/My Notes.md\" ",
+      cursor: 22,
+    });
+  });
+
+  it("leaves one trailing space without doubling existing whitespace", () => {
     expect(insertMention("@sa和 @orders", 0, 3, "sales")).toEqual({
       value: "@sales 和 @orders",
       cursor: 7,
@@ -91,6 +154,12 @@ describe("insertMention", () => {
     expect(insertMention("@sa orders", 0, 3, "sales")).toEqual({
       value: "@sales orders",
       cursor: 6,
+    });
+    // At the end of the draft the separator still lands, so the next typed
+    // word starts apart from the token.
+    expect(insertMention("@sa", 0, 3, "sales")).toEqual({
+      value: "@sales ",
+      cursor: 7,
     });
   });
 });

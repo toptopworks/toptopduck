@@ -16,6 +16,7 @@ import {
   listMentionDatasets,
   listSkills,
   listWorkspaceDatasets,
+  searchWorkspaceReferences,
 } from "../../../api";
 import { ComposerSkillChips } from "../ComposerSkillChips";
 import { QuestionBar } from "../QuestionBar";
@@ -47,6 +48,7 @@ vi.mock("../../../api", async (importOriginal) => {
     listSkills: vi.fn(),
     listMentionDatasets: vi.fn(),
     listWorkspaceDatasets: vi.fn(),
+    searchWorkspaceReferences: vi.fn(),
   };
 });
 
@@ -792,6 +794,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
       mentionRow(),
       mentionRow({ reference_name: "orders", display_name: "Orders", provenance: "shared" }),
     ]);
+    vi.mocked(searchWorkspaceReferences).mockResolvedValue([]);
     vi.mocked(listWorkspaceDatasets).mockResolvedValue([
       {
         reference_name: "people",
@@ -816,7 +819,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
   function renderMention(opts: {
     onSubmit?: (question: string) => void;
     source?:
-      | { kind: "session"; sessionId: string }
+      | { kind: "session"; sessionId: string; workspaceRoot: string | null }
       | { kind: "workspace"; workspace: string }
       | null;
     withSkillPicker?: boolean;
@@ -829,7 +832,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
         mention={{
           source:
             opts.source === undefined
-              ? { kind: "session", sessionId: "s1" }
+              ? { kind: "session", sessionId: "s1", workspaceRoot: null }
               : opts.source,
         }}
         skillPicker={
@@ -865,7 +868,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
     renderMention({ onSubmit });
     const textarea = typeMention("对比 @sa");
     expect(
-      await screen.findByRole("listbox", { name: "数据集引用" }),
+      await screen.findByRole("listbox", { name: "引用" }),
     ).toBeInTheDocument();
     // Combobox semantics move to the mention panel while it is open.
     expect(textarea).toHaveAttribute("role", "combobox");
@@ -879,10 +882,10 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
     ).not.toBeInTheDocument();
 
     fireEvent.keyDown(textarea, { key: "Enter" });
-    await waitFor(() => expect(textarea).toHaveValue("对比 @sales"));
+    await waitFor(() => expect(textarea).toHaveValue("对比 @sales "));
     expect(onSubmit).not.toHaveBeenCalled();
-    // The caret lands right after the inserted token.
-    await waitFor(() => expect(textarea.selectionStart).toBe(9));
+    // The caret lands right after the inserted token and its separator.
+    await waitFor(() => expect(textarea.selectionStart).toBe(10));
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
@@ -926,7 +929,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
     renderMention();
     typeMention("@");
     // The panel mounts on its loading face, then the failure closes it.
-    expect(await screen.findByText("正在加载数据集…")).toBeInTheDocument();
+    expect(await screen.findByText("正在加载引用…")).toBeInTheDocument();
     await act(async () => {
       reject(new Error("ipc down"));
     });
@@ -961,7 +964,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
     });
     expect(listMentionDatasets).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("listbox", { name: "数据集引用" }),
+      screen.queryByRole("listbox", { name: "引用" }),
     ).not.toBeInTheDocument();
   });
 });

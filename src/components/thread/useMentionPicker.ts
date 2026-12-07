@@ -7,23 +7,33 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import { listMentionDatasets, listWorkspaceDatasets } from "../../api";
+import {
+  listMentionDatasets,
+  listWorkspaceDatasets,
+  searchWorkspaceReferences,
+} from "../../api";
 import { log } from "../../lib/log";
 import type { MentionDatasetRow } from "../../types/dataset";
 import { clampHighlight } from "./skillPickerLogic";
 import {
+  datasetCandidate,
   detectMentionTrigger,
+  fileCandidate,
   filterMentionRows,
   insertMention,
+  mentionRowInsertion,
   readMentionQuery,
+  type MentionRow,
   type MentionTrigger,
 } from "./mentionPickerLogic";
 
 /** Where the "@" candidates come from: an active session (its working set +
- *  unmounted shared entries, session-side aliases), the cold start's staged
- *  workspace (the shared manifest), or nowhere (the surface never opens). */
+ *  unmounted shared entries, session-side aliases, plus the session's bound
+ *  workspace root for file rows), the cold start's staged workspace (the
+ *  shared manifest, with the staged directory itself as the file root), or
+ *  nowhere (the surface never opens). */
 export type MentionSource =
-  | { kind: "session"; sessionId: string }
+  | { kind: "session"; sessionId: string; workspaceRoot: string | null }
   | { kind: "workspace"; workspace: string }
   | null;
 
@@ -34,7 +44,7 @@ export type MentionPickerState =
   | {
     status: "open";
     /** Filtered candidates; empty while loading. */
-    rows: MentionDatasetRow[];
+    rows: MentionRow[];
     query: string;
     /** null = no highlighted row (loading or empty filtered list). */
     highlightIndex: number | null;
@@ -49,13 +59,20 @@ export interface UseMentionPickerOpts {
   setValue: (value: string) => void;
 }
 
-/** The state half of the composer "@" dataset picker (ADR-0160 D3/D6): owns
- *  the trigger state, the query, the highlight, and the candidate read.
- *  Candidates are fetched once per open and dropped on close -- no standing
- *  subscription; an in-flight reply for a closed/reopened panel is ignored
- *  by request id, and a source that goes null mid-read closes the panel
- *  with it. The workspace face rides the same `listWorkspaceDatasets`
- *  command the workspace panel uses (one listing path, no second source). */
+/** File rows are fetched per query, debounced; the limit is the picker's
+ *  display scale, not a workspace-wide count. */
+const FILE_SEARCH_DEBOUNCE_MS = 150;
+const FILE_SEARCH_LIMIT = 50;
+
+/** The state half of the composer "@" reference picker (ADR-0160 D3/D4/D6):
+ *  owns the trigger state, the query, the highlight, and the candidate
+ *  reads. Dataset rows are fetched once per open (a session's working set,
+ *  or the cold start's shared manifest); file rows are fetched per query
+ *  with a debounce and a per-query sequence that drops stale replies. Both
+ *  stream into one flat row list -- datasets first, then files -- so the
+ *  panel groups by kind while the keyboard keeps one continuous index.
+ *  No standing subscription: closing drops everything, and a source that
+ *  goes null mid-read closes the panel with it. */
 export function useMentionPicker({
   source,
   setValue,
@@ -63,28 +80,42 @@ export function useMentionPicker({
   const [trigger, setTrigger] = useState<MentionTrigger | null>(null);
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
-  /** null = loading (a fetch is in flight for this open). */
-  const [candidates, setCandidates] = useState<MentionDatasetRow[] | null>(null);
+  /** null = the dataset read is in flight for this open. */
+  const [datasetRows, setDatasetRows] = useState<MentionRow[] | null>(null);
+  const [fileRows, setFileRows] = useState<MentionRow[]>([]);
   /** The caret to restore after a selection rewrites the draft. */
   const [caret, setCaret] = useState<number | null>(null);
 
   const clearCaret = useCallback(() => setCaret(null), []);
 
+  /** Open/source epoch: a close or source switch invalidates every reply. */
   const requestRef = useRef(0);
-  // The latest query, read by the async load reply (which closes a query
-  // that no row matches without waiting for another keystroke).
+  /** Per-query file-search sequence: a newer query drops older replies. */
+  const fileRequestRef = useRef(0);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The latest query, read by the async replies (which close a query that
+  // no row matches without waiting for another keystroke).
   const queryRef = useRef("");
   const sourceRef = useRef(source);
   useEffect(() => {
     sourceRef.current = source;
   }, [source]);
+  // Settled-source mirrors for the close-on-empty decision: state setters
+  // are async, and the effect/reply callbacks need the just-arrived values.
+  const datasetRowsRef = useRef<MentionRow[] | null>(null);
+  const fileRowsRef = useRef<MentionRow[]>([]);
+  /** A file search for the current query is scheduled or in flight. */
+  const filePendingRef = useRef(false);
+
   // A primitive identity for the effect: App may build the source object
-  // inline, and an object dep would refire the fetch on every render.
+  // inline, and an object dep would refire the fetch on every render. The
+  // workspace root joins the key so a session switch to another workspace
+  // refetches the file rows.
   const sourceKey =
     source === null
       ? ""
       : source.kind === "session"
-        ? `session:${source.sessionId}`
+        ? `session:${source.sessionId}:${source.workspaceRoot ?? ""}`
         : `workspace:${source.workspace}`;
 
   useEffect(() => {
@@ -98,47 +129,133 @@ export function useMentionPicker({
       reset();
       return;
     }
-    const id = ++requestRef.current;
-    setCandidates(null);
-    loadCandidates(current).then(
+    const epoch = ++requestRef.current;
+    cancelFileTimer();
+    datasetRowsRef.current = null;
+    setDatasetRows(null);
+    fileRowsRef.current = [];
+    setFileRows([]);
+    filePendingRef.current = false;
+    const root = fileRoot(current);
+    if (root !== null) {
+      scheduleFileSearch(root, queryRef.current, epoch, { immediate: true });
+    }
+    loadDatasets(current).then(
       (rows) => {
-        if (requestRef.current !== id) return;
-        // No match for the query typed while loading: close (ADR-0160 D6).
-        if (filterMentionRows(rows, queryRef.current).length === 0) {
-          setTrigger(null);
-          setCandidates(null);
-          return;
-        }
-        setCandidates(rows);
+        if (requestRef.current !== epoch) return;
+        const mapped = rows.map(datasetCandidate);
+        datasetRowsRef.current = mapped;
+        setDatasetRows(mapped);
+        closeIfSettledEmpty(epoch);
       },
       (e: unknown) => {
-        if (requestRef.current !== id) return;
+        if (requestRef.current !== epoch) return;
         // Contract: a failed read closes the panel and is recorded.
         log.warn("useMentionPicker", "candidate read failed; closing", e);
-        setTrigger(null);
-        setCandidates(null);
+        reset();
       },
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the effect is keyed on the trigger and the source identity; the helpers close over refs (request epochs, timers) and are intentionally not deps.
   }, [trigger, sourceKey]);
 
-  const filtered = useMemo(
-    () => (trigger !== null && candidates !== null
-      ? filterMentionRows(candidates, query)
-      : []),
-    [trigger, candidates, query],
-  );
+  // No timer survives unmount (a landed reply after unmount is harmless,
+  // but the pending timeout would still fire).
+  useEffect(() => cancelFileTimer, []);
+
+  const filtered = useMemo(() => {
+    if (trigger === null) return [];
+    const merged = [...(datasetRows ?? []), ...fileRows];
+    return filterMentionRows(merged, query);
+  }, [trigger, datasetRows, fileRows, query]);
 
   const highlightIndex =
     filtered.length === 0 ? null : Math.min(highlight, filtered.length - 1);
 
+  function cancelFileTimer(): void {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }
+
   function reset(): void {
-    // Invalidate any in-flight read: its reply must not reopen a closed panel.
+    // Invalidate any in-flight read: its reply must not reopen a closed
+    // panel.
     requestRef.current += 1;
+    fileRequestRef.current += 1;
+    cancelFileTimer();
     queryRef.current = "";
+    filePendingRef.current = false;
+    datasetRowsRef.current = null;
+    fileRowsRef.current = [];
     setTrigger(null);
     setQuery("");
     setHighlight(0);
-    setCandidates(null);
+    setDatasetRows(null);
+    setFileRows([]);
+  }
+
+  /** A file reply is stale when its open epoch or its per-query sequence
+   *  moved (close, source switch, or a newer query). */
+  function isStaleFileReply(epoch: number, id: number): boolean {
+    return requestRef.current !== epoch || fileRequestRef.current !== id;
+  }
+
+  /** Debounce one file search for the current open. The per-query sequence
+   *  invalidates older replies; the open epoch drops replies after a close
+   *  or source switch. Pending is marked at SCHEDULE time, so the
+   *  close-on-empty decision waits for the reply instead of closing on the
+   *  stale row set. */
+  function scheduleFileSearch(
+    root: string,
+    text: string,
+    epoch: number,
+    { immediate = false }: { immediate?: boolean } = {},
+  ): void {
+    cancelFileTimer();
+    const id = ++fileRequestRef.current;
+    filePendingRef.current = true;
+    const fire = () => {
+      debounceRef.current = null;
+      if (isStaleFileReply(epoch, id)) return;
+      searchWorkspaceReferences(root, text, FILE_SEARCH_LIMIT).then(
+        (rows) => {
+          if (isStaleFileReply(epoch, id)) return;
+          const mapped = rows.map(fileCandidate);
+          fileRowsRef.current = mapped;
+          filePendingRef.current = false;
+          setFileRows(mapped);
+          closeIfSettledEmpty(epoch);
+        },
+        (e: unknown) => {
+          if (isStaleFileReply(epoch, id)) return;
+          log.warn(
+            "useMentionPicker",
+            "workspace reference search failed; closing",
+            e,
+          );
+          reset();
+        },
+      );
+    };
+    if (immediate) {
+      fire();
+    } else {
+      debounceRef.current = setTimeout(fire, FILE_SEARCH_DEBOUNCE_MS);
+    }
+  }
+
+  /** No-match closes the panel (ADR-0160 D6) rather than showing an empty
+   *  face: Enter must reach the bar's normal submit path. Only a settled
+   *  pair of sources decides -- a pending file search or a loading dataset
+   *  read suppresses the close. */
+  function closeIfSettledEmpty(epoch: number): void {
+    if (requestRef.current !== epoch) return;
+    if (datasetRowsRef.current === null || filePendingRef.current) return;
+    const merged = [...datasetRowsRef.current, ...fileRowsRef.current];
+    if (filterMentionRows(merged, queryRef.current).length === 0) {
+      reset();
+    }
   }
 
   /** Feed every textarea change: opens on a freshly typed token-boundary
@@ -162,33 +279,32 @@ export function useMentionPicker({
       reset();
       return;
     }
-    // No-match closes the panel (ADR-0160 D6) rather than showing an empty
-    // face: Enter must reach the bar's normal submit path. The loading face
-    // is exempt -- the query may still narrow once the rows arrive, and the
-    // load reply closes it then.
-    if (
-      candidates !== null &&
-      filterMentionRows(candidates, next).length === 0
-    ) {
-      reset();
-      return;
-    }
     queryRef.current = next;
     setQuery(next);
+    const root = fileRoot(sourceRef.current);
+    if (root !== null) {
+      scheduleFileSearch(root, next, requestRef.current);
+    }
+    closeIfSettledEmpty(requestRef.current);
   }
 
   /** Selection: consume the stored trigger span, rewrite the draft as free
    *  text, and report the caret back to the bar. The caret gates that it
    *  still sits inside the stored span; an out-of-span caret closes without
    *  picking and leaves the draft untouched (the skill picker's contract). */
-  function select(row: MentionDatasetRow, value: string, cursor: number): void {
+  function select(row: MentionRow, value: string, cursor: number): void {
     if (trigger === null) return;
     const end = trigger.triggerIndex + 1 + query.length;
     if (cursor < trigger.triggerIndex || cursor > end) {
       reset();
       return;
     }
-    const next = insertMention(value, trigger.triggerIndex, end, row.reference_name);
+    const next = insertMention(
+      value,
+      trigger.triggerIndex,
+      end,
+      mentionRowInsertion(row),
+    );
     setValue(next.value);
     setCaret(next.cursor);
     reset();
@@ -242,7 +358,7 @@ export function useMentionPicker({
           rows: filtered,
           query,
           highlightIndex,
-          loading: candidates === null,
+          loading: datasetRows === null,
         };
 
   return {
@@ -257,11 +373,21 @@ export function useMentionPicker({
   };
 }
 
-/** Map the source to picker rows. The workspace face (cold start) reads the
+/** The workspace root file rows resolve against, or null when this source
+ *  has no workspace (a pure-chat session, an old recipe without the field). */
+function fileRoot(source: Exclude<MentionSource, null>): string | null {
+  return source.kind === "workspace" ? source.workspace : source.workspaceRoot;
+}
+
+/** Map the source to dataset rows. The workspace face (cold start) reads the
  *  same `listWorkspaceDatasets` command the workspace panel lists through;
  *  every shared row is a manifest entry, so its origin is always "shared". */
-async function loadCandidates(source: Exclude<MentionSource, null>): Promise<MentionDatasetRow[]> {
-  if (source.kind === "session") return listMentionDatasets(source.sessionId);
+async function loadDatasets(
+  source: Exclude<MentionSource, null>,
+): Promise<MentionDatasetRow[]> {
+  if (source.kind === "session") {
+    return listMentionDatasets(source.sessionId);
+  }
   const rows = await listWorkspaceDatasets(source.workspace);
   return rows.map((row) => ({
     reference_name: row.reference_name,
