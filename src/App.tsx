@@ -1125,6 +1125,17 @@ export default function App() {
         }
       : undefined;
 
+  // The active session's bound workspace root (ADR-0160 D4): file references
+  // resolve against it. A session that never reached a disk-need moment (or
+  // an old recipe without the field) has no root -- the picker then lists
+  // dataset rows only.
+  const activeSessionWorkspaceRoot = (() => {
+    if (activeSessionId === null) return null;
+    const open = openSessions.find((s) => s.sid === activeSessionId);
+    if (open === undefined) return null;
+    return sessions.find((m) => m.recipe_path === open.path)?.workspace ?? null;
+  })();
+
   return (
     <QueryClientProvider client={queryClient}>
       <StagedWorkspaceSweep staged={pendingWorkspace} onReset={setPendingWorkspace} />
@@ -1498,14 +1509,19 @@ export default function App() {
                           },
                         }}
                         mention={{
-                          // ADR-0160 D3: an active session lists the
-                          // session-side authoritative names; the cold start
-                          // lists the staged workspace's shared manifest.
-                          // No source (no session, no staged workspace) keeps
-                          // "@" inert.
+                          // ADR-0160 D3/D4: an active session lists the
+                          // session-side authoritative names plus its bound
+                          // workspace's files; the cold start lists the
+                          // staged workspace's shared manifest plus that
+                          // directory's files. No source (no session, no
+                          // staged workspace) keeps "@" inert.
                           source:
                             activeSessionId !== null
-                              ? { kind: "session", sessionId: activeSessionId }
+                              ? {
+                                  kind: "session",
+                                  sessionId: activeSessionId,
+                                  workspaceRoot: activeSessionWorkspaceRoot,
+                                }
                               : pendingWorkspace !== null
                                 ? {
                                     kind: "workspace",

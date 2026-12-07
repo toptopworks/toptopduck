@@ -53,7 +53,7 @@ pub(crate) const READ_TOOL: &str = "read";
 /// Directories the traversal core prunes (issue #1385 grilling): build and
 /// VCS trees are never discovery targets. A fixed list, not `.gitignore`
 /// parsing -- repo-directory pain is a v2 question.
-const EXCLUDED_DIRS: &[&str] = &[
+pub(crate) const EXCLUDED_DIRS: &[&str] = &[
     ".git",
     "node_modules",
     "target",
@@ -75,7 +75,7 @@ const GREP_RESULT_CAP: usize = 100;
 /// candidates with a counted footnote, `read` refuses bigger targets up
 /// front with a pointer at manual ingest / the SQL reference channel
 /// (issue #1385's 10 MB landed scale).
-const FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Glob matching stays within one path segment: `*` / `?` never cross a
 /// separator, so `**` is the only recursive form. The crate's own
