@@ -1346,8 +1346,8 @@ impl Session {
     /// reservation (ADR-0141 D3) -- so the name the picker inserts is the name
     /// the first SQL reference resolves to. The engine and workspace stay
     /// untouched; a missing workspace or unreadable manifest just drops the
-    /// shared half (degraded, never a failed read, the `shared_reserved_names`
-    /// posture).
+    /// shared half (degraded, never a failed read -- the ADR-0160 D3
+    /// carve-out for unreadable manifests).
     pub fn mention_datasets(&mut self) -> Vec<MentionDatasetRow> {
         let active = self.active().map(|d| d.reference_name);
         let rows = self.list_rows();
