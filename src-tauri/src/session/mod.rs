@@ -4855,6 +4855,11 @@ mod tests {
         let people = ws_dir.path().join("people.csv");
         std::fs::write(&people, "name\nAda\n").expect("write people");
         crate::workspace::datasets::add(ws_dir.path(), &people).expect("add people");
+        // Added last but alphabetically first: the shared half's order below
+        // is the display-name sort's, not the manifest insertion order's.
+        let alpha = ws_dir.path().join("alpha.csv");
+        std::fs::write(&alpha, "id\n1\n").expect("write alpha");
+        crate::workspace::datasets::add(ws_dir.path(), &alpha).expect("add alpha");
 
         let mut session = Session::new().expect("session");
         session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
@@ -4899,7 +4904,10 @@ mod tests {
 
         let rows = session.mention_datasets();
         let names: Vec<&str> = rows.iter().map(|r| r.reference_name.as_str()).collect();
-        assert_eq!(names, vec!["result_1", "people", "orders", "people_2"]);
+        assert_eq!(
+            names,
+            vec!["result_1", "people", "alpha", "orders", "people_2"]
+        );
         assert!(rows[0].is_active, "the active target leads");
         assert!(rows.iter().skip(1).all(|r| !r.is_active));
 
@@ -4968,6 +4976,31 @@ mod tests {
             .find(|r| r.reference_name == "orders")
             .expect("missing-file shared row stays listed");
         assert!(shared.file_missing, "the vanished store file is flagged");
+    }
+
+    /// ADR-0160 D3's degrade posture: an unreadable (corrupt) manifest drops
+    /// the shared half to a logged warning -- the working-set candidates
+    /// still list, and the read never fails.
+    #[test]
+    fn mention_datasets_degrades_to_working_set_on_corrupt_manifest() {
+        let ws_dir = tempfile::tempdir().expect("workspace");
+        let orders = ws_dir.path().join("orders.csv");
+        std::fs::write(&orders, "id\n1\n").expect("write orders");
+        crate::workspace::datasets::add(ws_dir.path(), &orders).expect("add orders");
+        let manifest = ws_dir.path().join(".toptopduck").join("datasets.json");
+        std::fs::write(&manifest, "{not json").expect("corrupt manifest");
+
+        let mut session = Session::new().expect("session");
+        session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
+        session.working_set.register(provenance_descriptor("live"));
+
+        let rows = session.mention_datasets();
+        let names: Vec<&str> = rows.iter().map(|r| r.reference_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["live"],
+            "a corrupt manifest degrades to the working-set half"
+        );
     }
 }
 

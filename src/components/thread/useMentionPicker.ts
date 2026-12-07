@@ -53,7 +53,8 @@ export interface UseMentionPickerOpts {
  *  the trigger state, the query, the highlight, and the candidate read.
  *  Candidates are fetched once per open and dropped on close -- no standing
  *  subscription; an in-flight reply for a closed/reopened panel is ignored
- *  by request id. The workspace face rides the same `listWorkspaceDatasets`
+ *  by request id, and a source that goes null mid-read closes the panel
+ *  with it. The workspace face rides the same `listWorkspaceDatasets`
  *  command the workspace panel uses (one listing path, no second source). */
 export function useMentionPicker({
   source,
@@ -89,7 +90,14 @@ export function useMentionPicker({
   useEffect(() => {
     if (trigger === null) return;
     const current = sourceRef.current;
-    if (current === null) return;
+    if (current === null) {
+      // The source died mid-read (session switched away, staged workspace
+      // reset): close the panel and invalidate the in-flight reply
+      // together. The stale guard alone would let the dead rows mount and
+      // freeze the panel -- typing on a null source reaches no close path.
+      reset();
+      return;
+    }
     const id = ++requestRef.current;
     setCandidates(null);
     loadCandidates(current).then(

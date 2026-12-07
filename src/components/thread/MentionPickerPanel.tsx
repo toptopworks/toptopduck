@@ -16,8 +16,10 @@ import type { MentionDatasetRow } from "../../types/dataset";
 // this panel renders rows and reports hover / click. Row anatomy: database
 // icon + display label + the insertion's reference name and origin, then
 // the active-target and missing-file markers.
+// bottom-full + mb-2: the panel floats above the bar's top edge with a
+// gap, never overlapping the composer (the skill picker's anchor contract).
 const PANEL_CLASS =
-  "absolute bottom-full left-0 z-40 grid w-full gap-0.5 overflow-hidden rounded-md border border-border bg-popover p-1 shadow-md";
+  "absolute bottom-full left-0 z-40 mb-2 grid w-full gap-0.5 overflow-hidden rounded-md border border-border bg-popover p-1 shadow-md";
 const LIST_CLASS = "grid max-h-60 min-h-0 gap-0.5 overflow-y-auto pr-0.5";
 const ROW_CLASS =
   "flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none";

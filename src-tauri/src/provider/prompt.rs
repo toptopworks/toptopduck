@@ -391,8 +391,8 @@ pub fn build_tool_system_prompt(
 
 /// The dataset-reference note (ADR-0160 D5): the question's `@<reference
 /// name>` is free text; the tool's `sql` argument still uses the dataset's
-/// `sql_ref` verbatim. One constant inside [`render_schema_context`], so the
-/// built-in and ACP surfaces cannot drift.
+/// `sql_ref` verbatim. One module-level constant rendered by
+/// [`render_schema_context`], so the built-in and ACP surfaces cannot drift.
 const DATASET_MENTION_NOTE: &str = "提问中的 `@引用名` 只是点名下面的数据集（提示词自由文本）；工具调用的 sql 参数仍须原样使用该数据集的 sql_ref。\n";
 
 /// Render the per-turn data context block appended to the system prompt: each

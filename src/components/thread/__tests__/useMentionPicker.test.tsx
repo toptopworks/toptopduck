@@ -126,6 +126,28 @@ describe("useMentionPicker", () => {
     );
   });
 
+  it("drops an in-flight reply when the source goes null mid-read", async () => {
+    let resolve!: (rows: MentionDatasetRow[]) => void;
+    vi.mocked(listMentionDatasets).mockReturnValueOnce(
+      new Promise<MentionDatasetRow[]>((res) => {
+        resolve = res;
+      }),
+    );
+    const setValue = vi.fn();
+    let source: MentionSource = { kind: "session", sessionId: "s1" };
+    const view = renderHook(() => useMentionPicker({ source, setValue }));
+    act(() => view.result.current.handleChange("@", 1));
+    source = null;
+    act(() => view.rerender());
+    // The panel dies with its source, before the reply lands: typing on a
+    // null source reaches no close path, so a surviving panel would freeze.
+    expect(view.result.current.state.status).toBe("closed");
+    await act(async () => {
+      resolve(ROWS);
+    });
+    expect(view.result.current.state.status).toBe("closed");
+  });
+
   it("maps the cold-start workspace manifest to shared rows", async () => {
     vi.mocked(listWorkspaceDatasets).mockResolvedValue([
       {

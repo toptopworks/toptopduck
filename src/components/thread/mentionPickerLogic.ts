@@ -57,9 +57,10 @@ export function filterMentionRows(
 }
 
 /** Replace the trigger span with the `@<reference name>` token, appending a
- *  space only when more text follows (so a mid-sentence pick keeps its
- *  trailing text separated, and a pick at the end adds nothing). Returns the
- *  new draft and the caret position right after the inserted token. */
+ *  space only when non-whitespace text follows (so a mid-sentence pick keeps
+ *  its trailing text separated without doubling an existing space, and a
+ *  pick at the end adds nothing). Returns the new draft and the caret
+ *  position right after the inserted token. */
 export function insertMention(
   value: string,
   triggerIndex: number,
