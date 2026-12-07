@@ -49,7 +49,7 @@ use crate::session::turn_dispatch::{
     ResolvedClassification,
 };
 
-use super::framing;
+use crate::mcp::framing;
 
 /// A per-bridge-connection gateway endpoint: a bound listener, the OS-assigned
 /// port, and the 64-hex token (244-bit entropy) a bridge must present on connect.
@@ -4478,6 +4478,9 @@ mod tests {
     /// The post-race seam: occupies the mint target when the card surfaces,
     /// then allows -- the approved write meets a taken name exactly as the
     /// gate-pending same-name race produces.
+    // No test constructs this fixture yet; keep it available for the post-race
+    // seam test rather than letting `-D warnings` fail the crate.
+    #[allow(dead_code)]
     struct OccupyingSink {
         state: &'static ApprovalState,
         occupy: std::path::PathBuf,

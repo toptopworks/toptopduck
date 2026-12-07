@@ -9,24 +9,11 @@
 //! and materialization are enforced identically for both runtimes
 //! (ADR-0076 single enforcement point).
 //!
-//! Two submodules, each one ADR-0085 concern:
-//! - [`framing`]: newline-delimited JSON-RPC read/write (MCP stdio framing).
+//! One submodule, one ADR-0085 concern:
 //! - [`server`]: the per-bridge-connection listener + MCP handler
 //!   ([`server::bind_gateway`] + [`server::serve_connection`]).
+//!
+//! The MCP stdio framing codec lives in [`crate::mcp::framing`] -- it carries
+//! no gateway state, so it belongs to the MCP protocol domain.
 
-// Slice 9b: bind_gateway / serve_connection / framing have no in-crate caller
-// until 9c Session::ask wires the bridge spawn + parallel gateway serve. The
-// `#[cfg(test)]` block in server.rs exercises them, but normal lib builds do
-// not compile test code, so the lint fires there. Allow dead_code for the slice
-// to keep `cargo check --lib` + `cargo clippy -- -D warnings` green; remove
-// this attribute once 9c lands the first real caller.
-#![allow(dead_code)]
-
-pub mod framing;
 pub mod server;
-
-// No re-exports yet (ADR-0085 slice 9b): 9c Session::ask is the first consumer
-// of bind_gateway / serve_connection, at which point the call paths are pinned
-// and a re-export -- if it reads cleaner then -- can land alongside it.
-// Re-exporting now just to seed the path trips unused_imports under -D warnings
-// (the items have no in-crate caller this slice).
