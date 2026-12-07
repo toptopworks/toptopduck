@@ -889,6 +889,35 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
+  it("reopens scoped to a picked directory when its separator is deleted", async () => {
+    vi.mocked(searchWorkspaceReferences).mockImplementation(
+      async (_root, query) =>
+        query === "dir/"
+          ? [{ path: "dir/child.md", name: "child.md", is_dir: false }]
+          : [{ path: "dir", name: "dir", is_dir: true }],
+    );
+    renderMention({
+      source: { kind: "session", sessionId: "s1", workspaceRoot: "/ws" },
+    });
+    const textarea = typeMention("@dir");
+    // Once the query lands, only the directory row survives the dataset
+    // filter, and it owns the highlight.
+    await screen.findByRole("option", { name: /^dir/ });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(textarea).toHaveValue("@dir/ "));
+
+    // The user deletes the separator the pick inserted.
+    fireEvent.change(textarea, {
+      target: { value: "@dir/", selectionStart: 5 },
+    });
+    expect(
+      await screen.findByRole("option", { name: /child\.md/ }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(textarea).toHaveValue("@dir/child.md "));
+  });
+
   it("Esc closes the panel and keeps the raw trigger text", async () => {
     renderMention();
     const textarea = typeMention("@sa");
