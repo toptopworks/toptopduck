@@ -1306,6 +1306,32 @@ describe("useTurnFlow", () => {
       expect(rows.map((r) => r.key)).toEqual(["req-1", "req-2"]);
     });
 
+    it("merges a resolved deny entry onto its call row (issue #1501)", () => {
+      // The external-CLI deny path emits request + resolved back-to-back
+      // without a user answer; the resolved entry must fold onto the failed
+      // call's row carrying the deny badge, not trail as a separate card.
+      const rows = mergeLiveTrace(
+        [
+          call({
+            key: "call-0",
+            name: "fetch",
+            operationKind: "network",
+            summary: "GET /x",
+            success: false,
+          }),
+        ],
+        [approval({ status: { kind: "resolved", response: "deny" } })],
+        1,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        key: "req-1",
+        name: "fetch",
+        summary: "GET /x",
+        approval: { requestId: "req-1", response: "deny" },
+      });
+    });
+
     it("liveRoundsToTrace keeps completed calls, drops unsettled rows, groups by round", () => {
       const rounds: LiveRound[] = [
         { rows: [row()] },

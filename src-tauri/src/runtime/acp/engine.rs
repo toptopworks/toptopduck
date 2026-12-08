@@ -1693,9 +1693,12 @@ fn decide_permission(
     // a.summary === call.summary`, useTurnFlow) keeps matching gateway calls
     // and the card shows the same gateway classification the trace row
     // carries (the CLI's kind for a renamed MCP tool is its own guess); the
-    // raw title above stays the policy input for `key`.
+    // raw title above stays the policy input for `key`. The name/summary
+    // ride the trace-row bounding (issue #1501) so the exact-match merge
+    // holds for titles past the trace cap too -- the channels used to fork
+    // there (raw name, wider 512-char summary).
     let display = strip_gateway_rename(&tool_name);
-    let display_name = display.unwrap_or(tool_name.as_str());
+    let (body_tool, body_summary) = bounded_name_summary(display.unwrap_or(tool_name.as_str()));
     let operation_kind = match display {
         Some(bare) => gateway_tool_badge(bare),
         None => params
@@ -1707,12 +1710,9 @@ fn decide_permission(
     let body = crate::approval::ApprovalRequestBody {
         request_id: params.tool_call.tool_call_id.clone(),
         server: key.server.clone(),
-        tool: display_name.to_string(),
+        tool: body_tool,
         operation_kind,
-        summary: crate::approval::truncate_summary(
-            display_name,
-            crate::approval::SUMMARY_MAX_CHARS,
-        ),
+        summary: body_summary,
         // ACP permission requests carry no delivered param values (issue #672
         // is the registered-CLI card's channel); the field rides empty.
         param_values: Vec::new(),
@@ -1744,7 +1744,11 @@ fn decide_permission(
         }
     } else {
         // Fail-fast: pick a reject option so the agent self-corrects
-        // (ADR-0077); else Cancelled (no reject available).
+        // (ADR-0077); else Cancelled (no reject available). Announce the
+        // request before the resolution (issue #1501): the card lifecycle is
+        // request -> resolved, so the deny badge lands on the call's trace
+        // row instead of the row reading as a bare failure line.
+        sink.emit_request(&body);
         sink.emit_resolved(&body, ApprovalResponse::Deny);
         match params
             .options
@@ -1777,10 +1781,13 @@ impl ApprovalSink for NullAcpSink {
     }
 }
 
-/// Test sink that records the last emitted request body (review M1).
+/// Test sink that records the last emitted request body (review M1) and the
+/// event order (issue #1501: the deny path's request -> resolved pair is an
+/// observable contract, not just a final body).
 #[cfg(test)]
 struct RecordingAcpSink {
     last_request: std::sync::Mutex<Option<crate::approval::ApprovalRequestBody>>,
+    events: std::sync::Mutex<Vec<(&'static str, Option<ApprovalResponse>)>>,
     abandoned: std::sync::atomic::AtomicUsize,
 }
 
@@ -1789,6 +1796,7 @@ impl RecordingAcpSink {
     fn new() -> Self {
         Self {
             last_request: std::sync::Mutex::new(None),
+            events: std::sync::Mutex::new(Vec::new()),
             abandoned: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -1798,12 +1806,17 @@ impl RecordingAcpSink {
 impl ApprovalSink for RecordingAcpSink {
     fn emit_request(&self, body: &crate::approval::ApprovalRequestBody) {
         *self.last_request.lock().unwrap() = Some(body.clone());
+        self.events.lock().unwrap().push(("request", None));
     }
     fn emit_resolved(
         &self,
         _body: &crate::approval::ApprovalRequestBody,
-        _response: ApprovalResponse,
+        response: ApprovalResponse,
     ) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(("resolved", Some(response)));
     }
     fn emit_abandoned(&self, _body: &crate::approval::ApprovalRequestBody) {
         self.abandoned
@@ -2665,7 +2678,9 @@ mod tests {
         assert!(rounds.is_empty(), "{rounds:?}");
     }
 
-    /// decide_permission under no-confirmation selects an allow option.
+    /// decide_permission under no-confirmation selects an allow option, and
+    /// the allow branch's request -> resolved pair rides unchanged (regression
+    /// pin beside the deny path's new pair, issue #1501).
     #[test]
     fn decide_permission_no_confirmation_selects_allow() {
         use crate::approval::ApprovalState;
@@ -2692,23 +2707,29 @@ mod tests {
                 },
             ],
         };
-        let outcome = decide_permission(
-            &adapter,
-            &params,
-            &approval,
-            &NullAcpSink,
-            &CancelToken::new(),
-        );
+        let sink = RecordingAcpSink::new();
+        let outcome = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
         match outcome {
             RequestPermissionOutcome::Selected { option_id } => {
                 assert_eq!(option_id, "allow_once");
             }
             other => panic!("expected Selected, got {other:?}"),
         }
+        let events = sink.events.lock().unwrap();
+        assert_eq!(
+            *events,
+            vec![
+                ("request", None),
+                ("resolved", Some(ApprovalResponse::AllowOnce)),
+            ],
+            "the auto-allow pair stays request -> resolved (issue #1501 regression)"
+        );
     }
 
     /// decide_permission under per-call + untrusted fail-fasts to a reject
-    /// option (the agent self-corrects, ADR-0077).
+    /// option (the agent self-corrects, ADR-0077), announcing the request
+    /// before the denial (issue #1501) so the frontend's card lifecycle can
+    /// leave the deny badge on the call's trace row.
     #[test]
     fn decide_permission_per_call_untrusted_fail_fasts_to_reject() {
         use crate::approval::ApprovalState;
@@ -2734,19 +2755,27 @@ mod tests {
                 },
             ],
         };
-        let outcome = decide_permission(
-            &adapter,
-            &params,
-            &approval,
-            &NullAcpSink,
-            &CancelToken::new(),
-        );
+        let sink = RecordingAcpSink::new();
+        let outcome = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
         match outcome {
             RequestPermissionOutcome::Selected { option_id } => {
                 assert_eq!(option_id, "reject", "fail-fast picks the reject option");
             }
             other => panic!("expected Selected reject, got {other:?}"),
         }
+        let events = sink.events.lock().unwrap();
+        assert_eq!(
+            *events,
+            vec![
+                ("request", None),
+                ("resolved", Some(ApprovalResponse::Deny)),
+            ],
+            "the denial must announce its request first (issue #1501)"
+        );
+        assert!(
+            sink.last_request.lock().unwrap().is_some(),
+            "the emitted request carries the card body"
+        );
     }
 
     /// Issue #800: a gateway-bridged tool name (`mcp__<gateway>__<tool>`)
@@ -2977,20 +3006,22 @@ mod tests {
         assert_eq!(outcome, RequestPermissionOutcome::Cancelled);
     }
 
-    /// decide_permission truncates the summary before broadcasting so an
-    /// unbounded ACP title cannot flood every pane (review M1 — the gate-side
-    /// equivalent is `gate_truncates_summary_before_broadcast` in approval).
+    /// Issue #1501: the card body carries the same bounded (name, summary)
+    /// as the trace row's identity, so the frontend's exact-match merge
+    /// (`tool` + `summary`) holds even for titles past the trace cap (and an
+    /// unbounded ACP title still cannot flood every pane — review M1).
     #[test]
-    fn decide_permission_truncates_summary_before_broadcast() {
+    fn decide_permission_body_matches_the_trace_row_identity() {
         use crate::approval::ApprovalState;
         let adapter = crate::runtime::acp::adapter::gemini_cli();
         let approval = ApprovalState::new();
         approval.set_auth_mode(crate::approval::AuthMode::NoConfirmation);
+        let title = "x".repeat(1000);
         let params = RequestPermissionParams {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
-                title: Some("x".repeat(1000)),
+                title: Some(title.clone()),
                 kind: Some(wire::ToolKind::Execute),
             },
             options: vec![wire::PermissionOption {
@@ -3004,13 +3035,18 @@ mod tests {
         assert!(matches!(outcome, RequestPermissionOutcome::Selected { .. }));
         let body = sink.last_request.lock().unwrap();
         let body = body.as_ref().expect("request was emitted");
-        assert!(
-            body.summary.chars().count() <= crate::approval::SUMMARY_MAX_CHARS,
-            "broadcast summary {} > {}",
-            body.summary.chars().count(),
-            crate::approval::SUMMARY_MAX_CHARS
+        let (row_name, row_summary, _) =
+            row_identity(Some(title.as_str()), "tc_1", Some(wire::ToolKind::Execute));
+        assert_eq!(body.tool, row_name, "the card name matches the trace row's");
+        assert_eq!(
+            body.summary, row_summary,
+            "the card summary matches the trace row's"
         );
-        assert!(body.summary.ends_with("..."));
+        assert!(
+            body.summary.chars().count() <= TRACE_EXCERPT_MAX,
+            "the card body rides the trace cap: {} > {TRACE_EXCERPT_MAX}",
+            body.summary.chars().count()
+        );
     }
 
     /// ADR-0094 dispatch seam: an adapter whose `stream_format` is

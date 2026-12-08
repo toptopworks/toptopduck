@@ -631,6 +631,19 @@ describe("LiveRow approval resolved badge shrink (issue #876)", () => {
   });
 });
 
+describe("LiveRow approval resolved badge deny variant (issue #1501)", () => {
+  it("styles the deny resolution with the destructive badge variant", () => {
+    // The external-CLI policy denial leaves this badge on the call's trace
+    // row; destructive is what distinguishes "denied" from an allowed call's
+    // neutral badge at a glance.
+    const approval = { requestId: "req-1", response: "deny" as const, paramValues: [] };
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith({ approval, running: false, success: true })} onRespond={vi.fn()} />,
+    );
+    expect(container.querySelector(".approval-resolved")).toHaveClass("bg-destructive");
+  });
+});
+
 describe("LiveRow approval card param values", () => {
   // The value delivery rides the summary expand (one disclosure for the
   // call's full inputs): the one-shot #1009 pull fires on the first
