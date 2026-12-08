@@ -129,22 +129,29 @@ describe("useApprovalEvents", () => {
     ]);
   });
 
-  it("flips the matching entry to RESOLVED in place on approval-resolved", async () => {
-    const { result } = renderHook(() => useApprovalEvents());
-    await waitFor(() => expect(approvalCbs.request).not.toBeNull());
-    act(() => approvalCbs.request!(requestEvent()));
-    act(() =>
-      approvalCbs.resolved!({
-        session_id: SID,
-        request_id: "req-1",
-        response: "always_allow",
-      }),
-    );
-    const entries = result.current.approvalsBySession.get(SID);
-    expect(entries?.[0].status).toEqual({ kind: "resolved", response: "always_allow" });
-    // No pending left -> the sid drops out of the coloring set.
-    expect(result.current.pendingApprovalSids.has(SID)).toBe(false);
-  });
+  it.each(["always_allow", "deny"] as const)(
+    "flips the matching entry to RESOLVED in place on approval-resolved (%s)",
+    async (response) => {
+      // The deny variant is the external-CLI fail-fast path (issue #1501):
+      // request + resolved(deny) arrive back-to-back with no user answer, so
+      // the entry must end resolved (the deny badge's source), never
+      // stranded pending (its card would look answerable).
+      const { result } = renderHook(() => useApprovalEvents());
+      await waitFor(() => expect(approvalCbs.request).not.toBeNull());
+      act(() => approvalCbs.request!(requestEvent()));
+      act(() =>
+        approvalCbs.resolved!({
+          session_id: SID,
+          request_id: "req-1",
+          response,
+        }),
+      );
+      const entries = result.current.approvalsBySession.get(SID);
+      expect(entries?.[0].status).toEqual({ kind: "resolved", response });
+      // No pending left -> the sid drops out of the coloring set.
+      expect(result.current.pendingApprovalSids.has(SID)).toBe(false);
+    },
+  );
 
   it("ignores a resolved event for an unknown request (no card to flip)", async () => {
     const { result } = renderHook(() => useApprovalEvents());

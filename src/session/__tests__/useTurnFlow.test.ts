@@ -1306,6 +1306,49 @@ describe("useTurnFlow", () => {
       expect(rows.map((r) => r.key)).toEqual(["req-1", "req-2"]);
     });
 
+    it("trails a same-name approval whose summary misses the call row (issue #1501)", () => {
+      // The exact-match merge needs both legs: a same-name entry whose
+      // summary differs must NOT fold onto the row -- it trails as its own
+      // card instead of cross-merging onto a sibling call. The deny path's
+      // card body is bounded to the row's identity precisely so this
+      // predicate holds for long titles; the negative leg keeps a future
+      // name-only "simplification" from passing silently.
+      const rows = mergeLiveTrace(
+        [call({ name: "fetch", operationKind: "network", summary: "GET /x" })],
+        [approval({ summary: "GET /y" })],
+        1,
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ key: "call-0", approval: null });
+      expect(rows[1]).toMatchObject({ key: "req-1", approval: { requestId: "req-1" } });
+    });
+
+    it("merges a resolved deny entry onto its call row (issue #1501)", () => {
+      // The external-CLI deny path emits request + resolved back-to-back
+      // without a user answer; the resolved entry must fold onto the failed
+      // call's row carrying the deny badge, not trail as a separate card.
+      const rows = mergeLiveTrace(
+        [
+          call({
+            key: "call-0",
+            name: "fetch",
+            operationKind: "network",
+            summary: "GET /x",
+            success: false,
+          }),
+        ],
+        [approval({ status: { kind: "resolved", response: "deny" } })],
+        1,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        key: "req-1",
+        name: "fetch",
+        summary: "GET /x",
+        approval: { requestId: "req-1", response: "deny" },
+      });
+    });
+
     it("liveRoundsToTrace keeps completed calls, drops unsettled rows, groups by round", () => {
       const rounds: LiveRound[] = [
         { rows: [row()] },
