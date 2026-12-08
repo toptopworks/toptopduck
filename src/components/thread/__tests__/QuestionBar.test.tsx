@@ -889,7 +889,7 @@ describe("QuestionBar dataset @ picker (ADR-0160)", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
-  it("reopens scoped to a picked directory when its separator is deleted", async () => {
+  it("reopens with the token's text as the query when its separator is deleted", async () => {
     vi.mocked(searchWorkspaceReferences).mockImplementation(
       async (_root, query) =>
         query === "dir/"

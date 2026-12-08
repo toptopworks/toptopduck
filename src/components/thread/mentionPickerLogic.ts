@@ -56,7 +56,7 @@ export function detectMentionTrigger(
 }
 
 /** Detect an edit that lands the caret inside (or right after) an EXISTING
- *  "@<reference>" token, so the panel reopens scoped to it (ADR-0160 D6
+ *  "@<reference>" token, so the panel reopens on it (ADR-0160 D6
  *  directory drill: a directory pick inserts `@dir/ `, and deleting that
  *  trailing space reopens the picker on the directory's children). The
  *  trigger must still sit at a token boundary on the caret's line; an

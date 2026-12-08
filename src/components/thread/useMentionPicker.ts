@@ -274,8 +274,8 @@ export function useMentionPicker({
     if (sourceRef.current === null) return;
     if (trigger === null) {
       // A fresh "@" opens empty; an edit that lands inside an existing token
-      // (deleting the separator after a directory pick) reopens scoped to
-      // the token's path (ADR-0160 D6 directory drill).
+      // (deleting the separator after a directory pick) reopens with the
+      // token's text as the query (ADR-0160 D6 directory drill).
       const next =
         detectMentionTrigger(value, cursor) ??
         detectMentionContext(value, cursor);

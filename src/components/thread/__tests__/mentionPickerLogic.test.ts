@@ -139,7 +139,7 @@ describe("stripReferenceQuotes (the search needle for quoted insertions)", () =>
     expect(stripReferenceQuotes("\"my dir/")).toBe("my dir/");
   });
 
-  it("keeps a bare quote character from emptying a real query", () => {
+  it("a lone quote degrades to an empty needle that still matches", () => {
     expect(stripReferenceQuotes("\"")).toBe("");
   });
 });
