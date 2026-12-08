@@ -12,7 +12,7 @@
 //! Data formats stay on the composer's "+" ingest path (ADR-0157), so they
 //! never appear here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -47,6 +47,10 @@ pub struct WorkspaceReferenceRow {
 /// the tree and keeps every matching file and directory. Match quality ranks
 /// basename-exact, basename-prefix, basename-substring, then path-substring;
 /// directories break ties ahead of files, then names sort lexicographically.
+/// The size/binary admission check is a file open apiece, so it runs lazily
+/// in rank order: only the candidates that can still reach `limit` pay for
+/// it, keeping a large directory's keystroke search off the per-file read
+/// path.
 pub fn search(
     root: &Path,
     query: &str,
@@ -64,28 +68,45 @@ pub fn search(
     std::fs::read_dir(root)
         .map_err(|e| format!("cannot read the workspace `{}`: {e}", root.display()))?;
     let query = query.trim().to_lowercase();
-    let mut rows = Vec::new();
-    // None = the empty-query face: direct children only, no recursion.
-    let filter = if query.is_empty() {
-        None
-    } else {
-        Some(query.as_str())
-    };
-    visit(root, "", filter, &mut rows);
-    rows.sort_by(|a, b| {
-        rank(a, &query)
-            .cmp(&rank(b, &query))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.path.cmp(&b.path))
+    let limit = limit.min(MAX_LIMIT);
+    let mut candidates = Vec::new();
+    visit(root, "", "", &query, &mut candidates);
+    candidates.sort_by(|a, b| {
+        a.tier
+            .cmp(&b.tier)
+            .then_with(|| u8::from(!a.row.is_dir).cmp(&u8::from(!b.row.is_dir)))
+            .then_with(|| a.name_lower.cmp(&b.name_lower))
+            .then_with(|| a.row.path.cmp(&b.row.path))
     });
-    rows.truncate(limit.min(MAX_LIMIT));
+    let mut rows = Vec::new();
+    for candidate in candidates {
+        if rows.len() >= limit {
+            break;
+        }
+        if let Some(path) = &candidate.abs {
+            if !is_reference_file(path) {
+                continue;
+            }
+        }
+        rows.push(candidate.row);
+    }
     Ok(rows)
 }
 
-/// One traversal for both faces. `filter` is None for the empty-query face
-/// (the root's direct children, no recursion) and Some(query) for the query
-/// face (match the workspace-relative spelling, recurse into directories).
-fn visit(dir: &Path, prefix: &str, filter: Option<&str>, out: &mut Vec<WorkspaceReferenceRow>) {
+/// One collected candidate before the lazy admission check. Files carry
+/// their absolute path for it; directories are always admissible. The rank
+/// inputs are precomputed once because the sort compares O(n log n) times.
+struct Candidate {
+    row: WorkspaceReferenceRow,
+    abs: Option<PathBuf>,
+    tier: u8,
+    name_lower: String,
+}
+
+/// One traversal. An empty `query` lists the directory's direct children (no
+/// recursion); a non-empty one matches the workspace-relative spelling and
+/// recurses into directories.
+fn visit(dir: &Path, prefix: &str, prefix_lower: &str, query: &str, out: &mut Vec<Candidate>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -97,51 +118,83 @@ fn visit(dir: &Path, prefix: &str, filter: Option<&str>, out: &mut Vec<Workspace
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let matches = || filter.is_none_or(|query| matches_query(&rel, query));
+        let name_lower = name.to_lowercase();
+        // The lower-cased rel is the match surface, built per segment so the
+        // walk never lower-cases a whole path twice; the original spelling
+        // is built for directories (needed to descend) and for files that
+        // reach the list.
+        let rel_lower = join_rel(prefix_lower, &name_lower);
+        let matched = query.is_empty() || rel_lower.contains(query);
         if file_type.is_dir() {
             if is_hidden(&name) || is_excluded_dir(&name) {
                 continue;
             }
-            if matches() {
-                out.push(WorkspaceReferenceRow {
-                    path: rel.clone(),
-                    name: name.clone(),
-                    is_dir: true,
-                });
+            let rel = join_rel(prefix, &name);
+            if matched {
+                out.push(candidate(
+                    rel.clone(),
+                    name.clone(),
+                    true,
+                    None,
+                    name_lower,
+                    query,
+                ));
             }
-            if filter.is_some() {
-                visit(&entry.path(), &rel, filter, out);
+            if !query.is_empty() {
+                visit(&entry.path(), &rel, &rel_lower, query, out);
             }
-        } else if is_reference_file(&entry, &name) && matches() {
-            out.push(WorkspaceReferenceRow {
-                path: rel,
+        } else if matched && !is_data_file(&name) {
+            out.push(candidate(
+                join_rel(prefix, &name),
                 name,
-                is_dir: false,
-            });
+                false,
+                Some(entry.path()),
+                name_lower,
+                query,
+            ));
         }
     }
 }
 
-/// A file the picker may name: non-data, within the read ceiling, and
-/// text-looking by the 8 KB NUL sniff. The sniff is a prefix approximation,
-/// not parity -- `read` and `grep` scan the whole file, so a NUL past the
-/// window is still listed here and refused there (a graceful degrade).
-fn is_reference_file(entry: &std::fs::DirEntry, name: &str) -> bool {
-    if is_data_file(name) {
-        return false;
+/// A workspace-relative path spelled with `/` separators.
+fn join_rel(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}/{name}")
     }
-    let Ok(metadata) = entry.metadata() else {
+}
+
+fn candidate(
+    path: String,
+    name: String,
+    is_dir: bool,
+    abs: Option<PathBuf>,
+    name_lower: String,
+    query: &str,
+) -> Candidate {
+    Candidate {
+        tier: rank_tier(&name_lower, query),
+        name_lower,
+        abs,
+        row: WorkspaceReferenceRow { path, name, is_dir },
+    }
+}
+
+/// The size/binary half of the picker's admission rule -- the data-format
+/// half runs at collection, where the extension is already at hand. Within
+/// the read ceiling and text-looking by the 8 KB NUL sniff. The sniff is a
+/// prefix approximation, not parity -- `read` and `grep` scan the whole
+/// file, so a NUL past the window is still listed here and refused there (a
+/// graceful degrade).
+fn is_reference_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
     if !metadata.is_file() || metadata.len() > FILE_MAX_BYTES {
         return false;
     }
-    !is_binary(&entry.path())
+    !is_binary(path)
 }
 
 fn is_data_file(name: &str) -> bool {
@@ -163,23 +216,17 @@ fn is_binary(path: &Path) -> bool {
     }
 }
 
-fn matches_query(rel: &str, query: &str) -> bool {
-    rel.to_lowercase().contains(query)
-}
-
-/// Match quality tier + directory weighting. Lower sorts first.
-fn rank(row: &WorkspaceReferenceRow, query: &str) -> (u8, u8) {
-    let name = row.name.to_lowercase();
-    let tier = if query.is_empty() || name == query {
+/// Match quality tier for a lower-cased basename. Lower sorts first.
+fn rank_tier(name_lower: &str, query: &str) -> u8 {
+    if query.is_empty() || name_lower == query {
         0
-    } else if name.starts_with(query) {
+    } else if name_lower.starts_with(query) {
         1
-    } else if name.contains(query) {
+    } else if name_lower.contains(query) {
         2
     } else {
         3
-    };
-    (tier, u8::from(!row.is_dir))
+    }
 }
 
 fn is_hidden(name: &str) -> bool {
@@ -289,6 +336,18 @@ mod tests {
 
         let rows = search(&root, "", 50).unwrap();
         assert_eq!(paths(&rows), vec!["ok.txt"]);
+    }
+
+    #[test]
+    fn binary_candidates_do_not_consume_the_limit() {
+        let (_dir, root) = ws();
+        std::fs::write(root.join("a.bin"), [0u8, 1, 2]).unwrap();
+        std::fs::write(root.join("a1.txt"), "x").unwrap();
+        std::fs::write(root.join("a2.txt"), "x").unwrap();
+
+        // The binary ranks ahead of a2 but is skipped without costing a slot.
+        let rows = search(&root, "a", 2).unwrap();
+        assert_eq!(paths(&rows), vec!["a1.txt", "a2.txt"]);
     }
 
     #[test]

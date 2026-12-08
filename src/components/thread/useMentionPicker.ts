@@ -17,12 +17,14 @@ import type { MentionDatasetRow } from "../../types/dataset";
 import { clampHighlight } from "./skillPickerLogic";
 import {
   datasetCandidate,
+  detectMentionContext,
   detectMentionTrigger,
   fileCandidate,
   filterMentionRows,
   insertMention,
   mentionRowInsertion,
   readMentionQuery,
+  stripReferenceQuotes,
   type MentionRow,
   type MentionTrigger,
 } from "./mentionPickerLogic";
@@ -165,7 +167,7 @@ export function useMentionPicker({
   const filtered = useMemo(() => {
     if (trigger === null) return [];
     const merged = [...(datasetRows ?? []), ...fileRows];
-    return filterMentionRows(merged, query);
+    return filterMentionRows(merged, stripReferenceQuotes(query));
   }, [trigger, datasetRows, fileRows, query]);
 
   const highlightIndex =
@@ -218,7 +220,11 @@ export function useMentionPicker({
     const fire = () => {
       debounceRef.current = null;
       if (isStaleFileReply(epoch, id)) return;
-      searchWorkspaceReferences(root, text, FILE_SEARCH_LIMIT).then(
+      searchWorkspaceReferences(
+        root,
+        stripReferenceQuotes(text),
+        FILE_SEARCH_LIMIT,
+      ).then(
         (rows) => {
           if (isStaleFileReply(epoch, id)) return;
           const mapped = rows.map(fileCandidate);
@@ -253,23 +259,31 @@ export function useMentionPicker({
     if (requestRef.current !== epoch) return;
     if (datasetRowsRef.current === null || filePendingRef.current) return;
     const merged = [...datasetRowsRef.current, ...fileRowsRef.current];
-    if (filterMentionRows(merged, queryRef.current).length === 0) {
+    const effective = stripReferenceQuotes(queryRef.current);
+    if (filterMentionRows(merged, effective).length === 0) {
       reset();
     }
   }
 
   /** Feed every textarea change: opens on a freshly typed token-boundary
-   *  "@" and recomputes / closes the query region. */
+   *  "@" or on an edit landing inside an existing reference token (the
+   *  directory drill), and recomputes / closes the query region. */
   function handleChange(value: string, cursor: number): void {
     // No data source (no active session and no staged workspace): "@" is
     // plain text and never opens the panel.
     if (sourceRef.current === null) return;
     if (trigger === null) {
-      const next = detectMentionTrigger(value, cursor);
+      // A fresh "@" opens empty; an edit that lands inside an existing token
+      // (deleting the separator after a directory pick) reopens with the
+      // token's text as the query (ADR-0160 D6 directory drill).
+      const next =
+        detectMentionTrigger(value, cursor) ??
+        detectMentionContext(value, cursor);
       if (next) {
-        queryRef.current = "";
+        const initialQuery = readMentionQuery(value, next, cursor) ?? "";
+        queryRef.current = initialQuery;
         setTrigger(next);
-        setQuery("");
+        setQuery(initialQuery);
         setHighlight(0);
       }
       return;
@@ -356,7 +370,9 @@ export function useMentionPicker({
       : {
           status: "open",
           rows: filtered,
-          query,
+          // The quote-stripped needle: the panel highlights the bare path
+          // the row spells, not the insertion's quote boundary.
+          query: stripReferenceQuotes(query),
           highlightIndex,
           loading: datasetRows === null,
         };

@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { MentionDatasetRow } from "../../../types/dataset";
 import {
   datasetCandidate,
+  detectMentionContext,
   detectMentionTrigger,
   fileCandidate,
   filterMentionRows,
   insertMention,
   mentionRowInsertion,
   readMentionQuery,
+  stripReferenceQuotes,
   type MentionRow,
 } from "../mentionPickerLogic";
 
@@ -57,6 +59,34 @@ describe("detectMentionTrigger (ADR-0160 D6: token boundary)", () => {
   });
 });
 
+describe("detectMentionContext (ADR-0160 D6: reopen on the token)", () => {
+  it("reopens when the separator after a directory pick is deleted", () => {
+    // `@dir/ ` minus its trailing space.
+    expect(detectMentionContext("@dir/", 5)).toEqual({ triggerIndex: 0 });
+  });
+
+  it("reopens inside a sentence at a token boundary", () => {
+    expect(detectMentionContext("看 @dir/", 7)).toEqual({ triggerIndex: 2 });
+  });
+
+  it("reopens a quoted path that still owns the caret", () => {
+    expect(detectMentionContext("@\"my dir/\"", 10)).toEqual({ triggerIndex: 0 });
+    expect(detectMentionContext("@\"my dir/", 9)).toEqual({ triggerIndex: 0 });
+  });
+
+  it("never reopens an email-like token or prose after a completed one", () => {
+    expect(detectMentionContext("foo@bar", 7)).toBeNull();
+    expect(detectMentionContext("@sales 和", 8)).toBeNull();
+    expect(detectMentionContext("@\"my dir\" 和", 11)).toBeNull();
+  });
+
+  it("ignores an empty region, a missing token, and moves to the caret's line", () => {
+    expect(detectMentionContext("@", 1)).toBeNull();
+    expect(detectMentionContext("plain", 5)).toBeNull();
+    expect(detectMentionContext("hi\n@dir/", 8)).toEqual({ triggerIndex: 3 });
+  });
+});
+
 describe("readMentionQuery", () => {
   const trigger = { triggerIndex: 3 };
 
@@ -97,6 +127,20 @@ describe("mentionRowInsertion (ADR-0160 D4)", () => {
     expect(mentionRowInsertion(file("my dir", "my dir", true))).toBe(
       "\"my dir/\"",
     );
+  });
+});
+
+describe("stripReferenceQuotes (the search needle for quoted insertions)", () => {
+  it("drops the insertion's quote boundary and surrounding whitespace", () => {
+    expect(stripReferenceQuotes("\"my dir/\"")).toBe("my dir/");
+    expect(stripReferenceQuotes(" \"my dir/\" ")).toBe("my dir/");
+    expect(stripReferenceQuotes("src/main.ts")).toBe("src/main.ts");
+    // An open quote (still being typed) keeps its inner text.
+    expect(stripReferenceQuotes("\"my dir/")).toBe("my dir/");
+  });
+
+  it("a lone quote degrades to an empty needle that still matches", () => {
+    expect(stripReferenceQuotes("\"")).toBe("");
   });
 });
 

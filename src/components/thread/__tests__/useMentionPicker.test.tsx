@@ -9,6 +9,7 @@ import {
 } from "../../../api";
 import type { MentionDatasetRow } from "../../../types/dataset";
 import type { WorkspaceReferenceRow } from "../../../types/workspace-reference";
+import type { MentionRow } from "../mentionPickerLogic";
 import { useMentionPicker, type MentionSource } from "../useMentionPicker";
 
 // The hook stands alone here (the bar's integration tests cover the composed
@@ -68,6 +69,13 @@ async function open(view: ReturnType<typeof setup>) {
       view.result.current.state.loading,
     ).toBe(false),
   );
+}
+
+/** The open panel's rows (empty when the panel closed). */
+function rowsOf(view: ReturnType<typeof setup>): MentionRow[] {
+  return view.result.current.state.status === "open"
+    ? view.result.current.state.rows
+    : [];
 }
 
 describe("useMentionPicker", () => {
@@ -213,6 +221,99 @@ describe("useMentionPicker", () => {
     act(() => view.result.current.select(file, "@do", 3));
     expect(view.setValue).toHaveBeenCalledWith("@\"docs/My Notes.md\" ");
     expect(view.result.current.caret).toBe(20);
+  });
+
+  it("reopens with the token's text as the query when its separator is deleted", async () => {
+    vi.mocked(searchWorkspaceReferences).mockImplementation(
+      async (_root, query) =>
+        query === "dir/"
+          ? [{ path: "dir/child.md", name: "child.md", is_dir: false }]
+          : [{ path: "dir", name: "dir", is_dir: true }],
+    );
+    const view = setup();
+    await open(view);
+    await waitFor(() =>
+      expect(rowsOf(view).some((row) => row.kind === "file" && row.is_dir)).toBe(
+        true,
+      ),
+    );
+    const dir = rowsOf(view).find(
+      (row) => row.kind === "file" && row.is_dir,
+    )!;
+
+    // The pick closes the panel with a trailing separator (ADR-0160 D6).
+    act(() => view.result.current.select(dir, "@", 1));
+    expect(view.setValue).toHaveBeenCalledWith("@dir/ ");
+    expect(view.result.current.state.status).toBe("closed");
+
+    // Deleting that separator reopens the picker on the token's text.
+    act(() => view.result.current.handleChange("@dir/", 5));
+    await waitFor(() =>
+      expect(searchWorkspaceReferences).toHaveBeenCalledWith("/ws", "dir/", 50),
+    );
+    await waitFor(() =>
+      expect(
+        rowsOf(view).some(
+          (row) => row.kind === "file" && row.path === "dir/child.md",
+        ),
+      ).toBe(true),
+    );
+
+    // The drill continues into a normal file pick.
+    const child = rowsOf(view).find(
+      (row) => row.kind === "file" && row.path === "dir/child.md",
+    )!;
+    act(() => view.result.current.select(child, "@dir/", 5));
+    expect(view.setValue).toHaveBeenLastCalledWith("@dir/child.md ");
+  });
+
+  it("reopens a quoted directory with the bare path as the search needle", async () => {
+    vi.mocked(searchWorkspaceReferences).mockImplementation(
+      async (_root, query) =>
+        query === "my dir/"
+          ? [{ path: "my dir/child.md", name: "child.md", is_dir: false }]
+          : [{ path: "my dir", name: "my dir", is_dir: true }],
+    );
+    const view = setup();
+    await open(view);
+    await waitFor(() =>
+      expect(rowsOf(view).some((row) => row.kind === "file" && row.is_dir)).toBe(
+        true,
+      ),
+    );
+    const dir = rowsOf(view).find(
+      (row) => row.kind === "file" && row.is_dir,
+    )!;
+
+    // The pick quotes the whitespace path and closes with a separator.
+    act(() => view.result.current.select(dir, "@", 1));
+    expect(view.setValue).toHaveBeenCalledWith("@\"my dir/\" ");
+    expect(view.result.current.state.status).toBe("closed");
+
+    // Deleting that separator reopens on the quoted token; both the search
+    // and the filter carry the bare path (ADR-0160 D6 quote boundary).
+    act(() => view.result.current.handleChange("@\"my dir/\"", 10));
+    await waitFor(() =>
+      expect(searchWorkspaceReferences).toHaveBeenCalledWith(
+        "/ws",
+        "my dir/",
+        50,
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        rowsOf(view).some(
+          (row) => row.kind === "file" && row.path === "my dir/child.md",
+        ),
+      ).toBe(true),
+    );
+
+    // The drill continues into a quoted file pick through the same span.
+    const child = rowsOf(view).find(
+      (row) => row.kind === "file" && row.path === "my dir/child.md",
+    )!;
+    act(() => view.result.current.select(child, "@\"my dir/\"", 10));
+    expect(view.setValue).toHaveBeenLastCalledWith("@\"my dir/child.md\" ");
   });
 
   it("drops a stale file reply when a newer query lands", async () => {
