@@ -563,6 +563,80 @@ fn skill_entry_serializes_with_snake_case_acquired() {
 }
 
 #[test]
+fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
+    // The plugin commands' payload shapes (issue #1754): the record is the
+    // source of truth; the listing / preview / install report are the plugin
+    // page's projection of it. `src/types/plugins.ts` mirrors these literals
+    // -- a serde rename here fails the build before the TS side can drift.
+    use toptopduck_lib::plugins::{
+        InstallReport, PluginComponents, PluginEntry, PluginListing, PluginPreview,
+        PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
+    };
+    let record = PluginRecord {
+        id: "opaque".into(),
+        slug: "data-tools".into(),
+        display_name: "Data Tools".into(),
+        source: PluginSource::Local("/tmp/data-tools".into()),
+        version: "0.1.0".into(),
+        active_version: "0.1.0".into(),
+        components: PluginComponents {
+            skills: vec![PluginSkillComponent {
+                name: "sql-coach".into(),
+                description: "Coach SQL.".into(),
+            }],
+        },
+        enabled: true,
+    };
+    assert_wire(
+        &record,
+        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}]},"enabled":true}"#,
+    );
+    assert_wire(
+        &PluginListing {
+            plugins: vec![PluginEntry {
+                plugin: record.clone(),
+                load_error: Some("version directory is missing".into()),
+            }],
+            error: None,
+        },
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}]},"enabled":true},"load_error":"version directory is missing"}],"error":null}"#,
+    );
+    assert_wire(
+        &PluginPreview {
+            suggested_name: "plugin".into(),
+            slug: "plugin".into(),
+            slug_error: None,
+            skills: vec![
+                PluginPreviewSkill {
+                    dir: "sql".into(),
+                    name: Some("sql-coach".into()),
+                    description: Some("Coach SQL.".into()),
+                    skip_reason: None,
+                },
+                PluginPreviewSkill {
+                    dir: "bad".into(),
+                    name: None,
+                    description: None,
+                    skip_reason: Some("invalid frontmatter name".into()),
+                },
+            ],
+            conflicts: vec![],
+        },
+        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"conflicts":[]}"#,
+    );
+    assert_wire(
+        &InstallReport {
+            plugin: record,
+            skipped: vec![SkippedPluginSkill {
+                dir: "bad".into(),
+                reason: "invalid frontmatter name".into(),
+            }],
+        },
+        r#"{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}]},"enabled":true},"skipped":[{"dir":"bad","reason":"invalid frontmatter name"}]}"#,
+    );
+}
+
+#[test]
 fn skipped_skill_serializes_as_a_flat_snake_case_object() {
     // SkippedSkill (issue #373): one row of the list_skills `ignored` fold.
     // Flat snake_case fields like every other wire struct -- `dir` (the

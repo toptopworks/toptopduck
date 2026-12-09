@@ -299,11 +299,11 @@ mod tests {
     }
 
     /// ADR-0161 Decision 5: the invocation input is the runtime id. A
-    /// qualified id has no plugin source wired yet, so it resolves nothing
-    /// -- and the unknown-name self-correction lists the loose snapshot
+    /// qualified id with no matching install record resolves nothing --
+    /// and the unknown-name self-correction lists the loose snapshot
     /// verbatim (never a direct path join).
     #[test]
-    fn a_qualified_id_is_refused_as_unknown_until_plugin_sources_exist() {
+    fn a_qualified_id_without_an_installed_plugin_is_refused_as_unknown() {
         let fx = Fixture::new();
         let mut pending = Vec::new();
         let snapshot = vec!["sql-coach".to_string()];

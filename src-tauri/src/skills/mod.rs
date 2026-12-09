@@ -106,9 +106,8 @@ pub(crate) struct ResolvedSkill {
 /// resolves through this seam, so a qualified id never reaches a path join.
 /// The loose arm is identity: the id IS the spec name, validated against the
 /// spec rule (which forbids `:`), then resolved through the shadowing order.
-/// A qualified id therefore resolves to `None` today; the plugin install
-/// record joins this seam as the qualified arm's source, without touching
-/// consumers.
+/// The qualified arm (`plugin-slug:skill-name`) resolves through the plugin
+/// install record -- the record is the only source of plugin directories.
 pub(crate) fn resolve_skill(
     root: &std::path::Path,
     plugins_root: &std::path::Path,
@@ -320,9 +319,9 @@ mod tests {
     }
 
     /// ADR-0161 Decision 5: the resolver is the one runtime-id -> entry
-    /// seam. The loose arm is identity; a qualified id carries a `:` that
-    /// the spec name rule forbids, so it resolves nothing today (the plugin
-    /// install record joins this arm later).
+    /// seam. The loose arm is identity; the qualified arm resolves through
+    /// the plugin install record, so against an empty plugins root (no
+    /// record) it resolves nothing.
     #[test]
     fn resolve_skill_resolves_the_loose_arm_and_refuses_a_qualified_id() {
         let root = tempfile::tempdir().expect("root");
@@ -332,9 +331,9 @@ mod tests {
         assert_eq!(resolved.id, "pdf-tools");
         assert_eq!(resolved.name, "pdf-tools", "the loose arm is identity");
         assert_eq!(resolved.dir, root.path().join("pdf-tools"));
-        // A plugin-qualified id has no source wired yet: a ':' can never
-        // name a loose directory, so the resolver returns nothing (never a
-        // path join).
+        // An empty plugins root holds no install record, so the qualified
+        // arm has no source -- and a ':' can never name a loose directory
+        // (never a path join).
         assert!(resolve_skill(
             root.path(),
             std::path::Path::new(""),

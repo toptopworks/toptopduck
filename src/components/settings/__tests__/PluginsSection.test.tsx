@@ -155,4 +155,73 @@ describe("PluginsSection", () => {
     const install = screen.getByRole("button", { name: "Install" });
     expect((install as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("refuses install when the default name has no usable slug", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue({
+      ...preview,
+      slug: "",
+      slug_error: "`x y` must be kebab-case",
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+
+    expect(await screen.findByText(/This name cannot be used/)).toBeTruthy();
+    const install = screen.getByRole("button", { name: "Install" });
+    expect((install as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("installs under the edited name, not the suggested one", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+    vi.mocked(installPluginLocalDir).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+    const nameInput = await screen.findByLabelText("Plugin name");
+    fireEvent.change(nameInput, { target: { value: "Renamed Tools" } });
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(installPluginLocalDir)).toHaveBeenCalledWith(
+        "/tmp/plugin",
+        "Renamed Tools",
+      ),
+    );
+  });
+
+  it("renders an install rejection inside the dialog without closing it", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+    vi.mocked(installPluginLocalDir).mockRejectedValue({
+      kind: "SlugConflict",
+      data: "plugin",
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+    // Wait for the preview face before clicking: the Install button mounts
+    // disabled while the preview query is in flight.
+    expect(await screen.findByText("Will install")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+
+    // The typed rejection renders inside the still-open consent face, so
+    // the user can rename and retry.
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText("Install plugin")).toBeTruthy();
+    expect(screen.getByText("Will install")).toBeTruthy();
+  });
 });

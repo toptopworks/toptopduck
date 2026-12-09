@@ -538,6 +538,29 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_record_refuses_the_install_without_overwriting() {
+        // The record is authority: a corrupt installed.json refuses the
+        // install instead of being overwritten (the wipe a tolerance change
+        // would silently cause).
+        use crate::plugins::INSTALLED_FILE_NAME;
+        let source = tempfile::tempdir().unwrap();
+        put_skill(source.path(), "s", "s-skill", "Body.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let corrupt = b"{ not valid plugin json";
+        fs::write(plugins.path().join(INSTALLED_FILE_NAME), corrupt).unwrap();
+
+        match install_local_dir(plugins.path(), source.path(), Some("tools")) {
+            Err(PluginError::RecordCorrupt(_)) => {}
+            other => panic!("expected record refusal, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(plugins.path().join(INSTALLED_FILE_NAME)).unwrap(),
+            &corrupt[..],
+            "the corrupt record is left byte-for-byte untouched"
+        );
+    }
+
+    #[test]
     fn preview_lists_children_and_conflicts_without_writing() {
         let source = tempfile::tempdir().unwrap();
         put_skill(source.path(), "a", "alpha", "Body.\n");
@@ -608,6 +631,10 @@ mod tests {
         let result = install_local_dir(plugins.path(), source.path(), Some("tools"));
         assert!(matches!(result, Err(PluginError::FileFailure(_))));
         assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
+        assert!(
+            fs::read_dir(plugins.path()).unwrap().count() == 0,
+            "the staged tree is removed when the copy fails"
+        );
     }
 
     #[test]

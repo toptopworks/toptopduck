@@ -3425,4 +3425,57 @@ mod tests {
             .delegation_specs(agents.path(), skills.path(), std::path::Path::new(""))
             .is_empty());
     }
+
+    /// ADR-0161 Decisions 5 / 13 on the agent-definition face: a definition
+    /// bound to a plugin skill injects the materialized body through a real
+    /// install, and the plugin-level master switch drops the injection --
+    /// the binding dangles like an unregistered mark instead of leaking the
+    /// body into the sub-agent prompt.
+    #[test]
+    fn delegation_specs_inject_plugin_skills_and_respect_the_master_switch() {
+        let (_dir, live) = live();
+        let agents = tempfile::tempdir().expect("agents root");
+        let skills = tempfile::tempdir().expect("skills root");
+        let plugins = tempfile::tempdir().expect("plugins root");
+        let source = tempfile::tempdir().expect("plugin source");
+        let skill_dir = source.path().join("sql-src");
+        std::fs::create_dir_all(&skill_dir).expect("skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: sql-coach\ndescription: Coach SQL.\n---\nCoach SQL.\n",
+        )
+        .expect("SKILL.md");
+        crate::plugins::install_local_dir(plugins.path(), source.path(), Some("data-tools"))
+            .expect("install");
+
+        live.create_agent(
+            agents.path(),
+            skills.path(),
+            plugins.path(),
+            "analyst",
+            "Open-ended analysis.",
+            "You analyze. Use `data-tools:sql-coach` when helpful.\n",
+        )
+        .expect("create analyst");
+
+        let specs = live.delegation_specs(agents.path(), skills.path(), plugins.path());
+        assert_eq!(specs.len(), 1);
+        assert_eq!(
+            specs[0].skill_injections,
+            vec![crate::agents::SkillInjection {
+                id: "data-tools:sql-coach".to_string(),
+                body: "Coach SQL.\n".to_string(),
+            }]
+        );
+
+        let mut installed = crate::plugins::read_installed(plugins.path()).expect("record");
+        installed.plugins[0].enabled = false;
+        crate::plugins::write_installed(plugins.path(), &installed).expect("write");
+        let specs = live.delegation_specs(agents.path(), skills.path(), plugins.path());
+        assert_eq!(specs.len(), 1, "the agent still lists");
+        assert!(
+            specs[0].skill_injections.is_empty(),
+            "a disabled plugin contributes no body"
+        );
+    }
 }
