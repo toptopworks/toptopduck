@@ -174,7 +174,7 @@
   "error.save.io": "保存数据文件失败（写入磁盘时出错）",
   "error.plugin.duplicateSkillNames": "插件内存在重名技能（{names}）；请先重命名再安装",
   "error.plugin.fileFailure": "插件操作在磁盘上失败",
-  "error.plugin.invalidManifest": "该文件夹的插件清单无法读取或不是受支持的插件格式",
+  "error.plugin.invalidManifest": "该文件夹的插件清单无法读取或不是受支持的插件格式：{detail}",
   "error.plugin.invalidSlug": "插件名不可用；请使用小写字母、数字和连字符",
   "error.plugin.noSkills": "所选文件夹中没有可安装的技能",
   "error.plugin.recordCorrupt": "插件安装记录不可用；请修复或删除后重试",

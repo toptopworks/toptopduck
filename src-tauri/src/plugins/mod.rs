@@ -4,7 +4,9 @@
 //! Submodules:
 //! - [`model`]: the persisted record + the IPC listing / preview / error types.
 //! - [`store`]: `installed.json` atomic read / write.
-//! - [`install`]: pure-skills directory scan / preview / install, and the
+//! - [`format`]: source-format detection + manifest adaptation (Claude plugin,
+//!   Agent Plugins 1.0, pure-skills directory).
+//! - [`install`]: scan / preview / install over a detected source, and the
 //!   record-driven skill scan with qualified runtime ids.
 
 pub mod format;

@@ -108,7 +108,7 @@ pub struct PluginSkillComponent {
 /// A component kind a source declares but this build does not import
 /// (ADR-0161 Decision 9): commands / agents / hooks are reported on the
 /// consent face, never imported or executed.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginUnsupportedKind {
     Command,

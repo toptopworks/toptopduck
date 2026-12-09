@@ -17,9 +17,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::format::{detect, DetectedSource};
+use super::format::{detect, DetectedSource, SourceFormat};
 use super::model::{
     normalize_slug, validate_slug, InstallReport, PluginComponents, PluginError, PluginPreview,
     PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
@@ -40,7 +40,10 @@ const COPY_DEPTH_CAP: usize = 32;
 /// One evaluated child directory: either a materializable skill or the
 /// English reason it is skipped.
 struct ScanChild {
+    /// The source directory's file name (the preview / report label).
     dir: String,
+    /// The child's resolved directory (the copy source).
+    path: PathBuf,
     skill: Result<ScannedSkill, String>,
 }
 
@@ -50,20 +53,24 @@ struct ScannedSkill {
     description: String,
 }
 
-/// Scan the detected source's skills directory (no rows when a manifest
-/// layout declares none).
+/// Scan every skills directory the detected layout declares (no rows when a
+/// manifest layout declares none). A manifest layout treats a linked child as
+/// an escape and refuses the whole source; the pure-skills layout keeps the
+/// #1754 behavior of reporting it as a skip.
 fn scan_detected(detected: &DetectedSource) -> Result<Vec<ScanChild>, PluginError> {
-    match &detected.skills_dir {
-        Some(dir) => scan_source(dir),
-        None => Ok(Vec::new()),
+    let strict_links = detected.format != SourceFormat::PureSkills;
+    let mut children = Vec::new();
+    for dir in &detected.skills_dirs {
+        children.extend(scan_source(dir, strict_links)?);
     }
+    Ok(children)
 }
 
 /// Scan the immediate child directories of a skills directory. Hidden
 /// children are skipped (internal layout noise); a non-directory entry is not
 /// a skill. A child that fails validation is returned as a skip reason so the
 /// preview / report can explain it -- one bad skill never hides the rest.
-fn scan_source(source: &Path) -> Result<Vec<ScanChild>, PluginError> {
+fn scan_source(source: &Path, strict_links: bool) -> Result<Vec<ScanChild>, PluginError> {
     let entries = fs::read_dir(source).map_err(|e| {
         PluginError::SourceUnreadable(format!("cannot read `{}`: {e}", source.display()))
     })?;
@@ -85,17 +92,26 @@ fn scan_source(source: &Path) -> Result<Vec<ScanChild>, PluginError> {
             continue;
         };
         if is_linked(&meta) {
-            if let Some(dir) = path.file_name().and_then(|n| n.to_str()) {
-                if !dir.starts_with('.') {
-                    children.push(ScanChild {
-                        dir: dir.to_string(),
-                        skill: Err(
-                            "is a symlink / junction; plugin sources must be self-contained"
-                                .to_string(),
-                        ),
-                    });
-                }
+            let Some(dir) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if dir.starts_with('.') {
+                continue;
             }
+            if strict_links {
+                return Err(PluginError::InvalidManifest(format!(
+                    "`{}` is a symlink / junction; plugin sources must be \
+                     self-contained",
+                    path.display()
+                )));
+            }
+            children.push(ScanChild {
+                dir: dir.to_string(),
+                path,
+                skill: Err(
+                    "is a symlink / junction; plugin sources must be self-contained".to_string(),
+                ),
+            });
             continue;
         }
         if !meta.is_dir() {
@@ -107,9 +123,11 @@ fn scan_source(source: &Path) -> Result<Vec<ScanChild>, PluginError> {
         if dir.starts_with('.') {
             continue;
         }
+        let skill = load_child_skill(&path);
         children.push(ScanChild {
             dir: dir.to_string(),
-            skill: load_child_skill(&path),
+            path,
+            skill,
         });
     }
     Ok(children)
@@ -148,6 +166,18 @@ fn duplicate_names(children: &[ScanChild]) -> Vec<String> {
     dupes.into_iter().collect()
 }
 
+/// The default display name: the manifest `name`, else the source directory
+/// name, else a literal fallback.
+fn fallback_display_name(source: &Path, detected: &DetectedSource) -> String {
+    detected.name.clone().unwrap_or_else(|| {
+        source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("plugin")
+            .to_string()
+    })
+}
+
 /// The preview the consent dialog renders before install (ADR-0161 Decision
 /// 9): every child row, the declared-but-unsupported components, the default
 /// name / slug (manifest `name` when present), and any conflict. No
@@ -155,13 +185,7 @@ fn duplicate_names(children: &[ScanChild]) -> Vec<String> {
 pub fn preview_local_dir(source: &Path) -> Result<PluginPreview, PluginError> {
     let detected = detect(source)?;
     let children = scan_detected(&detected)?;
-    let suggested_name = detected.name.clone().unwrap_or_else(|| {
-        source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("plugin")
-            .to_string()
-    });
+    let suggested_name = fallback_display_name(source, &detected);
     let slug = normalize_slug(&suggested_name);
     let slug_error = validate_slug(&slug).err().map(|e| e.to_string());
     let skills = children
@@ -213,7 +237,7 @@ pub fn install_local_dir(
     let mut skipped = Vec::new();
     for child in children {
         match child.skill {
-            Ok(skill) => installable.push((child.dir, skill)),
+            Ok(skill) => installable.push((child.path, skill)),
             Err(reason) => skipped.push(SkippedPluginSkill {
                 dir: child.dir,
                 reason,
@@ -233,13 +257,7 @@ pub fn install_local_dir(
         return Err(PluginError::NoSkills(detail));
     }
 
-    let fallback_name = detected.name.clone().unwrap_or_else(|| {
-        source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("plugin")
-            .to_string()
-    });
+    let fallback_name = fallback_display_name(source, &detected);
     let display_name = name
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -251,9 +269,6 @@ pub fn install_local_dir(
         .version
         .clone()
         .unwrap_or_else(|| INITIAL_VERSION.to_string());
-    // A manifest layout's skills live one level down; the pure-skills layout's
-    // skills directory IS the source.
-    let skills_root = detected.skills_dir.as_deref().unwrap_or(source);
 
     // The record is authority: a corrupt record refuses the install rather
     // than overwriting records that could not be read.
@@ -271,10 +286,9 @@ pub fn install_local_dir(
         let _ = fs::remove_dir_all(&staging);
         return Err(fs_failure("create plugin staging dir", &staging, e));
     }
-    for (source_dir, skill) in &installable {
+    for (source_skill, skill) in &installable {
         let target = staging_skills.join(&skill.name);
-        let source_skill = skills_root.join(source_dir);
-        if let Err(e) = copy_dir_rejecting_links(&source_skill, &target, 0) {
+        if let Err(e) = copy_dir_rejecting_links(source_skill, &target, 0) {
             let _ = fs::remove_dir_all(&staging);
             return Err(PluginError::FileFailure(format!(
                 "copy skill `{}` from `{}` failed: {e}",
@@ -874,5 +888,87 @@ mod tests {
             }
             other => panic!("expected a no-skills refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn both_claude_skills_locations_are_scanned() {
+        let source = tempfile::tempdir().unwrap();
+        put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
+        put_skill(source.path(), "skills/a", "alpha", "Body.\n");
+        put_skill(source.path(), ".claude/skills/b", "beta", "Body.\n");
+        let plugins = tempfile::tempdir().unwrap();
+
+        let preview = preview_local_dir(source.path()).expect("preview");
+        let names: Vec<&str> = preview
+            .skills
+            .iter()
+            .filter_map(|s| s.name.as_deref())
+            .collect();
+        assert!(names.contains(&"alpha") && names.contains(&"beta"));
+
+        let report = install_local_dir(plugins.path(), source.path(), None).expect("install");
+        assert_eq!(report.plugin.components.skills.len(), 2);
+    }
+
+    #[test]
+    fn an_intermediate_linked_directory_never_escapes_the_package() {
+        // `.claude` is the intermediate component directory here; its final
+        // child (`skills`) is a real directory, so only a canonical
+        // containment check can catch the escape.
+        let source = tempfile::tempdir().unwrap();
+        put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
+        let outside = tempfile::tempdir().unwrap();
+        put_skill(outside.path(), "skills/s", "outside-skill", "Body.\n");
+        if !link_dir(outside.path(), &source.path().join(".claude")) {
+            return;
+        }
+        let plugins = tempfile::tempdir().unwrap();
+
+        assert!(matches!(
+            preview_local_dir(source.path()),
+            Err(PluginError::InvalidManifest(_))
+        ));
+        assert!(matches!(
+            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            Err(PluginError::InvalidManifest(_))
+        ));
+        assert_eq!(fs::read_dir(plugins.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_linked_hooks_directory_is_refused() {
+        let source = tempfile::tempdir().unwrap();
+        put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
+        put_skill(source.path(), "skills/s", "s-skill", "Body.\n");
+        let outside = tempfile::tempdir().unwrap();
+        put_manifest(outside.path(), "hooks.json", "{}");
+        if !link_dir(outside.path(), &source.path().join("hooks")) {
+            return;
+        }
+
+        assert!(matches!(
+            preview_local_dir(source.path()),
+            Err(PluginError::InvalidManifest(_))
+        ));
+    }
+
+    #[test]
+    fn a_linked_child_in_a_manifest_layout_refuses_the_install() {
+        let source = tempfile::tempdir().unwrap();
+        put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
+        put_skill(source.path(), "skills/good", "good-skill", "Body.\n");
+        let outside = tempfile::tempdir().unwrap();
+        put_skill(outside.path(), "s", "outside-skill", "Body.\n");
+        if !link_dir(outside.path(), &source.path().join("skills/linked")) {
+            return;
+        }
+        let plugins = tempfile::tempdir().unwrap();
+
+        assert!(matches!(
+            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            Err(PluginError::InvalidManifest(_))
+        ));
+        assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
+        assert_eq!(fs::read_dir(plugins.path()).unwrap().count(), 0);
     }
 }

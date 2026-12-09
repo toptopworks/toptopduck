@@ -16,9 +16,14 @@
 //!   `agent-plugins.org` (never fetched -- string match only); skills in
 //!   `skills/`; the format declares no commands / agents / hooks.
 //!
+//! The two MCP entry points (Claude's root `.mcp.json`, Agent Plugins' root
+//! `mcp.json`) are part of these layouts but are deliberately not read here --
+//! MCP components land in #1757.
+//!
 //! Every resolved component path must stay inside the package: a symlink /
-//! junction at a marker, manifest, or component directory is refused. The
-//! installer's copy step separately refuses links nested inside a skill.
+//! junction at a marker, manifest, or component directory (including an
+//! intermediate `.claude/` or `hooks/`) is refused. The installer's copy step
+//! separately refuses links nested inside a skill.
 
 use std::fs;
 use std::io;
@@ -51,10 +56,11 @@ pub enum SourceFormat {
 /// One detected source, normalized before any scan / install work.
 pub struct DetectedSource {
     pub format: SourceFormat,
-    /// The directory whose immediate child directories are skills. `None` when
-    /// a manifest layout declares no skills directory -- the scan then yields
-    /// no rows and the install refuses with `NoSkills`.
-    pub skills_dir: Option<PathBuf>,
+    /// Every directory whose immediate child directories are skills (Claude
+    /// layouts may carry both `skills/` and `.claude/skills/`; both are
+    /// scanned so neither is silently dropped). Empty when a manifest layout
+    /// declares none -- the install then refuses with `NoSkills`.
+    pub skills_dirs: Vec<PathBuf>,
     /// The manifest name (the default display name / slug seed), when present.
     pub name: Option<String>,
     /// The manifest version (the record version), when present.
@@ -77,7 +83,7 @@ pub fn detect(source: &Path) -> Result<DetectedSource, PluginError> {
     }
     Ok(DetectedSource {
         format: SourceFormat::PureSkills,
-        skills_dir: Some(source.to_path_buf()),
+        skills_dirs: vec![source.to_path_buf()],
         name: None,
         version: None,
         unsupported: Vec::new(),
@@ -104,19 +110,24 @@ fn marker_exists(path: &Path) -> Result<bool, PluginError> {
 
 fn detect_claude(source: &Path, manifest_path: &Path) -> Result<DetectedSource, PluginError> {
     reject_linked_dir(&source.join(CLAUDE_MANIFEST_DIR))?;
-    let manifest = read_manifest(manifest_path)?;
+    let manifest = read_manifest(source, manifest_path)?;
     let name = manifest_string(&manifest, "name", manifest_path)?;
     let version = validate_version(
         manifest_string(&manifest, "version", manifest_path)?,
         manifest_path,
     )?;
-    let skills_dir = match resolve_dir(source, "skills")? {
-        Some(dir) => Some(dir),
-        None => resolve_dir(source, ".claude/skills")?,
-    };
+    // Both supported skill locations are scanned: a layout using both must
+    // not silently lose the `.claude/skills/` half.
+    let mut skills_dirs = Vec::new();
+    if let Some(dir) = resolve_dir(source, "skills")? {
+        skills_dirs.push(dir);
+    }
+    if let Some(dir) = resolve_dir(source, ".claude/skills")? {
+        skills_dirs.push(dir);
+    }
     Ok(DetectedSource {
         format: SourceFormat::ClaudePlugin,
-        skills_dir,
+        skills_dirs,
         name,
         version,
         unsupported: claude_unsupported(source)?,
@@ -124,12 +135,12 @@ fn detect_claude(source: &Path, manifest_path: &Path) -> Result<DetectedSource, 
 }
 
 fn detect_agent(source: &Path, manifest_path: &Path) -> Result<DetectedSource, PluginError> {
-    let manifest = read_manifest(manifest_path)?;
+    let manifest = read_manifest(source, manifest_path)?;
     let schema = manifest
         .get("$schema")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if !schema.contains(AGENT_PLUGINS_SCHEMA_MARKER) {
+    if !schema_is_agent_plugins(schema) {
         return Err(invalid_manifest(format!(
             "`{}` is not an Agent Plugins manifest: `$schema` must point at \
              {AGENT_PLUGINS_SCHEMA_MARKER}",
@@ -143,17 +154,28 @@ fn detect_agent(source: &Path, manifest_path: &Path) -> Result<DetectedSource, P
     )?;
     Ok(DetectedSource {
         format: SourceFormat::AgentPlugins,
-        skills_dir: resolve_dir(source, "skills")?,
+        skills_dirs: resolve_dir(source, "skills")?.into_iter().collect(),
         name,
         version,
         unsupported: Vec::new(),
     })
 }
 
+/// Whether `$schema` names the Agent Plugins domain. Matched by host, not by
+/// substring: `https://evil.example/agent-plugins.org/...` is not the spec.
+fn schema_is_agent_plugins(schema: &str) -> bool {
+    let rest = schema
+        .strip_prefix("https://")
+        .or_else(|| schema.strip_prefix("http://"))
+        .unwrap_or(schema);
+    rest == AGENT_PLUGINS_SCHEMA_MARKER
+        || rest.starts_with(&format!("{AGENT_PLUGINS_SCHEMA_MARKER}/"))
+}
+
 /// Read a manifest, refusing a linked file: the package must be self-contained
 /// (ADR-0161 Decision 3), so a manifest that escapes the source root is an
 /// error rather than content pulled in from outside.
-fn read_manifest(path: &Path) -> Result<serde_json::Value, PluginError> {
+fn read_manifest(root: &Path, path: &Path) -> Result<serde_json::Value, PluginError> {
     let meta = fs::symlink_metadata(path)
         .map_err(|e| invalid_manifest(format!("cannot stat `{}`: {e}", path.display())))?;
     if is_linked(&meta) {
@@ -163,10 +185,30 @@ fn read_manifest(path: &Path) -> Result<serde_json::Value, PluginError> {
             path.display()
         )));
     }
+    ensure_inside(root, path)?;
     let text = fs::read_to_string(path)
         .map_err(|e| invalid_manifest(format!("cannot read `{}`: {e}", path.display())))?;
     serde_json::from_str(&text)
         .map_err(|e| invalid_manifest(format!("`{}` is not valid JSON: {e}", path.display())))
+}
+
+/// Refuse a path that resolves outside the package root. A check of the final
+/// component alone misses a linked INTERMEDIATE directory (`.claude/...`,
+/// `hooks/...`), so containment is verified on the canonical paths.
+fn ensure_inside(root: &Path, path: &Path) -> Result<(), PluginError> {
+    let canonical_root = fs::canonicalize(root).map_err(|e| {
+        PluginError::SourceUnreadable(format!("cannot resolve `{}`: {e}", root.display()))
+    })?;
+    let canonical_path = fs::canonicalize(path).map_err(|e| {
+        PluginError::SourceUnreadable(format!("cannot resolve `{}`: {e}", path.display()))
+    })?;
+    if !canonical_path.starts_with(&canonical_root) {
+        return Err(invalid_manifest(format!(
+            "`{}` resolves outside the plugin package",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Read an optional string manifest field; a non-string value is a manifest
@@ -203,15 +245,16 @@ fn validate_version(
     let Some(version) = version else {
         return Ok(None);
     };
+    // ADR-0161 Decision 11 treats the version as an opaque string; only the
+    // path-escape forms are refused (separators, parent segments, a Windows
+    // drive / ADS colon, NUL, and an unreasonable directory-name length).
     let plain = version != "."
         && version != ".."
-        && version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+        && version.chars().count() <= 128
+        && !version.contains(['/', '\\', '\0', ':']);
     if !plain {
         return Err(invalid_manifest(format!(
-            "`{}` field `version` must be a plain version string (letters, digits, \
-             `.`, `-`, `_`, `+`), got `{version}`",
+            "`{}` field `version` must be a single path segment, got `{version}`",
             manifest_path.display()
         )));
     }
@@ -229,7 +272,10 @@ fn resolve_dir(root: &Path, rel: &str) -> Result<Option<PathBuf>, PluginError> {
              inside the package",
             path.display()
         ))),
-        Ok(meta) if meta.is_dir() => Ok(Some(path)),
+        Ok(meta) if meta.is_dir() => {
+            ensure_inside(root, &path)?;
+            Ok(Some(path))
+        }
         Ok(_) => Err(invalid_manifest(format!(
             "`{}` exists but is not a directory",
             path.display()
@@ -282,10 +328,13 @@ fn claude_unsupported(root: &Path) -> Result<Vec<PluginUnsupportedComponent>, Pl
                 hooks.display()
             )))
         }
-        Ok(meta) if meta.is_file() => out.push(PluginUnsupportedComponent {
-            kind: PluginUnsupportedKind::Hook,
-            name: "hooks.json".to_string(),
-        }),
+        Ok(meta) if meta.is_file() => {
+            ensure_inside(root, &hooks)?;
+            out.push(PluginUnsupportedComponent {
+                kind: PluginUnsupportedKind::Hook,
+                name: "hooks.json".to_string(),
+            });
+        }
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -397,6 +446,16 @@ mod tests {
             detect(wrong.path()),
             Err(PluginError::InvalidManifest(_))
         ));
+
+        // A substring in an unrelated URL is not the Agent Plugins host.
+        let spoofed = manifest_source(&[(
+            "plugin.json",
+            r#"{"$schema":"https://evil.example/agent-plugins.org/x","name":"Spoof"}"#,
+        )]);
+        assert!(matches!(
+            detect(spoofed.path()),
+            Err(PluginError::InvalidManifest(_))
+        ));
     }
 
     #[test]
@@ -404,7 +463,7 @@ mod tests {
         let source = manifest_source(&[("skills/sql/SKILL.md", "---\nname: sql\n---\nBody.\n")]);
         let detected = detect(source.path()).unwrap();
         assert_eq!(detected.format, SourceFormat::PureSkills);
-        assert_eq!(detected.skills_dir.as_deref(), Some(source.path()));
+        assert_eq!(detected.skills_dirs, vec![source.path().to_path_buf()]);
         assert!(detected.unsupported.is_empty());
     }
 
@@ -427,6 +486,16 @@ mod tests {
             detect(absolute.path()),
             Err(PluginError::InvalidManifest(_))
         ));
+
+        // Non-semver but single-segment versions stay legal (opaque string).
+        let plain = manifest_source(&[(
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Tools","version":"1.0.0~rc1"}"#,
+        )]);
+        assert_eq!(
+            detect(plain.path()).unwrap().version.as_deref(),
+            Some("1.0.0~rc1")
+        );
     }
 
     #[test]

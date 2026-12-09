@@ -174,7 +174,7 @@
   "error.save.io": "Couldn't save the data file (writing to disk failed)",
   "error.plugin.duplicateSkillNames": "The plugin contains duplicate skill names ({names}); rename the skills before installing",
   "error.plugin.fileFailure": "The plugin operation failed on disk",
-  "error.plugin.invalidManifest": "The folder's plugin manifest is unreadable or is not a supported plugin format",
+  "error.plugin.invalidManifest": "The folder's plugin manifest is unreadable or is not a supported plugin format: {detail}",
   "error.plugin.invalidSlug": "The plugin name is not usable; use lowercase letters, digits, and hyphens",
   "error.plugin.noSkills": "The selected folder contains no installable skills",
   "error.plugin.recordCorrupt": "The plugin install record is unusable; repair or remove it before installing again",
