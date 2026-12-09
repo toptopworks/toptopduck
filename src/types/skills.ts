@@ -1,7 +1,10 @@
 // Skill registry types (issue #362, ADR-0086). Mirrors the Rust
 // crate::skills::model wire shapes. A skill is an Agent Skills spec directory
-// `<root>/<name>/SKILL.md`; identity IS the spec `name` (kebab-case, <= 64,
-// equals the directory name). `acquired` is loader-derived (linked = symlink /
+// `<root>/<name>/SKILL.md`: the spec `name` is the filesystem identity
+// (kebab-case, <= 64, equals the directory name), while the runtime `id`
+// (ADR-0161 Decision 5) is the key every consumer addresses -- loose and
+// builtin rows carry `id === name`, a plugin skill `plugin-slug:skill-name`.
+// `acquired` is loader-derived (linked = symlink /
 // junction onto an external source, local = real directory); the file carries
 // the prompt fragment (the body after the frontmatter). The settings page is
 // row-level governance (list / enablement / delete); creation rides the
@@ -17,6 +20,10 @@ export type SkillAcquired = "linked" | "local" | "builtin";
 // project's no-skip_serializing_if convention -- None serializes as JSON null,
 // same shape as AppConfig.last_dir), NOT optional; Vec fields are `string[]`.
 export interface SkillEntry {
+  // The runtime reference id (ADR-0161 Decision 5): the key every consumer
+  // addresses. Loose and builtin rows carry `id === name`; a plugin skill
+  // carries `plugin-slug:skill-name`, leaving `name` as the spec identity.
+  id: string;
   // The spec name -- identity, kebab-case, equals the directory name.
   name: string;
   // The spec description (required, <= 1024 chars).
@@ -150,8 +157,9 @@ export interface SkillLifecycleEvent {
 // baseline exists (a v3->v4 migration product, or the file unreadable at
 // invocation -- never trips the stale-degrade check).
 export interface SkillProvenance {
-  // The skill's spec name (kebab-case identity).
-  name: string;
+  // The skill's runtime id (ADR-0161 Decision 5); old recipes' `name` keys
+  // are read through the backend's serde alias, so the wire is always `id`.
+  id: string;
   // SHA-256 at the name's last invocation of the turn, or "" for migrated
   // turns or an unreadable file.
   content_hash: string;

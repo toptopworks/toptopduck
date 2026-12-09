@@ -56,7 +56,7 @@ import { useWriteGeneration } from "./useWriteGeneration";
 // The searchable projection the registry pane filters rows by: hoisted so
 // its identity is stable across renders and the visible memo holds
 // (issue #1126).
-const SEARCHABLE = (s: SkillEntry) => searchableText(s.name, s.description);
+const SEARCHABLE = (s: SkillEntry) => searchableText(s.id, s.description);
 
 export function SkillsSection({
   onAppConfigSync,
@@ -150,13 +150,13 @@ export function SkillsSection({
   // dialog's path face).
   const { root, detailFilePath, retry } = useSkillsRoot();
 
-  const [detailName, setDetailName] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
   // The detail dialog's own error line (the open-file failure face): the
   // section-level line is unreachable while the dialog is up (Radix marks
   // the outside tree aria-hidden), so this failure reports where the user
   // is. Cleared on the next open and the next attempt.
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
   // The explicit builtin-skill restore (issue #677) retired with ADR-0121:
@@ -230,7 +230,7 @@ export function SkillsSection({
     () =>
       (materializeFailures ?? []).filter((name) => {
         const enabled =
-          allSkills.find((s) => s.name === name)?.enabled ?? true;
+          allSkills.find((s) => s.id === name)?.enabled ?? true;
         return matchesFilter({ enabled }, filter) && matchesSearch(name, search);
       }),
     [materializeFailures, allSkills, filter, search],
@@ -249,7 +249,7 @@ export function SkillsSection({
     if (skill.acquired === "local" && root.phase !== "resolved") {
       retry();
     }
-    setDetailName(skill.name);
+    setDetailId(skill.id);
   }
 
   /** Open the SKILL.md file in the OS default editor (issue #1033): the
@@ -278,15 +278,15 @@ export function SkillsSection({
   const [prevSkills, setPrevSkills] = useState(allSkills);
   if (prevSkills !== allSkills) {
     setPrevSkills(allSkills);
-    if (detailName !== null && !allSkills.some((s) => s.name === detailName)) {
-      setDetailName(null);
+    if (detailId !== null && !allSkills.some((s) => s.id === detailId)) {
+      setDetailId(null);
     }
   }
 
   const detail =
-    detailName === null
+    detailId === null
       ? null
-      : (allSkills.find((s) => s.name === detailName) ?? null);
+      : (allSkills.find((s) => s.id === detailId) ?? null);
   // The path bar anchors at the SKILL.md file: the bar opens it in the
   // OS default editor, one click from the bytes. Null (a local row asked
   // before the registry root resolved) keeps the button inert.
@@ -393,17 +393,17 @@ export function SkillsSection({
         ) : (
           visible.map((skill) => (
             <SkillRow
-              key={skill.name}
+              key={skill.id}
               skill={skill}
               // Per-row gate (the AgentsSection #932 precedent): only the
               // row whose toggle is in flight locks its switch.
               busy={
                 setSkillEnabledMutation.isPending &&
-                setSkillEnabledMutation.variables?.name === skill.name
+                setSkillEnabledMutation.variables?.id === skill.id
               }
               onToggleEnabled={(enabled) =>
                 setSkillEnabledMutation.mutate(
-                  { name: skill.name, enabled },
+                  { id: skill.id, enabled },
                   {
                     // A success also drops a stale reject -- the banner must
                     // not outlive the failure it reported.
@@ -419,7 +419,7 @@ export function SkillsSection({
               onDelete={
                 skill.acquired === "builtin"
                   ? undefined
-                  : () => setConfirmDelete(skill.name)
+                  : () => setConfirmDeleteId(skill.id)
               }
             />
           ))
@@ -440,16 +440,16 @@ export function SkillsSection({
           file={detailFile}
           pathUnavailable={detailPathUnavailable}
           error={detailError}
-          onClose={() => setDetailName(null)}
+          onClose={() => setDetailId(null)}
           onOpenFile={() => void openFile(detailFile)}
         />
       )}
 
-      {confirmDelete && (
+      {confirmDeleteId && (
         <AlertDialog
           defaultOpen
           onOpenChange={(open) => {
-            if (!open) setConfirmDelete(null);
+            if (!open) setConfirmDeleteId(null);
           }}
         >
           <AlertDialogContent>
@@ -458,19 +458,19 @@ export function SkillsSection({
                 <FormattedMessage
                   id="settings.skills.confirmDeleteTitle"
                   defaultMessage="Delete skill {name}?"
-                  values={{ name: confirmDelete }}
+                  values={{ name: confirmDeleteId }}
                 />
               </AlertDialogTitle>
               <AlertDialogDescription>
                 <FormattedMessage
                   id="settings.skills.confirmDeleteBody"
                   defaultMessage="This permanently removes the skill {name}. This cannot be undone."
-                  values={{ name: confirmDelete }}
+                  values={{ name: confirmDeleteId }}
                 />
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel onClick={() => setConfirmDelete(null)}>
+              <AlertDialogCancel onClick={() => setConfirmDeleteId(null)}>
                 <FormattedMessage
                   id="common.cancel"
                   defaultMessage="Cancel"
@@ -479,11 +479,11 @@ export function SkillsSection({
               <AlertDialogAction
                 className="bg-destructive text-white hover:bg-destructive/90"
                 onClick={() =>
-                  deleteSkillMutation.mutate(confirmDelete, {
-                    onSuccess: () => setConfirmDelete(null),
+                  deleteSkillMutation.mutate(confirmDeleteId, {
+                    onSuccess: () => setConfirmDeleteId(null),
                     onError: (e) => {
                       report(e);
-                      setConfirmDelete(null);
+                      setConfirmDeleteId(null);
                     },
                   })}
               >

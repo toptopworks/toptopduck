@@ -55,7 +55,8 @@ pub const DELEGATION_BATCH_CAP: usize = 8;
 /// sites self-describing where the positional tuple forced `.0`/`.1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillInjection {
-    pub name: String,
+    /// The runtime skill id the agent definition's backtick mark named.
+    pub id: String,
     pub body: String,
 }
 
@@ -79,13 +80,13 @@ pub struct DelegationSpec {
 
 impl DelegationSpec {
     /// Assemble from a registry entry against the registered skills'
-    /// bodies, reporting -- alongside the spec -- every `skill_refs` name
+    /// bodies, reporting -- alongside the spec -- every `skill_refs` id
     /// that resolved to no registered body. Pure: the caller records the
     /// skips at its own degradation point (`delegation_specs`'s warn
     /// block). The skip arm is structurally unreachable in production
-    /// assembly (`scan_registered_skills`'s single scan yields both the
-    /// names the entry's marks resolve against and the bodies table handed
-    /// in here, so a bound name is always a key); it stands as the
+    /// assembly (`scan_registered_skills` yields the bodies table handed
+    /// in here keyed by the same ids the entry's marks were partitioned
+    /// against, so a bound id is always a key); it stands as the
     /// defensive clause for future callers. A dangling name degrades to an
     /// unbound sub-agent, never a refusal -- the ADR-0117 Decision 2
     /// no-breakage clause.
@@ -98,17 +99,17 @@ impl DelegationSpec {
         let skill_injections = entry
             .skill_refs
             .iter()
-            .filter_map(|name| match bodies.get(name) {
+            .filter_map(|id| match bodies.get(id) {
                 Some(body) => Some(SkillInjection {
-                    name: name.clone(),
+                    id: id.clone(),
                     // The shared body cap (issue #1025): the delegation face
                     // injects unconditionally into the sub-agent's preamble,
                     // so it rides the same byte cap as the activation face --
                     // truncating with the delegation marker, never refusing.
-                    body: cap_body(name, body.clone(), InjectionFace::Delegation),
+                    body: cap_body(id, body.clone(), InjectionFace::Delegation),
                 }),
                 None => {
-                    skipped.push(name.clone());
+                    skipped.push(id.clone());
                     None
                 }
             })
@@ -175,7 +176,7 @@ pub fn subagent_preamble(spec: &DelegationSpec, skill_index: &str) -> String {
         for injection in &spec.skill_injections {
             prompt.push_str(&format!(
                 "\n\n# Skill: {}\n\n{}",
-                injection.name, injection.body
+                injection.id, injection.body
             ));
         }
         prompt
@@ -329,11 +330,11 @@ mod tests {
             spec.skill_injections,
             vec![
                 SkillInjection {
-                    name: "sql".to_string(),
+                    id: "sql".to_string(),
                     body: "Prefer CTEs.".to_string(),
                 },
                 SkillInjection {
-                    name: "pdf-tools".to_string(),
+                    id: "pdf-tools".to_string(),
                     body: "Extract tables first.".to_string(),
                 },
             ]
@@ -359,7 +360,7 @@ mod tests {
         assert_eq!(
             spec.skill_injections,
             vec![SkillInjection {
-                name: "sql".to_string(),
+                id: "sql".to_string(),
                 body: "Prefer CTEs.".to_string(),
             }]
         );
@@ -380,7 +381,7 @@ mod tests {
         );
         assert_eq!(skipped, Vec::<String>::new());
         let injection = &spec.skill_injections[0];
-        assert_eq!(injection.name, "huge");
+        assert_eq!(injection.id, "huge");
         assert!(
             injection.body.ends_with("]\n"),
             "the truncated body ends with the marker"
@@ -456,7 +457,7 @@ mod tests {
         assert_eq!(subagent_preamble(&spec, ""), "You are a focused analyst.");
 
         spec.skill_injections = vec![SkillInjection {
-            name: "sql".to_string(),
+            id: "sql".to_string(),
             body: "Prefer CTEs.".to_string(),
         }];
         let rendered = subagent_preamble(&spec, "");
@@ -479,12 +480,12 @@ mod tests {
     fn preamble_appends_the_discovery_index_after_the_bound_bodies() {
         let (mut spec, _) = DelegationSpec::from_entry(&entry("analyst", &[]), &bodies(&[]));
         spec.skill_injections = vec![SkillInjection {
-            name: "sql".to_string(),
+            id: "sql".to_string(),
             body: "Prefer CTEs.".to_string(),
         }];
         let index =
             crate::provider::prompt::render_skill_block(&[crate::skills::SkillPromptFragment {
-                name: "pdf-tools".to_string(),
+                id: "pdf-tools".to_string(),
                 description: "Extract tables first.".to_string(),
                 body: String::new(),
                 content_hash: String::new(),

@@ -116,7 +116,7 @@ export function SkillPickerPanel({
       >
         {skills.map((skill, index) => (
           <li
-            key={skill.name}
+            key={skill.id}
             id={pickerOptionId(id, index)}
             ref={index === highlightIndex ? activeOptionRef : undefined}
             role="option"
@@ -143,7 +143,7 @@ export function SkillPickerPanel({
                 filtering && "text-muted-foreground",
               )}
             >
-              {highlightMatches(skill.name, query)}
+              {highlightMatches(skill.id, query)}
             </span>
             <span className="text-muted-foreground min-w-0 flex-1 truncate text-right">
               {highlightMatches(skill.description, query)}

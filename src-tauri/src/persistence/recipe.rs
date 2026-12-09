@@ -128,8 +128,10 @@ use crate::model::{
 ///
 /// v7 (ADR-0119, issue #983) retires persistent skill activation for
 /// turn-scoped invocation: [`RecipeTurn`] gains `invocations` (the turn's
-/// invocation records -- name + body + actor + `content_hash`, turn input
-/// isomorphic to the question), the header gains the explicit
+/// invocation records -- runtime `id` + body + actor + `content_hash`, turn
+/// input isomorphic to the question; the field was written as `name` before
+/// ADR-0161 Decision 5 and reads through a serde alias -- no version bump),
+/// the header gains the explicit
 /// `discovery_snapshot` (the creation-time enabled set, immutable within the
 /// session), and the new semantics stop WRITING skill lifecycle events (the
 /// legacy channels keep writing through the coexistence period; the fold
@@ -1157,7 +1159,7 @@ impl Recipe {
         for entry in &self.history {
             if let RecipeEntry::Turn(turn) = entry {
                 for invocation in &turn.invocations {
-                    crate::util::push_unique(&mut invoked, &invocation.name);
+                    crate::util::push_unique(&mut invoked, &invocation.id);
                 }
             }
         }
@@ -2191,7 +2193,7 @@ mod tests {
             adapter_id: None,
             adapter_display_name: None,
             skills: vec![SkillProvenance {
-                name: "sql-coach".into(),
+                id: "sql-coach".into(),
                 content_hash: "abc123".into(),
             }],
         };
@@ -2228,11 +2230,11 @@ mod tests {
             adapter_display_name: None,
             skills: vec![
                 SkillProvenance {
-                    name: "sql-coach".into(),
+                    id: "sql-coach".into(),
                     content_hash: "abc123".into(),
                 },
                 SkillProvenance {
-                    name: "chart-helper".into(),
+                    id: "chart-helper".into(),
                     content_hash: String::new(),
                 },
             ],
@@ -2242,7 +2244,7 @@ mod tests {
         assert_eq!(back, provenance);
         assert_eq!(back.runtime, Some(RuntimeKind::BuiltIn));
         assert_eq!(back.skills.len(), 2);
-        assert_eq!(back.skills[0].name, "sql-coach");
+        assert_eq!(back.skills[0].id, "sql-coach");
         assert_eq!(back.skills[0].content_hash, "abc123");
         // An empty content_hash (the v3->v4 migration output) round-trips
         // verbatim -- never silently dropped or replaced with a sentinel.
@@ -2270,7 +2272,7 @@ mod tests {
                 adapter_id: None,
                 adapter_display_name: None,
                 skills: vec![SkillProvenance {
-                    name: "s".into(),
+                    id: "s".into(),
                     content_hash: String::new(),
                 }],
             }

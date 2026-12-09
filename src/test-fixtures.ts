@@ -16,6 +16,7 @@ import type { SkillEntry } from "./types/skills";
 // content_hash, ...) so each test states only what it actually exercises.
 export function skillEntry(name: string, overrides?: Partial<SkillEntry>): SkillEntry {
   return {
+    id: name,
     name,
     description: `${name} skill`,
     acquired: "local",

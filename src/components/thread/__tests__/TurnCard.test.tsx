@@ -142,8 +142,8 @@ describe("TurnCard user-invocation badges (ADR-0119 Decision 5)", () => {
     const record: TurnRecord = {
       ...recordWith(undefined),
       invocations: [
-        { name: "pdf-tools", body: "", actor: "Agent", content_hash: "" },
-        { name: "charting", body: "", actor: "User", content_hash: "" },
+        { id: "pdf-tools", body: "", actor: "Agent", content_hash: "" },
+        { id: "charting", body: "", actor: "User", content_hash: "" },
       ],
     };
     const { getByText, queryByText, getByLabelText } = renderCard(record);

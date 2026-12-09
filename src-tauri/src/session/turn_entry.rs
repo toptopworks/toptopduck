@@ -149,11 +149,11 @@ struct AssembledTurnInputs<'a> {
     /// under the held session lock so the bodies + hashes pin the submit-time
     /// bytes.
     user_invocations: Vec<crate::model::SkillInvocation>,
-    /// The machine-level disabled skill names (ADR-0118 enable axis): the
+    /// The machine-level disabled skill ids (ADR-0118 enable axis): the
     /// `invoke_skill` gate reads them mid-turn.
     disabled_skills: Vec<String>,
     /// The registry root borrow (ADR-0111, issue #714): the turn's read
-    /// surface resolves skill names against it live, mid-turn.
+    /// surface resolves skill ids against it live, mid-turn.
     skills_root: &'a Path,
     /// The live-config handle (ADR-0122 Decision 1): the `create_skill`
     /// mint's composite needs the config write. Always `Some` from the
@@ -172,7 +172,7 @@ struct AssembledTurnInputs<'a> {
 }
 
 /// Read the session's discovery snapshot (ADR-0119 Decision 3) and resolve
-/// its names into prompt fragments (name + description + verbatim body +
+/// its ids into prompt fragments (id + description + verbatim body +
 /// whole-file SHA-256) against the registry root, here at the entry's data
 /// boundary ([`TurnDeps`] carries the roots), so the session stays I/O-free
 /// for skill content (it consumes fragments, mirroring the mcp_servers
@@ -528,7 +528,7 @@ mod tests {
         // The assembly's skill set is the discovery SNAPSHOT, wholesale --
         // neither the legacy mount fold (gamma absent) nor the activation
         // subset (beta absent).
-        let names: Vec<&str> = inputs.skills.iter().map(|f| f.name.as_str()).collect();
+        let names: Vec<&str> = inputs.skills.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(
             names,
             vec!["alpha", "beta"],
@@ -554,7 +554,7 @@ mod tests {
             "one enabled staged name materializes one record (duplicates collapse) and \
              the disabled stage lands the empty-body degrade (review Important 2, #991)"
         );
-        assert_eq!(inputs.user_invocations[0].name, "beta");
+        assert_eq!(inputs.user_invocations[0].id, "beta");
         assert_eq!(
             inputs.user_invocations[0].actor,
             crate::model::SkillLifecycleActor::User
@@ -566,7 +566,7 @@ mod tests {
         // The disabled stage's honest-degrade record: the name lands (the
         // badge reads the attempt), the body and hash stay empty -- nothing
         // enters the context, no drift anchor, no read surface.
-        assert_eq!(inputs.user_invocations[1].name, "gamma");
+        assert_eq!(inputs.user_invocations[1].id, "gamma");
         assert_eq!(inputs.user_invocations[1].body, "");
         assert_eq!(inputs.user_invocations[1].content_hash, "");
         assert_eq!(
@@ -618,7 +618,7 @@ You are a focused analyst.
         let alpha = inputs
             .skills
             .iter()
-            .find(|f| f.name == "alpha")
+            .find(|f| f.id == "alpha")
             .expect("alpha fragment");
         assert_eq!(alpha.description, "Alpha description.");
         assert_eq!(alpha.body, "Alpha body.\n");
@@ -629,7 +629,7 @@ You are a focused analyst.
         let beta = inputs
             .skills
             .iter()
-            .find(|f| f.name == "beta")
+            .find(|f| f.id == "beta")
             .expect("beta fragment");
         assert_eq!(beta.description, "Beta description.");
         assert_eq!(beta.body, "Beta body.\n");

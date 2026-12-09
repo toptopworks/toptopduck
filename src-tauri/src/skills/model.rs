@@ -1,9 +1,12 @@
 //! The skill wire model + Agent Skills spec validation (issue #362, ADR-0086).
 //!
 //! A skill is an [Agent Skills](https://agentskills.io/specification) directory:
-//! `<root>/<name>/SKILL.md` (YAML frontmatter + Markdown body). Identity IS the
-//! spec `name` -- kebab-case, at most 64 chars, equal to the directory name
-//! (ADR-0086 Decision 2); the app never mints a separate id. `acquired` is
+//! `<root>/<name>/SKILL.md` (YAML frontmatter + Markdown body). The spec `name`
+//! is the filesystem identity -- kebab-case, at most 64 chars, equal to the
+//! directory name (ADR-0086 Decision 2) -- while the runtime `id` is the key
+//! every consumer addresses (ADR-0161 Decision 5): loose and builtin rows
+//! carry `id == name`, a plugin skill carries `plugin-slug:skill-name`.
+//! `acquired` is
 //! DERIVED by the loader from the directory's filesystem nature (symlink /
 //! junction -> `linked`, real directory -> `local`); it is never stored in
 //! frontmatter.
@@ -53,6 +56,14 @@ pub enum Acquired {
 /// not optional.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkillEntry {
+    /// The runtime reference id (ADR-0161 Decision 5): the key every runtime
+    /// consumer -- invocation, prompt injection, the attachment read gate,
+    /// the enable axis, provenance -- addresses the skill by. Loose and
+    /// builtin rows carry `id == name` (the spec name IS their runtime
+    /// identity); a plugin skill carries `plugin-slug:skill-name`, leaving
+    /// `name` as the spec / directory identity that owns the filesystem
+    /// (`:` never enters a path).
+    pub id: String,
     /// The spec `name` -- identity, kebab-case, equal to the directory name.
     pub name: String,
     /// The spec `description` (required by the spec, <= 1024 chars).
@@ -124,7 +135,7 @@ pub struct SkippedSkill {
 /// The result of a registry scan (issue #373 / #375): the spec-valid skills
 /// plus the directories skipped for spec violations, and -- when the root
 /// itself could not be read -- the English technical reason. The `skills` list
-/// keeps its sorted semantics (by name); `ignored` is sorted by directory name
+/// keeps its sorted semantics (by runtime id); `ignored` is sorted by directory name
 /// for a stable listing. `ignored` may be empty; it never contains a directory
 /// that also appears in `skills` (a directory either loads or it does not).
 /// `root_error` is `None` for the common case (root readable or never created);
@@ -236,6 +247,19 @@ pub fn is_valid_skill_name(name: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         })
+}
+
+/// The runtime reference rule (ADR-0161 Decision 5): a loose spec name, or
+/// the plugin-qualified `plugin-slug:skill-name` form. Both segments follow
+/// the spec name rule; `:` never names a loose directory. The loose-only
+/// resolver keeps its stricter check -- this grammar governs surfaces that
+/// accept an id ahead of any plugin source (agent definition marks), so a
+/// qualified mark partition-dangles instead of being silently dropped.
+pub fn is_valid_skill_id(id: &str) -> bool {
+    match id.split_once(':') {
+        None => is_valid_skill_name(id),
+        Some((plugin, skill)) => is_valid_skill_name(plugin) && is_valid_skill_name(skill),
+    }
 }
 
 /// Validate a skill name, refusing with the reason detail on failure.
@@ -446,6 +470,26 @@ mod tests {
         assert!(!is_valid_skill_name(&too_long));
     }
 
+    /// ADR-0161 Decision 5: the runtime reference rule accepts the loose
+    /// spec name and the qualified `plugin-slug:skill-name` form, and rejects
+    /// a malformed qualification (empty / invalid segments, extra colons).
+    #[test]
+    fn runtime_id_rule_accepts_the_qualified_form() {
+        assert!(is_valid_skill_id("pdf-tools"));
+        assert!(is_valid_skill_id("data-tools:sql-coach"));
+        for bad in [
+            "",
+            "data-tools:",
+            ":sql-coach",
+            "data_tools:sql-coach",
+            "a:b:c",
+            "PDF:x",
+            "data-tools:SQL",
+        ] {
+            assert!(!is_valid_skill_id(bad), "`{bad}` should be rejected");
+        }
+    }
+
     #[test]
     fn validate_skill_names_the_reason() {
         let err = validate_skill_name("Bad Name").unwrap_err();
@@ -495,6 +539,7 @@ mod tests {
     #[test]
     fn entry_wire_shape_round_trips() {
         let entry = SkillEntry {
+            id: "pdf-tools".into(),
             name: "pdf-tools".into(),
             description: "Work with PDF files.".into(),
             acquired: Acquired::Linked,
@@ -520,6 +565,7 @@ mod tests {
     fn import_outcome_round_trips_both_arms() {
         // Imported arm: { kind: "imported", data: <SkillEntry> }.
         let entry = SkillEntry {
+            id: "pdf-tools".into(),
             name: "pdf-tools".into(),
             description: "Work with PDF files.".into(),
             acquired: Acquired::Linked,

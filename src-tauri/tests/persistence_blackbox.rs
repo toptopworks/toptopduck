@@ -503,11 +503,11 @@ fn resume_restores_invocation_semantics_state() {
     match resumed.conversation().last() {
         Some(ThreadEntry::Turn(record)) => {
             assert_eq!(record.invocations.len(), 2);
-            assert_eq!(record.invocations[0].name, "sql-coach");
+            assert_eq!(record.invocations[0].id, "sql-coach");
             assert_eq!(record.invocations[0].body, "Coach the SQL.\n");
             assert_eq!(record.invocations[0].actor, SkillLifecycleActor::User);
             assert_eq!(record.invocations[0].content_hash, "h1");
-            assert_eq!(record.invocations[1].name, "pdf-tools");
+            assert_eq!(record.invocations[1].id, "pdf-tools");
             assert_eq!(record.invocations[1].actor, SkillLifecycleActor::Agent);
         }
         other => panic!("expected a turn entry, got {other:?}"),

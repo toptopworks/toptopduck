@@ -94,7 +94,7 @@ pub fn render_invocation_preamble(invocations: &[crate::model::SkillInvocation])
         }
         out.push_str(INVOCATION_FRAME_MARKER);
         out.push_str("技能 `");
-        out.push_str(&invocation.name);
+        out.push_str(&invocation.id);
         out.push('`');
         match &invocation.via_subagent {
             Some(subagent) => {
@@ -170,7 +170,7 @@ fn render_skill_disclosure(skills: &[SkillPromptFragment]) -> String {
     for f in skills {
         out.push_str(&format!(
             "- `{}` — {}\n",
-            f.name,
+            f.id,
             clamp_injection_line(&f.description, SKILL_INDEX_MAX_CHARS)
         ));
     }
@@ -1018,7 +1018,7 @@ mod tests {
     /// Build a fragment for the rendering / assembly tests.
     fn fragment(name: &str, description: &str, body: &str) -> SkillPromptFragment {
         SkillPromptFragment {
-            name: name.into(),
+            id: name.into(),
             description: description.into(),
             body: body.into(),
             // The hash rides the fragment but is NOT part of the rendered
@@ -1030,7 +1030,7 @@ mod tests {
     /// Build an invocation record for the preamble / turn-input tests.
     fn invocation(name: &str, body: &str) -> crate::model::SkillInvocation {
         crate::model::SkillInvocation {
-            name: name.into(),
+            id: name.into(),
             body: body.into(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: None,

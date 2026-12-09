@@ -1297,7 +1297,7 @@ mod tests {
 
     fn acp_fragment(name: &str, description: &str, body: &str) -> SkillPromptFragment {
         SkillPromptFragment {
-            name: name.into(),
+            id: name.into(),
             description: description.into(),
             body: body.into(),
             content_hash: "deadbeef".into(),

@@ -85,10 +85,56 @@ fn decode_skill_md_lossy(bytes: &[u8], name: &str) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// One runtime skill `id` resolved to its on-disk entry (ADR-0161 Decision
+/// 5). `name` is the spec identity / directory name; `dir` is the directory
+/// the shadowing order resolves to (a linked import's external target
+/// included). The pair exists because a qualified id (`plugin-slug:skill-name`)
+/// must never be joined onto the filesystem: the resolver is the one place
+/// that maps a runtime reference to a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedSkill {
+    /// The runtime reference the consumer asked for.
+    pub id: String,
+    /// The spec identity behind the id (equal to `id` for loose skills).
+    pub name: String,
+    /// The resolved skill directory (shadowing order applied).
+    pub dir: std::path::PathBuf,
+}
+
+/// The single runtime-id -> entry resolver (ADR-0161 Decision 5): every
+/// consumer -- invocation, prompt injection, the attachment read gate --
+/// resolves through this seam, so a qualified id never reaches a path join.
+/// The loose arm is identity: the id IS the spec name, validated against the
+/// spec rule (which forbids `:`), then resolved through the shadowing order.
+/// A qualified id therefore resolves to `None` today; the plugin install
+/// record joins this seam as the qualified arm's source, without touching
+/// consumers.
+pub(crate) fn resolve_skill(root: &std::path::Path, id: &str) -> Option<ResolvedSkill> {
+    // The empty-root sentinel guard: an empty path joins into a RELATIVE
+    // name that `metadata` would resolve against the process CWD (the
+    // `TurnInputs::empty` test sentinel). A registry miss, not a live read.
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    // The spec name rule also rejects a `:`-qualified id, keeping every
+    // resolved join traversal-safe and loose-only today.
+    if !model::is_valid_skill_name(id) {
+        return None;
+    }
+    let dir = builtin::resolve_skill_dir(root, id)?;
+    Some(ResolvedSkill {
+        id: id.to_string(),
+        // The loose arm: the runtime id IS the spec identity.
+        name: id.to_string(),
+        dir,
+    })
+}
+
 /// The new-session discovery-snapshot seed (issue #961, ADR-0118 Decision
 /// 1; carried as the discovery snapshot by ADR-0119 Decision 3): the
 /// registry scan intersected with the enablement axis -- every spec-valid
-/// skill except the disabled names, with a BUILTIN row additionally gated by
+/// skill's runtime id except the disabled ids, with a BUILTIN row
+/// additionally gated by
 /// the companion axis (ADR-0120 Decision 7: a CLI companion needs its
 /// companion CLI entry detected + enabled -- the #677 two-axis conjunction,
 /// an undetected CLI registration keeps its skill out of the seed; a
@@ -102,7 +148,7 @@ fn decode_skill_md_lossy(bytes: &[u8], name: &str) -> String {
 /// `root_error` (surfaced by the settings pane's root banner), and the
 /// session is created silently skill-less rather than refused -- the
 /// degradation is visible in settings, not in the session.
-pub fn seed_skill_names(
+pub fn seed_skill_ids(
     cli: &[crate::cli_tools::config::CliToolConfig],
     disabled: &std::collections::BTreeSet<String>,
     skills_root: &std::path::Path,
@@ -115,9 +161,9 @@ pub fn seed_skill_names(
     registry::list_skills(skills_root)
         .skills
         .into_iter()
-        .filter(|s| !disabled.contains(&s.name))
-        .filter(|s| s.acquired != Acquired::Builtin || auto_builtin.contains(&s.name))
-        .map(|s| s.name)
+        .filter(|s| !disabled.contains(&s.id))
+        .filter(|s| s.acquired != Acquired::Builtin || auto_builtin.contains(&s.id))
+        .map(|s| s.id)
         .collect()
 }
 
@@ -130,7 +176,7 @@ pub fn apply_enablement(
     disabled: &std::collections::BTreeSet<String>,
 ) -> SkillListing {
     for skill in &mut listing.skills {
-        skill.enabled = !disabled.contains(&skill.name);
+        skill.enabled = !disabled.contains(&skill.id);
     }
     listing
 }
@@ -143,7 +189,7 @@ pub fn seed_from_config(
     cli: &[crate::cli_tools::config::CliToolConfig],
     skills_root: &std::path::Path,
 ) -> Vec<String> {
-    seed_skill_names(cli, &cfg.disabled_skills, skills_root)
+    seed_skill_ids(cli, &cfg.disabled_skills, skills_root)
 }
 
 /// Config-bound listing assembly (issue #961): the enablement overlay reads
@@ -203,6 +249,66 @@ mod tests {
         }
     }
 
+    /// ADR-0161 Decision 5: the resolver is the one runtime-id -> entry
+    /// seam. The loose arm is identity; a qualified id carries a `:` that
+    /// the spec name rule forbids, so it resolves nothing today (the plugin
+    /// install record joins this arm later).
+    #[test]
+    fn resolve_skill_resolves_the_loose_arm_and_refuses_a_qualified_id() {
+        let root = tempfile::tempdir().expect("root");
+        put_skill(root.path(), "pdf-tools");
+        let resolved = resolve_skill(root.path(), "pdf-tools").expect("loose id resolves");
+        assert_eq!(resolved.id, "pdf-tools");
+        assert_eq!(resolved.name, "pdf-tools", "the loose arm is identity");
+        assert_eq!(resolved.dir, root.path().join("pdf-tools"));
+        // A plugin-qualified id has no source wired yet: a ':' can never
+        // name a loose directory, so the resolver returns nothing (never a
+        // path join).
+        assert!(resolve_skill(root.path(), "data-tools:pdf-tools").is_none());
+        // A traversal-shaped id is refused by the same rule.
+        assert!(resolve_skill(root.path(), "../escape").is_none());
+        // The empty-root sentinel never resolves against the process CWD.
+        assert!(resolve_skill(std::path::Path::new(""), "pdf-tools").is_none());
+    }
+
+    /// The shadowing order rides the resolver: a local fork owning a
+    /// builtin's name wins, the reserved subtree is the fallback.
+    #[test]
+    fn resolve_skill_honours_the_shadowing_order() {
+        let root = tempfile::tempdir().expect("root");
+        put_system_skill(root.path(), "pandoc");
+        let resolved = resolve_skill(root.path(), "pandoc").expect("builtin resolves");
+        assert!(resolved.dir.starts_with(root.path().join(".system")));
+        put_skill(root.path(), "pandoc");
+        let resolved = resolve_skill(root.path(), "pandoc").expect("fork resolves");
+        assert_eq!(resolved.dir, root.path().join("pandoc"));
+    }
+
+    /// The resolver's spec-name gate is load-bearing against the filesystem,
+    /// not just the listing: a directory that EXISTS under a non-spec name
+    /// (uppercase here -- a `:`-named directory is uncreatable on Windows,
+    /// so the gate pin rides the rule-shape twin every platform can host)
+    /// still resolves nothing, because the gate refuses the id before the
+    /// shadowing walk ever joins it.
+    #[test]
+    fn a_real_directory_with_a_non_spec_name_still_resolves_nothing() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir_all(root.path().join("PDF-Tools")).expect("uppercase-named dir");
+        assert!(resolve_skill(root.path(), "PDF-Tools").is_none());
+    }
+
+    /// The scan gives every loose/builtin row `id == name` (ADR-0161
+    /// Decision 5): existing flows keep keying on a value identical to the
+    /// pre-plugin name, so no consumer changes behavior.
+    #[test]
+    fn listing_rows_carry_id_equal_to_name_for_loose_and_builtin_rows() {
+        let root = tempfile::tempdir().expect("root");
+        put_skill(root.path(), "pdf-tools");
+        put_system_skill(root.path(), "pandoc");
+        let listing = registry::list_skills(root.path());
+        assert!(listing.skills.iter().all(|s| s.id == s.name));
+    }
+
     #[test]
     fn seed_seeds_the_enabled_registry_minus_disabled_names() {
         // ADR-0118 Decision 1: the seed is the registry INTERSECT the
@@ -213,7 +319,7 @@ mod tests {
         put_skill(root.path(), "sql-coach");
         let cli = vec![builtin_cli("pandoc", true)];
         put_system_skill(root.path(), "pandoc");
-        let names = seed_skill_names(&cli, &disabled(&["sql-coach"]), root.path());
+        let names = seed_skill_ids(&cli, &disabled(&["sql-coach"]), root.path());
         assert_eq!(names, vec!["pandoc".to_string(), "pdf-tools".to_string()]);
     }
 
@@ -227,16 +333,16 @@ mod tests {
         put_system_skill(root.path(), "pandoc");
         // Skill axis off.
         let cli = vec![builtin_cli("pandoc", true)];
-        assert!(seed_skill_names(&cli, &disabled(&["pandoc"]), root.path()).is_empty());
+        assert!(seed_skill_ids(&cli, &disabled(&["pandoc"]), root.path()).is_empty());
         // CLI axis off.
         let cli = vec![builtin_cli("pandoc", false)];
-        assert!(seed_skill_names(&cli, &disabled(&[]), root.path()).is_empty());
+        assert!(seed_skill_ids(&cli, &disabled(&[]), root.path()).is_empty());
         // CLI entry absent entirely (undetected).
-        assert!(seed_skill_names(&[], &disabled(&[]), root.path()).is_empty());
+        assert!(seed_skill_ids(&[], &disabled(&[]), root.path()).is_empty());
         // Both axes on: in.
         let cli = vec![builtin_cli("pandoc", true)];
         assert_eq!(
-            seed_skill_names(&cli, &disabled(&[]), root.path()),
+            seed_skill_ids(&cli, &disabled(&[]), root.path()),
             vec!["pandoc".to_string()]
         );
     }
@@ -250,11 +356,11 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         put_system_skill(root.path(), "vega-chart");
         assert_eq!(
-            seed_skill_names(&[], &disabled(&[]), root.path()),
+            seed_skill_ids(&[], &disabled(&[]), root.path()),
             vec!["vega-chart".to_string()]
         );
         assert!(
-            seed_skill_names(&[], &disabled(&["vega-chart"]), root.path()).is_empty(),
+            seed_skill_ids(&[], &disabled(&["vega-chart"]), root.path()).is_empty(),
             "the enablement axis drops the knowledge-only skill"
         );
     }
@@ -262,7 +368,7 @@ mod tests {
     #[test]
     fn seed_on_an_empty_registry_is_empty() {
         let root = tempfile::tempdir().expect("root");
-        assert!(seed_skill_names(&[], &disabled(&[]), root.path()).is_empty());
+        assert!(seed_skill_ids(&[], &disabled(&[]), root.path()).is_empty());
     }
 
     #[test]
@@ -272,6 +378,7 @@ mod tests {
         // at the command boundary -- absent names read enabled (the
         // default-on polarity), a disabled name reads grayed-out material.
         let entry = |name: &str| SkillEntry {
+            id: name.to_string(),
             name: name.to_string(),
             description: "Does things.".to_string(),
             acquired: Acquired::Local,
@@ -303,7 +410,7 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         put_skill(root.path(), "pandoc");
         let cli = vec![builtin_cli("pandoc", false)];
-        let names = seed_skill_names(&cli, &disabled(&[]), root.path());
+        let names = seed_skill_ids(&cli, &disabled(&[]), root.path());
         assert_eq!(names, vec!["pandoc".to_string()]);
     }
 

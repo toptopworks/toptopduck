@@ -44,7 +44,7 @@ type SkillRowProps = {
   busy?: boolean;
   /** Flip the row's enablement axis (issue #961). */
   onToggleEnabled: (enabled: boolean) => void;
-  /** Open the row's read-only detail dialog (name + description + the
+  /** Open the row's read-only detail dialog (id + description + the
    *  SKILL.md path bar). */
   onOpen: () => void;
   /** Undefined on builtin rows (issue #677): the delete button then renders
@@ -87,7 +87,7 @@ export function SkillRow({
         className="min-w-0 flex-1 outline-none focus-visible:outline-ring focus-visible:outline-2 focus-visible:outline-offset-2"
       >
         <div className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{skill.name}</span>
+          <span className="truncate text-sm font-medium">{skill.id}</span>
           <NameBadge>
             <AcquiredLabel acquired={skill.acquired} />
           </NameBadge>
@@ -115,7 +115,7 @@ export function SkillRow({
               id: "settings.skills.enabledLabel",
               defaultMessage: "Enable skill {name}",
             },
-            { name: skill.name },
+            { name: skill.id },
           )}
         />
         {/* The row-end delete renders in every state (disabled on builtin,
@@ -130,7 +130,7 @@ export function SkillRow({
               id: "settings.skills.deleteLabel",
               defaultMessage: "Delete skill {name}",
             },
-            { name: skill.name },
+            { name: skill.id },
           )}
           icon={Trash2}
           onClick={onDelete}

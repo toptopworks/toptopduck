@@ -48,7 +48,7 @@ const marksOf = (entries: ThreadEntry[]) =>
 // exchange) share one verified derivation.
 describe("userInvocationNames (ADR-0119 Decision 5 badge derivation)", () => {
   const invocation = (name: string, actor: "User" | "Agent") => ({
-    name,
+    id: name,
     body: "",
     actor,
     content_hash: "",

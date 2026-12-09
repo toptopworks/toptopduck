@@ -1185,8 +1185,8 @@ describe("useTurnFlow", () => {
       // are the backend's materialization and stay empty until the
       // recorded row lands (the same optimistic degrade as runtime).
       expect(entry.data.invocations).toEqual([
-        { name: "sql-coach", body: "", actor: "User", content_hash: "" },
-        { name: "charting", body: "", actor: "User", content_hash: "" },
+        { id: "sql-coach", body: "", actor: "User", content_hash: "" },
+        { id: "charting", body: "", actor: "User", content_hash: "" },
       ]);
       // The staging always rides the wire as the third argument (#992;
       // non-empty here -- the bare-ask [] direction is pinned in the

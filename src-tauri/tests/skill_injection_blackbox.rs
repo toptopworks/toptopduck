@@ -122,7 +122,7 @@ fn user_invocation_body_in_prompt_and_provenance() {
     let snapshot = session.discovery_snapshot();
     let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
     assert_eq!(fragments.len(), 1);
-    assert_eq!(fragments[0].name, "sql-coach");
+    assert_eq!(fragments[0].id, "sql-coach");
     assert_eq!(fragments[0].content_hash, expected_hash);
     let user_invocations =
         session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
@@ -220,13 +220,13 @@ fn user_invocation_body_in_prompt_and_provenance() {
     assert_eq!(
         turn.provenance.skills,
         vec![SkillProvenance {
-            name: "sql-coach".into(),
+            id: "sql-coach".into(),
             content_hash: expected_hash.clone(),
         }],
         "provenance is the invocation name set with its pinned hash"
     );
     assert_eq!(turn.invocations.len(), 1, "the record persists on the turn");
-    assert_eq!(turn.invocations[0].name, "sql-coach");
+    assert_eq!(turn.invocations[0].id, "sql-coach");
     assert_eq!(turn.invocations[0].body, body);
     assert_eq!(turn.invocations[0].actor, SkillLifecycleActor::User);
     assert_eq!(turn.invocations[0].content_hash, expected_hash);
@@ -372,7 +372,7 @@ fn invocation_resides_in_history_and_index_stays_constant() {
             .provenance
             .skills
             .iter()
-            .map(|s| s.name.clone())
+            .map(|s| s.id.clone())
             .collect()
     };
 
@@ -613,7 +613,7 @@ impl toptopduck_lib::Provider for InvokeThenFailProvider {
                     toptopduck_lib::provider::tool_calling::ToolUse {
                         id: "tu_s".into(),
                         name: "invoke_skill".into(),
-                        input: serde_json::json!({"name": "sql-coach"}),
+                        input: serde_json::json!({"id": "sql-coach"}),
                     },
                 ]),
             })
@@ -685,7 +685,7 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
         })
         .expect("the failed turn in history");
     assert_eq!(last_turn.invocations.len(), 1, "one invocation record");
-    assert_eq!(last_turn.invocations[0].name, "sql-coach");
+    assert_eq!(last_turn.invocations[0].id, "sql-coach");
     assert_eq!(
         last_turn.invocations[0].actor,
         toptopduck_lib::model::SkillLifecycleActor::Agent,
@@ -765,7 +765,7 @@ impl toptopduck_lib::Provider for ReadSurfaceProbeProvider {
                         toptopduck_lib::provider::tool_calling::ToolUse {
                             id: "tu_s".into(),
                             name: "invoke_skill".into(),
-                            input: serde_json::json!({"name": "sql-coach"}),
+                            input: serde_json::json!({"id": "sql-coach"}),
                         },
                     ]),
                 })
@@ -780,7 +780,7 @@ impl toptopduck_lib::Provider for ReadSurfaceProbeProvider {
                         id: "tu_r".into(),
                         name: "read_skill_file".into(),
                         input: serde_json::json!({
-                            "name": "sql-coach",
+                            "id": "sql-coach",
                             "path": "references/template.html"
                         }),
                     },
@@ -817,7 +817,7 @@ impl toptopduck_lib::Provider for ReadSurfaceProbeProvider {
                             id: "tu_r2".into(),
                             name: "read_skill_file".into(),
                             input: serde_json::json!({
-                                "name": "sql-coach",
+                                "id": "sql-coach",
                                 "path": "references/template.html"
                             }),
                         },
@@ -947,7 +947,7 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
     let recipe = session.build_recipe();
     let turn = last_turn(&recipe).expect("turn 1");
     assert_eq!(turn.invocations.len(), 1);
-    assert_eq!(turn.invocations[0].name, "sql-coach");
+    assert_eq!(turn.invocations[0].id, "sql-coach");
     assert_eq!(turn.invocations[0].actor, SkillLifecycleActor::Agent);
     assert_eq!(turn.invocations[0].body, "Coach the SQL.\n");
 
