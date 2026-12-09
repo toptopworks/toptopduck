@@ -2324,11 +2324,11 @@ describe("Thread", () => {
         question: "q",
         outcome: { kind: "Cancelled", data: null },
         trace: [],
-        provenance: { skills: [{ name, content_hash: contentHash }] },
+        provenance: { skills: [{ id: name, content_hash: contentHash }] },
       };
     }
     function skillIndex(...skills: SkillEntry[]): Map<string, SkillEntry> {
-      return new Map(skills.map((s) => [s.name, s]));
+      return new Map(skills.map((s) => [s.id, s]));
     }
 
     it("surfaces the modified badge when the skill's content_hash changed since the turn", () => {

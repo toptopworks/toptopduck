@@ -1144,10 +1144,10 @@ export async function listSkills(): Promise<SkillListing> {
 // dormant (out of the new-session seed; the directory stays). Returns the
 // updated FULL app-config (the frontend-sync contract).
 export async function setSkillEnabled(
-  name: string,
+  id: string,
   enabled: boolean,
 ): Promise<AppConfig> {
-  return invoke<AppConfig>("set_skill_enabled", { name, enabled });
+  return invoke<AppConfig>("set_skill_enabled", { id, enabled });
 }
 
 // The skills registry root as an absolute path (<app_data_dir>/skills), for
@@ -1162,8 +1162,8 @@ export async function getSkillsDir(): Promise<string> {
 
 // Delete a skill. A local skill's directory is removed with all its contents;
 // a linked skill's LINK is removed without touching the external source.
-export async function deleteSkill(name: string): Promise<void> {
-  await invoke<void>("delete_skill", { name });
+export async function deleteSkill(id: string): Promise<void> {
+  await invoke<void>("delete_skill", { id });
 }
 
 // --- Agent definitions (issue #932, ADR-0117) --------------------------------

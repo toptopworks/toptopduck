@@ -355,7 +355,9 @@ export interface TurnArtifact {
 // once at the call site, pinned at invocation-time bytes. Mirrors the Rust
 // model::SkillInvocation. Consumption rides #984.
 export interface SkillInvocation {
-  name: string;
+  // The skill's runtime id (ADR-0161 Decision 5); old records' `name` keys
+  // are read through the backend's serde alias.
+  id: string;
   body: string;
   // The one-enum-one-alias mirror (the Rust side reuses
   // model::SkillLifecycleActor for both roles): a future variant added to

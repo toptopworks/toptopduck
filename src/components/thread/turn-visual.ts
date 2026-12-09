@@ -304,21 +304,21 @@ export function selectDriftedSkills(
   return record.provenance.skills
     .filter((s) => {
       if (s.content_hash === "") return false;
-      const current = skillIndex?.get(s.name);
+      const current = skillIndex?.get(s.id);
       if (!current) return false;
       return current.content_hash !== s.content_hash;
     })
-    .map((s) => s.name);
+    .map((s) => s.id);
 }
 
-// ADR-0119 Decision 5: the names behind the question bubble's invocation
+// ADR-0119 Decision 5: the ids behind the question bubble's invocation
 // badges -- the turn's own records filtered to the USER actor (the agent's
 // invocations read on their trace rows). Shared by the settled TurnCard;
 // the live exchange renders the client-known staging instead.
 export function userInvocationNames(record: TurnRecord): string[] {
   return (record.invocations ?? [])
     .filter((invocation) => invocation.actor === "User")
-    .map((invocation) => invocation.name);
+    .map((invocation) => invocation.id);
 }
 
 // Issue #737: the fold threshold -- a maximal same-(species × kind)

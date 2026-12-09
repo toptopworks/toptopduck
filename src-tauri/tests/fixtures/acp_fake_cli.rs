@@ -1029,7 +1029,7 @@ fn play_scenario(
                 "tools/call",
                 serde_json::json!({
                     "name": "invoke_skill",
-                    "arguments": {"name": "sql-coach"}
+                    "arguments": {"id": "sql-coach"}
                 }),
             ));
             let invoked = bridge_read().expect("invoke_skill response");

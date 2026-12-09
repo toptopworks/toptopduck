@@ -38,7 +38,7 @@ type QuestionBarProps = {
    *  tests that exercise no picker behavior (the surface is then fully
    *  disabled, queries included). */
   skillPicker?: {
-    onPick: (name: string) => void;
+    onPick: (id: string) => void;
     /** The pre-activation chips (ADR-0112, issue #716) travel as a REQUIRED
      *  bundle with the picker surface (issue #718): the chip node renders
      *  inline in the input area before the textarea (each chip joins the

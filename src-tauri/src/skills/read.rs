@@ -27,7 +27,7 @@
 //! classification IS pure -- a read mutates nothing, so unlike invocation
 //! there is no transition and no persist. Failure states carry
 //! self-correcting signals (ADR-0077): a name nobody invoked this session
-//! points at `invoke_skill` (and lists the live invoked names), and a
+//! points at `invoke_skill` (and lists the live invoked ids), and a
 //! bad path lists the skill's real readable files (Decision 4 -- discovery
 //! rides the invocation, never a directory advertisement).
 //!
@@ -72,21 +72,21 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// snapshot (the read-eligibility BASE set -- the resolver unions it with
 /// the turn's pending invocations at read time, issue #1260, so a
 /// mid-turn `invoke_skill` opens its files in the SAME turn; calibrated
-/// by ADR-0119 Decision 4), the enable-axis disabled names
+/// by ADR-0119 Decision 4), the enable-axis disabled ids
 /// (ADR-0119 Decision 3's eligibility gate crosses the read surface: a
-/// disabled name's invocation record still lands -- the honest-degrade
+/// disabled id's invocation record still lands -- the honest-degrade
 /// shape -- but its files stay closed until the axis re-enables it), and
-/// the registry root for the live name resolution (a mid-session registry
+/// the registry root for the live id resolution (a mid-session registry
 /// delete is an honest error, never a stale turn-start snapshot).
 pub(crate) struct SkillReadGate<'a> {
-    /// The turn-start invoked names -- the read-eligibility BASE set. The
+    /// The turn-start invoked ids -- the read-eligibility BASE set. The
     /// session-level invoked set (a monotonic fold of the turn invocation
     /// records), snapshotted at the turn boundary; the resolver unions it
     /// with the turn's pending invocations at read time (issue #1260), so
     /// a mid-turn `invoke_skill` opens its files in the SAME turn.
     pub(crate) invoked: &'a [String],
-    /// The machine-level disabled skill names (ADR-0118 enablement axis) --
-    /// the same list the submit-time materialization consults, so a name
+    /// The machine-level disabled skill ids (ADR-0118 enablement axis) --
+    /// the same list the submit-time materialization consults, so an id
     /// disabled between pick and submit cannot open files through its
     /// landed record.
     pub(crate) disabled: &'a [String],
@@ -114,7 +114,7 @@ impl SkillReadGate<'_> {
 /// arms: both dispatch faces keep their matches total with no panicking arms.
 #[derive(Debug)]
 pub(crate) enum SkillReadOutcome {
-    /// A served read: the trace summary (skill name + path) and the
+    /// A served read: the trace summary (skill id + path) and the
     /// model-facing payload (the file text as a PLAIN string).
     Local { summary: String, payload: Value },
     /// A refused read: the self-correcting message, served as the bare error
@@ -137,7 +137,7 @@ pub(crate) fn read_skill_file_definition() -> ToolDefinition {
              privileged). A skill is readable from the moment it is invoked -- including \
              an `invoke_skill` call earlier in this same turn; the skill body names its \
              reference files, read them here without waiting. A skill never invoked is \
-             refused with the invoked names listed. Paths are '/'-separated and relative \
+             refused with the invoked ids listed. Paths are '/'-separated and relative \
              to the skill's root; `..` components, absolute paths, and Windows drive / \
              UNC forms are refused. Only text files up to {} MiB are served. A missing, \
              out-of-bounds, or directory path lists the skill's readable files. To \
@@ -148,10 +148,10 @@ pub(crate) fn read_skill_file_definition() -> ToolDefinition {
         input_schema: json!({
             "type": "object",
             "properties": {
-                "name": {
+                "id": {
                     "type": "string",
-                    "description": "The invoked skill's name (kebab-case), as named in \
-                         the invoked skill body."
+                    "description": "The invoked skill's runtime id, exactly as listed in \
+                         the available-skills index."
                 },
                 "path": {
                     "type": "string",
@@ -159,15 +159,15 @@ pub(crate) fn read_skill_file_definition() -> ToolDefinition {
                          directory, e.g. references/notes.md or scripts/run.py."
                 }
             },
-            "required": ["name", "path"],
+            "required": ["id", "path"],
         }),
     }
 }
 
 /// Classify one `read_skill_file` call against the gate (ADR-0111 Decisions
 /// 2-4, calibrated by ADR-0119 Decision 4; same-turn reach issue #1260):
-/// served / name disabled on the enable axis (its invocation record
-/// landed, its files stay closed) / name not invoked (turn-start snapshot
+/// served / id disabled on the enable axis (its invocation record
+/// landed, its files stay closed) / id not invoked (turn-start snapshot
 /// or this turn's pending invocations -- points at `invoke_skill` and
 /// lists the live invoked names) / path missing, out of bounds, or a
 /// directory (lists the skill's readable files). Pure -- no state changes
@@ -177,8 +177,8 @@ pub(crate) fn resolve_skill_read(
     gate: &SkillReadGate<'_>,
     pending: &[crate::model::SkillInvocation],
 ) -> SkillReadOutcome {
-    let Some(name) = str_param(&call.input, "name") else {
-        return SkillReadOutcome::Refused(missing_param_failure("name"));
+    let Some(id) = str_param(&call.input, "id") else {
+        return SkillReadOutcome::Refused(missing_param_failure("id"));
     };
     let Some(path) = str_param(&call.input, "path") else {
         return SkillReadOutcome::Refused(missing_param_failure("path"));
@@ -187,30 +187,30 @@ pub(crate) fn resolve_skill_read(
     // with this turn's pending invocations -- a mid-turn `invoke_skill`
     // opens its files for reads in the SAME turn. The snapshot stays the
     // monotonic base; a pending name joins it on the next turn's fold.
-    if !gate.invoked.iter().any(|a| a == name) && !pending.iter().any(|p| p.name == name) {
+    if !gate.invoked.iter().any(|a| a == id) && !pending.iter().any(|p| p.id == id) {
         let mut live: Vec<&str> = gate.invoked.iter().map(String::as_str).collect();
         for p in pending {
-            crate::util::push_unique(&mut live, &p.name.as_str());
+            crate::util::push_unique(&mut live, &p.id.as_str());
         }
-        return SkillReadOutcome::Refused(not_invoked_failure(name, &live));
+        return SkillReadOutcome::Refused(not_invoked_failure(id, &live));
     }
-    if gate.disabled.iter().any(|d| d == name) {
-        return SkillReadOutcome::Refused(disabled_failure(name));
+    if gate.disabled.iter().any(|d| d == id) {
+        return SkillReadOutcome::Refused(disabled_failure(id));
     }
     if lexical_reject(path) {
         return SkillReadOutcome::Refused(lexical_failure(path));
     }
-    let Some(anchor) = canonical_anchor(gate.root, name) else {
-        return SkillReadOutcome::Refused(registry_miss_failure(name));
+    let Some(anchor) = canonical_anchor(gate.root, id) else {
+        return SkillReadOutcome::Refused(registry_miss_failure(id));
     };
     let target = anchor.join(path.trim_end_matches(['/', '\\']));
     let Some((resolved, is_file)) = canonical_file(&target) else {
-        return path_refusal(name, path, &anchor);
+        return path_refusal(id, path, &anchor);
     };
     if !resolved.starts_with(&anchor) || !is_file {
-        return path_refusal(name, path, &anchor);
+        return path_refusal(id, path, &anchor);
     }
-    serve_file(name, path, &resolved, &anchor)
+    serve_file(id, path, &resolved, &anchor)
 }
 
 /// Read and classify the resolved file's content (ADR-0111 Decision 6): the
@@ -221,31 +221,31 @@ pub(crate) fn resolve_skill_read(
 /// conflict) is its own refusal WITHOUT a listing: the listing is built
 /// without opening files, so it would still name this very path and point
 /// the agent's self-correction at the same file.
-fn serve_file(name: &str, path: &str, resolved: &Path, anchor: &Path) -> SkillReadOutcome {
+fn serve_file(id: &str, path: &str, resolved: &Path, anchor: &Path) -> SkillReadOutcome {
     let len = match std::fs::metadata(resolved) {
         Ok(meta) => meta.len(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return path_refusal(name, path, anchor)
+            return path_refusal(id, path, anchor)
         }
-        Err(_) => return SkillReadOutcome::Refused(read_failure(name, path)),
+        Err(_) => return SkillReadOutcome::Refused(read_failure(id, path)),
     };
     if len > MAX_READ_BYTES {
-        return SkillReadOutcome::Refused(over_cap_failure(name, path, len));
+        return SkillReadOutcome::Refused(over_cap_failure(id, path, len));
     }
     let bytes = match std::fs::read(resolved) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return path_refusal(name, path, anchor)
+            return path_refusal(id, path, anchor)
         }
-        Err(_) => return SkillReadOutcome::Refused(read_failure(name, path)),
+        Err(_) => return SkillReadOutcome::Refused(read_failure(id, path)),
     };
     // The cap re-checked on the bytes actually read: a file growing between
     // the metadata probe and the read would ride over the pre-read check.
     if bytes.len() as u64 > MAX_READ_BYTES {
-        return SkillReadOutcome::Refused(over_cap_failure(name, path, bytes.len() as u64));
+        return SkillReadOutcome::Refused(over_cap_failure(id, path, bytes.len() as u64));
     }
     if bytes.iter().take(BINARY_SNIFF_BYTES).any(|&b| b == 0) {
-        return SkillReadOutcome::Refused(binary_failure(name, path));
+        return SkillReadOutcome::Refused(binary_failure(id, path));
     }
     // Lossy-decoded on serve (the doc posture above), but the replacement
     // is silent by default -- and this face is the remedy the activation
@@ -261,13 +261,13 @@ fn serve_file(name: &str, path: &str, resolved: &Path, anchor: &Path) -> SkillRe
     if std::str::from_utf8(&bytes).is_err() {
         log::warn!(
             target: "skills",
-            "skill `{name}` file `{path}` holds non-UTF-8 bytes -- the served \
+            "skill `{id}` file `{path}` holds non-UTF-8 bytes -- the served \
              text rides lossy U+FFFD replacements; re-save the file as UTF-8 \
              in an external editor to reconcile it",
         );
     }
     SkillReadOutcome::Local {
-        summary: format!("{name}: {path}"),
+        summary: format!("{id}: {path}"),
         payload: Value::String(String::from_utf8_lossy(&bytes).into_owned()),
     }
 }
@@ -292,17 +292,17 @@ fn missing_param_failure(param: &str) -> String {
 /// snapshot unioned with this turn's pending invocations, issue #1260), so
 /// the fix is one `invoke_skill` away -- and the error lists every
 /// live-invoked name so the agent can route to a readable skill in one hop.
-fn not_invoked_failure(name: &str, invoked: &[&str]) -> String {
+fn not_invoked_failure(id: &str, invoked: &[&str]) -> String {
     if invoked.is_empty() {
         format!(
-            "read_skill_file: `{name}` has not been invoked. No skills are invoked yet \
+            "read_skill_file: `{id}` has not been invoked. No skills are invoked yet \
              this session; call `invoke_skill` first -- only an invoked skill's files \
              are readable."
         )
     } else {
         format!(
-            "read_skill_file: `{name}` has not been invoked. Invoked skills: {}. Call \
-             `invoke_skill` with this name first -- only an invoked skill's files are \
+            "read_skill_file: `{id}` has not been invoked. Invoked skills: {}. Call \
+             `invoke_skill` with this id first -- only an invoked skill's files are \
              readable.",
             invoked.join(", ")
         )
@@ -315,19 +315,19 @@ fn not_invoked_failure(name: &str, invoked: &[&str]) -> String {
 /// until the axis re-enables it. Self-correcting in the same register as
 /// the not-invoked refusal: the fix names the operator action, not a
 /// different call.
-fn disabled_failure(name: &str) -> String {
+fn disabled_failure(id: &str) -> String {
     format!(
-        "read_skill_file: `{name}` is invoked but disabled on the enable axis. \
+        "read_skill_file: `{id}` is invoked but disabled on the enable axis. \
          Its files stay closed until the skill is re-enabled."
     )
 }
 
-/// The registry-miss failure: the live lookup could not canonicalize
-/// `<root>/<name>` (deleted mid-session, or a non-spec name that slipped past
-/// mount validation). An honest error, never a stale turn-start body.
-fn registry_miss_failure(name: &str) -> String {
+/// The registry-miss failure: the live lookup could not canonicalize the
+/// resolved directory (deleted mid-session, or an id the resolver refuses).
+/// An honest error, never a stale turn-start body.
+fn registry_miss_failure(id: &str) -> String {
     format!(
-        "read_skill_file: skill `{name}` is no longer readable under the registry root \
+        "read_skill_file: skill `{id}` is no longer readable under the registry root \
          (its directory is missing); re-import the skill to read its files."
     )
 }
@@ -345,7 +345,7 @@ fn lexical_failure(path: &str) -> String {
 /// readable files, capped with an honest truncation marker. An incomplete
 /// walk (a read error under the tree) is marked as such -- enumeration
 /// failure is never narrated as an empty or complete set.
-fn path_failure(name: &str, path: &str, listing: &[String], incomplete: bool) -> String {
+fn path_failure(id: &str, path: &str, listing: &[String], incomplete: bool) -> String {
     let mut files = if listing.is_empty() {
         "none found".to_string()
     } else if listing.len() > LISTING_ENTRY_CAP {
@@ -361,7 +361,7 @@ fn path_failure(name: &str, path: &str, listing: &[String], incomplete: bool) ->
         files.push_str(" (listing incomplete: a read error occurred)");
     }
     format!(
-        "read_skill_file: `{path}` does not name a readable file in skill `{name}` \
+        "read_skill_file: `{path}` does not name a readable file in skill `{id}` \
          (missing, out of bounds, or a directory). Readable files: {files}."
     )
 }
@@ -370,9 +370,9 @@ fn path_failure(name: &str, path: &str, listing: &[String], incomplete: bool) ->
 /// present under the anchor but not readable): its own refusal, WITHOUT the
 /// listing, which would still name this very path and point the agent's
 /// self-correction at the same file.
-fn read_failure(name: &str, path: &str) -> String {
+fn read_failure(id: &str, path: &str) -> String {
     format!(
-        "read_skill_file: `{path}` in skill `{name}` could not be read (an IO \
+        "read_skill_file: `{path}` in skill `{id}` could not be read (an IO \
          error such as a permission or sharing conflict); retrying will not \
          help until the error clears."
     )
@@ -380,24 +380,24 @@ fn read_failure(name: &str, path: &str) -> String {
 
 /// Any path-level refusal (Decision 4): the fixed message plus the skill's
 /// live readable listing (with the walk's incompleteness, when present).
-fn path_refusal(name: &str, path: &str, anchor: &Path) -> SkillReadOutcome {
+fn path_refusal(id: &str, path: &str, anchor: &Path) -> SkillReadOutcome {
     let (listing, incomplete) = readable_listing(anchor);
-    SkillReadOutcome::Refused(path_failure(name, path, &listing, incomplete))
+    SkillReadOutcome::Refused(path_failure(id, path, &listing, incomplete))
 }
 
 /// The binary refusal (Decision 6): structured error, no binary consumer.
-fn binary_failure(name: &str, path: &str) -> String {
+fn binary_failure(id: &str, path: &str) -> String {
     format!(
-        "read_skill_file: `{path}` in skill `{name}` is binary (a NUL byte within the \
+        "read_skill_file: `{path}` in skill `{id}` is binary (a NUL byte within the \
          first {BINARY_SNIFF_BYTES} bytes); only text files are readable."
     )
 }
 
 /// The over-cap refusal (Decision 6): reports the real byte count and points
 /// at the CLI channel.
-fn over_cap_failure(name: &str, path: &str, len: u64) -> String {
+fn over_cap_failure(id: &str, path: &str, len: u64) -> String {
     format!(
-        "read_skill_file: `{path}` in skill `{name}` is {len} bytes, over the \
+        "read_skill_file: `{path}` in skill `{id}` is {len} bytes, over the \
          {MAX_READ_BYTES}-byte read cap; process it with a registered CLI tool instead."
     )
 }
@@ -422,18 +422,13 @@ fn lexical_reject(raw: &str) -> bool {
 /// that IS the skill body. `None` when the name is not spec-shaped (defense
 /// in depth -- the mount API does not validate, mirroring
 /// [`crate::skills::prompt`]) or the entry no longer resolves on disk.
-pub(crate) fn canonical_anchor(root: &Path, name: &str) -> Option<PathBuf> {
-    // Defense in depth for the `TurnInputs::empty` sentinel root: an empty
-    // path joins into a RELATIVE name that canonicalize would resolve
-    // against the process CWD. Refuse it as a registry miss rather than
-    // trust the sentinel-always-pairs-with-empty-sets convention.
-    if root.as_os_str().is_empty() {
-        return None;
-    }
-    if !crate::skills::model::is_valid_skill_name(name) {
-        return None;
-    }
-    std::fs::canonicalize(crate::skills::builtin::resolve_skill_dir(root, name)?).ok()
+pub(crate) fn canonical_anchor(root: &Path, id: &str) -> Option<PathBuf> {
+    // The single id -> entry resolver (ADR-0161 Decision 5) owns the spec-
+    // shape check, the qualified-id rejection, and the empty-root sentinel
+    // guard; canonicalize then follows a linked import's target (that IS the
+    // skill body) and gives the containment check a real path.
+    let resolved = crate::skills::resolve_skill(root, id)?;
+    std::fs::canonicalize(resolved.dir).ok()
 }
 
 /// Canonicalize a target and report whether it is a regular file: `None` when
@@ -620,7 +615,7 @@ mod tests {
     }
 
     fn read(fx: &Fixture, path: &str) -> SkillReadOutcome {
-        resolve(fx, json!({"name": "sql-coach", "path": path}))
+        resolve(fx, json!({"id": "sql-coach", "path": path}))
     }
 
     /// A served read returns the file text verbatim, summarized by the skill
@@ -756,10 +751,10 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({"name": "sql-coach", "path": "references/notes.md"}),
+            input: json!({"id": "sql-coach", "path": "references/notes.md"}),
         };
         let pending = vec![crate::model::SkillInvocation {
-            name: "sql-coach".to_string(),
+            id: "sql-coach".to_string(),
             body: String::new(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: None,
@@ -784,11 +779,11 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({"name": "ghost", "path": "SKILL.md"}),
+            input: json!({"id": "ghost", "path": "SKILL.md"}),
         };
         let pending = vec![
             crate::model::SkillInvocation {
-                name: "pdf-tools".to_string(),
+                id: "pdf-tools".to_string(),
                 body: String::new(),
                 actor: crate::model::SkillLifecycleActor::Agent,
                 via_subagent: None,
@@ -796,7 +791,7 @@ mod tests {
             },
             // A name already in the turn-start snapshot rides once.
             crate::model::SkillInvocation {
-                name: "sql-coach".to_string(),
+                id: "sql-coach".to_string(),
                 body: String::new(),
                 actor: crate::model::SkillLifecycleActor::Agent,
                 via_subagent: None,
@@ -825,7 +820,7 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({"name": "ghost", "path": "SKILL.md"}),
+            input: json!({"id": "ghost", "path": "SKILL.md"}),
         };
         let activated = activated(&["sql-coach"]);
         match resolve_skill_read(&call, &fx.gate(&activated), &[]) {
@@ -849,7 +844,7 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({"name": "ghost", "path": "SKILL.md"}),
+            input: json!({"id": "ghost", "path": "SKILL.md"}),
         };
         match resolve_skill_read(&call, &fx.gate(&[]), &[]) {
             SkillReadOutcome::Refused(message) => assert_eq!(
@@ -872,7 +867,7 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({"name": "sql-coach", "path": "SKILL.md"}),
+            input: json!({"id": "sql-coach", "path": "SKILL.md"}),
         };
         let activated = activated(&["other-skill"]);
         match resolve_skill_read(&call, &fx.gate(&activated), &[]) {
@@ -892,11 +887,11 @@ mod tests {
         fx.put_skill("sql-coach");
         for input in [
             json!({}),
-            json!({"name": "sql-coach"}),
+            json!({"id": "sql-coach"}),
             json!({"path": "SKILL.md"}),
-            json!({"name": "", "path": "SKILL.md"}),
-            json!({"name": "sql-coach", "path": ""}),
-            json!({"name": 7, "path": "SKILL.md"}),
+            json!({"id": "", "path": "SKILL.md"}),
+            json!({"id": "sql-coach", "path": ""}),
+            json!({"id": 7, "path": "SKILL.md"}),
             Value::Null,
         ] {
             let call = ToolUse {
@@ -907,8 +902,8 @@ mod tests {
             let activated = activated(&["sql-coach"]);
             match resolve_skill_read(&call, &fx.gate(&activated), &[]) {
                 SkillReadOutcome::Refused(message) => {
-                    let param = if message.contains("`name`") {
-                        "name"
+                    let param = if message.contains("`id`") {
+                        "id"
                     } else {
                         "path"
                     };
@@ -1199,7 +1194,7 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({ "name": "sql-coach", "path": "SKILL.md" }),
+            input: json!({ "id": "sql-coach", "path": "SKILL.md" }),
         };
         match resolve_skill_read(&call, &fx.gated(&activated(&["sql-coach"]), &disabled), &[]) {
             SkillReadOutcome::Refused(message) => {
@@ -1281,7 +1276,7 @@ mod tests {
         let call = ToolUse {
             id: "tu_r".to_string(),
             name: READ_SKILL_FILE.to_string(),
-            input: json!({"name": "linked-skill", "path": "references/x.md"}),
+            input: json!({"id": "linked-skill", "path": "references/x.md"}),
         };
         let activated = activated(&["linked-skill"]);
         match resolve_skill_read(&call, &fx.gate(&activated), &[]) {
@@ -1305,9 +1300,9 @@ mod tests {
             def.description
         );
         assert_eq!(def.input_schema["type"], "object");
-        assert_eq!(def.input_schema["properties"]["name"]["type"], "string");
+        assert_eq!(def.input_schema["properties"]["id"]["type"], "string");
         assert_eq!(def.input_schema["properties"]["path"]["type"], "string");
-        assert_eq!(def.input_schema["required"][0], "name");
+        assert_eq!(def.input_schema["required"][0], "id");
         assert_eq!(def.input_schema["required"][1], "path");
     }
 

@@ -75,21 +75,25 @@ pub enum CliToolWriteError {
 }
 
 /// One skills-registry scan, two projections (issue #933 review DRY): the
-/// registered-name set every agents command partitions marks against, and
-/// the name-to-body map the delegation assembly injects from. Both
-/// consumers ride the same listing, so they cannot disagree on which
-/// skills count as registered.
+/// registered-id set every agents command partitions marks against, and the
+/// id-to-body map the delegation assembly injects from. Both consumers ride
+/// the same listing, so they cannot disagree on which skills count as
+/// registered.
 fn scan_registered_skills(
     skills_root: &Path,
 ) -> (BTreeSet<String>, std::collections::BTreeMap<String, String>) {
     let skills = crate::skills::registry::list_skills(skills_root).skills;
-    let mut names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     let mut bodies = std::collections::BTreeMap::new();
     for skill in skills {
-        names.insert(skill.name.clone());
-        bodies.insert(skill.name, skill.body);
+        // The runtime id is the key agent definitions' backtick marks resolve
+        // against (ADR-0161 Decision 5): loose skills key by their spec name
+        // (identical), and a qualified plugin mark joins once the plugin
+        // source feeds this scan.
+        ids.insert(skill.id.clone());
+        bodies.insert(skill.id, skill.body);
     }
-    (names, bodies)
+    (ids, bodies)
 }
 
 impl LiveProviderConfig {
@@ -443,7 +447,7 @@ impl LiveProviderConfig {
         })
     }
 
-    /// The registered-skills name set the agent preamble marks partition
+    /// The registered-skills id set the agent preamble marks partition
     /// against (issue #932): the spec-valid listing off the same scan the
     /// Skills pane reads. One derivation shared by every agents command, so
     /// the two panes cannot disagree on which skills count as registered.
@@ -724,7 +728,7 @@ impl LiveProviderConfig {
     /// ADR-0109 Decision 9 frontend-sync contract).
     pub fn set_skill_enabled(
         &self,
-        name: &str,
+        id: &str,
         enabled: bool,
     ) -> Result<AppConfig, app_config::WriteError> {
         let _guard = self
@@ -732,13 +736,13 @@ impl LiveProviderConfig {
             .lock()
             .expect("app-config write_lock poisoned");
         let mut cfg = self.load_for_write()?;
-        let trimmed = name.trim().to_string();
+        let trimmed = id.trim().to_string();
         if enabled {
             cfg.disabled_skills.remove(&trimmed);
         } else {
             if trimmed.is_empty() {
                 return Err(app_config::WriteError::Validation(
-                    "a skill name must not be blank".into(),
+                    "a skill id must not be blank".into(),
                 ));
             }
             cfg.disabled_skills.insert(trimmed);
@@ -769,17 +773,17 @@ impl LiveProviderConfig {
         &self,
         entry: crate::skills::SkillEntry,
     ) -> Result<crate::skills::SkillEntry, crate::skills::SkillError> {
-        match self.set_skill_enabled(&entry.name, true) {
+        match self.set_skill_enabled(&entry.id, true) {
             Ok(_) => Ok(entry),
             Err(e) => {
-                let name = &entry.name;
+                let id = &entry.id;
                 log::warn!(
-                    "created skill `{name}` but failed to clear a stale disabled entry \
+                    "created skill `{id}` but failed to clear a stale disabled entry \
                      (flip the switch in the Skills pane): {e}"
                 );
                 let cfg = self.load();
                 Ok(crate::skills::SkillEntry {
-                    enabled: !cfg.disabled_skills.contains(name),
+                    enabled: !cfg.disabled_skills.contains(id),
                     ..entry
                 })
             }
@@ -795,13 +799,13 @@ impl LiveProviderConfig {
     pub fn delete_skill(
         &self,
         skills_root: &std::path::Path,
-        name: &str,
+        id: &str,
     ) -> Result<(), crate::skills::SkillError> {
-        crate::skills::registry::delete_skill(skills_root, name)?;
-        if let Err(e) = self.set_skill_enabled(name, true) {
+        crate::skills::registry::delete_skill(skills_root, id)?;
+        if let Err(e) = self.set_skill_enabled(id, true) {
             log::warn!(
-                "deleted skill `{name}` but failed to drop its disabled entry (the stale \
-                 name is inert until a same-name rebirth): {e}"
+                "deleted skill `{id}` but failed to drop its disabled entry (the stale \
+                 id is inert until a same-id rebirth): {e}"
             );
         }
         Ok(())
@@ -3337,7 +3341,7 @@ mod tests {
         assert_eq!(
             specs[0].skill_injections,
             vec![crate::agents::SkillInjection {
-                name: "sql".to_string(),
+                id: "sql".to_string(),
                 body: "Prefer CTEs.\n".to_string(),
             }]
         );
@@ -3372,7 +3376,7 @@ mod tests {
         let specs = live.delegation_specs(agents.path(), skills.path());
         assert_eq!(specs.len(), 1);
         let injection = &specs[0].skill_injections[0];
-        assert_eq!(injection.name, "huge");
+        assert_eq!(injection.id, "huge");
         assert!(
             injection.body.contains("[Truncated:"),
             "the over-cap body arrives capped through the real chain"

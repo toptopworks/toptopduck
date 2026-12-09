@@ -3623,7 +3623,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 11,
             "method": "tools/call",
-            "params": {"name": "invoke_skill", "arguments": {"name": "sql-coach"}}
+            "params": {"name": "invoke_skill", "arguments": {"id": "sql-coach"}}
         });
         match handle_tools_call(&msg, &mut ctx, &mut outcome) {
             Response::Result(v) => {
@@ -3650,7 +3650,7 @@ mod tests {
             "summary is the skill name"
         );
         assert_eq!(ctx.invocations.pending.len(), 1, "the agent record lands");
-        assert_eq!(ctx.invocations.pending[0].name, "sql-coach");
+        assert_eq!(ctx.invocations.pending[0].id, "sql-coach");
         assert_eq!(
             ctx.invocations.pending[0].actor,
             crate::model::SkillLifecycleActor::Agent
@@ -3660,7 +3660,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 12,
             "method": "tools/call",
-            "params": {"name": "invoke_skill", "arguments": {"name": "ghost"}}
+            "params": {"name": "invoke_skill", "arguments": {"id": "ghost"}}
         });
         match handle_tools_call(&bad, &mut ctx, &mut outcome) {
             Response::Result(v) => {
@@ -4144,7 +4144,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 21,
             "method": "tools/call",
-            "params": {"name": "invoke_skill", "arguments": {"name": "sql-coach"}}
+            "params": {"name": "invoke_skill", "arguments": {"id": "sql-coach"}}
         });
         match handle_tools_call(&invoke, &mut ctx, &mut outcome) {
             Response::Result(v) => {
@@ -4161,7 +4161,7 @@ mod tests {
             "id": 22,
             "method": "tools/call",
             "params": {"name": "read_skill_file", "arguments": {
-                "name": "sql-coach", "path": "references/template.html"
+                "id": "sql-coach", "path": "references/template.html"
             }}
         });
         match handle_tools_call(&read, &mut ctx, &mut outcome) {
@@ -4187,7 +4187,7 @@ mod tests {
             "id": 23,
             "method": "tools/call",
             "params": {"name": "read_skill_file", "arguments": {
-                "name": "ghost", "path": "SKILL.md"
+                "id": "ghost", "path": "SKILL.md"
             }}
         });
         match handle_tools_call(&ghost, &mut ctx, &mut outcome) {
@@ -4227,7 +4227,7 @@ mod tests {
             "id": 12,
             "method": "tools/call",
             "params": {"name": "read_skill_file", "arguments": {
-                "name": "sql-coach", "path": "references/missing.md"
+                "id": "sql-coach", "path": "references/missing.md"
             }}
         });
         match handle_tools_call(&msg, &mut ctx, &mut outcome) {

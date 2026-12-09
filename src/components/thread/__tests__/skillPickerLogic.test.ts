@@ -97,10 +97,10 @@ describe("clampHighlight (never wraps)", () => {
   });
 });
 
-describe("filterSkills (name or description substring, case-insensitive)", () => {
+describe("filterSkills (id or description substring, case-insensitive)", () => {
   const skills = [
-    { name: "Charting", description: "Draw charts" },
-    { name: "data-cleaning", description: "Tidy messy tables" },
+    { id: "Charting", description: "Draw charts" },
+    { id: "data-cleaning", description: "Tidy messy tables" },
   ];
 
   it("passes everything on an empty / blank query", () => {
@@ -108,18 +108,18 @@ describe("filterSkills (name or description substring, case-insensitive)", () =>
     expect(filterSkills(skills, "  ")).toHaveLength(2);
   });
 
-  it("matches name substrings ignoring case", () => {
+  it("matches id substrings ignoring case", () => {
     expect(filterSkills(skills, "CHART")).toEqual([
-      { name: "Charting", description: "Draw charts" },
+      { id: "Charting", description: "Draw charts" },
     ]);
     expect(filterSkills(skills, "-clean")).toEqual([
-      { name: "data-cleaning", description: "Tidy messy tables" },
+      { id: "data-cleaning", description: "Tidy messy tables" },
     ]);
   });
 
   it("matches description substrings when the name misses", () => {
     expect(filterSkills(skills, "messy")).toEqual([
-      { name: "data-cleaning", description: "Tidy messy tables" },
+      { id: "data-cleaning", description: "Tidy messy tables" },
     ]);
   });
 
@@ -138,14 +138,14 @@ describe("filterSkills (name or description substring, case-insensitive)", () =>
 // this battery turns any future divergence on either side red.
 describe("filterSkills agrees with the mount-list search (ADR-0112 Decision 5)", () => {
   const skills = [
-    { name: "Charting", description: "Draw charts" },
-    { name: "data-cleaning", description: "Tidy messy tables" },
+    { id: "Charting", description: "Draw charts" },
+    { id: "data-cleaning", description: "Tidy messy tables" },
   ];
 
   const viaMountList = (query: string): string[] =>
     skills
-      .filter((s) => matchesSearch(searchableText(s.name, s.description), query))
-      .map((s) => s.name);
+      .filter((s) => matchesSearch(searchableText(s.id, s.description), query))
+      .map((s) => s.id);
 
   it.each([
     "", // empty query passes everything through
@@ -159,7 +159,7 @@ describe("filterSkills agrees with the mount-list search (ADR-0112 Decision 5)",
     "zzz", // no hit anywhere
     "g d", // only a space-joined haystack could hit -- the seam holds
   ])("selects the same rows for query %j", (query) => {
-    expect(filterSkills(skills, query).map((s) => s.name)).toEqual(
+    expect(filterSkills(skills, query).map((s) => s.id)).toEqual(
       viaMountList(query),
     );
   });

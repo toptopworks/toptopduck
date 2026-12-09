@@ -1471,7 +1471,7 @@ mod tests {
             other => panic!("expected Turn, got {other:?}"),
         };
         assert_eq!(turn.provenance.skills.len(), 1);
-        assert_eq!(turn.provenance.skills[0].name, "sql-coach");
+        assert_eq!(turn.provenance.skills[0].id, "sql-coach");
         assert_eq!(
             turn.provenance.skills[0].content_hash, "",
             "migrated skills carry an empty hash (no baseline)",

@@ -22,12 +22,13 @@ import {
 // skillPickerLogic.ts.
 
 export interface UseSkillPickerOpts {
-  /** Receives each selected skill name. A selection stages this turn's user
-   *  invocation (ADR-0112 trigger-then-stage, calibrated by ADR-0119) --
-   *  what it MEANS is entirely the caller's business (chip staging +
-   *  submit-time materialization); this hook only consumes the trigger span
-   *  and reports the name. */
-  onPick: (name: string) => void;
+  /** Receives each selected skill's runtime id (ADR-0161 Decision 5). A
+   *  selection stages this turn's user invocation (ADR-0112
+   *  trigger-then-stage, calibrated by ADR-0119) -- what it MEANS is
+   *  entirely the caller's business (chip staging + submit-time
+   *  materialization); this hook only consumes the trigger span and reports
+   *  the id. */
+  onPick: (id: string) => void;
   /** Draft setter: selection consumes the trigger span through it (Esc, by
    *  contrast, keeps the span -- the parent never touches the draft on
    *  close). */
@@ -139,7 +140,7 @@ export function useSkillPicker({ onPick, setValue, enabled = true }: UseSkillPic
       return;
     }
     setValue(removeTriggerSpan(value, trigger.triggerIndex, end));
-    onPick(skill.name);
+    onPick(skill.id);
     setTrigger(null);
     setHighlight(0);
     setQuery("");

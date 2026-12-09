@@ -112,7 +112,7 @@ impl super::Session {
                 // name lands, body and hash stay empty. The read gate's
                 // disabled cross keeps the attempt from opening files.
                 records.push(crate::model::SkillInvocation {
-                    name: name.clone(),
+                    id: name.clone(),
                     body: String::new(),
                     actor: SkillLifecycleActor::User,
                     via_subagent: None,
@@ -243,7 +243,7 @@ mod tests {
             "the discovery snapshot wires through",
         );
         ctx.pending.push(crate::model::SkillInvocation {
-            name: "sql-coach".to_string(),
+            id: "sql-coach".to_string(),
             body: String::new(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: None,
@@ -267,7 +267,7 @@ mod tests {
         let records =
             session.materialize_user_invocations(&["ghosted".to_string()], tmp.path(), &disabled);
         assert_eq!(records.len(), 1, "the attempt lands a record");
-        assert_eq!(records[0].name, "ghosted");
+        assert_eq!(records[0].id, "ghosted");
         assert_eq!(records[0].body, "", "no body crosses the enable-axis gate");
         assert_eq!(
             records[0].content_hash, "",

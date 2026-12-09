@@ -1321,12 +1321,12 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
             // (unknown client-side) and stay empty until the recorded row
             // lands with the turn-end refresh below, a reopen, or another
             // domain's invalidation -- the same optimistic degrade as
-            // provenance.skills above. The badge reads names only, so the
+            // provenance.skills above. The badge reads ids only, so the
             // visible surface is exact.
             ...((stagedInvocations.length > 0
               ? {
-                  invocations: stagedInvocations.map((name) => ({
-                    name,
+                  invocations: stagedInvocations.map((id) => ({
+                    id,
                     body: "",
                     actor: "User" as const,
                     content_hash: "",

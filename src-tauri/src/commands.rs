@@ -4794,10 +4794,10 @@ pub fn list_skills(
 #[tauri::command]
 pub fn set_skill_enabled(
     live: State<'_, LiveProviderConfig>,
-    name: String,
+    id: String,
     enabled: bool,
 ) -> Result<crate::app_config::AppConfig, crate::skills::SkillError> {
-    live.set_skill_enabled(&name, enabled)
+    live.set_skill_enabled(&id, enabled)
         .map_err(|e| crate::skills::SkillError::FsFailure(e.to_string()))
 }
 
@@ -4810,9 +4810,9 @@ pub fn set_skill_enabled(
 pub fn delete_skill(
     root: State<'_, SkillsRoot>,
     live: State<'_, LiveProviderConfig>,
-    name: String,
+    id: String,
 ) -> Result<(), SkillError> {
-    live.delete_skill(&root.0, &name)
+    live.delete_skill(&root.0, &id)
 }
 
 /// The skills registry root as an absolute path string, for the detail
@@ -4940,6 +4940,9 @@ pub fn list_skill_sources(
     let existing: std::collections::HashSet<String> = crate::skills::registry::list_skills(&root.0)
         .skills
         .iter()
+        // Discovery classifies an external source directory by its SPEC name
+        // (the import's filesystem identity), so this set stays the spec-name
+        // space even though runtime consumers key on `id`.
         .map(|s| s.name.clone())
         .collect();
     let candidates = build_skill_source_candidates(&app, &custom_paths);
@@ -4967,7 +4970,7 @@ pub fn import_skills(
     // warn (the import itself landed).
     for outcome in &outcomes {
         if let ImportOutcome::Imported(entry) = outcome {
-            if let Err(e) = live.set_skill_enabled(&entry.name, true) {
+            if let Err(e) = live.set_skill_enabled(&entry.id, true) {
                 log::warn!(
                     "imported skill `{}` but failed to clear a stale disabled entry \
                      (flip the switch in the Skills pane): {e}",

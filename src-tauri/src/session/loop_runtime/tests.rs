@@ -2838,11 +2838,11 @@ fn bound_analyst_spec() -> crate::agents::DelegationSpec {
     crate::agents::DelegationSpec {
         skill_injections: vec![
             crate::agents::SkillInjection {
-                name: "sql".to_string(),
+                id: "sql".to_string(),
                 body: "Prefer CTEs.".to_string(),
             },
             crate::agents::SkillInjection {
-                name: "pdf-tools".to_string(),
+                id: "pdf-tools".to_string(),
                 body: "Extract tables first.".to_string(),
             },
         ],
@@ -3091,11 +3091,11 @@ fn a_subagent_invokes_a_skill_and_reads_its_attachment_in_the_same_turn() {
             "sub: invoke then read",
             None,
             &[
-                ("tu_s1", "invoke_skill", json!({"name": "sql-coach"})),
+                ("tu_s1", "invoke_skill", json!({"id": "sql-coach"})),
                 (
                     "tu_s2",
                     "read_skill_file",
-                    json!({"name": "sql-coach", "path": "notes.md"}),
+                    json!({"id": "sql-coach", "path": "notes.md"}),
                 ),
             ],
         ),
@@ -3157,7 +3157,7 @@ fn a_subagent_invokes_a_skill_and_reads_its_attachment_in_the_same_turn() {
     // invocation).
     assert_eq!(h.landed_invocations.len(), 1);
     let record = &h.landed_invocations[0];
-    assert_eq!(record.name, "sql-coach");
+    assert_eq!(record.id, "sql-coach");
     assert_eq!(record.body, "Name the method.\n");
     assert_eq!(record.actor, crate::model::SkillLifecycleActor::Agent);
     assert_eq!(record.via_subagent.as_deref(), Some("analyst"));

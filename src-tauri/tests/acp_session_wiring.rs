@@ -807,7 +807,7 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
     // detached binding (the agent record lands nowhere observable).
     assert_eq!(last_turn.invocations.len(), 2, "both actors' records land");
     assert_eq!(last_turn.invocations[0].actor, SkillLifecycleActor::User);
-    assert_eq!(last_turn.invocations[1].name, "sql-coach");
+    assert_eq!(last_turn.invocations[1].id, "sql-coach");
     assert_eq!(last_turn.invocations[1].actor, SkillLifecycleActor::Agent);
     assert_eq!(last_turn.invocations[1].content_hash, sql_coach_hash);
 }
@@ -894,13 +894,13 @@ fn external_turn_records_invocation_set_provenance() {
     assert_eq!(
         last_turn.provenance.skills,
         vec![SkillProvenance {
-            name: "sql-coach".into(),
+            id: "sql-coach".into(),
             content_hash: sql_coach_hash,
         }],
         "the external turn records the INVOCATION set, not the full snapshot"
     );
     assert_eq!(last_turn.invocations.len(), 1);
-    assert_eq!(last_turn.invocations[0].name, "sql-coach");
+    assert_eq!(last_turn.invocations[0].id, "sql-coach");
     // ADR-0101: the turn-top snapshot must record the turn's real runtime --
     // the pre-#588 `TurnAudit::builtin` hardcoded BuiltIn here, mislabeling
     // every live external turn. The external turn names its driving adapter's

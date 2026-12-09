@@ -1600,7 +1600,7 @@ impl Session {
         // per name, first-invocation order) -- no second pass over the
         // records (issue #989 G).
         for p in &skills {
-            crate::util::push_unique(&mut self.invoked_skills, &p.name);
+            crate::util::push_unique(&mut self.invoked_skills, &p.id);
         }
         // ADR-0102 Decision 1 (issue #589): stamp the turn's executing runtime
         // into the recipe-header facts, so the per-terminal-turn persist below
@@ -2043,10 +2043,10 @@ impl Drop for Session {
 fn fold_skill_provenance(invocations: &[crate::model::SkillInvocation]) -> Vec<SkillProvenance> {
     let mut skills: Vec<SkillProvenance> = Vec::new();
     for invocation in invocations {
-        match skills.iter_mut().find(|p| p.name == invocation.name) {
+        match skills.iter_mut().find(|p| p.id == invocation.id) {
             Some(existing) => existing.content_hash = invocation.content_hash.clone(),
             None => skills.push(SkillProvenance {
-                name: invocation.name.clone(),
+                id: invocation.id.clone(),
                 content_hash: invocation.content_hash.clone(),
             }),
         }
@@ -3441,7 +3441,7 @@ mod tests {
     #[test]
     fn provenance_fold_dedupes_by_name_keeping_the_last_hash() {
         let invocation = |name: &str, hash: &str| crate::model::SkillInvocation {
-            name: name.to_string(),
+            id: name.to_string(),
             body: String::new(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: None,
@@ -3456,11 +3456,11 @@ mod tests {
             folded,
             vec![
                 crate::model::SkillProvenance {
-                    name: "sql-coach".to_string(),
+                    id: "sql-coach".to_string(),
                     content_hash: "hash-2".to_string(),
                 },
                 crate::model::SkillProvenance {
-                    name: "pdf-tools".to_string(),
+                    id: "pdf-tools".to_string(),
                     content_hash: "hash-3".to_string(),
                 },
             ],
@@ -3474,7 +3474,7 @@ mod tests {
     #[test]
     fn provenance_fold_includes_subagent_sourced_records() {
         let sub_record = crate::model::SkillInvocation {
-            name: "sql-coach".to_string(),
+            id: "sql-coach".to_string(),
             body: String::new(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: Some("analyst".to_string()),
@@ -3484,7 +3484,7 @@ mod tests {
         assert_eq!(
             folded,
             vec![crate::model::SkillProvenance {
-                name: "sql-coach".to_string(),
+                id: "sql-coach".to_string(),
                 content_hash: "hash-sub".to_string(),
             }],
             "a sub-sourced name joins the provenance name set"

@@ -238,7 +238,7 @@ pub fn list_skills(root: &Path) -> SkillListing {
         }
     }
 
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills.sort_by(|a, b| a.id.cmp(&b.id));
     ignored.sort_by(|a, b| a.dir.cmp(&b.dir));
     SkillListing {
         skills,
@@ -307,7 +307,7 @@ pub fn create_skill_from_markdown(root: &Path, markdown: &str) -> Result<SkillEn
     result
 }
 
-/// Delete one skill from the registry. For a `local` skill this removes the
+/// Delete one skill from the registry by its runtime `id`. For a `local` skill this removes the
 /// directory and everything in it; for a `linked` skill it removes the LINK
 /// ONLY (the external source directory is never touched). A builtin skill
 /// (the reserved-subtree copy) is refused (issue #677: builtins are
@@ -316,15 +316,20 @@ pub fn create_skill_from_markdown(root: &Path, markdown: &str) -> Result<SkillEn
 /// fork owning a builtin's name deletes normally -- disposing of the fork is
 /// how the builtin's row returns. A name outside the spec, or one with
 /// no directory anywhere, is `NoSuchSkill`.
-pub fn delete_skill(root: &Path, name: &str) -> Result<(), SkillError> {
-    // A non-spec name cannot address a registry skill -- and validating keeps
-    // the path join traversal-safe (the name is IPC-supplied).
-    if !super::model::is_valid_skill_name(name) {
-        return Err(SkillError::NoSuchSkill(name.to_string()));
+pub fn delete_skill(root: &Path, id: &str) -> Result<(), SkillError> {
+    // A non-spec id cannot address a loose registry skill -- and validating
+    // keeps the path join traversal-safe (the id is IPC-supplied). A
+    // qualified plugin id (`plugin:skill`) fails this check by construction:
+    // plugin lifecycle is the install record's job, not this loose delete.
+    if !super::model::is_valid_skill_name(id) {
+        return Err(SkillError::NoSuchSkill(id.to_string()));
     }
+    // The loose/builtin id IS the directory name (ADR-0161 Decision 5); the
+    // local variable names the filesystem identity it stands for.
+    let dir_name = id;
     // The local directory first: present, it owns the name (a fork deletes
     // normally even while the reserved subtree holds the builtin copy).
-    let local = root.join(name);
+    let local = root.join(dir_name);
     if let Ok(meta) = fs::symlink_metadata(&local) {
         if is_linked(&meta) {
             // Remove the reparse point / link itself. Windows: RemoveDirectoryW
@@ -338,19 +343,19 @@ pub fn delete_skill(root: &Path, name: &str) -> Result<(), SkillError> {
             return result.map_err(|e| fs_err("remove skill link", &local, e));
         }
         if !meta.is_dir() {
-            return Err(SkillError::NoSuchSkill(name.to_string()));
+            return Err(SkillError::NoSuchSkill(dir_name.to_string()));
         }
         return fs::remove_dir_all(&local).map_err(|e| fs_err("delete skill directory", &local, e));
     }
     // The reserved-subtree copy: the builtin posture.
-    let system = root.join(SYSTEM_SUBTREE).join(name);
+    let system = root.join(SYSTEM_SUBTREE).join(dir_name);
     if fs::symlink_metadata(&system)
         .map(|m| m.is_dir())
         .unwrap_or(false)
     {
-        return Err(SkillError::BuiltinUndeletable(name.to_string()));
+        return Err(SkillError::BuiltinUndeletable(dir_name.to_string()));
     }
-    Err(SkillError::NoSuchSkill(name.to_string()))
+    Err(SkillError::NoSuchSkill(dir_name.to_string()))
 }
 
 // --- internals ---------------------------------------------------------------
@@ -475,6 +480,8 @@ fn skill_from_str(
     validate_body(&parsed.body)?;
 
     Ok(SkillEntry {
+        // The loose/builtin runtime id IS the spec name (ADR-0161 Decision 5).
+        id: name.clone(),
         name,
         description,
         acquired,

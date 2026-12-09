@@ -1111,7 +1111,7 @@ fn turn_start_invoked(
 ) -> Vec<String> {
     let mut invoked = session_fold.to_vec();
     for invocation in user_invocations {
-        crate::util::push_unique(&mut invoked, &invocation.name);
+        crate::util::push_unique(&mut invoked, &invocation.id);
     }
     invoked
 }

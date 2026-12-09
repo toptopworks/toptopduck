@@ -52,7 +52,7 @@ export function SkillDetailDialog({
               DialogHeaderButton ghost in the header row, not the floating
               corner X (the #964 dialog-action posture). */}
           <div className="flex items-center justify-between gap-2">
-            <DialogTitle>{skill.name}</DialogTitle>
+            <DialogTitle>{skill.id}</DialogTitle>
             <DialogHeaderButton
               label={intl.formatMessage({
                 id: "common.close",

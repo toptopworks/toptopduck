@@ -66,17 +66,17 @@ export function enabledRoster(
   return (listing?.skills ?? []).filter((skill) => skill.enabled);
 }
 
-/** The listing keyed by spec name: the thread rail's lifecycle markers look
- *  a name up here to flag one the registry no longer carries (resume drift).
- *  Undefined while no answer has landed (a failed / loading read), so the
- *  markers render the verb + name from the event alone. */
+/** The listing keyed by runtime id (ADR-0161 Decision 5): the thread rail's
+ *  drift badges and invocation markers look an id up here. Undefined while
+ *  no answer has landed (a failed / loading read), so the markers render the
+ *  value from the record alone. */
 export function skillIndex(
   listing: SkillListing | undefined,
 ): ReadonlyMap<string, SkillEntry> | undefined {
   const skills = listing?.skills;
   if (skills === undefined) return undefined;
   const index = new Map<string, SkillEntry>();
-  for (const skill of skills) index.set(skill.name, skill);
+  for (const skill of skills) index.set(skill.id, skill);
   return index;
 }
 
@@ -108,8 +108,8 @@ export function useSkillsRegistry({
   // row's `enabled` follows (the command returns the config alone --
   // without the refetch the switch would visually snap back).
   const setSkillEnabledMutation = useMutation({
-    mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
-      setSkillEnabled(name, enabled),
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      setSkillEnabled(id, enabled),
     onSuccess: (cfg) => {
       onAppConfigSync?.(cfg);
       invalidateSkills(queryClient);
@@ -125,7 +125,7 @@ export function useSkillsRegistry({
   // A local skill's directory / a linked skill's link removal; the listing
   // refresh drops the row everywhere it renders.
   const deleteSkillMutation = useMutation({
-    mutationFn: (name: string) => deleteSkill(name),
+    mutationFn: (id: string) => deleteSkill(id),
     onSuccess: () => {
       invalidateSkills(queryClient);
     },
