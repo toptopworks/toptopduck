@@ -126,6 +126,12 @@ describe("filterSkills (id or description substring, case-insensitive)", () => {
   it("returns nothing on a miss", () => {
     expect(filterSkills(skills, "zzz")).toEqual([]);
   });
+
+  it("matches a plugin-shaped row's bare spec name inside the qualified id", () => {
+    const plugin = { id: "data-tools:sql-coach", description: "Coach SQL" };
+    expect(filterSkills([plugin], "sql-coach")).toEqual([plugin]);
+    expect(filterSkills([plugin], "data-tools")).toEqual([plugin]);
+  });
 });
 
 // The two-surface half of Decision 5 (issue #978): the picker's filter and

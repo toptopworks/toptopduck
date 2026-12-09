@@ -74,26 +74,17 @@ pub enum CliToolWriteError {
     Write(#[from] app_config::WriteError),
 }
 
-/// One skills-registry scan, two projections (issue #933 review DRY): the
-/// registered-id set every agents command partitions marks against, and the
-/// id-to-body map the delegation assembly injects from. Both consumers ride
-/// the same listing, so they cannot disagree on which skills count as
-/// registered.
-fn scan_registered_skills(
-    skills_root: &Path,
-) -> (BTreeSet<String>, std::collections::BTreeMap<String, String>) {
-    let skills = crate::skills::registry::list_skills(skills_root).skills;
-    let mut ids = BTreeSet::new();
-    let mut bodies = std::collections::BTreeMap::new();
-    for skill in skills {
-        // The runtime id is the key agent definitions' backtick marks resolve
-        // against (ADR-0161 Decision 5): loose skills key by their spec name
-        // (identical), and a qualified plugin mark joins once the plugin
-        // source feeds this scan.
-        ids.insert(skill.id.clone());
-        bodies.insert(skill.id, skill.body);
-    }
-    (ids, bodies)
+/// The registered skills' id-to-body map (issue #933, ADR-0117; ADR-0161
+/// Decision 5 keys it on the runtime id): the delegation assembly resolves
+/// bound marks against this one scan, and the registered-id set the agents
+/// commands partition against is its key set -- one listing, so the two
+/// consumers cannot disagree on which skills count as registered.
+fn scan_registered_skills(skills_root: &Path) -> std::collections::BTreeMap<String, String> {
+    crate::skills::registry::list_skills(skills_root)
+        .skills
+        .into_iter()
+        .map(|skill| (skill.id, skill.body))
+        .collect()
 }
 
 impl LiveProviderConfig {
@@ -451,8 +442,12 @@ impl LiveProviderConfig {
     /// against (issue #932): the spec-valid listing off the same scan the
     /// Skills pane reads. One derivation shared by every agents command, so
     /// the two panes cannot disagree on which skills count as registered.
-    fn registered_skill_names(skills_root: &Path) -> BTreeSet<String> {
-        scan_registered_skills(skills_root).0
+    fn registered_skill_ids(skills_root: &Path) -> BTreeSet<String> {
+        crate::skills::registry::list_skills(skills_root)
+            .skills
+            .into_iter()
+            .map(|skill| skill.id)
+            .collect()
     }
 
     /// List the agent-definitions registry (issue #932): the directory scan
@@ -466,8 +461,8 @@ impl LiveProviderConfig {
     ) -> crate::agents::AgentListing {
         let cfg = self.load();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
-        let skill_names = Self::registered_skill_names(skills_root);
-        crate::agents::registry::list_agents(agents_root, &mark, &cfg.enabled_agents, &skill_names)
+        let skill_ids = Self::registered_skill_ids(skills_root);
+        crate::agents::registry::list_agents(agents_root, &mark, &cfg.enabled_agents, &skill_ids)
     }
 
     /// The turn's delegation snapshot (issue #933, ADR-0117): the enabled
@@ -501,13 +496,14 @@ impl LiveProviderConfig {
             return Vec::new();
         }
         let cfg = self.load();
-        let (skill_names, bodies) = scan_registered_skills(skills_root);
+        let bodies = scan_registered_skills(skills_root);
+        let skill_ids: BTreeSet<String> = bodies.keys().cloned().collect();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
         let listing = crate::agents::registry::list_agents(
             agents_root,
             &mark,
             &cfg.enabled_agents,
-            &skill_names,
+            &skill_ids,
         );
         if let Some(root_error) = &listing.root_error {
             log::warn!(
@@ -534,10 +530,10 @@ impl LiveProviderConfig {
             // beside the registry's own faults above); its one side
             // effect is the shared body cap's truncation warn, firing
             // inside `cap_body` itself (issue #1025).
-            for name in skipped {
+            for id in skipped {
                 log::warn!(
                     target: "agents",
-                    "delegation assembly: bound skill `{name}` is no longer registered; \
+                    "delegation assembly: bound skill `{id}` is no longer registered; \
                      skipping its injection (ADR-0117 Decision 2)"
                 );
             }
@@ -568,7 +564,7 @@ impl LiveProviderConfig {
             description,
             preamble,
             &cfg.enabled_agents,
-            &Self::registered_skill_names(skills_root),
+            &Self::registered_skill_ids(skills_root),
         )?;
         if let Err(e) = self.set_agent_enabled(name, true) {
             log::warn!(
@@ -601,14 +597,14 @@ impl LiveProviderConfig {
     ) -> Result<crate::agents::AgentEntry, crate::agents::AgentError> {
         let cfg = self.load();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
-        let skill_names = Self::registered_skill_names(skills_root);
+        let skill_ids = Self::registered_skill_ids(skills_root);
         let mut updated = crate::agents::registry::update_agent(
             agents_root,
             &mark,
             name,
             update,
             &cfg.enabled_agents,
-            &skill_names,
+            &skill_ids,
         )?;
         if updated.name != name {
             match self.rename_agent_enabled(name, &updated.name) {

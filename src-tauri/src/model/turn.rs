@@ -311,7 +311,7 @@ pub struct SkillProvenance {
     /// loose skills).
     #[serde(alias = "name")]
     pub id: String,
-    /// SHA-256 hex of the `SKILL.md` bytes at the name's LAST invocation
+    /// SHA-256 hex of the `SKILL.md` bytes at the id's LAST invocation
     /// of the turn (submit time for a user invocation, call time for an
     /// agent's; a mid-turn re-invocation after an edit overwrites -- the
     /// final bytes are the drift anchor, and the full per-invocation audit

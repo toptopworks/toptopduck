@@ -1258,6 +1258,30 @@ mod tests {
         }
     }
 
+    /// ADR-0161 Decision 5: a `:`-qualified runtime id never reads, even
+    /// when it rides the invoked set (a hand-edited recipe's snapshot could
+    /// carry one) and a same-named loose directory exists on disk -- the
+    /// read gate resolves through the single resolver seam, whose
+    /// spec-name rule refuses the qualified form before any path join.
+    #[test]
+    fn a_qualified_id_is_refused_at_the_read_gate() {
+        let fx = Fixture::new();
+        fx.put_skill("sql-coach");
+        let call = ToolUse {
+            id: "tu_r".to_string(),
+            name: READ_SKILL_FILE.to_string(),
+            input: json!({ "id": "data-tools:sql-coach", "path": "SKILL.md" }),
+        };
+        let invoked = activated(&["data-tools:sql-coach"]);
+        match resolve_skill_read(&call, &fx.gate(&invoked), &[]) {
+            SkillReadOutcome::Refused(message) => {
+                assert!(message.contains("no longer readable"), "{message}");
+                assert!(message.contains("data-tools:sql-coach"), "{message}");
+            }
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
     /// A linked (imported) skill reads through the link: the anchor IS the
     /// external directory (Decision 2, piece 1).
     #[test]

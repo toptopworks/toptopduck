@@ -149,11 +149,11 @@ struct AssembledTurnInputs<'a> {
     /// under the held session lock so the bodies + hashes pin the submit-time
     /// bytes.
     user_invocations: Vec<crate::model::SkillInvocation>,
-    /// The machine-level disabled skill names (ADR-0118 enable axis): the
+    /// The machine-level disabled skill ids (ADR-0118 enable axis): the
     /// `invoke_skill` gate reads them mid-turn.
     disabled_skills: Vec<String>,
     /// The registry root borrow (ADR-0111, issue #714): the turn's read
-    /// surface resolves skill names against it live, mid-turn.
+    /// surface resolves skill ids against it live, mid-turn.
     skills_root: &'a Path,
     /// The live-config handle (ADR-0122 Decision 1): the `create_skill`
     /// mint's composite needs the config write. Always `Some` from the
@@ -172,7 +172,7 @@ struct AssembledTurnInputs<'a> {
 }
 
 /// Read the session's discovery snapshot (ADR-0119 Decision 3) and resolve
-/// its names into prompt fragments (name + description + verbatim body +
+/// its ids into prompt fragments (id + description + verbatim body +
 /// whole-file SHA-256) against the registry root, here at the entry's data
 /// boundary ([`TurnDeps`] carries the roots), so the session stays I/O-free
 /// for skill content (it consumes fragments, mirroring the mcp_servers

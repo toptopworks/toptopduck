@@ -284,6 +284,19 @@ mod tests {
         assert_eq!(resolved.dir, root.path().join("pandoc"));
     }
 
+    /// The resolver's spec-name gate is load-bearing against the filesystem,
+    /// not just the listing: a directory that EXISTS under a non-spec name
+    /// (uppercase here -- a `:`-named directory is uncreatable on Windows,
+    /// so the gate pin rides the rule-shape twin every platform can host)
+    /// still resolves nothing, because the gate refuses the id before the
+    /// shadowing walk ever joins it.
+    #[test]
+    fn a_real_directory_with_a_non_spec_name_still_resolves_nothing() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir_all(root.path().join("PDF-Tools")).expect("uppercase-named dir");
+        assert!(resolve_skill(root.path(), "PDF-Tools").is_none());
+    }
+
     /// The scan gives every loose/builtin row `id == name` (ADR-0161
     /// Decision 5): existing flows keep keying on a value identical to the
     /// pre-plugin name, so no consumer changes behavior.

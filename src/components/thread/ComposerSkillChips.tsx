@@ -9,16 +9,16 @@ import { CHIP_FACE, CHIP_REMOVE_BUTTON } from "./chip-face";
 // with the draft text -- the list is display:contents so each chip
 // participates in the input row's flex wrap and the caret seats right after
 // the last chip. Withdrawal rides the textarea's Backspace at the draft
-// start (the last staged name deletes like a text char) and the per-chip
+// start (the last staged id deletes like a text char) and the per-chip
 // button; permanent removal goes through the enablement axis in settings.
 
 export type ComposerSkillChipsProps = {
-  /** This turn's staged invocation names, in order (ADR-0119 Decision 5:
+  /** This turn's staged invocation ids, in order (ADR-0119 Decision 5:
    *  the composer shows the staging only -- cleared at the submit
    *  boundary). Empty renders nothing. */
   names: string[];
   /** Per-chip removal dispatch (issue #961). Absent = pure display. */
-  onRemove?: (name: string) => void;
+  onRemove?: (id: string) => void;
 };
 
 export function ComposerSkillChips({ names, onRemove }: ComposerSkillChipsProps) {
@@ -32,10 +32,10 @@ export function ComposerSkillChips({ names, onRemove }: ComposerSkillChipsProps)
         defaultMessage: "Skills",
       })}
     >
-      {names.map((name) => (
-        <li key={name} className={CHIP_FACE}>
+      {names.map((id) => (
+        <li key={id} className={CHIP_FACE}>
           <Puzzle className="size-3.5 shrink-0" aria-hidden />
-          <span className="truncate">{name}</span>
+          <span className="truncate">{id}</span>
           {onRemove && (
             <button
               type="button"
@@ -45,9 +45,9 @@ export function ComposerSkillChips({ names, onRemove }: ComposerSkillChipsProps)
                   id: "composer.skillChips.removeLabel",
                   defaultMessage: "Remove skill {name}",
                 },
-                { name },
+                { name: id },
               )}
-              onClick={() => onRemove(name)}
+              onClick={() => onRemove(id)}
             >
               <X className="size-3 shrink-0" aria-hidden />
             </button>

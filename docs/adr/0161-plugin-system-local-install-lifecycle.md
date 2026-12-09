@@ -51,9 +51,9 @@
 ## Consequences
 
 - **新增域词「插件」**：`CONTEXT.md` 增加插件词条；「扩展通道」「技能」「MCP 服务器」三处 Avoid 改为“插件是包层，不是技能/工具源的别名”，并交叉引用。
-- **技能身份分层**：`SkillEntry` 增加运行时 `id`；`invoke_skill`、发现快照、prompt 解析、`read_skill_file` 与配置禁用键改用 `id`；松散技能 `id = name`，旧行为不变。校准 ADR-0086；延伸 ADR-0110 / ADR-0119 / ADR-0111。
+- **技能身份分层**：`SkillEntry` 增加运行时 `id`；`invoke_skill`、发现快照、prompt 解析、`read_skill_file` 与配置禁用键改用 `id`；松散技能 `id = name`，旧行为不变。延伸 ADR-0086 / ADR-0110 / ADR-0119 / ADR-0111。
 - **MCP 配置增加归属**：插件安装的 server 在插件记录里保存 `(pluginId, declaredName)`，MCP 条目通过稳定 `McpServerId` 关联；显示名带插件前缀；现有 `McpServerId`、keychain env/header、`slugify` / `unique_slug` 语义不变。延伸 ADR-0105；遵循 ADR-0029 / ADR-0036 的 keychain 语义。
-- **启用轴**：插件级与组件级沿用 ADR-0106 的机器级启用语义；插件禁用是绝对权威，组件禁用按稳定键继承。
+- **启用轴**：插件级与组件级延伸 ADR-0106 的机器级启用语义；插件禁用是绝对权威，组件禁用按稳定键继承。
 - **新增插件存储**：`<app_data>/plugins/installed.json` 与独立版本目录；插件技能扫描由记录驱动，不再只扫单一技能根。
 - **接缝**：市场（目录、信任、全局更新检查）与付费插件（控制面、权益、远程 MCP 薄壳）各自另立 ADR；本 ADR 只固定包、身份与生命周期接缝。
 - **未决**：GitHub 拉取用 shallow clone 还是 tarball、记录与索引的完整字段、UI 文案，留给实现。

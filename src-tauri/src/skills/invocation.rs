@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 
 use crate::provider::tool_calling::{ToolDefinition, ToolUse};
 use crate::skills::prompt::resolve_one;
-use crate::skills::read::canonical_anchor;
 
 /// The `invoke_skill` tool name. Snapshot-conditional (ADR-0119 Decision 4):
 /// only a turn whose discovery snapshot is non-empty pays the standing tool
@@ -53,7 +52,7 @@ pub(crate) fn invoke_skill_definition() -> ToolDefinition {
 /// dispatch faces keep their matches total with no panicking arms.
 #[derive(Debug)]
 pub(crate) enum SkillInvocationOutcome {
-    /// A served invocation: the skill name for the trace summary + the
+    /// A served invocation: the skill id for the trace summary + the
     /// model-facing payload (the body, or the degrade note, as a PLAIN
     /// string).
     Local { summary: String, payload: Value },
@@ -65,7 +64,7 @@ pub(crate) enum SkillInvocationOutcome {
 /// The mid-turn skill-invocation channel the dispatch layer serves the
 /// `invoke_skill` meta-tool through (ADR-0119 Decision 4): the turn's
 /// accumulating invocation records (handed to `record_turn` at the turn's
-/// end), the discovery snapshot (the self-correction name listing), and the
+/// end), the discovery snapshot (the self-correction id listing), and the
 /// live resolution inputs (registry root + enable axis). Stateless beyond
 /// the pending vec -- invocation persists on the TURN, never on the
 /// session.
@@ -75,19 +74,19 @@ pub(crate) struct SkillInvocationCtx<'a> {
     /// was already resolved at the command boundary and joins the same turn
     /// record at `record_turn`.
     pub pending: &'a mut Vec<crate::model::SkillInvocation>,
-    /// The discovery snapshot's names (ADR-0119 Decision 3) -- what the
-    /// unknown-name failure lists. NOT the eligibility gate: a skill enabled
-    /// mid-session is invocable by name without carrying an index row.
+    /// The discovery snapshot's ids (ADR-0119 Decision 3) -- what the
+    /// unknown-id failure lists. NOT the eligibility gate: a skill enabled
+    /// mid-session is invocable by id without carrying an index row.
     pub snapshot: &'a [String],
     /// The skills registry root, for the live invocation-time resolution
     /// (the body + hash pin the invocation-time bytes).
     pub root: &'a std::path::Path,
-    /// The machine-level disabled skill names (ADR-0118 enable axis) -- the
+    /// The machine-level disabled skill ids (ADR-0118 enable axis) -- the
     /// invocation eligibility gate. A plain slice (registry-sized volume).
     pub disabled: &'a [String],
 }
 
-/// The failure message for an `invoke_skill` call whose `name` is missing,
+/// The failure message for an `invoke_skill` call whose `id` is missing,
 /// non-string, or empty -- the `mcp_search_tools` malformed-input style,
 /// shared by both dispatch sites through the resolver.
 fn missing_id_failure() -> String {
@@ -100,9 +99,9 @@ fn disabled_failure(id: &str) -> String {
     format!("invoke_skill: `{id}` is disabled. Enable it in settings to invoke it.")
 }
 
-/// The failure message for a name no registry entry carries -- the
+/// The failure message for an id no registry entry carries -- the
 /// self-correcting error (ADR-0077 posture): it lists every discovery-
-/// snapshot name so the agent can retry with a real one in one hop.
+/// snapshot id so the agent can retry with a real one in one hop.
 fn unknown_skill_failure(id: &str, snapshot: &[String]) -> String {
     if snapshot.is_empty() {
         format!(
@@ -145,7 +144,7 @@ pub(crate) fn test_ctx(pending: &mut Vec<crate::model::SkillInvocation>) -> Skil
 
 /// Classify one `invoke_skill` call against the enable axis + registry and
 /// land the invocation record. The three refused cases (malformed input /
-/// disabled name / registry miss) serve the bare error with no trace row
+/// disabled id / registry miss) serve the bare error with no trace row
 /// and land nothing; the served case appends the agent-actor record to the
 /// turn's pending invocations and returns the body (or the degrade note) as
 /// the payload. The turn's own context re-feeds the body through the tool
@@ -166,7 +165,7 @@ pub(crate) fn resolve_skill_invocation(
     if ctx.disabled.iter().any(|d| d == id) {
         return SkillInvocationOutcome::Refused(disabled_failure(id));
     }
-    if canonical_anchor(ctx.root, id).is_none() {
+    if super::resolve_skill(ctx.root, id).is_none() {
         return SkillInvocationOutcome::Refused(unknown_skill_failure(id, ctx.snapshot));
     }
     let fragment = resolve_one(ctx.root, id);
@@ -249,8 +248,8 @@ mod tests {
     }
 
     /// A skill existing only under the reserved subtree is invokable
-    /// end-to-end: the gateway's canonical anchor and the fragment
-    /// resolution both fall back to `.system/` (ADR-0121 Decision 5). A
+    /// end-to-end: the resolver seam and the fragment resolution both
+    /// fall back to `.system/` (ADR-0121 Decision 5). A
     /// resolver joining `root/<name>` directly would refuse it as unknown
     /// (the review-pass wiring mutants).
     #[test]

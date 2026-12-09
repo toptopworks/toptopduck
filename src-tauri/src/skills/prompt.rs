@@ -44,8 +44,8 @@ const SKILL_MD: &str = "SKILL.md";
 pub(crate) const SKILL_BODY_MAX_BYTES: usize = 100 * 1024;
 
 /// One named skill resolved for prompt injection or invocation (issue #364,
-/// ADR-0086; calibrated by ADR-0119). Carries the spec `name` (stable
-/// identity), the Markdown
+/// ADR-0086; calibrated by ADR-0119). Carries the runtime `id` (ADR-0161
+/// Decision 5 -- the reference every consumer addresses), the Markdown
 /// body (frontmatter stripped -- the prompt fragment; verbatim except over
 /// [`SKILL_BODY_MAX_BYTES`]), and the SHA-256 of the
 /// WHOLE `SKILL.md` bytes (frontmatter + body) at the resolve site's pin
@@ -282,9 +282,9 @@ pub(crate) fn resolve_one(root: &Path, id: &str) -> SkillPromptFragment {
 
 impl crate::model::SkillInvocation {
     /// Pin the fragment -> record mapping shared by both invocation
-    /// producers (#987 C): the name, body, and `content_hash` all come
-    /// from the SAME `resolve_one` fragment, so no call site can pair a
-    /// name with a foreign drift anchor. Note the one-arm exception to
+    /// producers (#987 C): the id, body, and `content_hash` all come
+    /// from the SAME `resolve_one` fragment, so no call site can pair an
+    /// id with a foreign drift anchor. Note the one-arm exception to
     /// empty-implies-empty: the unreadable-file degrade records both
     /// empty, while a readable-but-malformed fence records the REAL hash
     /// over an empty body (resolve_one's "recording hash only" arm --

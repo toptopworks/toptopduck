@@ -80,13 +80,13 @@ pub struct DelegationSpec {
 
 impl DelegationSpec {
     /// Assemble from a registry entry against the registered skills'
-    /// bodies, reporting -- alongside the spec -- every `skill_refs` name
+    /// bodies, reporting -- alongside the spec -- every `skill_refs` id
     /// that resolved to no registered body. Pure: the caller records the
     /// skips at its own degradation point (`delegation_specs`'s warn
     /// block). The skip arm is structurally unreachable in production
-    /// assembly (`scan_registered_skills`'s single scan yields both the
-    /// names the entry's marks resolve against and the bodies table handed
-    /// in here, so a bound name is always a key); it stands as the
+    /// assembly (`scan_registered_skills` yields the bodies table handed
+    /// in here keyed by the same ids the entry's marks were partitioned
+    /// against, so a bound id is always a key); it stands as the
     /// defensive clause for future callers. A dangling name degrades to an
     /// unbound sub-agent, never a refusal -- the ADR-0117 Decision 2
     /// no-breakage clause.

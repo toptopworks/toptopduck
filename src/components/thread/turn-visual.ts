@@ -288,14 +288,14 @@ export function staleChipVerb(intl: IntlShape, reason: StaleReason): string {
 }
 
 // Issue #381 (provenance semantics per ADR-0119): the skills invoked on
-// this turn -- the invocation records' name set, either runtime -- whose
+// this turn -- the invocation records' id set, either runtime -- whose
 // content changed after this turn was recorded. Each provenance skill carries
-// its SKILL.md SHA-256 as pinned at the name's last invocation of the turn;
+// its SKILL.md SHA-256 as pinned at the id's last invocation of the turn;
 // the registry's current
 // SkillEntry.content_hash is the same hash recomputed at load. A mismatch
 // means the skill was edited after this answer -- the TurnCard surfaces a
 // drift badge so a reader can tell the answer may be stale. An empty
-// content_hash (v3->v4 migration, no baseline) never trips the check; a name
+// content_hash (v3->v4 migration, no baseline) never trips the check; an id
 // the registry no longer carries is not a content drift -- omitted here.
 export function selectDriftedSkills(
   record: TurnRecord,

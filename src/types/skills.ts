@@ -1,7 +1,10 @@
 // Skill registry types (issue #362, ADR-0086). Mirrors the Rust
 // crate::skills::model wire shapes. A skill is an Agent Skills spec directory
-// `<root>/<name>/SKILL.md`; identity IS the spec `name` (kebab-case, <= 64,
-// equals the directory name). `acquired` is loader-derived (linked = symlink /
+// `<root>/<name>/SKILL.md`: the spec `name` is the filesystem identity
+// (kebab-case, <= 64, equals the directory name), while the runtime `id`
+// (ADR-0161 Decision 5) is the key every consumer addresses -- loose and
+// builtin rows carry `id === name`, a plugin skill `plugin-slug:skill-name`.
+// `acquired` is loader-derived (linked = symlink /
 // junction onto an external source, local = real directory); the file carries
 // the prompt fragment (the body after the frontmatter). The settings page is
 // row-level governance (list / enablement / delete); creation rides the
