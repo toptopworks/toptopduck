@@ -539,8 +539,9 @@ fn skill_entry_serializes_with_snake_case_acquired() {
             enabled: true,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         },
-        r#"{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"linked","license":null,"compatibility":null,"body":"Body.\n","link_target":"/src/pdf-tools","enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}"#,
+        r#"{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"linked","license":null,"compatibility":null,"body":"Body.\n","link_target":"/src/pdf-tools","enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}"#,
     );
     assert_wire(
         &SkillEntry {
@@ -555,8 +556,9 @@ fn skill_entry_serializes_with_snake_case_acquired() {
             enabled: false,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         },
-        r#"{"id":"mine","name":"mine","description":"Authored in-app.","acquired":"local","license":"MIT","compatibility":"requires network","body":"Body.\n","link_target":null,"enabled":false,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}"#,
+        r#"{"id":"mine","name":"mine","description":"Authored in-app.","acquired":"local","license":"MIT","compatibility":"requires network","body":"Body.\n","link_target":null,"enabled":false,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}"#,
     );
 }
 
@@ -612,6 +614,7 @@ fn skill_listing_wraps_skills_and_ignored() {
                 content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                     .into(),
                 covers_builtin: false,
+                plugin: None,
             }],
             ignored: vec![SkippedSkill {
                 dir: "mismatch-dir".into(),
@@ -620,7 +623,7 @@ fn skill_listing_wraps_skills_and_ignored() {
             }],
             root_error: None,
         },
-        r#"{"skills":[{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"local","license":null,"compatibility":null,"body":"Body.\n","link_target":null,"enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}],"ignored":[{"dir":"mismatch-dir","reason":"frontmatter name `other` does not match its directory name `mismatch-dir`"}],"root_error":null}"#,
+        r#"{"skills":[{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"local","license":null,"compatibility":null,"body":"Body.\n","link_target":null,"enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}],"ignored":[{"dir":"mismatch-dir","reason":"frontmatter name `other` does not match its directory name `mismatch-dir`"}],"root_error":null}"#,
     );
     assert_wire(
         &SkillListing {

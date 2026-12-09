@@ -81,6 +81,9 @@ pub(crate) struct SkillInvocationCtx<'a> {
     /// The skills registry root, for the live invocation-time resolution
     /// (the body + hash pin the invocation-time bytes).
     pub root: &'a std::path::Path,
+    /// The plugins root: the qualified-id arm of the same resolution reads
+    /// the install record here (ADR-0161 Decision 5).
+    pub plugins_root: &'a std::path::Path,
     /// The machine-level disabled skill ids (ADR-0118 enable axis) -- the
     /// invocation eligibility gate. A plain slice (registry-sized volume).
     pub disabled: &'a [String],
@@ -138,6 +141,7 @@ pub(crate) fn test_ctx(pending: &mut Vec<crate::model::SkillInvocation>) -> Skil
         pending,
         snapshot: &[],
         root: std::path::Path::new(""),
+        plugins_root: std::path::Path::new(""),
         disabled: &[],
     }
 }
@@ -165,10 +169,10 @@ pub(crate) fn resolve_skill_invocation(
     if ctx.disabled.iter().any(|d| d == id) {
         return SkillInvocationOutcome::Refused(disabled_failure(id));
     }
-    if super::resolve_skill(ctx.root, id).is_none() {
+    if super::resolve_skill(ctx.root, ctx.plugins_root, id).is_none() {
         return SkillInvocationOutcome::Refused(unknown_skill_failure(id, ctx.snapshot));
     }
-    let fragment = resolve_one(ctx.root, id);
+    let fragment = resolve_one(ctx.root, ctx.plugins_root, id);
     // The dispatch core's originator annotation (issue #934's channel): a
     // call from a sub-agent's face names its delegating agent, and the
     // record carries that attribution on `via_subagent` (issue #985) -- the
@@ -223,6 +227,7 @@ mod tests {
                 pending,
                 snapshot,
                 root: self.root.path(),
+                plugins_root: std::path::Path::new(""),
                 disabled,
             }
         }

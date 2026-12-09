@@ -46,6 +46,7 @@ use crate::persistence::{
     default_sessions_root, scan_sessions_dir, scan_sessions_dir_including_archived,
     validate_sessions_dir, SaveError, SessionMetadata, SessionsRoot, RECIPE_FILE_NAME,
 };
+use crate::plugins::{InstallReport, PluginError, PluginListing, PluginPreview, PluginsRoot};
 use crate::provider::live_config::{ActiveKeyError, LiveProviderConfig};
 use crate::runtime::acp::adapter::{
     detect_adapter, v1_adapters, AdapterId, AdapterSpec, StreamFormat,
@@ -281,6 +282,7 @@ pub fn create_session(
     live: State<'_, LiveProviderConfig>,
     sessions_root: State<'_, SessionsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     user_store: State<'_, UserAdapterStore>,
     registry: State<'_, Arc<crate::workspace::WorkspaceRegistry>>,
     workspace: Option<String>,
@@ -358,7 +360,12 @@ pub fn create_session(
             // discoverable like any user skill unless disabled (ADR-0118
             // Decision 1).
             let cfg = live.load();
-            let seed = crate::skills::seed_from_config(&cfg, &live.cli_tools(), &skills_root.0);
+            let seed = crate::skills::seed_from_config(
+                &cfg,
+                &live.cli_tools(),
+                &skills_root.0,
+                &plugins_root.0,
+            );
             s.set_discovery_snapshot(seed);
             // #1446: the configured GC valve rides the same
             // construction-point snapshot as the engine defaults above --
@@ -1617,6 +1624,7 @@ pub async fn ask(
     store: State<'_, Arc<SessionStore>>,
     live: State<'_, LiveProviderConfig>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     agents_root: State<'_, crate::agents::AgentsRoot>,
     extraction: State<'_, Arc<crate::workspace::extract_runtime::ExtractionHub>>,
     session_id: String,
@@ -1694,6 +1702,9 @@ pub async fn ask(
     // registry root is read below to resolve each mounted skill's SKILL.md body
     // + whole-file SHA-256 for prompt injection + provenance (issue #364).
     let skills_root = skills_root.0.clone();
+    // The plugins root rides beside it (ADR-0161): per-turn skill resolution
+    // reads the install record for qualified ids.
+    let plugins_root = plugins_root.0.clone();
     // Clone the agents-root path the same way (issue #933): the turn's
     // delegation assembly scans the agent-definitions registry under the
     // held session lock below, next to the skills + CLI reads.
@@ -1706,6 +1717,7 @@ pub async fn ask(
         live,
         mcp_servers,
         skills_root,
+        plugins_root,
         agents_root,
     };
     let outcome = tauri::async_runtime::spawn_blocking(move || {
@@ -4775,15 +4787,48 @@ fn record_last_model_posture(
 #[tauri::command]
 pub fn list_skills(
     root: State<'_, SkillsRoot>,
+    plugins: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
 ) -> SkillListing {
     // The builtin mark comes from the app-config side table so a
     // materialized builtin skill reads `acquired: builtin` while a user's
     // pre-existing same-named skill keeps its own source (issue #677).
     // The enablement overlay (issue #961) rides the same config read: each
-    // row's `enabled` = NOT in the disabled-name set (default-on). Both read
-    // off ONE snapshot via the config-bound assembly helper.
-    crate::skills::list_with_enablement(&live.load(), &root.0)
+    // row's `enabled` = NOT in the disabled-name set (default-on), AND-ed
+    // with a plugin row's plugin-level switch (ADR-0161 Decision 13). Both
+    // registry roots feed the one snapshot via the config-bound helper.
+    crate::skills::list_with_enablement(&live.load(), &root.0, &plugins.0)
+}
+
+/// List installed plugins (ADR-0161 Decision 7). The install record is the
+/// authority: a corrupt / unsupported-version record yields `error` and no
+/// rows (with the repair path stated by the page), while a missing record is
+/// the valid empty install. Read-only -- cannot refuse.
+#[tauri::command]
+pub fn list_plugins(plugins: State<'_, PluginsRoot>) -> PluginListing {
+    crate::plugins::list_plugins(&plugins.0)
+}
+
+/// Preview a local pure-skills directory before installing (ADR-0161
+/// Decision 9): the consent dialog lists the skills that will install, those
+/// that will be skipped (with the reason), and any same-name conflict. No
+/// writes.
+#[tauri::command]
+pub fn preview_plugin_local_dir(source_dir: String) -> Result<PluginPreview, PluginError> {
+    crate::plugins::preview_local_dir(std::path::Path::new(&source_dir))
+}
+
+/// Install a local pure-skills directory as one plugin (ADR-0161 Decisions
+/// 3/7/8): whole-package copy, staging validated before the record write. The
+/// user-confirmed name seeds the slug; a slug conflict or invalid name is a
+/// typed refusal the dialog renders for a rename.
+#[tauri::command]
+pub fn install_plugin_local_dir(
+    plugins: State<'_, PluginsRoot>,
+    source_dir: String,
+    name: String,
+) -> Result<InstallReport, PluginError> {
+    crate::plugins::install_local_dir(&plugins.0, std::path::Path::new(&source_dir), Some(&name))
 }
 
 /// Set one skill's machine-level enablement (issue #961, ADR-0118 Decision
@@ -4839,9 +4884,10 @@ pub fn get_skills_dir(root: State<'_, SkillsRoot>) -> Result<String, String> {
 pub fn list_agents(
     agents_root: State<'_, crate::agents::AgentsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
 ) -> crate::agents::AgentListing {
-    live.list_agents(&agents_root.0, &skills_root.0)
+    live.list_agents(&agents_root.0, &skills_root.0, &plugins_root.0)
 }
 
 /// The agents-definitions registry root as an absolute path string, for the
@@ -4861,6 +4907,7 @@ pub fn get_agents_dir(agents_root: State<'_, crate::agents::AgentsRoot>) -> Resu
 pub fn create_agent(
     agents_root: State<'_, crate::agents::AgentsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
     name: String,
     description: String,
@@ -4869,6 +4916,7 @@ pub fn create_agent(
     live.create_agent(
         &agents_root.0,
         &skills_root.0,
+        &plugins_root.0,
         &name,
         &description,
         &preamble,
@@ -4883,11 +4931,18 @@ pub fn create_agent(
 pub fn update_agent(
     agents_root: State<'_, crate::agents::AgentsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
     name: String,
     update: crate::agents::AgentUpdate,
 ) -> Result<crate::agents::AgentEntry, crate::agents::AgentError> {
-    live.update_agent(&agents_root.0, &skills_root.0, &name, update)
+    live.update_agent(
+        &agents_root.0,
+        &skills_root.0,
+        &plugins_root.0,
+        &name,
+        update,
+    )
 }
 
 /// Delete one agent definition file (issue #932): a user file is removed, a

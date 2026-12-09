@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Bot,
+  Package,
 } from "lucide-react";
 
 import { getAppConfig } from "../../api";
@@ -43,6 +44,7 @@ import { PrivacySection } from "./PrivacySection";
 import { RuntimeSection } from "./RuntimeSection";
 import { SkillsSection } from "./SkillsSection";
 import { AgentsSection } from "./AgentsSection";
+import { PluginsSection } from "./PluginsSection";
 import {
   SETTINGS_SECTIONS,
   type IpcBusyReporter,
@@ -88,6 +90,8 @@ function SectionIcon({ section }: { section: SettingsSection }) {
       return <Puzzle className="size-4 shrink-0" aria-hidden />;
     case "agents":
       return <Bot className="size-4 shrink-0" aria-hidden />;
+    case "plugins":
+      return <Package className="size-4 shrink-0" aria-hidden />;
     case "runtime":
       return <Box className="size-4 shrink-0" aria-hidden />;
     case "database-engine":
@@ -120,6 +124,8 @@ function SectionLabel({ section }: { section: SettingsSection }) {
       return <FormattedMessage id="common.skills" defaultMessage="Skills" />;
     case "agents":
       return <FormattedMessage id="settings.nav.agents" defaultMessage="Subagents" />;
+    case "plugins":
+      return <FormattedMessage id="settings.nav.plugins" defaultMessage="Plugins" />;
     case "runtime":
       return <FormattedMessage id="settings.nav.runtime" defaultMessage="Runtime" />;
     case "database-engine":
@@ -191,6 +197,8 @@ function SectionContent({
       );
     case "agents":
       return <AgentsSection onAppConfigSync={onCliToolsChanged} />;
+    case "plugins":
+      return <PluginsSection />;
     case "runtime":
       return (
         <RuntimeSection

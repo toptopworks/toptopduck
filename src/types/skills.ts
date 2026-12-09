@@ -13,7 +13,17 @@
 
 // Loader-derived link/real-directory posture. Crosses IPC as the bare
 // snake_case variant (mirrors the Rust `#[serde(rename_all = "snake_case")]`).
-export type SkillAcquired = "linked" | "local" | "builtin";
+// `plugin` marks a record-driven component from an installed plugin
+// (ADR-0161 Decision 5).
+export type SkillAcquired = "linked" | "local" | "builtin" | "plugin";
+
+// The owning plugin of a plugin skill row (ADR-0161 Decision 5): the settings
+// rows render the badge from it. Null for loose / linked / builtin rows.
+export interface SkillPluginRef {
+  id: string;
+  slug: string;
+  display_name: string;
+}
 
 // One registry skill as it crosses IPC (list_skills + the mutating commands'
 // return). Mirrors the Rust SkillEntry. Option fields are `| null` (the
@@ -58,6 +68,9 @@ export interface SkillEntry {
   // app-side curation is invisible to this fork until it is deleted.
   // Always false for builtin rows themselves.
   covers_builtin: boolean;
+  // The owning plugin when this row is a plugin component (ADR-0161
+  // Decision 5); null for loose / linked / builtin rows.
+  plugin: SkillPluginRef | null;
 }
 
 // One spec-invalid skill directory the registry scan skipped (issue #373).

@@ -43,6 +43,23 @@ pub enum Acquired {
     /// subtree is an app cache that re-aligns on the next scan); a
     /// same-named local directory shadows it (ADR-0121 Decision 5).
     Builtin,
+    /// A plugin skill (ADR-0161 Decision 5): a component materialized under
+    /// an installed plugin's active version directory and driven by the
+    /// install record (never by a bare registry scan). The row's runtime id
+    /// is `plugin-slug:skill-name`; `link_target` carries the component
+    /// directory (the detail dialog's open anchor).
+    Plugin,
+}
+
+/// The plugin a skill row belongs to (ADR-0161 Decisions 5 / 6): the listing
+/// badge's identity. Carried on the row so the settings pane renders the
+/// badge without a second lookup; `id` is the plugin record's opaque storage
+/// id, `slug` the runtime namespace.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillPluginRef {
+    pub id: String,
+    pub slug: String,
+    pub display_name: String,
 }
 
 /// One registry skill as it crosses IPC (issue #362). The declaration face
@@ -79,8 +96,9 @@ pub struct SkillEntry {
     /// it verbatim).
     pub body: String,
     /// The resolved link target for `linked` skills; the reserved-subtree
-    /// directory (the reveal / fork anchor) for `builtin` rows; `null` for
-    /// `local`.
+    /// directory (the reveal / fork anchor) for `builtin` rows; the
+    /// component directory (the detail dialog's open anchor) for `plugin`
+    /// rows; `null` for `local`.
     pub link_target: Option<String>,
     /// The enablement axis read (issue #961, ADR-0118 Decision 2): enabled =
     /// in the session seed's reach + rendered normally in the settings pane;
@@ -105,6 +123,11 @@ pub struct SkillEntry {
     /// the app-side curation is invisible to this fork until it is deleted.
     /// Always `false` for builtin rows themselves.
     pub covers_builtin: bool,
+    /// The owning plugin when this row is a plugin component (ADR-0161
+    /// Decision 5): the settings rows render the plugin badge from it, and
+    /// delete / edit affordances are refused for plugin-owned rows. `null`
+    /// for loose / linked / builtin rows.
+    pub plugin: Option<SkillPluginRef>,
 }
 
 /// One spec-invalid skill directory the registry scan skipped, with the
@@ -550,6 +573,7 @@ mod tests {
             enabled: true,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         let back: SkillEntry = serde_json::from_str(&json).unwrap();
@@ -576,6 +600,7 @@ mod tests {
             enabled: true,
             content_hash: "abc".into(),
             covers_builtin: false,
+            plugin: None,
         };
         let imported = ImportOutcome::Imported(entry.clone());
         let json = serde_json::to_value(&imported).unwrap();

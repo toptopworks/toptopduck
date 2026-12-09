@@ -15,6 +15,7 @@ export type SettingsSection =
   | "runtime"
   | "skills"
   | "agents"
+  | "plugins"
   | "mcp"
   | "cli-tools"
   | "database-engine"
@@ -32,6 +33,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   "runtime",
   "skills",
   "agents",
+  "plugins",
   "mcp",
   "cli-tools",
   "database-engine",

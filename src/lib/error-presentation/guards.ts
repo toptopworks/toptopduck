@@ -19,6 +19,7 @@ import type {
   RowReadError,
 } from "../../types/session";
 import type { AgentError } from "../../types/agents";
+import type { PluginError } from "../../types/plugins";
 import type { SkillError } from "../../types/skills";
 
 // Narrow an unknown IPC reject to a SessionError (issue #119). A session-
@@ -351,6 +352,28 @@ export function isSkillError(e: unknown): e is SkillError {
     case "BuiltinUndeletable":
     case "ReadOnly":
     case "FsFailure":
+      return typeof (e as { data?: unknown }).data === "string";
+    default:
+      return false;
+  }
+}
+
+// Narrow an unknown IPC reject to a PluginError (ADR-0161, issue #1754).
+// Rejects from the plugin commands (list / preview read; install commits).
+// Every variant carries a string under data (the English technical detail /
+// the offending slug). The kind set is disjoint from the other top-level
+// rejects, so checking it after them in fmtError is unambiguous (ADR-0069).
+export function isPluginError(e: unknown): e is PluginError {
+  if (typeof e !== "object" || e === null) return false;
+  const kind = (e as { kind?: unknown }).kind;
+  switch (kind) {
+    case "InvalidSlug":
+    case "SlugConflict":
+    case "SourceUnreadable":
+    case "NoSkills":
+    case "DuplicateSkillNames":
+    case "RecordCorrupt":
+    case "FileFailure":
       return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;

@@ -92,6 +92,9 @@ pub(crate) struct SkillReadGate<'a> {
     pub(crate) disabled: &'a [String],
     /// The skills registry root, for the live entry lookup.
     pub(crate) root: &'a Path,
+    /// The plugins root (ADR-0161): the qualified-id arm of the same live
+    /// lookup reads the install record here.
+    pub(crate) plugins_root: &'a Path,
 }
 
 impl SkillReadGate<'_> {
@@ -104,6 +107,7 @@ impl SkillReadGate<'_> {
             invoked: &[],
             disabled: &[],
             root: Path::new(""),
+            plugins_root: Path::new(""),
         }
     }
 }
@@ -200,7 +204,7 @@ pub(crate) fn resolve_skill_read(
     if lexical_reject(path) {
         return SkillReadOutcome::Refused(lexical_failure(path));
     }
-    let Some(anchor) = canonical_anchor(gate.root, id) else {
+    let Some(anchor) = canonical_anchor(gate.root, gate.plugins_root, id) else {
         return SkillReadOutcome::Refused(registry_miss_failure(id));
     };
     let target = anchor.join(path.trim_end_matches(['/', '\\']));
@@ -422,12 +426,12 @@ fn lexical_reject(raw: &str) -> bool {
 /// that IS the skill body. `None` when the name is not spec-shaped (defense
 /// in depth -- the mount API does not validate, mirroring
 /// [`crate::skills::prompt`]) or the entry no longer resolves on disk.
-pub(crate) fn canonical_anchor(root: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn canonical_anchor(root: &Path, plugins_root: &Path, id: &str) -> Option<PathBuf> {
     // The single id -> entry resolver (ADR-0161 Decision 5) owns the spec-
     // shape check, the qualified-id rejection, and the empty-root sentinel
     // guard; canonicalize then follows a linked import's target (that IS the
     // skill body) and gives the containment check a real path.
-    let resolved = crate::skills::resolve_skill(root, id)?;
+    let resolved = crate::skills::resolve_skill(root, plugins_root, id)?;
     std::fs::canonicalize(resolved.dir).ok()
 }
 
@@ -585,6 +589,7 @@ mod tests {
                 invoked,
                 disabled: &[],
                 root: self.root.path(),
+                plugins_root: Path::new(""),
             }
         }
 
@@ -595,6 +600,7 @@ mod tests {
                 invoked,
                 disabled,
                 root: self.root.path(),
+                plugins_root: Path::new(""),
             }
         }
     }

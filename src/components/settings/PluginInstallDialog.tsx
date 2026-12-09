@@ -1,0 +1,266 @@
+import { useState } from "react";
+import { FormattedMessage, useIntl } from "react-intl";
+import { useQuery } from "@tanstack/react-query";
+
+import { installPluginLocalDir, previewPluginLocalDir } from "../../api";
+import { fmtError } from "../../lib/error-presentation";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../ui/dialog";
+import { FieldHint } from "./settings-chrome";
+
+// The install consent face (ADR-0161 Decision 9, issue #1754): previews a
+// local pure-skills folder, lets the user rename the plugin (the slug must be
+// free and usable), and commits the whole-package install. The backend is the
+// authority on normalization; the preview's own `slug` / `slug_error` drive
+// the default-name diagnosis, while an edited name re-derives the hint
+// client-side for display only.
+
+const SLUG_MAX = 64;
+
+/** The runtime slug a name will normalize to -- presentation only, so the
+ *  hint shows what the backend will derive. */
+function slugPreview(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, SLUG_MAX);
+}
+
+export function PluginInstallDialog({
+  sourceDir,
+  onClose,
+  onInstalled,
+}: {
+  sourceDir: string;
+  onClose: () => void;
+  onInstalled: (skipped: number) => void;
+}) {
+  const intl = useIntl();
+  const [editedName, setEditedName] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+
+  const {
+    data: preview,
+    error: previewError,
+    isLoading,
+  } = useQuery({
+    queryKey: ["plugins", "preview", sourceDir],
+    queryFn: () => previewPluginLocalDir(sourceDir),
+    retry: false,
+  });
+
+  const name = editedName ?? preview?.suggested_name ?? "";
+  // The backend's normalized slug for the default name; an edited name uses
+  // the client-side projection (display only -- install re-validates).
+  const slug =
+    name === preview?.suggested_name
+      ? preview?.slug ?? slugPreview(name)
+      : slugPreview(name);
+  const conflicts = preview?.conflicts ?? [];
+  const installable = (preview?.skills ?? []).filter(
+    (skill) => skill.skip_reason === null,
+  );
+  const skipped = (preview?.skills ?? []).filter(
+    (skill) => skill.skip_reason !== null,
+  );
+  // The backend's diagnosis of the DEFAULT name; an edited name is validated
+  // on confirm (the backend re-normalizes and can refuse), so only the
+  // default-name state gates the button upfront.
+  const defaultNameError =
+    name === preview?.suggested_name ? preview?.slug_error ?? null : null;
+
+  async function install() {
+    setBusy(true);
+    setInstallError(null);
+    try {
+      const report = await installPluginLocalDir(sourceDir, name);
+      onInstalled(report.skipped.length);
+    } catch (e) {
+      setInstallError(fmtError(e, intl));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canInstall =
+    !busy &&
+    !isLoading &&
+    preview !== undefined &&
+    previewError === null &&
+    installable.length > 0 &&
+    conflicts.length === 0 &&
+    defaultNameError === null;
+
+  return (
+    <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>
+            <FormattedMessage
+              id="settings.plugins.installDialog.title"
+              defaultMessage="Install plugin"
+            />
+          </DialogTitle>
+          <DialogDescription>
+            <FormattedMessage
+              id="settings.plugins.installDialog.description"
+              defaultMessage="Review the skills that will be installed from this folder."
+            />
+          </DialogDescription>
+        </DialogHeader>
+
+        {isLoading && <p className="text-muted-foreground text-sm">…</p>}
+        {previewError !== null && (
+          <p className="text-destructive text-sm" role="alert">
+            {fmtError(previewError, intl)}
+          </p>
+        )}
+
+        {preview !== undefined && (
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <label className="text-sm font-medium" htmlFor="plugin-name">
+                <FormattedMessage
+                  id="settings.plugins.installDialog.nameLabel"
+                  defaultMessage="Plugin name"
+                />
+              </label>
+              <Input
+                id="plugin-name"
+                value={name}
+                onChange={(event) => setEditedName(event.target.value)}
+                disabled={busy}
+              />
+              <FieldHint label="plugin-name">
+                <FormattedMessage
+                  id="settings.plugins.installDialog.nameHint"
+                  defaultMessage={"The slug \"{slug}\" names this plugin's skills at runtime. Rename it if it is taken or unusable."}
+                  values={{ slug }}
+                />
+              </FieldHint>
+              {defaultNameError !== null && (
+                <p className="text-destructive text-sm" role="alert">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.slugError"
+                    defaultMessage="This name cannot be used: {detail}"
+                    values={{ detail: defaultNameError }}
+                  />
+                </p>
+              )}
+            </div>
+
+            <div>
+              <p className="mb-1 text-sm font-medium">
+                <FormattedMessage
+                  id="settings.plugins.installDialog.skillsHeading"
+                  defaultMessage="Will install"
+                />
+              </p>
+              {installable.length === 0 ? (
+                <p className="text-muted-foreground text-sm">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.noSkills"
+                    defaultMessage="No installable skills were found in this folder."
+                  />
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {installable.map((skill) => (
+                    <li key={skill.dir} className="text-sm">
+                      <span className="font-medium">{skill.name}</span>
+                      {skill.description !== null && (
+                        <span className="text-muted-foreground">
+                          {" "}
+                          — {skill.description}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {skipped.length > 0 && (
+              <div>
+                <p className="mb-1 text-sm font-medium">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.skippedHeading"
+                    defaultMessage="Will be skipped"
+                  />
+                </p>
+                <ul className="space-y-1">
+                  {skipped.map((skill) => (
+                    <li key={skill.dir} className="text-muted-foreground text-sm">
+                      <span className="font-medium">{skill.dir}</span> —{" "}
+                      {skill.skip_reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {conflicts.length > 0 && (
+              <div className="text-destructive" role="alert">
+                <p className="text-sm font-medium">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.conflictsHeading"
+                    defaultMessage="Duplicate skill names"
+                  />
+                </p>
+                <p className="text-sm">{conflicts.join(", ")}</p>
+                <p className="text-muted-foreground text-sm">
+                  <FormattedMessage
+                    id="settings.plugins.conflictHint"
+                    defaultMessage="The installer refuses this folder until the duplicates are resolved."
+                  />
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {installError !== null && (
+          <p className="text-destructive text-sm" role="alert">
+            {installError}
+          </p>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            <FormattedMessage
+              id="settings.plugins.installDialog.cancel"
+              defaultMessage="Cancel"
+            />
+          </Button>
+          <Button
+            type="button"
+            disabled={!canInstall}
+            onClick={() => void install()}
+          >
+            {busy ? (
+              <FormattedMessage
+                id="settings.plugins.installDialog.installing"
+                defaultMessage="Installing…"
+              />
+            ) : (
+              <FormattedMessage
+                id="settings.plugins.installDialog.confirm"
+                defaultMessage="Install"
+              />
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

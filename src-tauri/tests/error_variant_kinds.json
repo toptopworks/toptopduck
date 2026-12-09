@@ -7,6 +7,15 @@
     "Field",
     "NoTransform"
   ],
+  "PluginError": [
+    "DuplicateSkillNames",
+    "FileFailure",
+    "InvalidSlug",
+    "NoSkills",
+    "RecordCorrupt",
+    "SlugConflict",
+    "SourceUnreadable"
+  ],
   "RecipeLoadError": [
     "Io",
     "Migration",

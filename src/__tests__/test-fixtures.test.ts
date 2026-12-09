@@ -20,6 +20,7 @@ describe("test-fixtures factory contract (issue #967)", () => {
       content_hash: "ab".repeat(32),
       enabled: true,
       covers_builtin: false,
+      plugin: null,
     });
   });
 

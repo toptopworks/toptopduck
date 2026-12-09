@@ -460,6 +460,7 @@ impl Harness {
             invoked: &self.read_invoked,
             disabled: &[],
             root: &self.read_root,
+            plugins_root: std::path::Path::new(""),
         };
         let mut invocations: Vec<crate::model::SkillInvocation> = Vec::new();
         // The harness's invocation channel (issue #985): the registry root
@@ -470,6 +471,7 @@ impl Harness {
             pending: &mut invocations,
             snapshot: &self.skill_snapshot,
             root: &self.read_root,
+            plugins_root: std::path::Path::new(""),
             disabled: &[],
         };
         let outcome = runtime.run(
@@ -3074,7 +3076,11 @@ fn a_subagent_invokes_a_skill_and_reads_its_attachment_in_the_same_turn() {
     h.delegations = vec![analyst_spec()];
     h.read_root = fx.root.clone();
     h.skill_snapshot = vec!["sql-coach".to_string()];
-    h.skills = crate::skills::prompt::resolve_prompt_fragments(&fx.root, &h.skill_snapshot);
+    h.skills = crate::skills::prompt::resolve_prompt_fragments(
+        &fx.root,
+        std::path::Path::new(""),
+        &h.skill_snapshot,
+    );
     let model = MockCompletionModel::from_stream_turns([
         batch_turn(
             "delegate",

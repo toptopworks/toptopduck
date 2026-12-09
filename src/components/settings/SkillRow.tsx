@@ -29,6 +29,11 @@ export function AcquiredLabel({ acquired }: { acquired: SkillAcquired }) {
       id="settings.skills.acquiredBuiltin"
       defaultMessage="system"
     />
+  ) : acquired === "plugin" ? (
+    <FormattedMessage
+      id="settings.skills.acquiredPlugin"
+      defaultMessage="plugin"
+    />
   ) : (
     <FormattedMessage
       id="settings.skills.acquiredLocal"
@@ -91,6 +96,9 @@ export function SkillRow({
           <NameBadge>
             <AcquiredLabel acquired={skill.acquired} />
           </NameBadge>
+          {skill.plugin !== null && (
+            <NameBadge>{skill.plugin.display_name}</NameBadge>
+          )}
           {skill.covers_builtin && (
             <NameBadge>
               <FormattedMessage

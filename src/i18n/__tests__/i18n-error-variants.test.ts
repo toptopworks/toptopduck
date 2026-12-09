@@ -129,6 +129,15 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     BuiltinUndeletable: "error.skill.undeletable",
     FsFailure: "error.skill.fsFailure",
   },
+  PluginError: {
+    InvalidSlug: "error.plugin.invalidSlug",
+    SlugConflict: "error.plugin.slugConflict",
+    SourceUnreadable: "error.plugin.sourceUnreadable",
+    NoSkills: "error.plugin.noSkills",
+    DuplicateSkillNames: "error.plugin.duplicateSkillNames",
+    RecordCorrupt: "error.plugin.recordCorrupt",
+    FileFailure: "error.plugin.fileFailure",
+  },
   RenameSessionError: {
     EmptyName: "error.session.renameEmpty",
   },

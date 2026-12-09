@@ -31,6 +31,11 @@ import type {
   SkillSource,
 } from "./types/skills";
 import type {
+  InstallReport,
+  PluginListing,
+  PluginPreview,
+} from "./types/plugins";
+import type {
   ListedWorkspaceDataset,
   WorkspaceDatasetEntry,
 } from "./types/workspace-datasets";
@@ -1253,6 +1258,36 @@ export async function importSkills(
   mode: ImportMode,
 ): Promise<ImportOutcome[]> {
   return invoke<ImportOutcome[]>("import_skills", { items, mode });
+}
+
+// --- Plugins (ADR-0161, issue #1754) ----------------------------------------
+//
+// The install record is the source of truth: the page lists records, previews
+// a local pure-skills directory before committing, then installs it. All
+// three commands are read-or-commit; the typed PluginError reject rides the
+// shared fmtError fold.
+
+/** List installed plugins plus the record-file / per-plugin load diagnosis. */
+export async function listPlugins(): Promise<PluginListing> {
+  return invoke<PluginListing>("list_plugins");
+}
+
+/** Preview a local pure-skills directory before installing: skills that will
+ *  install, those skipped (with the reason), and same-name conflicts. */
+export async function previewPluginLocalDir(
+  sourceDir: string,
+): Promise<PluginPreview> {
+  return invoke<PluginPreview>("preview_plugin_local_dir", { sourceDir });
+}
+
+/** Install a local pure-skills directory as one plugin. `name` seeds the slug;
+ *  a slug conflict / invalid name is a typed refusal the dialog renders for a
+ *  rename. */
+export async function installPluginLocalDir(
+  sourceDir: string,
+  name: string,
+): Promise<InstallReport> {
+  return invoke<InstallReport>("install_plugin_local_dir", { sourceDir, name });
 }
 
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------

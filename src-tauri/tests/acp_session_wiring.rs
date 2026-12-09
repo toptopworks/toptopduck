@@ -235,6 +235,7 @@ fn a_connect_phase_token_fire_bounds_the_external_turn_with_a_hung_server() {
             keychain: &keychain,
             skills: &[],
             skills_root: std::path::Path::new(""),
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -433,6 +434,7 @@ fn external_cli_tool_call_routes_through_the_gateway() {
         keychain: &keychain,
         skills: &[],
         skills_root: std::path::Path::new(""),
+        plugins_root: std::path::Path::new(""),
         live_config: None,
         user_invocations: &[],
         disabled_skills: &[],
@@ -564,6 +566,7 @@ fn run_turn_success_arc_names_grants_and_mirrors_back() {
         live,
         mcp_servers: Vec::new(),
         skills_root: cfg_dir.path().join("skills"),
+        plugins_root: cfg_dir.path().join("plugins"),
         agents_root: cfg_dir.path().join("agents"),
     };
 
@@ -766,8 +769,12 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
     // discriminating gap:
     // a detached-vec rebinding keeps this record (seeded in the real vec
     // before the turn starts) and drops only the agent's.
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     let outcome = session.ask_with_phase(
         "invoke the skill",
         &approval,
@@ -778,6 +785,7 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
             keychain: &keychain,
             skills: &[],
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -848,7 +856,8 @@ fn external_turn_records_invocation_set_provenance() {
     let (mut session, old_path, _guard) = external_session("text_reply");
     session.set_discovery_snapshot(vec!["sql-coach".to_string(), "pdf-tools".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
     assert_eq!(fragments.len(), 2);
 
     let approval = ApprovalState::new();
@@ -856,8 +865,12 @@ fn external_turn_records_invocation_set_provenance() {
     let keychain = common::keychain();
     // Only one of the two snapshot skills is invoked -- the convergence's
     // discriminating case (see the doc comment).
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     let outcome = session.ask_with_phase(
         "what is the answer?",
         &approval,
@@ -868,6 +881,7 @@ fn external_turn_records_invocation_set_provenance() {
             keychain: &keychain,
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -970,8 +984,11 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
     );
 
     resumed.set_external_runtime(Some(fake_cli_adapter()));
-    let fragments: Vec<SkillPromptFragment> =
-        resolve_prompt_fragments(&skills_root, &resumed.discovery_snapshot());
+    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(
+        &skills_root,
+        std::path::Path::new(""),
+        &resumed.discovery_snapshot(),
+    );
     assert_eq!(fragments.len(), 2);
     let outcome = resumed.ask_with_phase(
         "what is the answer?",
@@ -983,6 +1000,7 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -1049,12 +1067,17 @@ fn external_turn_prompt_carries_disclosure_not_full_text() {
     let (mut session, old_path, _guard) = external_session("prompt_echo");
     session.set_discovery_snapshot(vec!["sql-coach".to_string(), "pdf-tools".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
     assert_eq!(fragments.len(), 2);
 
     // The user invokes one of the two snapshot skills.
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     let keychain = common::keychain();
     let outcome = session.ask_with_phase(
         "what is the answer?",
@@ -1066,6 +1089,7 @@ fn external_turn_prompt_carries_disclosure_not_full_text() {
             keychain: &keychain,
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -1222,6 +1246,7 @@ fn external_cancel_unblocks_a_turn_parked_on_a_hung_mcp_call() {
         keychain: &keychain,
         skills: &[],
         skills_root: Path::new(""),
+        plugins_root: Path::new(""),
         live_config: None,
         user_invocations: &[],
         disabled_skills: &[],
