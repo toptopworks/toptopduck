@@ -150,8 +150,8 @@ pub struct PluginListing {
 /// confirm dialog lists what will be installed before the user commits.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginPreview {
-    /// The default plugin name (the source directory's file name); the dialog
-    /// seeds its name input with it.
+    /// The default plugin name (the manifest `name` when present, else the
+    /// source directory's file name); the dialog seeds its name input with it.
     pub suggested_name: String,
     /// The normalized slug of `suggested_name`.
     pub slug: String,

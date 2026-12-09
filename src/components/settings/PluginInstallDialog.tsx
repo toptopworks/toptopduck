@@ -52,6 +52,12 @@ function UnsupportedReason({ kind }: { kind: PluginUnsupportedKind }) {
           defaultMessage="Hooks are not imported or executed."
         />
       );
+    default: {
+      const unhandled: never = kind;
+      throw new Error(
+        `unhandled plugin component kind: ${JSON.stringify(unhandled)}`,
+      );
+    }
   }
 }
 

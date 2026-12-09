@@ -760,6 +760,19 @@ mod tests {
     }
 
     #[test]
+    fn the_user_confirmed_name_wins_over_the_manifest_name() {
+        let source = tempfile::tempdir().unwrap();
+        put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+
+        let report =
+            install_local_dir(plugins.path(), source.path(), Some("My Tools")).expect("install");
+        assert_eq!(report.plugin.display_name, "My Tools");
+        assert_eq!(report.plugin.slug, "my-tools");
+    }
+
+    #[test]
     fn claude_plugin_accepts_the_dot_claude_skills_location() {
         let source = tempfile::tempdir().unwrap();
         put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
