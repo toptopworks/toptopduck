@@ -447,6 +447,12 @@ pub struct ImportItem {
 /// reaches the reject detail through `outcome.data`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", content = "data")]
+// The variant-size gap follows SkillEntry's growth (the plugin badge ref
+// widened the row past clippy's threshold). The outcome lives only in the
+// transient per-batch IPC result, so boxing the success row would buy one
+// allocation per imported skill for no hot-path gain; the wire shape is
+// unchanged either way.
+#[allow(clippy::large_enum_variant)]
 pub enum ImportOutcome {
     /// The skill was linked / copied into the registry; carries the entry read
     /// back from disk.
