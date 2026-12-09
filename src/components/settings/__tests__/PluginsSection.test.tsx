@@ -70,6 +70,7 @@ const preview: PluginPreview = {
     { dir: "sql", name: "sql-coach", description: "Coach SQL.", skip_reason: null },
     { dir: "bad", name: null, description: null, skip_reason: "invalid name" },
   ],
+  unsupported: [],
   conflicts: [],
 };
 
@@ -136,6 +137,34 @@ describe("PluginsSection", () => {
     expect(
       await screen.findByText("1 skill was skipped during install."),
     ).toBeTruthy();
+  });
+
+  it("lists the components the source does not import", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue({
+      ...preview,
+      suggested_name: "Data Tools",
+      slug: "data-tools",
+      unsupported: [
+        { kind: "command", name: "review" },
+        { kind: "agent", name: "helper" },
+        { kind: "hook", name: "hooks.json" },
+      ],
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+
+    expect(await screen.findByText("Not supported yet")).toBeTruthy();
+    expect(
+      screen.getByText("Commands are not imported or executed."),
+    ).toBeTruthy();
+    expect(screen.getByText("Agents are not imported or executed.")).toBeTruthy();
+    expect(screen.getByText("Hooks are not imported or executed.")).toBeTruthy();
+    expect(screen.getByText("hooks.json")).toBeTruthy();
   });
 
   it("refuses install when the preview reports duplicate skill names", async () => {

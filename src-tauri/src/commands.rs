@@ -4809,19 +4809,21 @@ pub fn list_plugins(plugins: State<'_, PluginsRoot>) -> PluginListing {
     crate::plugins::list_plugins(&plugins.0)
 }
 
-/// Preview a local pure-skills directory before installing (ADR-0161
-/// Decision 9): the consent dialog lists the skills that will install, those
-/// that will be skipped (with the reason), and any same-name conflict. No
-/// writes.
+/// Preview a local plugin source before installing (ADR-0161 Decision 9): a
+/// pure-skills directory or either manifest layout (issue #1755). The consent
+/// dialog lists the skills that will install, those that will be skipped
+/// (with the reason), the components the layout declares but this build does
+/// not import, and any same-name conflict. No writes.
 #[tauri::command]
 pub fn preview_plugin_local_dir(source_dir: String) -> Result<PluginPreview, PluginError> {
     crate::plugins::preview_local_dir(std::path::Path::new(&source_dir))
 }
 
-/// Install a local pure-skills directory as one plugin (ADR-0161 Decisions
-/// 3/7/8): whole-package copy, staging validated before the record write. The
-/// user-confirmed name seeds the slug; a slug conflict or invalid name is a
-/// typed refusal the dialog renders for a rename.
+/// Install a local plugin source as one plugin (ADR-0161 Decisions 3/7/8): a
+/// pure-skills directory or either manifest layout (issue #1755) --
+/// whole-package copy, staging validated before the record write. The
+/// user-confirmed name seeds the slug; a slug conflict, invalid name, or
+/// malformed manifest is a typed refusal the dialog renders.
 #[tauri::command]
 pub fn install_plugin_local_dir(
     plugins: State<'_, PluginsRoot>,

@@ -135,6 +135,7 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     SourceUnreadable: "error.plugin.sourceUnreadable",
     NoSkills: "error.plugin.noSkills",
     DuplicateSkillNames: "error.plugin.duplicateSkillNames",
+    InvalidManifest: "error.plugin.invalidManifest",
     RecordCorrupt: "error.plugin.recordCorrupt",
     FileFailure: "error.plugin.fileFailure",
   },

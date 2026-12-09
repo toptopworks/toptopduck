@@ -570,7 +570,8 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
     // -- a serde rename here fails the build before the TS side can drift.
     use toptopduck_lib::plugins::{
         InstallReport, PluginComponents, PluginEntry, PluginListing, PluginPreview,
-        PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
+        PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource,
+        PluginUnsupportedComponent, PluginUnsupportedKind, SkippedPluginSkill,
     };
     let record = PluginRecord {
         id: "opaque".into(),
@@ -620,9 +621,13 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
                     skip_reason: Some("invalid frontmatter name".into()),
                 },
             ],
+            unsupported: vec![PluginUnsupportedComponent {
+                kind: PluginUnsupportedKind::Command,
+                name: "review".into(),
+            }],
             conflicts: vec![],
         },
-        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"conflicts":[]}"#,
+        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"unsupported":[{"kind":"command","name":"review"}],"conflicts":[]}"#,
     );
     assert_wire(
         &InstallReport {

@@ -1,6 +1,7 @@
-// Plugin package-layer wire types (ADR-0161, issue #1754). Mirrors the Rust
-// crate::plugins::model shapes. A plugin is a distributable capability bundle
-// installed as one unit from a local pure-skills directory; the install record
+// Plugin package-layer wire types (ADR-0161, issues #1754/#1755). Mirrors the
+// Rust crate::plugins::model shapes. A plugin is a distributable capability
+// bundle installed as one unit from a local source (pure-skills directory or
+// either manifest layout); the install record
 // (`<app_data>/plugins/installed.json`) is the single source of truth, and
 // plugin skills enter the runtime as `plugin-slug:skill-name`.
 
@@ -50,6 +51,17 @@ export interface PluginListing {
   error: string | null;
 }
 
+// A component kind a source declares but this build does not import
+// (ADR-0161 Decision 9). The backend sends the kind; the frontend maps it to
+// the localized reason.
+export type PluginUnsupportedKind = "command" | "agent" | "hook";
+
+// One declared-but-unsupported component row in the consent preview.
+export interface PluginUnsupportedComponent {
+  kind: PluginUnsupportedKind;
+  name: string;
+}
+
 // One child directory in the pre-install preview.
 export interface PluginPreviewSkill {
   dir: string;
@@ -60,13 +72,17 @@ export interface PluginPreviewSkill {
   skip_reason: string | null;
 }
 
-// The consent dialog's preview: what will install, what will be skipped, and
-// any same-name conflict (a non-empty `conflicts` refuses the whole install).
+// The consent dialog's preview: what will install, what will be skipped, the
+// declared-but-unsupported components, and any same-name conflict (a non-empty
+// `conflicts` refuses the whole install).
 export interface PluginPreview {
   suggested_name: string;
   slug: string;
   slug_error: string | null;
   skills: PluginPreviewSkill[];
+  // Components the source declares that this build will not import; the
+  // dialog renders them as its "not supported" group.
+  unsupported: PluginUnsupportedComponent[];
   conflicts: string[];
 }
 
@@ -85,5 +101,6 @@ export type PluginError =
   | { kind: "SourceUnreadable"; data: string }
   | { kind: "NoSkills"; data: string }
   | { kind: "DuplicateSkillNames"; data: string }
+  | { kind: "InvalidManifest"; data: string }
   | { kind: "RecordCorrupt"; data: string }
   | { kind: "FileFailure"; data: string };

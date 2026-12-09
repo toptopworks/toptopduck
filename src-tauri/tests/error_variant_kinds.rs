@@ -202,6 +202,7 @@ fn plugin_error() -> Vec<PluginError> {
         PluginError::SourceUnreadable(String::new()),
         PluginError::NoSkills(String::new()),
         PluginError::DuplicateSkillNames(String::new()),
+        PluginError::InvalidManifest(String::new()),
         PluginError::RecordCorrupt(String::new()),
         PluginError::FileFailure(String::new()),
     ]
