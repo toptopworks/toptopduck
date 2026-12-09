@@ -496,6 +496,9 @@ fn skill_from_str(
         // The shadowing badge derivation (ADR-0121 Decision 5): a non-builtin
         // row whose name sits in the builtin manifest covers the builtin.
         covers_builtin: acquired != Acquired::Builtin && is_reserved_skill_name(dir_name),
+        // The loose / builtin loader never produces a plugin row; the plugin
+        // scan (crate::plugins::install) stamps the owning record itself.
+        plugin: None,
     })
 }
 
@@ -589,7 +592,7 @@ pub(crate) fn fs_err(op: &str, path: &Path, e: std::io::Error) -> SkillError {
 /// Without this, the loader would misclassify a junction as `Local` and
 /// `delete_skill`'s `remove_dir_all` would follow it into the external source
 /// (ADR-0086 Decision 1 violation).
-fn is_linked(md: &fs::Metadata) -> bool {
+pub(crate) fn is_linked(md: &fs::Metadata) -> bool {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::fs::MetadataExt;

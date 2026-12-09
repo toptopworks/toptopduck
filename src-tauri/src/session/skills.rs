@@ -94,6 +94,7 @@ impl super::Session {
         &self,
         names: &[String],
         root: &std::path::Path,
+        plugins_root: &std::path::Path,
         disabled: &[String],
     ) -> Vec<crate::model::SkillInvocation> {
         let mut staged: Vec<String> = Vec::new();
@@ -120,7 +121,7 @@ impl super::Session {
                 });
                 continue;
             }
-            let fragment = crate::skills::prompt::resolve_one(root, name);
+            let fragment = crate::skills::prompt::resolve_one(root, plugins_root, name);
             records.push(crate::model::SkillInvocation::from_fragment(
                 &fragment,
                 SkillLifecycleActor::User,
@@ -180,6 +181,7 @@ impl<'a> crate::skills::invocation::SkillInvocationCtx<'a> {
             pending,
             snapshot,
             root: inputs.skills_root,
+            plugins_root: inputs.plugins_root,
             disabled: inputs.disabled_skills,
         }
     }
@@ -264,8 +266,12 @@ mod tests {
         let session = super::super::Session::new().expect("session");
         let tmp = tempfile::tempdir().unwrap();
         let disabled = vec!["ghosted".to_string()];
-        let records =
-            session.materialize_user_invocations(&["ghosted".to_string()], tmp.path(), &disabled);
+        let records = session.materialize_user_invocations(
+            &["ghosted".to_string()],
+            tmp.path(),
+            std::path::Path::new(""),
+            &disabled,
+        );
         assert_eq!(records.len(), 1, "the attempt lands a record");
         assert_eq!(records[0].id, "ghosted");
         assert_eq!(records[0].body, "", "no body crosses the enable-axis gate");

@@ -539,8 +539,9 @@ fn skill_entry_serializes_with_snake_case_acquired() {
             enabled: true,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         },
-        r#"{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"linked","license":null,"compatibility":null,"body":"Body.\n","link_target":"/src/pdf-tools","enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}"#,
+        r#"{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"linked","license":null,"compatibility":null,"body":"Body.\n","link_target":"/src/pdf-tools","enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}"#,
     );
     assert_wire(
         &SkillEntry {
@@ -555,8 +556,83 @@ fn skill_entry_serializes_with_snake_case_acquired() {
             enabled: false,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         },
-        r#"{"id":"mine","name":"mine","description":"Authored in-app.","acquired":"local","license":"MIT","compatibility":"requires network","body":"Body.\n","link_target":null,"enabled":false,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}"#,
+        r#"{"id":"mine","name":"mine","description":"Authored in-app.","acquired":"local","license":"MIT","compatibility":"requires network","body":"Body.\n","link_target":null,"enabled":false,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}"#,
+    );
+}
+
+#[test]
+fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
+    // The plugin commands' payload shapes (issue #1754): the record is the
+    // source of truth; the listing / preview / install report are the plugin
+    // page's projection of it. `src/types/plugins.ts` mirrors these literals
+    // -- a serde rename here fails the build before the TS side can drift.
+    use toptopduck_lib::plugins::{
+        InstallReport, PluginComponents, PluginEntry, PluginListing, PluginPreview,
+        PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
+    };
+    let record = PluginRecord {
+        id: "opaque".into(),
+        slug: "data-tools".into(),
+        display_name: "Data Tools".into(),
+        source: PluginSource::Local("/tmp/data-tools".into()),
+        version: "0.1.0".into(),
+        active_version: "0.1.0".into(),
+        components: PluginComponents {
+            skills: vec![PluginSkillComponent {
+                name: "sql-coach".into(),
+                description: "Coach SQL.".into(),
+            }],
+        },
+        enabled: true,
+    };
+    assert_wire(
+        &record,
+        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}]},"enabled":true}"#,
+    );
+    assert_wire(
+        &PluginListing {
+            plugins: vec![PluginEntry {
+                plugin: record.clone(),
+                load_error: Some("version directory is missing".into()),
+            }],
+            error: None,
+        },
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}]},"enabled":true},"load_error":"version directory is missing"}],"error":null}"#,
+    );
+    assert_wire(
+        &PluginPreview {
+            suggested_name: "plugin".into(),
+            slug: "plugin".into(),
+            slug_error: None,
+            skills: vec![
+                PluginPreviewSkill {
+                    dir: "sql".into(),
+                    name: Some("sql-coach".into()),
+                    description: Some("Coach SQL.".into()),
+                    skip_reason: None,
+                },
+                PluginPreviewSkill {
+                    dir: "bad".into(),
+                    name: None,
+                    description: None,
+                    skip_reason: Some("invalid frontmatter name".into()),
+                },
+            ],
+            conflicts: vec![],
+        },
+        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"conflicts":[]}"#,
+    );
+    assert_wire(
+        &InstallReport {
+            plugin: record,
+            skipped: vec![SkippedPluginSkill {
+                dir: "bad".into(),
+                reason: "invalid frontmatter name".into(),
+            }],
+        },
+        r#"{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}]},"enabled":true},"skipped":[{"dir":"bad","reason":"invalid frontmatter name"}]}"#,
     );
 }
 
@@ -612,6 +688,7 @@ fn skill_listing_wraps_skills_and_ignored() {
                 content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                     .into(),
                 covers_builtin: false,
+                plugin: None,
             }],
             ignored: vec![SkippedSkill {
                 dir: "mismatch-dir".into(),
@@ -620,7 +697,7 @@ fn skill_listing_wraps_skills_and_ignored() {
             }],
             root_error: None,
         },
-        r#"{"skills":[{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"local","license":null,"compatibility":null,"body":"Body.\n","link_target":null,"enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}],"ignored":[{"dir":"mismatch-dir","reason":"frontmatter name `other` does not match its directory name `mismatch-dir`"}],"root_error":null}"#,
+        r#"{"skills":[{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"local","license":null,"compatibility":null,"body":"Body.\n","link_target":null,"enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}],"ignored":[{"dir":"mismatch-dir","reason":"frontmatter name `other` does not match its directory name `mismatch-dir`"}],"root_error":null}"#,
     );
     assert_wire(
         &SkillListing {

@@ -105,8 +105,15 @@ pub struct SkillPromptFragment {
 /// structural, not semantic), so an externally corrupted skill keeps injecting
 /// its prose until the user repairs or unmounts it; only its description
 /// degrades to empty in that case.
-pub fn resolve_prompt_fragments(root: &Path, mounted: &[String]) -> Vec<SkillPromptFragment> {
-    mounted.iter().map(|id| resolve_one(root, id)).collect()
+pub fn resolve_prompt_fragments(
+    root: &Path,
+    plugins_root: &Path,
+    mounted: &[String],
+) -> Vec<SkillPromptFragment> {
+    mounted
+        .iter()
+        .map(|id| resolve_one(root, plugins_root, id))
+        .collect()
 }
 
 /// Resolve one named skill into its fragment, or an empty-body / empty-hash
@@ -190,11 +197,12 @@ pub(crate) fn cap_body(id: &str, body: String, face: InjectionFace) -> String {
     capped
 }
 
-pub(crate) fn resolve_one(root: &Path, id: &str) -> SkillPromptFragment {
+pub(crate) fn resolve_one(root: &Path, plugins_root: &Path, id: &str) -> SkillPromptFragment {
     // The single id -> entry resolver (ADR-0161 Decision 5): a qualified id
-    // (or any non-spec shape a direct IPC could smuggle in) never reaches a
-    // path join; it degrades exactly like a missing loose skill.
-    let path = match super::resolve_skill(root, id) {
+    // resolves through the install record, and any non-spec shape a direct
+    // IPC could smuggle in never reaches a path join; it degrades exactly
+    // like a missing loose skill.
+    let path = match super::resolve_skill(root, plugins_root, id) {
         Some(resolved) => resolved.dir.join(SKILL_MD),
         None => {
             log::warn!(
@@ -337,7 +345,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         put_system_skill(root, "pandoc", "Embedded body.\n");
-        let fragments = resolve_prompt_fragments(root, &["pandoc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["pandoc".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].id, "pandoc");
         assert_eq!(fragments[0].body, "Embedded body.\n");
@@ -354,14 +363,15 @@ mod tests {
         let root = tmp.path();
         put_system_skill(root, "pandoc", "Embedded body.\n");
         put_skill(root, "pandoc", "Fork body.\n");
-        let fragments = resolve_prompt_fragments(root, &["pandoc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["pandoc".to_string()]);
         assert_eq!(fragments[0].body, "Fork body.\n");
     }
 
     #[test]
     fn empty_mounted_yields_empty_fragments() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(resolve_prompt_fragments(tmp.path(), &[]).is_empty());
+        assert!(resolve_prompt_fragments(tmp.path(), std::path::Path::new(""), &[]).is_empty());
     }
 
     #[test]
@@ -370,7 +380,8 @@ mod tests {
         let root = tmp.path();
         put_skill(root, "sql-coach", "Always name the method you used.\n");
 
-        let fragments = resolve_prompt_fragments(root, &["sql-coach".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["sql-coach".to_string()]);
         assert_eq!(fragments.len(), 1);
         let f = &fragments[0];
         assert_eq!(f.id, "sql-coach");
@@ -398,7 +409,8 @@ mod tests {
             "---\nname: no-desc\n---\nBody without a description.\n",
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["no-desc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["no-desc".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].description, "");
         assert_eq!(fragments[0].body, "Body without a description.\n");
@@ -417,7 +429,8 @@ mod tests {
             "---\nname: bad-yaml\ndescription: [unclosed\n---\nBody survives.\n",
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["bad-yaml".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["bad-yaml".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].description, "");
         assert_eq!(fragments[0].body, "Body survives.\n");
@@ -437,7 +450,8 @@ mod tests {
             "---\nname: seq-desc\ndescription: [a, b]\n---\nBody survives.\n",
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["seq-desc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["seq-desc".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].description, "");
         assert_eq!(fragments[0].body, "Body survives.\n");
@@ -450,7 +464,7 @@ mod tests {
         put_skill(root, "alpha", "Body A.\n");
         put_skill(root, "beta", "Body B.\n");
         let mounted = vec!["beta".to_string(), "alpha".to_string()];
-        let fragments = resolve_prompt_fragments(root, &mounted);
+        let fragments = resolve_prompt_fragments(root, std::path::Path::new(""), &mounted);
         assert_eq!(
             fragments.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
             vec!["beta", "alpha"],
@@ -464,7 +478,8 @@ mod tests {
     fn missing_skill_degrades_to_empty_body_and_hash() {
         let tmp = tempfile::tempdir().unwrap();
         // `ghost` is mounted but its directory is gone (deleted after mounting).
-        let fragments = resolve_prompt_fragments(tmp.path(), &["ghost".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(tmp.path(), std::path::Path::new(""), &["ghost".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].id, "ghost");
         assert!(
@@ -490,7 +505,8 @@ mod tests {
         // The resolver must refuse to join it onto the root.
         std::fs::create_dir_all(root.join("escape")).unwrap();
         std::fs::write(root.join("escape").join("SKILL.md"), "secret").unwrap();
-        let fragments = resolve_prompt_fragments(root, &["../escape".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["../escape".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert!(fragments[0].body.is_empty());
         assert!(fragments[0].content_hash.is_empty());
@@ -506,7 +522,8 @@ mod tests {
         std::fs::create_dir_all(root.join("broken")).unwrap();
         let raw = "---\nname: broken\ndescription: d\nno closing fence\n";
         std::fs::write(root.join("broken").join(SKILL_MD), raw).unwrap();
-        let fragments = resolve_prompt_fragments(root, &["broken".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["broken".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].id, "broken");
         assert!(
@@ -530,7 +547,8 @@ mod tests {
         let root = tmp.path();
         let body = format!("{}\n", "x".repeat(SKILL_BODY_MAX_BYTES + 4096));
         put_skill(root, "huge", &body);
-        let fragments = resolve_prompt_fragments(root, &["huge".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["huge".to_string()]);
         let f = &fragments[0];
         // The index row is untouched -- only the body degrades.
         assert_eq!(f.description, "Test skill huge.");
@@ -607,7 +625,11 @@ mod tests {
         // A lone 0xFF byte is invalid in every UTF-8 stride.
         let raw: &[u8] = b"---\nname: mixed-encoding\ndescription: Test skill mixed-encoding.\n---\nBody with \xFF bytes.\n";
         std::fs::write(dir.join(SKILL_MD), raw).unwrap();
-        let fragments = resolve_prompt_fragments(root, &["mixed-encoding".to_string()]);
+        let fragments = resolve_prompt_fragments(
+            root,
+            std::path::Path::new(""),
+            &["mixed-encoding".to_string()],
+        );
         assert_eq!(fragments.len(), 1);
         let f = &fragments[0];
         assert!(
@@ -639,7 +661,8 @@ mod tests {
             "y".repeat(64),
         );
         put_skill(root, "padcut", &body);
-        let fragments = resolve_prompt_fragments(root, &["padcut".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["padcut".to_string()]);
         assert!(
             fragments[0].body.contains(&format!(
                 "{}\n\n[Truncated",
@@ -659,7 +682,8 @@ mod tests {
         // the first CJK char, so the cut must step back to `cap-1`.
         let body = format!("{}{}", "a".repeat(SKILL_BODY_MAX_BYTES - 1), "你好世界");
         put_skill(root, "wide", &body);
-        let fragments = resolve_prompt_fragments(root, &["wide".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["wide".to_string()]);
         let capped = &fragments[0].body;
         assert_eq!(
             capped.chars().take_while(|c| *c == 'a').count(),
@@ -680,7 +704,8 @@ mod tests {
         let root = tmp.path();
         let body = "y".repeat(SKILL_BODY_MAX_BYTES);
         put_skill(root, "exact", &body);
-        let fragments = resolve_prompt_fragments(root, &["exact".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["exact".to_string()]);
         assert_eq!(fragments[0].body, body);
     }
 
@@ -704,7 +729,11 @@ mod tests {
             format!("---\nname: b\ndescription: two.\n---\n{body}"),
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["a".to_string(), "b".to_string()]);
+        let fragments = resolve_prompt_fragments(
+            root,
+            std::path::Path::new(""),
+            &["a".to_string(), "b".to_string()],
+        );
         assert_ne!(
             fragments[0].content_hash, fragments[1].content_hash,
             "frontmatter difference must flip the whole-file hash",

@@ -120,12 +120,17 @@ fn user_invocation_body_in_prompt_and_provenance() {
     // invocation at the command boundary (mirroring `commands::ask`).
     session.set_discovery_snapshot(vec!["sql-coach".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
     assert_eq!(fragments.len(), 1);
     assert_eq!(fragments[0].id, "sql-coach");
     assert_eq!(fragments[0].content_hash, expected_hash);
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     assert_eq!(user_invocations.len(), 1);
     assert_eq!(user_invocations[0].body, body);
     assert_eq!(user_invocations[0].actor, SkillLifecycleActor::User);
@@ -142,6 +147,7 @@ fn user_invocation_body_in_prompt_and_provenance() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -254,7 +260,8 @@ fn snapshot_skill_without_invocation_lands_index_row_not_body() {
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session.set_discovery_snapshot(vec!["sql-coach".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
 
     let approval = ApprovalState::new();
     let sink = NullSink;
@@ -268,6 +275,7 @@ fn snapshot_skill_without_invocation_lands_index_row_not_body() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -343,9 +351,14 @@ fn invocation_resides_in_history_and_index_stays_constant() {
     let sink = NullSink;
     let ask = |session: &mut Session, question: &str, skills_root: &Path, staged: &[&str]| {
         let snapshot = session.discovery_snapshot();
-        let fragments = resolve_prompt_fragments(skills_root, &snapshot);
+        let fragments = resolve_prompt_fragments(skills_root, std::path::Path::new(""), &snapshot);
         let staged: Vec<String> = staged.iter().map(|s| s.to_string()).collect();
-        let user_invocations = session.materialize_user_invocations(&staged, skills_root, &[]);
+        let user_invocations = session.materialize_user_invocations(
+            &staged,
+            skills_root,
+            std::path::Path::new(""),
+            &[],
+        );
         session.ask_with_phase(
             question,
             &approval,
@@ -356,6 +369,7 @@ fn invocation_resides_in_history_and_index_stays_constant() {
                 keychain: &common::keychain(),
                 skills: &fragments,
                 skills_root,
+                plugins_root: std::path::Path::new(""),
                 live_config: None,
                 user_invocations: &user_invocations,
                 disabled_skills: &[],
@@ -648,7 +662,11 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
     session
         .bind_recipe(recipe_path.clone(), "mid".into())
         .expect("bind");
-    let fragments = resolve_prompt_fragments(&skills_root, &session.discovery_snapshot());
+    let fragments = resolve_prompt_fragments(
+        &skills_root,
+        std::path::Path::new(""),
+        &session.discovery_snapshot(),
+    );
 
     let approval = ApprovalState::new();
     let outcome = session.ask_with_phase(
@@ -661,6 +679,7 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -902,7 +921,11 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
     }))
     .expect("session");
     session.set_discovery_snapshot(vec!["sql-coach".to_string()]);
-    let fragments = resolve_prompt_fragments(&skills_root, &session.discovery_snapshot());
+    let fragments = resolve_prompt_fragments(
+        &skills_root,
+        std::path::Path::new(""),
+        &session.discovery_snapshot(),
+    );
     let approval = ApprovalState::new();
 
     // Turn 1: nothing is invoked yet -- the snapshot alone mounts the read
@@ -919,6 +942,7 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
             user_invocations: &[],
             disabled_skills: &[],
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             cli_tools: &[],
             delegations: &[],
@@ -964,6 +988,7 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
             user_invocations: &[],
             disabled_skills: &[],
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             cli_tools: &[],
             delegations: &[],

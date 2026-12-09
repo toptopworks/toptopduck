@@ -36,6 +36,7 @@ pub struct TurnDeps {
     pub live: LiveProviderConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub skills_root: PathBuf,
+    pub plugins_root: PathBuf,
     pub agents_root: PathBuf,
 }
 
@@ -97,6 +98,7 @@ impl SessionHandle {
         let assembled = assemble_turn_inputs(
             &s,
             &deps.skills_root,
+            &deps.plugins_root,
             &deps.agents_root,
             &deps.live,
             skill_invocations,
@@ -155,6 +157,9 @@ struct AssembledTurnInputs<'a> {
     /// The registry root borrow (ADR-0111, issue #714): the turn's read
     /// surface resolves skill ids against it live, mid-turn.
     skills_root: &'a Path,
+    /// The plugins root borrow (ADR-0161): the qualified-id arm of the same
+    /// resolution reads the install record here.
+    plugins_root: &'a Path,
     /// The live-config handle (ADR-0122 Decision 1): the `create_skill`
     /// mint's composite needs the config write. Always `Some` from the
     /// command boundary; the turn-input view keeps the `None` escape for
@@ -187,6 +192,7 @@ struct AssembledTurnInputs<'a> {
 fn assemble_turn_inputs<'a>(
     session: &Session,
     skills_root: &'a Path,
+    plugins_root: &'a Path,
     agents_root: &'a Path,
     live: &'a LiveProviderConfig,
     user_invocation_names: &[String],
@@ -195,19 +201,24 @@ fn assemble_turn_inputs<'a>(
     // discovery SNAPSHOT, not the legacy mount fold -- the index lists the
     // creation-time enabled set wholesale, every turn.
     let snapshot = session.discovery_snapshot();
-    let skills = resolve_prompt_fragments(skills_root, &snapshot);
+    let skills = resolve_prompt_fragments(skills_root, plugins_root, &snapshot);
     let disabled_skills: Vec<String> = live.load().disabled_skills.iter().cloned().collect();
     // The enable axis gates BOTH invocation actors (ADR-0119 Decision 3), so
     // the user channel filters disabled names at materialization time.
-    let user_invocations =
-        session.materialize_user_invocations(user_invocation_names, skills_root, &disabled_skills);
+    let user_invocations = session.materialize_user_invocations(
+        user_invocation_names,
+        skills_root,
+        plugins_root,
+        &disabled_skills,
+    );
     let cli_tools = live.enabled_cli_tools();
-    let delegations = live.delegation_specs(agents_root, skills_root);
+    let delegations = live.delegation_specs(agents_root, skills_root, plugins_root);
     AssembledTurnInputs {
         skills,
         user_invocations,
         disabled_skills,
         skills_root,
+        plugins_root,
         live_config: Some(live),
         cli_tools,
         delegations,
@@ -226,6 +237,7 @@ impl AssembledTurnInputs<'_> {
             user_invocations: &self.user_invocations,
             disabled_skills: &self.disabled_skills,
             skills_root: self.skills_root,
+            plugins_root: self.plugins_root,
             live_config: self.live_config,
             cli_tools: &self.cli_tools,
             delegations: &self.delegations,
@@ -318,6 +330,7 @@ mod tests {
             live,
             mcp_servers: Vec::new(),
             skills_root: tmp.join("skills"),
+            plugins_root: tmp.join("plugins"),
             agents_root: tmp.join("agents"),
         }
     }
@@ -522,7 +535,14 @@ mod tests {
         // nothing, pinning the empty-family projection here too.
         let agents_tmp = tempfile::tempdir().unwrap();
         let staged = ["beta".to_string(), "gamma".to_string(), "beta".to_string()];
-        let assembled = assemble_turn_inputs(&session, &root, agents_tmp.path(), &live, &staged);
+        let assembled = assemble_turn_inputs(
+            &session,
+            &root,
+            std::path::Path::new(""),
+            agents_tmp.path(),
+            &live,
+            &staged,
+        );
         let inputs = assembled.turn_inputs(&[]);
 
         // The assembly's skill set is the discovery SNAPSHOT, wholesale --
@@ -597,7 +617,14 @@ You are a focused analyst.
         .expect("write agent definition");
         live.set_agent_enabled("analyst", true)
             .expect("enable analyst");
-        let assembled = assemble_turn_inputs(&session, &root, agents_tmp.path(), &live, &[]);
+        let assembled = assemble_turn_inputs(
+            &session,
+            &root,
+            std::path::Path::new(""),
+            agents_tmp.path(),
+            &live,
+            &[],
+        );
         let inputs = assembled.turn_inputs(&[]);
         // An empty staging projects zero user invocations; both wire
         // forms (absent, empty) converge on this slice upstream, at

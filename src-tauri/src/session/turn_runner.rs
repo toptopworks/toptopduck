@@ -87,6 +87,10 @@ pub struct TurnInputs<'a> {
     /// turn's data (the same "data passed in" posture as `skills`), keeping
     /// the session I/O-free for skill content.
     pub skills_root: &'a std::path::Path,
+    /// The plugins root (ADR-0161): the qualified-id arm of the same
+    /// resolution reads the install record here. Rides the turn's data with
+    /// `skills_root`.
+    pub plugins_root: &'a std::path::Path,
     /// The live-config handle (ADR-0122 Decision 1): the `create_skill`
     /// meta-tool's mint needs the config write (the stale-disabled-entry
     /// clear that lands a rebirth enabled) -- the one deliberate config
@@ -119,6 +123,7 @@ impl<'a> TurnInputs<'a> {
             user_invocations: &[],
             disabled_skills: &[],
             skills_root: std::path::Path::new(""),
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             cli_tools: &[],
             delegations: &[],
@@ -504,6 +509,7 @@ impl super::Session {
                         invoked: skill_state.start_invoked,
                         disabled: inputs.disabled_skills,
                         root: inputs.skills_root,
+                        plugins_root: inputs.plugins_root,
                     };
                     // The creation channel's bundle (ADR-0122 Decision 1):
                     // the registry root + the live-config handle (the mint's
@@ -928,6 +934,7 @@ impl super::Session {
                 invoked: skill_state.start_invoked,
                 disabled: inputs.disabled_skills,
                 root: inputs.skills_root,
+                plugins_root: inputs.plugins_root,
             };
             // The creation channel's bundle (ADR-0122 Decision 1) -- the
             // same root + live-config pairing the built-in branch wires,

@@ -79,10 +79,18 @@ pub enum CliToolWriteError {
 /// bound marks against this one scan, and the registered-id set the agents
 /// commands partition against is its key set -- one listing, so the two
 /// consumers cannot disagree on which skills count as registered.
-fn scan_registered_skills(skills_root: &Path) -> std::collections::BTreeMap<String, String> {
-    crate::skills::registry::list_skills(skills_root)
-        .skills
+fn scan_registered_skills(
+    skills_root: &Path,
+    plugins_root: &Path,
+) -> std::collections::BTreeMap<String, String> {
+    // Plugin skill components join the delegation resolution set under their
+    // qualified ids (ADR-0161 Decision 5) -- an agent definition may bind
+    // them like any registered skill. The enabled filter carries the
+    // plugin-level master switch (Decision 13): a disabled plugin contributes
+    // no body, so a bound mark dangles like any unregistered skill.
+    crate::skills::all_skills(skills_root, plugins_root)
         .into_iter()
+        .filter(|skill| skill.enabled)
         .map(|skill| (skill.id, skill.body))
         .collect()
 }
@@ -442,10 +450,13 @@ impl LiveProviderConfig {
     /// against (issue #932): the spec-valid listing off the same scan the
     /// Skills pane reads. One derivation shared by every agents command, so
     /// the two panes cannot disagree on which skills count as registered.
-    fn registered_skill_ids(skills_root: &Path) -> BTreeSet<String> {
-        crate::skills::registry::list_skills(skills_root)
-            .skills
+    fn registered_skill_ids(skills_root: &Path, plugins_root: &Path) -> BTreeSet<String> {
+        // The enabled filter carries the plugin-level master switch: a
+        // disabled plugin's components do not count as registered for an
+        // agent definition's mark partition.
+        crate::skills::all_skills(skills_root, plugins_root)
             .into_iter()
+            .filter(|skill| skill.enabled)
             .map(|skill| skill.id)
             .collect()
     }
@@ -458,10 +469,11 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
     ) -> crate::agents::AgentListing {
         let cfg = self.load();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
-        let skill_ids = Self::registered_skill_ids(skills_root);
+        let skill_ids = Self::registered_skill_ids(skills_root, plugins_root);
         crate::agents::registry::list_agents(agents_root, &mark, &cfg.enabled_agents, &skill_ids)
     }
 
@@ -476,6 +488,7 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
     ) -> Vec<crate::agents::DelegationSpec> {
         // #944 review Advisory B: a default install (no definition ever
         // created) must not pay the skills-registry scan -- a directory
@@ -496,7 +509,7 @@ impl LiveProviderConfig {
             return Vec::new();
         }
         let cfg = self.load();
-        let bodies = scan_registered_skills(skills_root);
+        let bodies = scan_registered_skills(skills_root, plugins_root);
         let skill_ids: BTreeSet<String> = bodies.keys().cloned().collect();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
         let listing = crate::agents::registry::list_agents(
@@ -553,6 +566,7 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
         name: &str,
         description: &str,
         preamble: &str,
@@ -564,7 +578,7 @@ impl LiveProviderConfig {
             description,
             preamble,
             &cfg.enabled_agents,
-            &Self::registered_skill_ids(skills_root),
+            &Self::registered_skill_ids(skills_root, plugins_root),
         )?;
         if let Err(e) = self.set_agent_enabled(name, true) {
             log::warn!(
@@ -592,12 +606,13 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
         name: &str,
         update: crate::agents::AgentUpdate,
     ) -> Result<crate::agents::AgentEntry, crate::agents::AgentError> {
         let cfg = self.load();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
-        let skill_ids = Self::registered_skill_ids(skills_root);
+        let skill_ids = Self::registered_skill_ids(skills_root, plugins_root);
         let mut updated = crate::agents::registry::update_agent(
             agents_root,
             &mark,
@@ -2541,6 +2556,7 @@ mod tests {
             .create_agent(
                 agents.path(),
                 skills.path(),
+                std::path::Path::new(""),
                 "data-cleaner",
                 "Cleans datasets.",
                 "Use `sql` and `ghost-skill` when helpful.\n",
@@ -2563,13 +2579,21 @@ mod tests {
         let (_dir, live) = live();
         let agents = tempfile::tempdir().expect("agents root");
         let skills = tempfile::tempdir().expect("skills root");
-        live.create_agent(agents.path(), skills.path(), "old-name", "d", "p\n")
-            .expect("seed");
+        live.create_agent(
+            agents.path(),
+            skills.path(),
+            std::path::Path::new(""),
+            "old-name",
+            "d",
+            "p\n",
+        )
+        .expect("seed");
 
         let updated = live
             .update_agent(
                 agents.path(),
                 skills.path(),
+                std::path::Path::new(""),
                 "old-name",
                 crate::agents::AgentUpdate {
                     name: "new-name".into(),
@@ -3307,6 +3331,7 @@ mod tests {
         live.create_agent(
             agents.path(),
             skills.path(),
+            std::path::Path::new(""),
             "analyst",
             "Open-ended analysis.",
             "You analyze. Use `sql` and `ghost-skill` when helpful.\n",
@@ -3316,6 +3341,7 @@ mod tests {
         live.create_agent(
             agents.path(),
             skills.path(),
+            std::path::Path::new(""),
             "idle-helper",
             "Never enabled.",
             "You wait.\n",
@@ -3324,7 +3350,7 @@ mod tests {
         live.set_agent_enabled("idle-helper", false)
             .expect("disable idle-helper");
 
-        let specs = live.delegation_specs(agents.path(), skills.path());
+        let specs = live.delegation_specs(agents.path(), skills.path(), std::path::Path::new(""));
         assert_eq!(specs.len(), 1, "only the enabled entry lists");
         assert_eq!(specs[0].name, "analyst");
         assert_eq!(specs[0].description, "Open-ended analysis.");
@@ -3364,12 +3390,13 @@ mod tests {
         live.create_agent(
             agents.path(),
             skills.path(),
+            std::path::Path::new(""),
             "analyst",
             "Open-ended analysis.",
             "You analyze. Use `huge` when helpful.\n",
         )
         .expect("create analyst");
-        let specs = live.delegation_specs(agents.path(), skills.path());
+        let specs = live.delegation_specs(agents.path(), skills.path(), std::path::Path::new(""));
         assert_eq!(specs.len(), 1);
         let injection = &specs[0].skill_injections[0];
         assert_eq!(injection.id, "huge");
@@ -3395,7 +3422,60 @@ mod tests {
         let agents = tempfile::tempdir().expect("agents root");
         let skills = tempfile::tempdir().expect("skills root");
         assert!(live
-            .delegation_specs(agents.path(), skills.path())
+            .delegation_specs(agents.path(), skills.path(), std::path::Path::new(""))
             .is_empty());
+    }
+
+    /// ADR-0161 Decisions 5 / 13 on the agent-definition face: a definition
+    /// bound to a plugin skill injects the materialized body through a real
+    /// install, and the plugin-level master switch drops the injection --
+    /// the binding dangles like an unregistered mark instead of leaking the
+    /// body into the sub-agent prompt.
+    #[test]
+    fn delegation_specs_inject_plugin_skills_and_respect_the_master_switch() {
+        let (_dir, live) = live();
+        let agents = tempfile::tempdir().expect("agents root");
+        let skills = tempfile::tempdir().expect("skills root");
+        let plugins = tempfile::tempdir().expect("plugins root");
+        let source = tempfile::tempdir().expect("plugin source");
+        let skill_dir = source.path().join("sql-src");
+        std::fs::create_dir_all(&skill_dir).expect("skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: sql-coach\ndescription: Coach SQL.\n---\nCoach SQL.\n",
+        )
+        .expect("SKILL.md");
+        crate::plugins::install_local_dir(plugins.path(), source.path(), Some("data-tools"))
+            .expect("install");
+
+        live.create_agent(
+            agents.path(),
+            skills.path(),
+            plugins.path(),
+            "analyst",
+            "Open-ended analysis.",
+            "You analyze. Use `data-tools:sql-coach` when helpful.\n",
+        )
+        .expect("create analyst");
+
+        let specs = live.delegation_specs(agents.path(), skills.path(), plugins.path());
+        assert_eq!(specs.len(), 1);
+        assert_eq!(
+            specs[0].skill_injections,
+            vec![crate::agents::SkillInjection {
+                id: "data-tools:sql-coach".to_string(),
+                body: "Coach SQL.\n".to_string(),
+            }]
+        );
+
+        let mut installed = crate::plugins::read_installed(plugins.path()).expect("record");
+        installed.plugins[0].enabled = false;
+        crate::plugins::write_installed(plugins.path(), &installed).expect("write");
+        let specs = live.delegation_specs(agents.path(), skills.path(), plugins.path());
+        assert_eq!(specs.len(), 1, "the agent still lists");
+        assert!(
+            specs[0].skill_injections.is_empty(),
+            "a disabled plugin contributes no body"
+        );
     }
 }

@@ -1231,6 +1231,7 @@ mod tests {
             pending: Box::leak(Box::new(Vec::new())),
             snapshot: Box::leak(snapshot.into_boxed_slice()),
             root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
             disabled: &[],
         };
         ctx
@@ -3616,6 +3617,7 @@ mod tests {
             pending,
             snapshot: Box::leak(vec!["sql-coach".to_string()].into_boxed_slice()),
             root: Box::leak(root.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
             disabled: &[],
         };
         let mut outcome = GatewayOutcome::default();
@@ -3968,6 +3970,7 @@ mod tests {
             invoked: Box::leak(vec!["sql-coach".to_string()].into_boxed_slice()),
             disabled: &[],
             root: Box::leak(tmp.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
         }
     }
 
@@ -4079,6 +4082,7 @@ mod tests {
             invoked: &[],
             disabled: &[],
             root: Box::leak(tmp.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
         };
         match handle_method(
             "tools/list",
@@ -4129,6 +4133,7 @@ mod tests {
             pending,
             snapshot: Box::leak(vec!["sql-coach".to_string()].into_boxed_slice()),
             root: Box::leak(root.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
             disabled: &[],
         };
         // The turn-start invoked set is EMPTY -- the only eligibility
@@ -4137,6 +4142,7 @@ mod tests {
             invoked: &[],
             disabled: &[],
             root: Box::leak(root.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
         };
         let mut outcome = GatewayOutcome::default();
         // 1) The agent invokes the skill mid-turn.

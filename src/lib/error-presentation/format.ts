@@ -21,9 +21,11 @@ import type {
   RowReadError,
 } from "../../types/session";
 import type { AgentError } from "../../types/agents";
+import type { PluginError } from "../../types/plugins";
 import type { SkillError } from "../../types/skills";
 import {
   isAgentError,
+  isPluginError,
   isSaveError,
   isSessionError,
   isSkillError,
@@ -497,6 +499,63 @@ function formatExportRowsError(e: ExportRowsError, intl: IntlShape): string {
   }
 }
 
+// Format a PluginError (ADR-0161, issue #1754) through the locale catalog.
+// The message names the user-correctable parts (the offending slug, the
+// conflicting skill names); the remaining kinds carry the English technical
+// detail, which rides the technical-details fold via errorDetail.
+function formatPluginError(e: PluginError, intl: IntlShape): string {
+  switch (e.kind) {
+    case "InvalidSlug":
+      return intl.formatMessage({
+        id: "error.plugin.invalidSlug",
+        defaultMessage:
+          "The plugin name is not usable; use lowercase letters, digits, and hyphens",
+      });
+    case "SlugConflict":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.slugConflict",
+          defaultMessage: "A plugin with the slug \"{slug}\" is already installed; pick another name",
+        },
+        { slug: e.data },
+      );
+    case "SourceUnreadable":
+      return intl.formatMessage({
+        id: "error.plugin.sourceUnreadable",
+        defaultMessage: "The selected folder could not be read as a plugin source",
+      });
+    case "NoSkills":
+      return intl.formatMessage({
+        id: "error.plugin.noSkills",
+        defaultMessage: "The selected folder contains no installable skills",
+      });
+    case "DuplicateSkillNames":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.duplicateSkillNames",
+          defaultMessage:
+            "The plugin contains duplicate skill names ({names}); rename the skills before installing",
+        },
+        { names: e.data },
+      );
+    case "RecordCorrupt":
+      return intl.formatMessage({
+        id: "error.plugin.recordCorrupt",
+        defaultMessage:
+          "The plugin install record is unusable; repair or remove it before installing again",
+      });
+    case "FileFailure":
+      return intl.formatMessage({
+        id: "error.plugin.fileFailure",
+        defaultMessage: "The plugin operation failed on disk",
+      });
+    default: {
+      const unhandled: never = e;
+      throw new Error(`unhandled PluginError kind: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 // Format an unknown error (a Tauri IPC reject, a JS Error, or a structured
 // object) into a readable string. A structured typed error -- SessionError
 // (issue #119), ResumeError / SaveError (issue #120) -- is narrowed to its
@@ -575,6 +634,9 @@ export function fmtError(e: unknown, intl: IntlShape): string {
   if (isSkillError(e)) {
     return formatSkillError(e, intl);
   }
+  if (isPluginError(e)) {
+    return formatPluginError(e, intl);
+  }
   if (isAgentError(e)) {
     return formatAgentError(e, intl);
   }
@@ -636,6 +698,15 @@ export function errorDetail(e: unknown): string | null {
     // or the offending name) -- all useful in the fold except NoSuchSkill /
     // NameTaken, whose name already rides the message.
     if (e.kind === "NoSuchSkill" || e.kind === "NameTaken") {
+      return null;
+    }
+    return e.data;
+  }
+  if (isPluginError(e)) {
+    // SlugConflict's data IS the offending slug, already interpolated into
+    // the message; every other kind carries the English technical detail
+    // (InvalidSlug's full diagnosis included) for the fold.
+    if (e.kind === "SlugConflict") {
       return null;
     }
     return e.data;

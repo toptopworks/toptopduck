@@ -71,6 +71,7 @@ pub mod ingest;
 pub mod mcp;
 pub mod model;
 pub mod persistence;
+pub mod plugins;
 pub mod provider;
 pub mod runtime;
 pub mod session;
@@ -110,6 +111,7 @@ pub use persistence::{
     LoadError as RecipeLoadError, MigrationError, RecipeError, RecipePath, SaveError,
     SessionMetadata, SessionsRoot, SourceSummary,
 };
+pub use plugins::{PluginEntry, PluginError, PluginListing, PluginRecord};
 pub use provider::fake::FakeProvider;
 pub use provider::keychain::{KeychainStore, ProviderConfigSource, StaticConfig};
 pub use provider::live_config::LiveProviderConfig;
@@ -324,6 +326,13 @@ pub fn run() {
             // lazily on first create; a never-created registry lists empty.
             let skills_root = app_data_path(app.handle(), "skills", "skills registry");
 
+            // Plugins registry root (ADR-0161 Decision 7): the install record
+            // and per-plugin version directories live under
+            // `<app_data_dir>/plugins`, with the same honest temp-dir
+            // fallback. Minted lazily on the first install.
+            let plugins_root =
+                app_data_path(app.handle(), plugins::PLUGINS_DIR_NAME, "plugins registry");
+
             // DuckDB extension install directory (ADR-0150, issue #1583):
             // `<app_data_dir>/extensions` with the same honest temp-dir
             // fallback, anchored process-globally so the sandbox layer (deep
@@ -513,6 +522,7 @@ pub fn run() {
             let live_for_extraction = live;
             app.manage(SessionsRoot::new(sessions_root));
             app.manage(SkillsRoot(skills_root));
+            app.manage(plugins::PluginsRoot(plugins_root));
             app.manage(agents::AgentsRoot(agents_root));
             // The adapter catalog cache sidecar (ADR-0096 D5, issue #536):
             // `adapter-catalogs.json` under the OS app-data dir, with the
@@ -766,6 +776,9 @@ pub fn run() {
             commands::set_agent_enabled,
             commands::list_skill_sources,
             commands::import_skills,
+            commands::list_plugins,
+            commands::preview_plugin_local_dir,
+            commands::install_plugin_local_dir,
             // Desktop-only with the tray surface (issue #1142 handshake).
             #[cfg(desktop)]
             commands::tray_ready,

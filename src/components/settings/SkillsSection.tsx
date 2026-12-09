@@ -415,9 +415,11 @@ export function SkillsSection({
               // A builtin skill is undeletable (issue #677): its delete
               // button renders disabled -- the shutdown axis is the
               // enablement axis: disable the skill, or for a CLI companion
-              // its CLI entry.
+              // its CLI entry. A plugin component is owned by the install
+              // record (ADR-0161 Decision 7): its lifecycle is plugin
+              // uninstall, never this loose delete.
               onDelete={
-                skill.acquired === "builtin"
+                skill.acquired === "builtin" || skill.acquired === "plugin"
                   ? undefined
                   : () => setConfirmDeleteId(skill.id)
               }

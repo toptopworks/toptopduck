@@ -27,6 +27,7 @@ export function skillEntry(name: string, overrides?: Partial<SkillEntry>): Skill
     content_hash: "ab".repeat(32),
     enabled: true,
     covers_builtin: false,
+    plugin: null,
     ...overrides,
   };
 }

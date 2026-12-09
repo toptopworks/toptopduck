@@ -1,0 +1,322 @@
+//! Plugin package-layer wire model (ADR-0161)
+//!
+//! A plugin is a distributable capability bundle -- a set of skills (and, from
+//! #1757 on, MCP server declarations) plus metadata -- installed as ONE unit.
+//! The install record is the single source of truth: `<app_data>/plugins/
+//! installed.json` lists every installed plugin, and the registry scan
+//! overlays those records instead of inferring plugins from directory layout.
+//! Each plugin owns an opaque storage `id` (a directory name) and a stable
+//! `slug` (the runtime namespace: plugin skills are `slug:skill-name`).
+//!
+//! This file holds the persisted record, the IPC-facing listing / preview
+//! types, and the slug rule. The scan + materialization live in [`super::install`];
+//! the record IO lives in [`super::store`].
+
+use std::path::PathBuf;
+
+/// The install record file name under the plugins root.
+pub const INSTALLED_FILE_NAME: &str = "installed.json";
+/// The plugins root directory name under the app-data dir.
+pub const PLUGINS_DIR_NAME: &str = "plugins";
+/// The record format version this build writes / accepts.
+pub const INSTALLED_FORMAT_VERSION: u32 = 1;
+/// The version string a fresh local-directory install lands at. The pure
+/// skills directory format carries no version metadata; explicit updates
+/// (#1759) compare this string plus a content digest.
+pub const INITIAL_VERSION: &str = "0.1.0";
+/// Ceiling for a plugin slug (the spec-name ceiling, so the qualified runtime
+/// id stays within the skill-name bounds).
+pub const PLUGIN_SLUG_MAX: usize = 64;
+
+/// The plugins registry root, managed as Tauri state. Resolved once at setup
+/// to `<app_data_dir>/plugins` with the same honest temp-dir fallback the
+/// skills root uses (ADR-0038 style). The directory is minted lazily on the
+/// first install -- a never-installed machine lists empty.
+pub struct PluginsRoot(pub PathBuf);
+
+/// The whole install record file. `format_version` gates a future migration;
+/// this build refuses a version it does not know rather than guessing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstalledPlugins {
+    pub format_version: u32,
+    pub plugins: Vec<PluginRecord>,
+}
+
+impl InstalledPlugins {
+    pub fn empty() -> Self {
+        Self {
+            format_version: INSTALLED_FORMAT_VERSION,
+            plugins: Vec::new(),
+        }
+    }
+}
+
+/// One installed plugin. Persisted verbatim in `installed.json`; the skills
+/// pane / plugin page derive everything from it (no directory inference).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginRecord {
+    /// Opaque storage id: the plugin's directory name under the plugins root.
+    /// Never user-visible; a uuid keeps renames of the display name / slug
+    /// from moving files.
+    pub id: String,
+    /// Stable identity: the runtime namespace for the plugin's skills
+    /// (`slug:skill-name`) and the record's logical key. Derived from the
+    /// manifest `name` (the pure-skills format: the user-confirmed name),
+    /// normalized to kebab-case at install; immutable afterwards.
+    pub slug: String,
+    /// User-facing label; editable without touching the slug (ADR-0161
+    /// Decision 4).
+    pub display_name: String,
+    /// Where the plugin came from. #1756 adds the GitHub arm.
+    pub source: PluginSource,
+    /// The version the record describes.
+    pub version: String,
+    /// The version directory under `<id>/versions/` the runtime resolves.
+    pub active_version: String,
+    /// The supported components this install materialized.
+    pub components: PluginComponents,
+    /// Plugin-level master switch (ADR-0161 Decision 13): a disabled plugin's
+    /// skills are out of the listing's enabled set and out of the new-session
+    /// seed. The full two-level toggle UI lands in #1758.
+    pub enabled: bool,
+}
+
+/// Where an installed plugin came from. Adjacently tagged like the other
+/// typed wire enums; the `local` arm carries the user-picked absolute path.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum PluginSource {
+    /// Installed from a local directory the user picked (#1754).
+    Local(String),
+}
+
+/// The components an install materialized. #1754 materializes skills only;
+/// the MCP arm is added by #1757 (additive wire change).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginComponents {
+    pub skills: Vec<PluginSkillComponent>,
+}
+
+/// One installed skill component: its spec name + description, so the plugin
+/// detail face can list components without re-reading the plugin's files.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginSkillComponent {
+    pub name: String,
+    pub description: String,
+}
+
+/// One listing row: the record plus a load-time diagnosis. `load_error` is
+/// `Some` when the record points at a missing / unreadable version or skills
+/// directory -- the plugin still lists (its record is authoritative), but it
+/// loads no skills and the page shows the reason.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginEntry {
+    pub plugin: PluginRecord,
+    pub load_error: Option<String>,
+}
+
+/// The plugin page's listing. `error` is the record-file-level failure
+/// (corrupt / unsupported-version `installed.json`): when present, no plugin
+/// loads and the page renders the reason with a repair path. A missing file
+/// is the valid "nothing installed" state and lists empty.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginListing {
+    pub plugins: Vec<PluginEntry>,
+    pub error: Option<String>,
+}
+
+/// The pre-install preview (ADR-0161 Decision 9, the consent face): the
+/// confirm dialog lists what will be installed before the user commits.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPreview {
+    /// The default plugin name (the source directory's file name); the dialog
+    /// seeds its name input with it.
+    pub suggested_name: String,
+    /// The normalized slug of `suggested_name`.
+    pub slug: String,
+    /// Why `slug` is unusable (empty / oversized after normalization), when
+    /// it is -- the user must rename before installing.
+    pub slug_error: Option<String>,
+    /// One row per immediate child skill directory.
+    pub skills: Vec<PluginPreviewSkill>,
+    /// Names shared by more than one child (frontmatter `name` collisions):
+    /// a non-empty list means the whole install will be refused.
+    pub conflicts: Vec<String>,
+}
+
+/// One child directory in the preview: a skill that will install, or one that
+/// will be skipped with the reason (an invalid frontmatter `name`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPreviewSkill {
+    /// The source directory's file name.
+    pub dir: String,
+    /// The frontmatter `name` when it parsed + validated.
+    pub name: Option<String>,
+    /// The frontmatter `description` when it parsed.
+    pub description: Option<String>,
+    /// Why this directory will be skipped; `None` means it installs.
+    pub skip_reason: Option<String>,
+}
+
+/// The result of a successful install.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstallReport {
+    /// The record just written.
+    pub plugin: PluginRecord,
+    /// Child directories skipped for an invalid frontmatter `name`, with the
+    /// English technical reason (the scan contract, like `SkippedSkill`).
+    pub skipped: Vec<SkippedPluginSkill>,
+}
+
+/// One skipped child directory in an install report.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkippedPluginSkill {
+    pub dir: String,
+    pub reason: String,
+}
+
+/// Typed reject for the plugin commands. Adjacently tagged (`{kind, data}`)
+/// like every other typed IPC error; the kind set is DISJOINT from
+/// `SkillError` / `SessionError` / `SaveError` / `StoreCommandError` so the
+/// frontend's `fmtError` dispatch stays unambiguous (ADR-0069 invariant).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum PluginError {
+    /// The plugin name normalizes to an empty / oversized slug -- the user
+    /// must pick another name.
+    #[error("invalid plugin name: {0}")]
+    InvalidSlug(String),
+    /// The slug is already taken by another installed plugin (ADR-0161
+    /// Decision 4): the user must rename.
+    #[error("plugin slug already taken: {0}")]
+    SlugConflict(String),
+    /// The source directory could not be read / is not a directory.
+    #[error("cannot read plugin source: {0}")]
+    SourceUnreadable(String),
+    /// The source holds no installable skill directory.
+    #[error("no installable skills in the plugin source: {0}")]
+    NoSkills(String),
+    /// Two child skills share a frontmatter `name`: the whole install is
+    /// refused and the conflicting names are listed (ADR-0161 Decision 8).
+    #[error("duplicate skill names in the plugin: {0}")]
+    DuplicateSkillNames(String),
+    /// `installed.json` is corrupt / carries an unsupported format version.
+    /// The record is authority, so the install refuses to overwrite it.
+    #[error("plugin install record is unusable: {0}")]
+    RecordCorrupt(String),
+    /// An underlying filesystem failure. Carries the English technical
+    /// detail. Named `FileFailure` (not `FsFailure`) to keep the top-level
+    /// kind set disjoint from `SkillError` / the other typed rejects
+    /// (ADR-0069 invariant, pinned by the error-variant golden test).
+    #[error("{0}")]
+    FileFailure(String),
+}
+
+/// Normalize a raw plugin name into its slug (ADR-0161 Decision 4): lowercase
+/// ASCII alphanumerics, every other run collapsed to one `-`, no leading /
+/// trailing hyphen. Non-ASCII characters are dropped (the directory-name
+/// grammar of the runtime id is ASCII).
+pub(crate) fn normalize_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(lower);
+        } else {
+            pending_dash = true;
+        }
+    }
+    out
+}
+
+/// The slug rule: non-empty kebab-case, at most [`PLUGIN_SLUG_MAX`] chars.
+fn is_valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.chars().count() <= PLUGIN_SLUG_MAX
+        && slug.split('-').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+/// Validate a slug, refusing with the reason detail on failure.
+pub(crate) fn validate_slug(slug: &str) -> Result<(), PluginError> {
+    if is_valid_slug(slug) {
+        return Ok(());
+    }
+    Err(PluginError::InvalidSlug(format!(
+        "`{slug}` must be kebab-case (lowercase a-z / 0-9 separated by single \
+         hyphens) and at most {PLUGIN_SLUG_MAX} chars"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_slug_kebab_cases() {
+        assert_eq!(normalize_slug("My Plugin"), "my-plugin");
+        assert_eq!(normalize_slug("  Data__Tools!! "), "data-tools");
+        assert_eq!(normalize_slug("UPPER"), "upper");
+        assert_eq!(normalize_slug("a---b"), "a-b");
+        assert_eq!(normalize_slug("pdf-tools"), "pdf-tools");
+        assert_eq!(normalize_slug("技能"), "");
+        assert_eq!(normalize_slug(""), "");
+    }
+
+    #[test]
+    fn slug_rule_accepts_and_rejects() {
+        assert!(is_valid_slug("data-tools"));
+        assert!(is_valid_slug("a"));
+        assert!(!is_valid_slug(""));
+        assert!(!is_valid_slug("Data_Tools"));
+        let too_long = "a".repeat(PLUGIN_SLUG_MAX + 1);
+        assert!(!is_valid_slug(&too_long));
+        assert!(matches!(
+            validate_slug("Bad Slug"),
+            Err(PluginError::InvalidSlug(_))
+        ));
+    }
+
+    #[test]
+    fn records_round_trip_with_the_tagged_source() {
+        let plugins = InstalledPlugins {
+            format_version: INSTALLED_FORMAT_VERSION,
+            plugins: vec![PluginRecord {
+                id: "opaque".into(),
+                slug: "data-tools".into(),
+                display_name: "Data Tools".into(),
+                source: PluginSource::Local("/tmp/data-tools".into()),
+                version: INITIAL_VERSION.into(),
+                active_version: INITIAL_VERSION.into(),
+                components: PluginComponents {
+                    skills: vec![PluginSkillComponent {
+                        name: "sql-coach".into(),
+                        description: "Coach SQL.".into(),
+                    }],
+                },
+                enabled: true,
+            }],
+        };
+        let json = serde_json::to_value(&plugins).unwrap();
+        assert_eq!(json["plugins"][0]["source"]["kind"], "local");
+        assert_eq!(json["plugins"][0]["source"]["data"], "/tmp/data-tools");
+        let back: InstalledPlugins = serde_json::from_value(json).unwrap();
+        assert_eq!(back, plugins);
+    }
+
+    #[test]
+    fn error_kinds_serialize_adjacently_tagged() {
+        let json = serde_json::to_value(PluginError::SlugConflict("taken".into())).unwrap();
+        assert_eq!(json["kind"], "SlugConflict");
+        assert_eq!(json["data"], "taken");
+    }
+}
