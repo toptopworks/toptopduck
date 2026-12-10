@@ -16,9 +16,11 @@
     "InvalidGithubSource",
     "InvalidManifest",
     "InvalidSlug",
+    "McpConfigRequired",
     "NoSkills",
     "RecordCorrupt",
     "RefNotFound",
+    "SecretLiteral",
     "SlugConflict",
     "SourceUnreadable"
   ],

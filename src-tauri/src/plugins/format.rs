@@ -16,26 +16,37 @@
 //!   `agent-plugins.org` (never fetched -- string match only); skills in
 //!   `skills/`; the format declares no commands / agents / hooks.
 //!
-//! The two MCP entry points (Claude's root `.mcp.json`, Agent Plugins' root
-//! `mcp.json`) are part of these layouts but are deliberately not read here --
-//! MCP components land in #1757.
+//! MCP entry points (#1757, ADR-0161 Decisions 6 / 9 / 10): Claude's root
+//! `.mcp.json` is a top-level server map; Agent Plugins' root `mcp.json`
+//! wraps the map in `mcpServers`. Both normalize into [`PluginMcpServer`]
+//! with the internal [`McpTransport`] (Agent Plugins' `streamable-http` maps
+//! to `http`), keeping every `${VAR}` / `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`
+//! placeholder intact for the install-time decision.
 //!
 //! Every resolved component path must stay inside the package: a symlink /
 //! junction at a marker, manifest, or component directory (including an
 //! intermediate `.claude/` or `hooks/`) is refused. The installer's copy step
 //! separately refuses links nested inside a skill.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::model::{PluginError, PluginUnsupportedComponent, PluginUnsupportedKind};
+use super::model::{
+    PluginError, PluginMcpServer, PluginUnsupportedComponent, PluginUnsupportedKind,
+};
+use crate::mcp::config::McpTransport;
 use crate::skills::registry::is_linked;
 
 /// The Claude plugin manifest directory.
 const CLAUDE_MANIFEST_DIR: &str = ".claude-plugin";
 /// The manifest file name in both layouts.
 const MANIFEST_FILE: &str = "plugin.json";
+/// Claude's MCP entry point (top-level server map).
+const CLAUDE_MCP_FILE: &str = ".mcp.json";
+/// Agent Plugins' MCP entry point (`mcpServers` wrapper per its schema).
+const AGENT_MCP_FILE: &str = "mcp.json";
 /// Agent Plugins manifests point `$schema` at this domain (ADR-0161).
 const AGENT_PLUGINS_SCHEMA_MARKER: &str = "agent-plugins.org";
 /// Windows reports a path through a non-directory as ERROR_DIRECTORY.
@@ -67,6 +78,8 @@ pub struct DetectedSource {
     pub version: Option<String>,
     /// Components the source declares that this build does not import.
     pub unsupported: Vec<PluginUnsupportedComponent>,
+    /// MCP servers the package declares (#1757), placeholders intact.
+    pub mcp_servers: Vec<PluginMcpServer>,
 }
 
 /// Detect a source's layout. Claude plugin wins when both manifests exist (the
@@ -87,6 +100,7 @@ pub fn detect(source: &Path) -> Result<DetectedSource, PluginError> {
         name: None,
         version: None,
         unsupported: Vec::new(),
+        mcp_servers: Vec::new(),
     })
 }
 
@@ -131,6 +145,7 @@ fn detect_claude(source: &Path, manifest_path: &Path) -> Result<DetectedSource, 
         name,
         version,
         unsupported: claude_unsupported(source)?,
+        mcp_servers: read_claude_mcp(source)?,
     })
 }
 
@@ -158,6 +173,7 @@ fn detect_agent(source: &Path, manifest_path: &Path) -> Result<DetectedSource, P
         name,
         version,
         unsupported: Vec::new(),
+        mcp_servers: read_agent_mcp(source)?,
     })
 }
 
@@ -397,6 +413,312 @@ fn collect_component_entries(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// MCP declarations (#1757)
+// ---------------------------------------------------------------------------
+
+/// Read Claude's root `.mcp.json`: the document IS the server map. A missing
+/// file declares no servers.
+fn read_claude_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
+    let path = root.join(CLAUDE_MCP_FILE);
+    if !marker_exists(&path)? {
+        return Ok(Vec::new());
+    }
+    let doc = read_manifest(root, &path)?;
+    let map = doc.as_object().ok_or_else(|| {
+        invalid_manifest(format!(
+            "`{}` must be a top-level MCP server map",
+            path.display()
+        ))
+    })?;
+    parse_mcp_map(map, &path)
+}
+
+/// Read Agent Plugins' root `mcp.json`: the server map sits under
+/// `mcpServers` (its schema requires the wrapper). A missing file declares
+/// no servers.
+fn read_agent_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
+    let path = root.join(AGENT_MCP_FILE);
+    if !marker_exists(&path)? {
+        return Ok(Vec::new());
+    }
+    let doc = read_manifest(root, &path)?;
+    let map = doc
+        .get("mcpServers")
+        .and_then(|value| value.as_object())
+        .ok_or_else(|| {
+            invalid_manifest(format!(
+                "`{}` must carry an `mcpServers` object",
+                path.display()
+            ))
+        })?;
+    parse_mcp_map(map, &path)
+}
+
+/// Normalize one server map. Sorted by name so the preview / record order is
+/// stable regardless of the JSON object's insertion order.
+fn parse_mcp_map(
+    map: &serde_json::Map<String, serde_json::Value>,
+    path: &Path,
+) -> Result<Vec<PluginMcpServer>, PluginError> {
+    let mut servers = Vec::with_capacity(map.len());
+    for (name, value) in map {
+        servers.push(parse_mcp_server(name, value, path)?);
+    }
+    servers.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(servers)
+}
+
+/// Normalize one declared server into the internal transport model. Only the
+/// transport fields the runtime consumes are read; unknown keys are ignored
+/// (forward compatibility with the package formats).
+fn parse_mcp_server(
+    name: &str,
+    value: &serde_json::Value,
+    path: &Path,
+) -> Result<PluginMcpServer, PluginError> {
+    let server = value
+        .as_object()
+        .ok_or_else(|| invalid_mcp(path, name, "must be an object".to_string()))?;
+    let kind = required_mcp_string(server, "type", name, path)?;
+    let (transport, env) = match kind.as_str() {
+        "stdio" => {
+            let command = required_mcp_string(server, "command", name, path)?;
+            let args = mcp_string_list(server.get("args"), "args", name, path)?;
+            let cwd = optional_mcp_string(server, "cwd", name, path)?;
+            if let Some(cwd) = &cwd {
+                validate_cwd_pattern(cwd, name, path)?;
+            }
+            let env = mcp_string_map(server.get("env"), "env", name, path)?;
+            (McpTransport::Stdio { command, args, cwd }, env)
+        }
+        "http" | "streamable-http" => {
+            let url = required_mcp_string(server, "url", name, path)?;
+            let headers = mcp_string_map(server.get("headers"), "headers", name, path)?;
+            (McpTransport::Http { url, headers }, BTreeMap::new())
+        }
+        "sse" => {
+            let url = required_mcp_string(server, "url", name, path)?;
+            let headers = mcp_string_map(server.get("headers"), "headers", name, path)?;
+            (McpTransport::Sse { url, headers }, BTreeMap::new())
+        }
+        other => {
+            return Err(invalid_mcp(
+                path,
+                name,
+                format!("has an unsupported transport type `{other}`"),
+            ))
+        }
+    };
+    validate_mcp_strings(name, &transport, &env, path)?;
+    Ok(PluginMcpServer {
+        name: name.to_string(),
+        transport,
+        env,
+    })
+}
+
+/// A `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` expansion must not traverse out of
+/// its base (ADR-0161 Decision 10): any `..` path segment in a value that
+/// references a built-in is refused at parse time, before the install expands
+/// it into an absolute path.
+fn validate_mcp_strings(
+    server: &str,
+    transport: &McpTransport,
+    env: &BTreeMap<String, String>,
+    path: &Path,
+) -> Result<(), PluginError> {
+    let check = |value: &str, field: &str| validate_no_builtin_escape(value, field, server, path);
+    match transport {
+        McpTransport::Stdio { command, args, cwd } => {
+            check(command, "command")?;
+            for arg in args {
+                check(arg, "args")?;
+            }
+            if let Some(cwd) = cwd {
+                check(cwd, "cwd")?;
+            }
+        }
+        McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+            check(url, "url")?;
+            for value in headers.values() {
+                check(value, "headers")?;
+            }
+        }
+    }
+    for value in env.values() {
+        check(value, "env")?;
+    }
+    Ok(())
+}
+
+fn validate_no_builtin_escape(
+    value: &str,
+    field: &str,
+    server: &str,
+    path: &Path,
+) -> Result<(), PluginError> {
+    const BUILTINS: [&str; 4] = [
+        "${PLUGIN_ROOT}",
+        "${PLUGIN_DATA}",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "${CLAUDE_PLUGIN_DATA}",
+    ];
+    let references_builtin = BUILTINS.iter().any(|builtin| value.contains(builtin));
+    if references_builtin && value.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(invalid_mcp(
+            path,
+            server,
+            format!("`{field}` traverses out of the plugin package"),
+        ));
+    }
+    Ok(())
+}
+
+/// Every non-built-in `${NAME}` occurrence, deduplicated in first-seen order.
+/// Shared by the parse-time placeholder refusal and the install-time config
+/// requests.
+pub(crate) fn user_placeholders(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let name = &after[..end];
+        if !name.is_empty()
+            && !matches!(
+                name,
+                "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
+            )
+            && !out.iter().any(|known| known == name)
+        {
+            out.push(name.to_string());
+        }
+        rest = &after[end + 1..];
+    }
+    out
+}
+
+/// The Agent Plugins `cwd` grammar: plugin-relative (`./…`) or rooted at
+/// `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`. The install separately expands and
+/// containment-checks the resolved path.
+fn validate_cwd_pattern(cwd: &str, server: &str, path: &Path) -> Result<(), PluginError> {
+    let ok = cwd == "."
+        || cwd.starts_with("./")
+        || cwd == "${PLUGIN_ROOT}"
+        || cwd.starts_with("${PLUGIN_ROOT}/")
+        || cwd == "${PLUGIN_DATA}"
+        || cwd.starts_with("${PLUGIN_DATA}/");
+    if !ok {
+        return Err(invalid_mcp(
+            path,
+            server,
+            format!(
+                "`cwd` must be plugin-relative (`./...`) or rooted at \
+                 ${{PLUGIN_ROOT}} / ${{PLUGIN_DATA}}, got `{cwd}`"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn optional_mcp_string(
+    map: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    server: &str,
+    path: &Path,
+) -> Result<Option<String>, PluginError> {
+    match map.get(field) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(raw)) => {
+            let trimmed = raw.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        Some(other) => Err(invalid_mcp(
+            path,
+            server,
+            format!("`{field}` must be a string, got {other}"),
+        )),
+    }
+}
+
+fn required_mcp_string(
+    map: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    server: &str,
+    path: &Path,
+) -> Result<String, PluginError> {
+    optional_mcp_string(map, field, server, path)?
+        .ok_or_else(|| invalid_mcp(path, server, format!("is missing a non-empty `{field}`")))
+}
+
+fn mcp_string_list(
+    value: Option<&serde_json::Value>,
+    field: &str,
+    server: &str,
+    path: &Path,
+) -> Result<Vec<String>, PluginError> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    invalid_mcp(
+                        path,
+                        server,
+                        format!("`{field}` must be an array of strings, got {item}"),
+                    )
+                })
+            })
+            .collect(),
+        Some(other) => Err(invalid_mcp(
+            path,
+            server,
+            format!("`{field}` must be an array of strings, got {other}"),
+        )),
+    }
+}
+
+fn mcp_string_map(
+    value: Option<&serde_json::Value>,
+    field: &str,
+    server: &str,
+    path: &Path,
+) -> Result<BTreeMap<String, String>, PluginError> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(BTreeMap::new()),
+        Some(serde_json::Value::Object(entries)) => {
+            let mut map = BTreeMap::new();
+            for (key, item) in entries {
+                let text = item.as_str().ok_or_else(|| {
+                    invalid_mcp(
+                        path,
+                        server,
+                        format!("`{field}.{key}` must be a string, got {item}"),
+                    )
+                })?;
+                map.insert(key.clone(), text.to_string());
+            }
+            Ok(map)
+        }
+        Some(other) => Err(invalid_mcp(
+            path,
+            server,
+            format!("`{field}` must be an object of strings, got {other}"),
+        )),
+    }
+}
+
+fn invalid_mcp(path: &Path, server: &str, detail: String) -> PluginError {
+    invalid_manifest(format!(
+        "`{}` MCP server `{server}` {detail}",
+        path.display()
+    ))
+}
+
 fn invalid_manifest(detail: String) -> PluginError {
     PluginError::InvalidManifest(detail)
 }
@@ -532,5 +854,83 @@ mod tests {
                 ("hook", "hooks.json"),
             ]
         );
+    }
+
+    // --- MCP declarations (#1757) ----------------------------------------
+
+    #[test]
+    fn claude_mcp_reads_the_top_level_map_and_cwd() {
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"gh":{"type":"stdio","command":"npx","args":["-y","gh"],"cwd":"./work"},"api":{"type":"http","url":"https://x.test/mcp"}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 2);
+        // Sorted by declared name: api then gh.
+        assert_eq!(detected.mcp_servers[0].name, "api");
+        assert!(matches!(
+            detected.mcp_servers[0].transport,
+            McpTransport::Http { .. }
+        ));
+        match &detected.mcp_servers[1].transport {
+            McpTransport::Stdio { command, args, cwd } => {
+                assert_eq!(command, "npx");
+                assert_eq!(args, &vec!["-y".to_string(), "gh".to_string()]);
+                assert_eq!(cwd.as_deref(), Some("./work"));
+            }
+            other => panic!("expected stdio, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_mcp_wraps_servers_and_maps_streamable_http() {
+        let source = manifest_source(&[
+            (
+                "plugin.json",
+                r#"{"$schema":"https://agent-plugins.org/spec/1.0.0/plugin.schema.json","name":"Agent Bundle"}"#,
+            ),
+            (
+                "mcp.json",
+                r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"web":{"type":"streamable-http","url":"https://x.test/mcp"},"loc":{"type":"stdio","command":"srv","cwd":"${PLUGIN_DATA}/work"}}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 2);
+        assert!(matches!(
+            detected.mcp_servers[0].transport,
+            McpTransport::Stdio { .. }
+        ));
+        assert!(matches!(
+            detected.mcp_servers[1].transport,
+            McpTransport::Http { .. }
+        ));
+    }
+
+    #[test]
+    fn a_malformed_mcp_declaration_is_a_hard_error() {
+        for body in [
+            r#"{"srv":{"type":"websockets","url":"wss://x"}}"#,
+            r#"{"srv":{"type":"stdio"}}"#,
+            r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
+            r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
+        ] {
+            let source = manifest_source(&[
+                (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+                (".mcp.json", body),
+            ]);
+            assert!(
+                matches!(detect(source.path()), Err(PluginError::InvalidManifest(_))),
+                "expected a hard error for {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_mcp_file_declares_no_servers() {
+        let source = manifest_source(&[(".claude-plugin/plugin.json", r#"{"name":"Tools"}"#)]);
+        assert!(detect(source.path()).unwrap().mcp_servers.is_empty());
     }
 }

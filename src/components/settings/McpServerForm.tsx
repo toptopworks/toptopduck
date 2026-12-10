@@ -304,6 +304,12 @@ export function McpServerForm({
         type: "stdio",
         command,
         args: argsText.trim() ? argsText.trim().split(/\s+/) : [],
+        // The form does not edit `cwd`; preserve an installed value so a
+        // form save does not silently drop it (#1757).
+        cwd:
+          initialServer.transport.type === "stdio"
+            ? initialServer.transport.cwd ?? null
+            : null,
       };
       return {
         id: serverId,

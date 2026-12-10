@@ -11,9 +11,58 @@ export interface PluginSkillComponent {
   description: string;
 }
 
-// The components an install materialized. MCP servers join in #1757.
+// One installed MCP server owned by a plugin: the declared name in the
+// package's MCP map plus the stable registry id the install minted. The owner
+// lives in the plugin record, never on McpServerConfig (ADR-0161 Decision 6).
+export interface PluginMcpComponent {
+  declared_name: string;
+  server_id: string;
+}
+
+// The components an install materialized (skills + MCP servers, #1757).
 export interface PluginComponents {
   skills: PluginSkillComponent[];
+  mcp_servers: PluginMcpComponent[];
+}
+
+// The face a `${VAR}` config request sits on: an env value, a request header,
+// or a persisted transport field (command / args / cwd / url).
+export type PluginMcpConfigFace = "env" | "header" | "field";
+
+// One `${VAR}` config request in the consent dialog's "needs configuration"
+// group. Nothing is read from the host environment unless the user opts in.
+export interface PluginMcpConfigRequest {
+  // The declaring server's map name.
+  server: string;
+  face: PluginMcpConfigFace;
+  // The env key or header name carrying the placeholder.
+  key: string;
+  // The placeholder variable name (without `${` / `}`).
+  var: string;
+  // Whether the target key name looks like a credential (its value then goes
+  // to the keychain, never the config).
+  secret: boolean;
+}
+
+// One config request the user opted into reading from the host environment at
+// install time.
+export interface PluginMcpHostRead {
+  server: string;
+  face: PluginMcpConfigFace;
+  key: string;
+  var: string;
+}
+
+// The consent preview's transport summary for one declared server.
+export type PluginPreviewMcpTransport =
+  | { kind: "stdio"; command: string; args: string[]; cwd: string | null }
+  | { kind: "remote"; url: string };
+
+// One MCP server row in the consent preview.
+export interface PluginPreviewMcpServer {
+  name: string;
+  transport: PluginPreviewMcpTransport;
+  config: PluginMcpConfigRequest[];
 }
 
 // A public GitHub repository origin (#1756). `git_ref` is the user-supplied
@@ -94,6 +143,9 @@ export interface PluginPreview {
   slug: string;
   slug_error: string | null;
   skills: PluginPreviewSkill[];
+  // MCP servers the package declares: rendered under "will install" with
+  // their transport, plus the "needs configuration" group for `${VAR}`.
+  mcp_servers: PluginPreviewMcpServer[];
   // Components the source declares that this build will not import; the
   // dialog renders them as its "not supported" group.
   unsupported: PluginUnsupportedComponent[];
@@ -122,4 +174,10 @@ export type PluginError =
   | { kind: "GithubUnreachable"; data: string }
   | { kind: "RefNotFound"; data: string }
   | { kind: "ArchiveInvalid"; data: string }
-  | { kind: "DownloadTooLarge"; data: string };
+  | { kind: "DownloadTooLarge"; data: string }
+  // A secret-named env / header carries a literal value; credentials belong
+  // in the keychain (ADR-0161 Decision 10).
+  | { kind: "SecretLiteral"; data: string }
+  // A `${VAR}` request the user did not opt into (embedded), or a selected
+  // host variable that is unset.
+  | { kind: "McpConfigRequired"; data: string };

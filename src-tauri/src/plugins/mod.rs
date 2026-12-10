@@ -24,7 +24,9 @@ pub use install::{
 };
 pub use model::{
     InstallReport, InstalledPlugins, PluginComponents, PluginEntry, PluginError,
-    PluginGithubSource, PluginListing, PluginPreview, PluginPreviewSkill, PluginRecord,
+    PluginGithubSource, PluginListing, PluginMcpComponent, PluginMcpConfigFace,
+    PluginMcpConfigRequest, PluginMcpHostRead, PluginMcpServer, PluginPreview,
+    PluginPreviewMcpServer, PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord,
     PluginSkillComponent, PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind,
     PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
     INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,

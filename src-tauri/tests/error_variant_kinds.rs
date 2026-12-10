@@ -210,6 +210,8 @@ fn plugin_error() -> Vec<PluginError> {
         PluginError::RefNotFound(String::new()),
         PluginError::ArchiveInvalid(String::new()),
         PluginError::DownloadTooLarge(String::new()),
+        PluginError::SecretLiteral(String::new()),
+        PluginError::McpConfigRequired(String::new()),
     ]
 }
 

@@ -15,17 +15,23 @@
 //! the staged directory, and a record-write failure removes the directory --
 //! so a half-installed plugin cannot exist.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use super::format::{detect, DetectedSource, SourceFormat};
+use super::format::{detect, user_placeholders, DetectedSource, SourceFormat};
 use super::model::{
-    normalize_slug, validate_slug, InstallReport, PluginComponents, PluginError, PluginPreview,
+    normalize_slug, validate_slug, InstallReport, PluginComponents, PluginError,
+    PluginMcpComponent, PluginMcpConfigFace, PluginMcpConfigRequest, PluginMcpHostRead,
+    PluginMcpServer, PluginPreview, PluginPreviewMcpServer, PluginPreviewMcpTransport,
     PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
     INITIAL_VERSION,
 };
 use super::store::{read_installed, write_installed};
+use crate::app_config::io::is_secret_header_name;
+use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
+use crate::mcp::import::is_secret_env_key;
+use crate::provider::live_config::LiveProviderConfig;
 use crate::skills::model::{
     validate_body, validate_description, validate_skill_name, Acquired, SkillEntry, SkillPluginRef,
     SkippedSkill,
@@ -237,9 +243,534 @@ pub fn preview_materialized(
         slug,
         slug_error,
         skills,
+        mcp_servers: preview_mcp_servers(&detected.mcp_servers)?,
         unsupported: detected.unsupported,
         conflicts: duplicate_names(&children),
     })
+}
+
+// ---------------------------------------------------------------------------
+// MCP components (#1757)
+// ---------------------------------------------------------------------------
+
+/// One resolved MCP server plus the keychain values its install must write.
+struct ResolvedMcp {
+    declared_name: String,
+    config: McpServerConfig,
+    secrets: Vec<ResolvedSecret>,
+}
+
+struct ResolvedSecret {
+    face: PluginMcpConfigFace,
+    key: String,
+    value: String,
+}
+
+/// The values one face (env or headers) contributes to the installed config:
+/// the plain (non-secret) values, the keychain-declared names, and the
+/// resolved secret values to write after the config lands.
+#[derive(Default)]
+struct ProcessedValues {
+    plain: BTreeMap<String, String>,
+    keychain_keys: Vec<String>,
+    secrets: Vec<ResolvedSecret>,
+}
+
+/// The consent preview rows for every declared MCP server. Secret-named
+/// literal values refuse the preview too, so the dialog never presents an
+/// install that would be refused.
+fn preview_mcp_servers(
+    declarations: &[PluginMcpServer],
+) -> Result<Vec<PluginPreviewMcpServer>, PluginError> {
+    let mut out = Vec::new();
+    for declaration in declarations {
+        refuse_secret_literals(declaration)?;
+        refuse_secret_placeholders(declaration)?;
+        let transport = match &declaration.transport {
+            McpTransport::Stdio { command, args, cwd } => PluginPreviewMcpTransport::Stdio {
+                command: command.clone(),
+                args: args.clone(),
+                cwd: cwd.clone(),
+            },
+            McpTransport::Sse { url, .. } | McpTransport::Http { url, .. } => {
+                PluginPreviewMcpTransport::Remote { url: url.clone() }
+            }
+        };
+        out.push(PluginPreviewMcpServer {
+            name: declaration.name.clone(),
+            transport,
+            config: mcp_config_requests(declaration),
+        });
+    }
+    Ok(out)
+}
+
+/// Every `${VAR}` request a declaration raises, one row per (face, key, var).
+fn mcp_config_requests(declaration: &PluginMcpServer) -> Vec<PluginMcpConfigRequest> {
+    let mut requests = Vec::new();
+    for (key, value) in &declaration.env {
+        push_requests(
+            &mut requests,
+            &declaration.name,
+            PluginMcpConfigFace::Env,
+            key,
+            value,
+            is_secret_env_key(key),
+        );
+    }
+    match &declaration.transport {
+        McpTransport::Stdio { command, args, cwd } => {
+            push_requests(
+                &mut requests,
+                &declaration.name,
+                PluginMcpConfigFace::Field,
+                "command",
+                command,
+                false,
+            );
+            for arg in args {
+                push_requests(
+                    &mut requests,
+                    &declaration.name,
+                    PluginMcpConfigFace::Field,
+                    "args",
+                    arg,
+                    false,
+                );
+            }
+            if let Some(cwd) = cwd {
+                push_requests(
+                    &mut requests,
+                    &declaration.name,
+                    PluginMcpConfigFace::Field,
+                    "cwd",
+                    cwd,
+                    false,
+                );
+            }
+        }
+        McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+            push_requests(
+                &mut requests,
+                &declaration.name,
+                PluginMcpConfigFace::Field,
+                "url",
+                url,
+                false,
+            );
+            for (key, value) in headers {
+                push_requests(
+                    &mut requests,
+                    &declaration.name,
+                    PluginMcpConfigFace::Header,
+                    key,
+                    value,
+                    is_secret_header_name(key),
+                );
+            }
+        }
+    }
+    requests
+}
+
+fn push_requests(
+    requests: &mut Vec<PluginMcpConfigRequest>,
+    server: &str,
+    face: PluginMcpConfigFace,
+    key: &str,
+    value: &str,
+    secret: bool,
+) {
+    for var in user_placeholders(value) {
+        let duplicate = requests
+            .iter()
+            .any(|r| r.face == face && r.key == key && r.var == var);
+        if !duplicate {
+            requests.push(PluginMcpConfigRequest {
+                server: server.to_string(),
+                face,
+                key: key.to_string(),
+                var,
+                secret,
+            });
+        }
+    }
+}
+
+/// A credential-shaped `${VAR}` (one whose NAME matches the secret scan) must
+/// resolve into a keychain-backed key: under a non-secret env / header key, or
+/// inside a persisted field (command / args / cwd / url), it would be written
+/// to app-config in plaintext. Refuse both shapes up front.
+fn refuse_secret_placeholders(declaration: &PluginMcpServer) -> Result<(), PluginError> {
+    let check = |face: PluginMcpConfigFace, key: &str, value: &str| -> Result<(), PluginError> {
+        for var in user_placeholders(value) {
+            if is_secret_env_key(&var) {
+                return Err(PluginError::SecretLiteral(format!(
+                    "`{}` {face} `{key}` reads `${{{var}}}`, a credential-shaped \
+                     variable; declare it under a keychain-backed env / header key",
+                    declaration.name
+                )));
+            }
+        }
+        Ok(())
+    };
+    for (key, value) in &declaration.env {
+        if !is_secret_env_key(key) {
+            check(PluginMcpConfigFace::Env, key, value)?;
+        }
+    }
+    match &declaration.transport {
+        McpTransport::Stdio { command, args, cwd } => {
+            check(PluginMcpConfigFace::Field, "command", command)?;
+            for arg in args {
+                check(PluginMcpConfigFace::Field, "args", arg)?;
+            }
+            if let Some(cwd) = cwd {
+                check(PluginMcpConfigFace::Field, "cwd", cwd)?;
+            }
+        }
+        McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+            check(PluginMcpConfigFace::Field, "url", url)?;
+            for (key, value) in headers {
+                if !is_secret_header_name(key) {
+                    check(PluginMcpConfigFace::Header, key, value)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// ADR-0161 Decision 10: a secret-named env / header carrying a LITERAL value
+/// (no `${VAR}` placeholder) refuses the install -- credential values belong
+/// in the keychain and are supplied after install, never persisted plaintext.
+fn refuse_secret_literals(declaration: &PluginMcpServer) -> Result<(), PluginError> {
+    for (key, value) in &declaration.env {
+        if is_secret_env_key(key) && user_placeholders(value).is_empty() {
+            return Err(secret_literal_error(
+                &declaration.name,
+                PluginMcpConfigFace::Env,
+                key,
+            ));
+        }
+    }
+    if let Some(headers) = header_map(&declaration.transport) {
+        for (key, value) in headers {
+            if is_secret_header_name(key) && user_placeholders(value).is_empty() {
+                return Err(secret_literal_error(
+                    &declaration.name,
+                    PluginMcpConfigFace::Header,
+                    key,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The one refusal shape both the preview-time scan and the install-time value
+/// processing use (they must not drift apart).
+fn secret_literal_error(server: &str, face: PluginMcpConfigFace, key: &str) -> PluginError {
+    PluginError::SecretLiteral(format!(
+        "`{server}` {face} `{key}` carries a literal value; credentials are configured after install"
+    ))
+}
+
+/// The header map of a remote transport (`None` for stdio, which has no HTTP
+/// headers).
+fn header_map(transport: &McpTransport) -> Option<&BTreeMap<String, String>> {
+    match transport {
+        McpTransport::Stdio { .. } => None,
+        McpTransport::Sse { headers, .. } | McpTransport::Http { headers, .. } => Some(headers),
+    }
+}
+
+/// Resolve every declaration into a ready-to-persist `McpServerConfig` plus
+/// its keychain values. Runs BEFORE the package copy, so a refusal (secret
+/// literal, unresolved placeholder, unset host variable) writes nothing.
+fn resolve_mcp_servers(
+    declarations: &[PluginMcpServer],
+    plugin_display_name: &str,
+    root: &Path,
+    data: &Path,
+    env_reads: &[PluginMcpHostRead],
+) -> Result<Vec<ResolvedMcp>, PluginError> {
+    let mut out = Vec::with_capacity(declarations.len());
+    for declaration in declarations {
+        refuse_secret_literals(declaration)?;
+        refuse_secret_placeholders(declaration)?;
+        let env = process_values(
+            &declaration.name,
+            PluginMcpConfigFace::Env,
+            &declaration.env,
+            is_secret_env_key,
+            env_reads,
+            root,
+            data,
+        )?;
+        let (transport, header_values) = match &declaration.transport {
+            McpTransport::Stdio { command, args, cwd } => {
+                let command =
+                    resolve_field(&declaration.name, "command", command, env_reads, root, data)?;
+                let args = args
+                    .iter()
+                    .map(|arg| resolve_field(&declaration.name, "args", arg, env_reads, root, data))
+                    .collect::<Result<Vec<_>, PluginError>>()?;
+                let cwd = cwd
+                    .as_deref()
+                    .map(|cwd| resolve_field(&declaration.name, "cwd", cwd, env_reads, root, data))
+                    .transpose()?
+                    .map(|cwd| resolve_cwd(&cwd, root, data))
+                    .transpose()?;
+                (
+                    McpTransport::Stdio { command, args, cwd },
+                    ProcessedValues::default(),
+                )
+            }
+            McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+                let url = resolve_field(&declaration.name, "url", url, env_reads, root, data)?;
+                let processed = process_values(
+                    &declaration.name,
+                    PluginMcpConfigFace::Header,
+                    headers,
+                    is_secret_header_name,
+                    env_reads,
+                    root,
+                    data,
+                )?;
+                let headers = processed.plain.clone();
+                let transport = if matches!(declaration.transport, McpTransport::Sse { .. }) {
+                    McpTransport::Sse { url, headers }
+                } else {
+                    McpTransport::Http { url, headers }
+                };
+                (transport, processed)
+            }
+        };
+        let mut secrets = env.secrets;
+        secrets.extend(header_values.secrets);
+        out.push(ResolvedMcp {
+            declared_name: declaration.name.clone(),
+            config: McpServerConfig {
+                id: McpServerId(uuid::Uuid::new_v4().simple().to_string()),
+                display_name: format!("{plugin_display_name} / {}", declaration.name),
+                transport,
+                env: env.plain,
+                keychain_env_keys: env.keychain_keys,
+                keychain_header_keys: header_values.keychain_keys,
+                timeout_ms: None,
+                enabled: true,
+            },
+            secrets,
+        });
+    }
+    Ok(out)
+}
+
+/// Process one face's declared values against the user's opt-ins. A value
+/// with no `${VAR}` is a plain value (or a refused secret literal); a value
+/// that is exactly one unresolved placeholder is omitted (a secret-named key
+/// stays declared so the user can fill it after install); a fully resolved
+/// secret value becomes a keychain write; an embedded unresolved placeholder
+/// refuses the install with an actionable message -- unless the key is
+/// secret-named, which stays declared in the keychain whatever the
+/// placeholder shape (its declared value is never persisted; the user
+/// supplies the real one after install).
+fn process_values(
+    server_name: &str,
+    face: PluginMcpConfigFace,
+    values: &BTreeMap<String, String>,
+    secret_named: fn(&str) -> bool,
+    env_reads: &[PluginMcpHostRead],
+    root: &Path,
+    data: &Path,
+) -> Result<ProcessedValues, PluginError> {
+    let mut out = ProcessedValues::default();
+    for (key, raw) in values {
+        let value = expand_builtins(raw, root, data);
+        let vars = user_placeholders(&value);
+        if vars.is_empty() {
+            if secret_named(key) {
+                return Err(secret_literal_error(server_name, face, key));
+            }
+            out.plain.insert(key.clone(), value);
+            continue;
+        }
+        let mut resolved_value = value.clone();
+        let mut unresolved = Vec::new();
+        for var in &vars {
+            let opted_in = env_reads.iter().any(|r| {
+                r.server == server_name && r.face == face && r.key == *key && r.var == *var
+            });
+            if opted_in {
+                match std::env::var(var) {
+                    Ok(secret) => {
+                        resolved_value = resolved_value.replace(&format!("${{{var}}}"), &secret);
+                    }
+                    Err(_) => {
+                        return Err(PluginError::McpConfigRequired(format!(
+                            "`{server_name}` {face} `{key}` reads `${{{var}}}`, but that \
+                             environment variable is not set"
+                        )));
+                    }
+                }
+            } else {
+                unresolved.push(var.clone());
+            }
+        }
+        if !unresolved.is_empty() {
+            // An unset value is representable only when the WHOLE value is a
+            // placeholder; a secret-named key skips that constraint and is
+            // declared in the keychain either way -- its declared value is
+            // never persisted, so the placeholder shape does not matter (the
+            // user supplies the value after install).
+            if secret_named(key)
+                || (unresolved.len() == 1
+                    && exact_placeholder(&value) == Some(unresolved[0].as_str()))
+            {
+                if secret_named(key) {
+                    out.keychain_keys.push(key.clone());
+                }
+                continue;
+            }
+            return Err(PluginError::McpConfigRequired(format!(
+                "`{server_name}` {face} `{key}` embeds `${{{}}}`; enable \
+                 \"read from the environment\" for it, or remove the placeholder",
+                unresolved[0]
+            )));
+        }
+        if secret_named(key) {
+            out.keychain_keys.push(key.clone());
+            out.secrets.push(ResolvedSecret {
+                face,
+                key: key.clone(),
+                value: resolved_value,
+            });
+        } else {
+            out.plain.insert(key.clone(), resolved_value);
+        }
+    }
+    Ok(out)
+}
+
+/// Expand the install-time built-ins (ADR-0161 Decision 10). Paths are
+/// absolute by construction (the plugins root resolves through app-data). The
+/// Claude spellings are accepted as aliases so Claude-format packages resolve
+/// their own root/data the same way.
+fn expand_builtins(value: &str, root: &Path, data: &Path) -> String {
+    let root = root.to_string_lossy();
+    let data = data.to_string_lossy();
+    value
+        .replace("${PLUGIN_ROOT}", &root)
+        .replace("${CLAUDE_PLUGIN_ROOT}", &root)
+        .replace("${PLUGIN_DATA}", &data)
+        .replace("${CLAUDE_PLUGIN_DATA}", &data)
+}
+
+/// Resolve one persisted transport field (`command` / `args` / `cwd` / `url`):
+/// expand the built-ins, then substitute every user `${VAR}` the consent
+/// dialog opted into. A field cannot omit its placeholder (it would change the
+/// command), so an unselected one refuses with an actionable message.
+fn resolve_field(
+    server: &str,
+    field: &str,
+    raw: &str,
+    env_reads: &[PluginMcpHostRead],
+    root: &Path,
+    data: &Path,
+) -> Result<String, PluginError> {
+    let value = expand_builtins(raw, root, data);
+    let mut resolved = value.clone();
+    for var in user_placeholders(&value) {
+        let opted_in = env_reads.iter().any(|read| {
+            read.server == server
+                && read.face == PluginMcpConfigFace::Field
+                && read.key == field
+                && read.var == var
+        });
+        if !opted_in {
+            return Err(PluginError::McpConfigRequired(format!(
+                "`{server}` field `{field}` requires `${{{var}}}`; enable \
+                 \"read from the environment\" for it"
+            )));
+        }
+        let secret = std::env::var(&var).map_err(|_| {
+            PluginError::McpConfigRequired(format!(
+                "`{server}` field `{field}` reads `${{{var}}}`, but that \
+                 environment variable is not set"
+            ))
+        })?;
+        resolved = resolved.replace(&format!("${{{var}}}"), &secret);
+    }
+    Ok(resolved)
+}
+
+/// The variable name when the WHOLE value is one non-built-in `${NAME}`.
+fn exact_placeholder(value: &str) -> Option<&str> {
+    let inner = value.strip_prefix("${")?.strip_suffix('}')?;
+    if inner.is_empty()
+        || inner.contains(['{', '}', '$'])
+        || matches!(
+            inner,
+            "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
+        )
+    {
+        return None;
+    }
+    Some(inner)
+}
+
+/// Resolve a stdio `cwd` to an absolute path inside the installed package or
+/// its data directory (ADR-0161 Decision 10 / the Agent Plugins schema). Any
+/// parent component or resolved escape is refused.
+fn resolve_cwd(raw: &str, root: &Path, data: &Path) -> Result<String, PluginError> {
+    let expanded = expand_builtins(raw, root, data);
+    let path = if expanded == "." {
+        root.to_path_buf()
+    } else if let Some(relative) = expanded.strip_prefix("./") {
+        root.join(relative)
+    } else {
+        PathBuf::from(expanded)
+    };
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(PluginError::InvalidManifest(format!(
+            "MCP `cwd` `{raw}` escapes the plugin package"
+        )));
+    }
+    if !path.starts_with(root) && !path.starts_with(data) {
+        return Err(PluginError::InvalidManifest(format!(
+            "MCP `cwd` `{raw}` resolves outside the plugin package"
+        )));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Undo the MCP side of a failed install: clear the secrets already written,
+/// then remove the registry entries. Best-effort -- an orphaned keychain
+/// entry keyed by a minted uuid id is inert (the settings delete path's
+/// existing precedent).
+fn rollback_mcp(
+    live: &LiveProviderConfig,
+    ids: &[McpServerId],
+    written: &[(McpServerId, PluginMcpConfigFace, String)],
+) {
+    for (id, face, key) in written {
+        let _ = match face {
+            PluginMcpConfigFace::Env => live.clear_mcp_secret(id, key),
+            PluginMcpConfigFace::Header => live.clear_mcp_header_secret(id, key),
+            // Field placeholders never route to the keychain: a credential-
+            // shaped variable there is refused before the install starts.
+            PluginMcpConfigFace::Field => continue,
+        };
+    }
+    if !ids.is_empty() {
+        if let Err(e) = live.remove_mcp_servers(ids) {
+            log::warn!(target: "plugins", "plugin MCP rollback failed: {e}");
+        }
+    }
 }
 
 /// Install a detected source as one plugin (pure-skills directory or either
@@ -251,6 +782,8 @@ pub fn install_local_dir(
     plugins_root: &Path,
     source: &Path,
     name: Option<&str>,
+    live: &LiveProviderConfig,
+    env_reads: &[PluginMcpHostRead],
 ) -> Result<InstallReport, PluginError> {
     install_materialized(
         plugins_root,
@@ -258,6 +791,8 @@ pub fn install_local_dir(
         PluginSource::Local(source.to_string_lossy().into_owned()),
         None,
         name,
+        live,
+        env_reads,
     )
 }
 
@@ -270,6 +805,8 @@ pub fn install_materialized(
     origin: PluginSource,
     fallback_name: Option<&str>,
     name: Option<&str>,
+    live: &LiveProviderConfig,
+    env_reads: &[PluginMcpHostRead],
 ) -> Result<InstallReport, PluginError> {
     let _install_guard = INSTALL_RECORD_LOCK
         .lock()
@@ -293,9 +830,11 @@ pub fn install_materialized(
             }),
         }
     }
-    if installable.is_empty() {
+    // A package may carry only MCP servers (#1757): the refusal applies only
+    // when NEITHER a skill nor an MCP declaration is installable.
+    if installable.is_empty() && detected.mcp_servers.is_empty() {
         let detail = if skipped.is_empty() {
-            "no skill directories were found in the plugin source".to_string()
+            "no skill directories or MCP servers were found in the plugin source".to_string()
         } else {
             skipped
                 .iter()
@@ -326,14 +865,49 @@ pub fn install_materialized(
         return Err(PluginError::SlugConflict(slug));
     }
 
+    let id = uuid::Uuid::new_v4().to_string();
+    let plugin_dir = plugins_root.join(&id);
+    let versions_dir = plugin_dir.join("versions");
+    let final_dir = versions_dir.join(&version);
+    let data_dir = plugin_dir.join("data");
+
+    // Resolve the MCP declarations BEFORE the copy: a secret literal, an
+    // unresolved embedded placeholder, or a missing selected environment
+    // variable refuses with nothing written.
+    let resolved_mcp = resolve_mcp_servers(
+        &detected.mcp_servers,
+        &display_name,
+        &final_dir,
+        &data_dir,
+        env_reads,
+    )?;
+    let mcp_ids: Vec<McpServerId> = resolved_mcp
+        .iter()
+        .map(|resolved| resolved.config.id.clone())
+        .collect();
+    // Only mint the data directory when the package actually references it.
+    let uses_data = uses_plugin_data(&detected.mcp_servers);
+
     // Stage a sibling directory, then rename it into the version slot. The
     // rename is the only "switch"; a failure removes the staged copy.
-    let id = uuid::Uuid::new_v4().to_string();
     let staging = plugins_root.join(format!(".staging-{id}"));
     let staging_skills = staging.join("skills");
     if let Err(e) = fs::create_dir_all(&staging_skills) {
         let _ = fs::remove_dir_all(&staging);
         return Err(fs_failure("create plugin staging dir", &staging, e));
+    }
+    // A manifest layout's non-skill package content (a `bin/` server, a
+    // `./work` directory, assets) is materialized too: `${PLUGIN_ROOT}` and a
+    // relative `cwd` must resolve to real files (ADR-0161 Decision 3). The
+    // skills / manifest / unsupported-component directories are excluded --
+    // skills are materialized under their spec names below.
+    if detected.format != SourceFormat::PureSkills {
+        if let Err(e) = copy_package_content(source, &staging) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(PluginError::FileFailure(format!(
+                "copy plugin package content failed: {e}"
+            )));
+        }
     }
     for (source_skill, skill) in &installable {
         let target = staging_skills.join(&skill.name);
@@ -347,13 +921,17 @@ pub fn install_materialized(
         }
     }
 
-    let plugin_dir = plugins_root.join(&id);
-    let versions_dir = plugin_dir.join("versions");
     if let Err(e) = fs::create_dir_all(&versions_dir) {
         let _ = fs::remove_dir_all(&staging);
         return Err(fs_failure("create plugin versions dir", &versions_dir, e));
     }
-    let final_dir = versions_dir.join(&version);
+    if uses_data {
+        if let Err(e) = fs::create_dir_all(&data_dir) {
+            let _ = fs::remove_dir_all(&staging);
+            let _ = fs::remove_dir_all(&plugin_dir);
+            return Err(fs_failure("create plugin data dir", &data_dir, e));
+        }
+    }
     if let Err(e) = fs::rename(&staging, &final_dir) {
         let _ = fs::remove_dir_all(&staging);
         let _ = fs::remove_dir_all(&plugin_dir);
@@ -362,6 +940,47 @@ pub fn install_materialized(
             &final_dir,
             e,
         ));
+    }
+
+    // Persist the MCP servers BEFORE the record (the commit point): a config
+    // write failure leaves no plugin row. A later failure (keychain or
+    // record) rolls the servers and any written secrets back.
+    if !resolved_mcp.is_empty() {
+        let configs: Vec<McpServerConfig> = resolved_mcp
+            .iter()
+            .map(|resolved| resolved.config.clone())
+            .collect();
+        if let Err(e) = live.upsert_mcp_servers(configs) {
+            let _ = fs::remove_dir_all(&plugin_dir);
+            return Err(PluginError::FileFailure(format!(
+                "persist plugin MCP servers failed: {e}"
+            )));
+        }
+    }
+    let mut written_secrets: Vec<(McpServerId, PluginMcpConfigFace, String)> = Vec::new();
+    for resolved in &resolved_mcp {
+        for secret in &resolved.secrets {
+            let result = match secret.face {
+                PluginMcpConfigFace::Env => {
+                    live.set_mcp_secret(&resolved.config.id, &secret.key, &secret.value)
+                }
+                PluginMcpConfigFace::Header => {
+                    live.set_mcp_header_secret(&resolved.config.id, &secret.key, &secret.value)
+                }
+                // Unreachable by construction (`refuse_secret_placeholders`
+                // refuses credential-shaped field variables); keep the arm
+                // rather than a wildcard so a future face must decide.
+                PluginMcpConfigFace::Field => continue,
+            };
+            if let Err(e) = result {
+                rollback_mcp(live, &mcp_ids, &written_secrets);
+                let _ = fs::remove_dir_all(&plugin_dir);
+                return Err(PluginError::FileFailure(format!(
+                    "write plugin MCP secret failed: {e}"
+                )));
+            }
+            written_secrets.push((resolved.config.id.clone(), secret.face, secret.key.clone()));
+        }
     }
 
     let record = PluginRecord {
@@ -379,12 +998,21 @@ pub fn install_materialized(
                     description: skill.description.clone(),
                 })
                 .collect(),
+            mcp_servers: resolved_mcp
+                .iter()
+                .map(|resolved| PluginMcpComponent {
+                    declared_name: resolved.declared_name.clone(),
+                    server_id: resolved.config.id.clone(),
+                })
+                .collect(),
         },
         enabled: true,
     };
     installed.plugins.push(record.clone());
     if let Err(e) = write_installed(plugins_root, &installed) {
-        // The record did not land: the version directory must not either.
+        // The record did not land: neither the version directory nor the MCP
+        // entries / secrets may survive.
+        rollback_mcp(live, &mcp_ids, &written_secrets);
         let _ = fs::remove_dir_all(&plugin_dir);
         return Err(e);
     }
@@ -491,6 +1119,73 @@ pub fn plugin_load_error(plugins_root: &Path, record: &PluginRecord) -> Option<S
     }
 }
 
+/// Whether any declaration references `${PLUGIN_DATA}` (including the Claude
+/// alias) anywhere -- the only case that needs a minted data directory.
+fn uses_plugin_data(declarations: &[PluginMcpServer]) -> bool {
+    fn references(value: &str) -> bool {
+        value.contains("${PLUGIN_DATA}") || value.contains("${CLAUDE_PLUGIN_DATA}")
+    }
+    declarations.iter().any(|declaration| {
+        declaration.env.values().any(|value| references(value))
+            || match &declaration.transport {
+                McpTransport::Stdio { command, args, cwd } => {
+                    references(command)
+                        || args.iter().any(|arg| references(arg))
+                        || cwd.as_deref().is_some_and(references)
+                }
+                McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+                    references(url) || headers.values().any(|value| references(value))
+                }
+            }
+    })
+}
+
+/// Top-level package entries the plain copy skips: skills (materialized under
+/// their spec names instead), the manifest / MCP files (install metadata),
+/// and the component directories this build does not import.
+const PACKAGE_COPY_EXCLUDED: &[&str] = &[
+    "skills",
+    "commands",
+    "agents",
+    "hooks",
+    "plugin.json",
+    "mcp.json",
+];
+
+/// Copy a manifest layout's non-skill package content into the version
+/// directory, preserving relative paths so `${PLUGIN_ROOT}` / a relative
+/// `cwd` resolve inside the materialized package. Hidden entries carry the
+/// manifests (`.claude-plugin`, `.mcp.json`, `.claude`) and are skipped.
+fn copy_package_content(source: &Path, staging: &Path) -> Result<(), String> {
+    let entries =
+        fs::read_dir(source).map_err(|e| format!("read `{}` failed: {e}", source.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| format!("read an entry under `{}` failed: {e}", source.display()))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || PACKAGE_COPY_EXCLUDED.contains(&name.as_ref()) {
+            continue;
+        }
+        let src = entry.path();
+        let meta = fs::symlink_metadata(&src)
+            .map_err(|e| format!("stat `{}` failed: {e}", src.display()))?;
+        if is_linked(&meta) {
+            return Err(format!(
+                "`{}` is a symlink / junction; plugin sources must be self-contained",
+                src.display()
+            ));
+        }
+        let dst = staging.join(entry.file_name());
+        if meta.is_dir() {
+            copy_dir_rejecting_links(&src, &dst, 0)?;
+        } else if meta.is_file() {
+            fs::copy(&src, &dst).map_err(|e| format!("copy `{}` failed: {e}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Recursively copy a skill directory into the staging tree, REFUSING any
 /// symlink / junction (ADR-0161 Decision 3: every component file must resolve
 /// inside the plugin root). Unlike the loose-import copy, which follows links
@@ -536,6 +1231,27 @@ fn fs_failure(op: &str, path: &Path, e: std::io::Error) -> PluginError {
 mod tests {
     use super::*;
 
+    /// A live config backed by a temp app-config file and the in-memory
+    /// keychain mock, so unit tests never touch the OS credential store.
+    fn test_live(root: &Path) -> LiveProviderConfig {
+        crate::provider::keychain::pin_mock_keyring();
+        LiveProviderConfig::new(
+            crate::provider::keychain::KeychainStore::new(),
+            root.join("app-config.json"),
+        )
+    }
+
+    /// The pre-#1757 install call shape: a fresh live target and no host-env
+    /// opt-ins.
+    fn install_local(
+        plugins: &Path,
+        source: &Path,
+        name: Option<&str>,
+    ) -> Result<InstallReport, PluginError> {
+        let live = test_live(plugins);
+        install_local_dir(plugins, source, name, &live, &[])
+    }
+
     fn put_skill(root: &Path, dir: &str, name: &str, body: &str) -> std::path::PathBuf {
         let d = root.join(dir);
         fs::create_dir_all(&d).unwrap();
@@ -555,7 +1271,7 @@ mod tests {
         let plugins = tempfile::tempdir().unwrap();
 
         let report =
-            install_local_dir(plugins.path(), source.path(), Some("Data Tools")).expect("install");
+            install_local(plugins.path(), source.path(), Some("Data Tools")).expect("install");
         assert_eq!(report.plugin.slug, "data-tools");
         assert_eq!(report.plugin.display_name, "Data Tools");
         assert_eq!(report.plugin.components.skills.len(), 2);
@@ -603,6 +1319,8 @@ mod tests {
             origin.clone(),
             Some("hello-world"),
             None,
+            &test_live(plugins.path()),
+            &[],
         )
         .expect("install");
         assert_eq!(report.plugin.slug, "hello-world");
@@ -616,8 +1334,7 @@ mod tests {
         put_skill(source.path(), "bad", "Bad Name", "Body.\n");
         let plugins = tempfile::tempdir().unwrap();
 
-        let report =
-            install_local_dir(plugins.path(), source.path(), Some("tools")).expect("install");
+        let report = install_local(plugins.path(), source.path(), Some("tools")).expect("install");
         assert_eq!(report.plugin.components.skills.len(), 1);
         assert_eq!(report.skipped.len(), 1);
         assert_eq!(report.skipped[0].dir, "bad");
@@ -630,7 +1347,7 @@ mod tests {
         put_skill(source.path(), "two", "same-name", "Body.\n");
         let plugins = tempfile::tempdir().unwrap();
 
-        match install_local_dir(plugins.path(), source.path(), Some("tools")) {
+        match install_local(plugins.path(), source.path(), Some("tools")) {
             Err(PluginError::DuplicateSkillNames(names)) => assert_eq!(names, "same-name"),
             other => panic!("expected duplicate refusal, got {other:?}"),
         }
@@ -642,14 +1359,14 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         put_skill(source.path(), "s", "s-skill", "Body.\n");
         let plugins = tempfile::tempdir().unwrap();
-        install_local_dir(plugins.path(), source.path(), Some("tools")).expect("first install");
+        install_local(plugins.path(), source.path(), Some("tools")).expect("first install");
 
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("Tools")),
+            install_local(plugins.path(), source.path(), Some("Tools")),
             Err(PluginError::SlugConflict(slug)) if slug == "tools"
         ));
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("技能")),
+            install_local(plugins.path(), source.path(), Some("技能")),
             Err(PluginError::InvalidSlug(_))
         ));
     }
@@ -659,7 +1376,7 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let plugins = tempfile::tempdir().unwrap();
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            install_local(plugins.path(), source.path(), Some("tools")),
             Err(PluginError::NoSkills(_))
         ));
     }
@@ -676,7 +1393,7 @@ mod tests {
         let corrupt = b"{ not valid plugin json";
         fs::write(plugins.path().join(INSTALLED_FILE_NAME), corrupt).unwrap();
 
-        match install_local_dir(plugins.path(), source.path(), Some("tools")) {
+        match install_local(plugins.path(), source.path(), Some("tools")) {
             Err(PluginError::RecordCorrupt(_)) => {}
             other => panic!("expected record refusal, got {other:?}"),
         }
@@ -737,8 +1454,7 @@ mod tests {
         }
         let plugins = tempfile::tempdir().unwrap();
 
-        let report =
-            install_local_dir(plugins.path(), source.path(), Some("tools")).expect("install");
+        let report = install_local(plugins.path(), source.path(), Some("tools")).expect("install");
         assert_eq!(report.plugin.components.skills.len(), 1);
         assert_eq!(report.skipped.len(), 1);
         assert_eq!(report.skipped[0].dir, "linked");
@@ -755,7 +1471,7 @@ mod tests {
         }
         let plugins = tempfile::tempdir().unwrap();
 
-        let result = install_local_dir(plugins.path(), source.path(), Some("tools"));
+        let result = install_local(plugins.path(), source.path(), Some("tools"));
         assert!(matches!(result, Err(PluginError::FileFailure(_))));
         assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
         assert!(
@@ -770,7 +1486,7 @@ mod tests {
         put_skill(source.path(), "s", "sql-coach", "Body.\n");
         let plugins = tempfile::tempdir().unwrap();
         let report =
-            install_local_dir(plugins.path(), source.path(), Some("data-tools")).expect("install");
+            install_local(plugins.path(), source.path(), Some("data-tools")).expect("install");
 
         let scan = list_plugin_skills(plugins.path());
         assert!(scan.error.is_none());
@@ -790,7 +1506,7 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         put_skill(source.path(), "s", "sql-coach", "Body.\n");
         let plugins = tempfile::tempdir().unwrap();
-        install_local_dir(plugins.path(), source.path(), Some("data-tools")).expect("install");
+        install_local(plugins.path(), source.path(), Some("data-tools")).expect("install");
         let mut installed = read_installed(plugins.path()).unwrap();
         installed.plugins[0].enabled = false;
         write_installed(plugins.path(), &installed).unwrap();
@@ -822,7 +1538,7 @@ mod tests {
         assert_eq!(preview.slug, "data-tools");
         assert_eq!(preview.skills.len(), 1);
 
-        let report = install_local_dir(plugins.path(), source.path(), None).expect("install");
+        let report = install_local(plugins.path(), source.path(), None).expect("install");
         assert_eq!(report.plugin.slug, "data-tools");
         assert_eq!(report.plugin.display_name, "Data Tools");
         assert_eq!(report.plugin.version, "1.2.3");
@@ -846,7 +1562,7 @@ mod tests {
         let plugins = tempfile::tempdir().unwrap();
 
         let report =
-            install_local_dir(plugins.path(), source.path(), Some("My Tools")).expect("install");
+            install_local(plugins.path(), source.path(), Some("My Tools")).expect("install");
         assert_eq!(report.plugin.display_name, "My Tools");
         assert_eq!(report.plugin.slug, "my-tools");
     }
@@ -877,7 +1593,7 @@ mod tests {
         assert_eq!(preview.suggested_name, "Agent Bundle");
         assert!(preview.unsupported.is_empty());
 
-        let report = install_local_dir(plugins.path(), source.path(), None).expect("install");
+        let report = install_local(plugins.path(), source.path(), None).expect("install");
         assert_eq!(report.plugin.slug, "agent-bundle");
         assert_eq!(report.plugin.version, "0.9.0");
     }
@@ -898,7 +1614,7 @@ mod tests {
             preview_local_dir(source.path()).unwrap().suggested_name,
             "Data Tools"
         );
-        let report = install_local_dir(plugins.path(), source.path(), None).expect("install");
+        let report = install_local(plugins.path(), source.path(), None).expect("install");
         assert_eq!(report.plugin.version, "1.2.3");
     }
 
@@ -943,7 +1659,7 @@ mod tests {
         let plugins = tempfile::tempdir().unwrap();
 
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            install_local(plugins.path(), source.path(), Some("tools")),
             Err(PluginError::InvalidManifest(_))
         ));
         assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
@@ -962,7 +1678,7 @@ mod tests {
         let plugins = tempfile::tempdir().unwrap();
 
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            install_local(plugins.path(), source.path(), Some("tools")),
             Err(PluginError::InvalidManifest(_))
         ));
         assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
@@ -974,7 +1690,7 @@ mod tests {
         put_manifest(source.path(), ".claude-plugin/plugin.json", CLAUDE_MANIFEST);
         let plugins = tempfile::tempdir().unwrap();
 
-        match install_local_dir(plugins.path(), source.path(), Some("tools")) {
+        match install_local(plugins.path(), source.path(), Some("tools")) {
             Err(PluginError::NoSkills(detail)) => {
                 assert!(detail.contains("no skill directories"), "got: {detail}")
             }
@@ -998,7 +1714,7 @@ mod tests {
             .collect();
         assert!(names.contains(&"alpha") && names.contains(&"beta"));
 
-        let report = install_local_dir(plugins.path(), source.path(), None).expect("install");
+        let report = install_local(plugins.path(), source.path(), None).expect("install");
         assert_eq!(report.plugin.components.skills.len(), 2);
     }
 
@@ -1021,7 +1737,7 @@ mod tests {
             Err(PluginError::InvalidManifest(_))
         ));
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            install_local(plugins.path(), source.path(), Some("tools")),
             Err(PluginError::InvalidManifest(_))
         ));
         assert_eq!(fs::read_dir(plugins.path()).unwrap().count(), 0);
@@ -1057,10 +1773,416 @@ mod tests {
         let plugins = tempfile::tempdir().unwrap();
 
         assert!(matches!(
-            install_local_dir(plugins.path(), source.path(), Some("tools")),
+            install_local(plugins.path(), source.path(), Some("tools")),
             Err(PluginError::InvalidManifest(_))
         ));
         assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
         assert_eq!(fs::read_dir(plugins.path()).unwrap().count(), 0);
+    }
+
+    // --- MCP components (#1757) ------------------------------------------
+
+    fn mcp_source(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let source = tempfile::tempdir().unwrap();
+        for (rel, body) in files {
+            put_manifest(source.path(), rel, body);
+        }
+        source
+    }
+
+    fn install_with(
+        plugins: &Path,
+        source: &Path,
+        live: &LiveProviderConfig,
+        reads: &[PluginMcpHostRead],
+    ) -> Result<InstallReport, PluginError> {
+        install_local_dir(plugins, source, Some("Data Tools"), live, reads)
+    }
+
+    #[test]
+    fn mcp_only_plugin_installs_and_records_ownership() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"github":{"type":"stdio","command":"npx","args":["-y","gh"]}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+
+        let report =
+            install_with(plugins.path(), source.path(), &live, &[]).expect("mcp-only install");
+        assert!(report.plugin.components.skills.is_empty());
+        assert_eq!(report.plugin.components.mcp_servers.len(), 1);
+        let component = &report.plugin.components.mcp_servers[0];
+        assert_eq!(component.declared_name, "github");
+
+        let servers = live.mcp_servers();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].id, component.server_id);
+        assert_eq!(servers[0].display_name, "Data Tools / github");
+        match &servers[0].transport {
+            McpTransport::Stdio { command, .. } => assert_eq!(command, "npx"),
+            other => panic!("expected stdio, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plugin_root_and_data_expand_and_cwd_is_honored() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/srv","args":["--data=${PLUGIN_DATA}"],"cwd":"./work","env":{"CACHE":"${PLUGIN_DATA}/cache"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let report = install_with(plugins.path(), source.path(), &live, &[]).expect("install");
+
+        let root = plugins
+            .path()
+            .join(&report.plugin.id)
+            .join("versions")
+            .join(&report.plugin.active_version);
+        let data = plugins.path().join(&report.plugin.id).join("data");
+        assert!(data.is_dir(), "the plugin data directory is minted");
+
+        let server = &live.mcp_servers()[0];
+        match &server.transport {
+            McpTransport::Stdio { command, args, cwd } => {
+                assert_eq!(Path::new(command), root.join("bin").join("srv"));
+                assert!(args[0].starts_with(&format!("--data={}", data.display())));
+                assert_eq!(
+                    cwd.as_deref().map(Path::new),
+                    Some(root.join("work").as_path())
+                );
+            }
+            other => panic!("expected stdio, got {other:?}"),
+        }
+        assert_eq!(
+            server.env.get("CACHE"),
+            Some(&format!("{}/cache", data.display()))
+        );
+    }
+
+    #[test]
+    fn a_secret_literal_refuses_the_install_without_writes() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"GITHUB_TOKEN":"literal-secret"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+
+        assert!(matches!(
+            install_with(plugins.path(), source.path(), &live, &[]),
+            Err(PluginError::SecretLiteral(_))
+        ));
+        assert!(read_installed(plugins.path()).unwrap().plugins.is_empty());
+        assert!(live.mcp_servers().is_empty());
+        assert_eq!(
+            fs::read_dir(plugins.path()).unwrap().count(),
+            0,
+            "a refusal writes no plugin directory"
+        );
+
+        let header = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"http","url":"https://x.test/mcp","headers":{"Authorization":"Bearer literal"}}}"#,
+            ),
+        ]);
+        assert!(matches!(
+            preview_local_dir(header.path()),
+            Err(PluginError::SecretLiteral(_))
+        ));
+    }
+
+    #[test]
+    fn an_unselected_placeholder_stays_unset_and_declares_the_secret_key() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"GITHUB_TOKEN":"${GITHUB_TOKEN}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        install_with(plugins.path(), source.path(), &live, &[]).expect("install");
+
+        let server = &live.mcp_servers()[0];
+        assert!(
+            server.env.is_empty(),
+            "an unset placeholder is not persisted"
+        );
+        assert_eq!(server.keychain_env_keys, vec!["GITHUB_TOKEN"]);
+    }
+
+    #[test]
+    fn an_opted_in_env_read_writes_the_secret_to_the_keychain() {
+        const VAR: &str = "TTD_PLUGIN_TEST_TOKEN_1757";
+        std::env::set_var(VAR, "s3cret");
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"GITHUB_TOKEN":"${TTD_PLUGIN_TEST_TOKEN_1757}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let reads = vec![PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "GITHUB_TOKEN".into(),
+            var: VAR.into(),
+        }];
+        install_with(plugins.path(), source.path(), &live, &reads).expect("install");
+        std::env::remove_var(VAR);
+
+        let server = &live.mcp_servers()[0];
+        assert!(server.env.is_empty(), "the secret never enters the config");
+        assert_eq!(server.keychain_env_keys, vec!["GITHUB_TOKEN"]);
+    }
+
+    #[test]
+    fn a_cwd_parent_dir_escape_is_refused_at_install() {
+        // `./a/../../x` passes the parse-time grammar (the `./` prefix is
+        // legal) and the built-in escape scan (no built-in reference): the
+        // install-side parent-component check in `resolve_cwd` is the only
+        // rejection point for this shape, so pin it end to end.
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","cwd":"./a/../../x"}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+
+        let err = install_with(plugins.path(), source.path(), &live, &[])
+            .expect_err("the escape must be refused");
+        assert!(
+            err.to_string().contains("escapes the plugin package"),
+            "got: {err}"
+        );
+        assert!(live.mcp_servers().is_empty(), "nothing is persisted");
+        // The refusal happens at resolve, before any copy: the plugins root
+        // holds no materialized content.
+        let entries: Vec<_> = fs::read_dir(plugins.path()).unwrap().collect();
+        assert!(entries.is_empty(), "no staged content survives");
+    }
+
+    #[test]
+    fn a_record_write_failure_rolls_back_the_mcp_install() {
+        // A directory at the record's atomic-write temp path makes the
+        // record write fail AFTER the registry entry and keychain value are
+        // already persisted -- the late-failure rollback tier no other test
+        // reaches. Everything the install wrote must be undone.
+        use crate::plugins::INSTALLED_FILE_NAME;
+        const VAR: &str = "TTD_PLUGIN_TEST_ROLLBACK_1757";
+        std::env::set_var(VAR, "s3cret");
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"GITHUB_TOKEN":"${TTD_PLUGIN_TEST_ROLLBACK_1757}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        // write_str_atomic creates `<record>.tmp` before renaming; a
+        // directory there makes the create fail, so the record write fails
+        // while the registry and keychain already hold the install's writes.
+        fs::create_dir_all(plugins.path().join(format!("{INSTALLED_FILE_NAME}.tmp"))).unwrap();
+        let reads = vec![PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "GITHUB_TOKEN".into(),
+            var: VAR.into(),
+        }];
+
+        let err = install_with(plugins.path(), source.path(), &live, &reads)
+            .expect_err("the record write must fail");
+        std::env::remove_var(VAR);
+        assert!(
+            err.to_string().contains("write plugin record failed"),
+            "got: {err}"
+        );
+
+        // The rollback removed the registry entry and the materialized
+        // directory; the plugins root holds only the live config fixture
+        // and the blocking temp dir (no record was ever renamed into place).
+        assert!(live.mcp_servers().is_empty());
+        let mut entries: Vec<String> = fs::read_dir(plugins.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                "app-config.json".to_string(),
+                format!("{INSTALLED_FILE_NAME}.tmp")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_opted_in_env_read_of_a_missing_variable_refuses_the_install() {
+        const VAR: &str = "TTD_PLUGIN_TEST_MISSING_1757";
+        std::env::remove_var(VAR);
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"TOKEN":"${TTD_PLUGIN_TEST_MISSING_1757}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let reads = vec![PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "TOKEN".into(),
+            var: VAR.into(),
+        }];
+        assert!(matches!(
+            install_with(plugins.path(), source.path(), &live, &reads),
+            Err(PluginError::McpConfigRequired(_))
+        ));
+        assert!(live.mcp_servers().is_empty());
+    }
+
+    #[test]
+    fn an_embedded_unselected_placeholder_refuses_the_install() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"mode-${MODE}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        assert!(matches!(
+            install_with(plugins.path(), source.path(), &live, &[]),
+            Err(PluginError::McpConfigRequired(_))
+        ));
+    }
+
+    #[test]
+    fn package_content_is_materialized_for_plugin_root_references() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/srv","cwd":"./work"}}"#,
+            ),
+            ("bin/srv", "#!/bin/sh\n"),
+            ("work/.keep", ""),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let report = install_with(plugins.path(), source.path(), &live, &[]).expect("install");
+
+        let root = plugins
+            .path()
+            .join(&report.plugin.id)
+            .join("versions")
+            .join(&report.plugin.active_version);
+        assert!(root.join("bin").join("srv").is_file());
+        assert!(root.join("work").is_dir());
+        assert!(
+            !plugins.path().join(&report.plugin.id).join("data").exists(),
+            "no PLUGIN_DATA reference -> no data directory"
+        );
+    }
+
+    #[test]
+    fn a_field_placeholder_is_read_only_when_opted_in() {
+        const VAR: &str = "TTD_PLUGIN_TEST_ARG_1757";
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--port=${TTD_PLUGIN_TEST_ARG_1757}"]}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let read = PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Field,
+            key: "args".into(),
+            var: VAR.into(),
+        };
+        // Unselected: the install refuses (a command cannot omit its flag).
+        assert!(matches!(
+            install_with(plugins.path(), source.path(), &live, &[]),
+            Err(PluginError::McpConfigRequired(_))
+        ));
+        assert!(live.mcp_servers().is_empty());
+
+        std::env::set_var(VAR, "8080");
+        install_with(plugins.path(), source.path(), &live, &[read]).expect("install");
+        std::env::remove_var(VAR);
+        let server = &live.mcp_servers()[0];
+        match &server.transport {
+            McpTransport::Stdio { args, .. } => assert_eq!(args, &vec!["--port=8080".to_string()]),
+            other => panic!("expected stdio, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_credential_shaped_field_variable_refuses_the_install() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--token=${API_KEY}"]}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        assert!(matches!(
+            install_with(plugins.path(), source.path(), &live, &[]),
+            Err(PluginError::SecretLiteral(_))
+        ));
+    }
+
+    #[test]
+    fn a_remote_header_placeholder_becomes_a_keychain_key() {
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"web":{"type":"http","url":"https://x.test/mcp","headers":{"Authorization":"Bearer ${WEB_TOKEN}","X-Trace":"on"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        install_with(plugins.path(), source.path(), &live, &[]).expect("install");
+
+        let server = &live.mcp_servers()[0];
+        match &server.transport {
+            McpTransport::Http { headers, .. } => {
+                assert_eq!(headers.get("X-Trace").map(String::as_str), Some("on"));
+                assert!(
+                    !headers.contains_key("Authorization"),
+                    "the secret header never enters the config"
+                );
+            }
+            other => panic!("expected http, got {other:?}"),
+        }
+        assert_eq!(server.keychain_header_keys, vec!["Authorization"]);
     }
 }

@@ -9,7 +9,11 @@ import {
   previewPluginLocalDir,
 } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
-import type { PluginUnsupportedKind } from "../../types/plugins";
+import type {
+  PluginMcpConfigRequest,
+  PluginPreviewMcpTransport,
+  PluginUnsupportedKind,
+} from "../../types/plugins";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -77,6 +81,19 @@ function slugPreview(name: string): string {
     .slice(0, SLUG_MAX);
 }
 
+/** One config request's stable identity (server + face + key + var). */
+function requestKey(request: PluginMcpConfigRequest): string {
+  return [request.server, request.face, request.key, request.var].join("\u0000");
+}
+
+/** The consent row's transport summary: the full stdio command line (+ cwd)
+ *  or the remote URL. Never translated -- these are package values. */
+function transportSummary(transport: PluginPreviewMcpTransport): string {
+  if (transport.kind === "remote") return transport.url;
+  const argv = [transport.command, ...transport.args].join(" ");
+  return transport.cwd ? `${argv}  (cwd: ${transport.cwd})` : argv;
+}
+
 /** The two install surfaces the consent dialog serves (#1754 / #1756). The
  *  GitHub arm carries the user's raw inputs; the backend fetches and scans. */
 export type PluginInstallSource =
@@ -96,6 +113,9 @@ export function PluginInstallDialog({
   const [editedName, setEditedName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  // The `${VAR}` requests the user opted into reading from the host
+  // environment (default: none read -- ADR-0161 Decision 10).
+  const [envReads, setEnvReads] = useState<Set<string>>(new Set());
 
   const {
     data: preview,
@@ -125,6 +145,8 @@ export function PluginInstallDialog({
     (skill) => skill.skip_reason !== null,
   );
   const unsupported = preview?.unsupported ?? [];
+  const mcpServers = preview?.mcp_servers ?? [];
+  const configRequests = mcpServers.flatMap((server) => server.config);
   // The backend's diagnosis of the DEFAULT name; an edited name is validated
   // on confirm (the backend re-normalizes and can refuse), so only the
   // default-name state gates the button upfront.
@@ -134,15 +156,24 @@ export function PluginInstallDialog({
   async function install() {
     setBusy(true);
     setInstallError(null);
+    const reads = configRequests
+      .filter((request) => envReads.has(requestKey(request)))
+      .map((request) => ({
+        server: request.server,
+        face: request.face,
+        key: request.key,
+        var: request.var,
+      }));
     try {
       const report =
         source.kind === "local"
-          ? await installPluginLocalDir(source.dir, name)
+          ? await installPluginLocalDir(source.dir, name, reads)
           : await installPluginGithub(
               source.url,
               source.gitRef,
               source.subdir,
               name,
+              reads,
             );
       onInstalled(report.skipped.length);
     } catch (e) {
@@ -157,7 +188,7 @@ export function PluginInstallDialog({
     !isLoading &&
     preview !== undefined &&
     previewError === null &&
-    installable.length > 0 &&
+    (installable.length > 0 || mcpServers.length > 0) &&
     conflicts.length === 0 &&
     defaultNameError === null;
 
@@ -175,12 +206,12 @@ export function PluginInstallDialog({
             {source.kind === "local" ? (
               <FormattedMessage
                 id="settings.plugins.installDialog.description"
-                defaultMessage="Review the skills that will be installed from this folder."
+                defaultMessage="Review the components that will be installed from this folder."
               />
             ) : (
               <FormattedMessage
                 id="settings.plugins.installDialog.githubDescription"
-                defaultMessage="Review the skills that will be installed from this repository."
+                defaultMessage="Review the components that will be installed from this repository."
               />
             )}
           </DialogDescription>
@@ -233,11 +264,11 @@ export function PluginInstallDialog({
                   defaultMessage="Will install"
                 />
               </p>
-              {installable.length === 0 ? (
+              {installable.length === 0 && mcpServers.length === 0 ? (
                 <p className="text-muted-foreground text-sm">
                   <FormattedMessage
                     id="settings.plugins.installDialog.noSkills"
-                    defaultMessage="No installable skills were found in this folder."
+                    defaultMessage="No installable skills or MCP servers were found in this folder."
                   />
                 </p>
               ) : (
@@ -253,9 +284,87 @@ export function PluginInstallDialog({
                       )}
                     </li>
                   ))}
+                  {mcpServers.map((server) => (
+                    <li key={`mcp:${server.name}`} className="text-sm">
+                      <span className="font-medium">{server.name}</span>
+                      <span className="text-muted-foreground">
+                        {" "}
+                        —{" "}
+                        <FormattedMessage
+                          id="settings.plugins.installDialog.mcpServerLabel"
+                          defaultMessage="MCP server:"
+                        />{" "}
+                        <span className="font-mono text-xs">
+                          {transportSummary(server.transport)}
+                        </span>
+                      </span>
+                    </li>
+                  ))}
                 </ul>
               )}
             </div>
+
+            {configRequests.length > 0 && (
+              <div>
+                <p className="mb-1 text-sm font-medium">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.configHeading"
+                    defaultMessage="Needs configuration"
+                  />
+                </p>
+                <p className="text-muted-foreground mb-1 text-sm">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.configHint"
+                    defaultMessage="Nothing is read from your environment by default. Check a variable to read it from the host environment during install."
+                  />
+                </p>
+                <ul className="space-y-1">
+                  {configRequests.map((request) => {
+                    const key = requestKey(request);
+                    return (
+                      <li key={key} className="text-sm">
+                        <label className="flex cursor-pointer items-start gap-2">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 size-4 shrink-0 cursor-pointer"
+                            checked={envReads.has(key)}
+                            disabled={busy}
+                            onChange={(event) => {
+                              setEnvReads((prev) => {
+                                const next = new Set(prev);
+                                if (event.target.checked) next.add(key);
+                                else next.delete(key);
+                                return next;
+                              });
+                            }}
+                          />
+                          <span>
+                            <FormattedMessage
+                              id="settings.plugins.installDialog.configRequest"
+                              defaultMessage="Read ${var} from the host environment for {key} on {server}"
+                              values={{
+                                var: request.var,
+                                key: request.key,
+                                server: request.server,
+                              }}
+                            />
+                            {request.secret && (
+                              <span className="text-muted-foreground">
+                                {" · "}
+                                <FormattedMessage
+                                  id="settings.plugins.installDialog.configSecret"
+                                  defaultMessage="stored in the keychain"
+                                />
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
 
             {skipped.length > 0 && (
               <div>

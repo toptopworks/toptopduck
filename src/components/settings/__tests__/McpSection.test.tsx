@@ -9,7 +9,7 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { McpSection } from "../McpSection";
 import { upsertMirror } from "../mcp-mirror";
 import { chooseOption, openSelect } from "./helpers";
-import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, probeMcpServer, upsertMcpServer } from "../../../api";
+import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, upsertMcpServer } from "../../../api";
 import type { AppConfig } from "../../../types/app-config";
 import type {
   DiscoveredServer,
@@ -24,6 +24,9 @@ vi.mock("../../../api", () => ({
   clearMcpServerSecret: vi.fn(),
   clearMcpServerHeaderSecret: vi.fn(),
   discoverMcpServers: vi.fn(),
+  // The pane reads the plugin listing to annotate plugin-installed servers
+  // (#1757); an empty listing leaves every row unannotated.
+  listPlugins: vi.fn(async () => ({ plugins: [], error: null })),
   probeMcpServer: vi.fn(),
   upsertMcpServer: vi.fn(),
   setMcpServerSecret: vi.fn(),
@@ -120,6 +123,38 @@ describe("upsertMirror (#659)", () => {
 describe("McpSection (issue #387)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
+  });
+
+  it("annotates a plugin-installed server with its owner (#1757)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [{ declared_name: "github", server_id: "srv-1" }],
+            },
+            enabled: true,
+          },
+          load_error: null,
+        },
+      ],
+      error: null,
+    });
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
   });
 
   it("renders the empty state when no servers are configured", () => {

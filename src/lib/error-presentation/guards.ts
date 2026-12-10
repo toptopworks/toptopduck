@@ -380,6 +380,8 @@ export function isPluginError(e: unknown): e is PluginError {
     case "RefNotFound":
     case "ArchiveInvalid":
     case "DownloadTooLarge":
+    case "SecretLiteral":
+    case "McpConfigRequired":
       return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;

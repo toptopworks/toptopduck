@@ -57,6 +57,7 @@ const installedListing: PluginListing = {
         active_version: "0.1.0",
         components: {
           skills: [{ name: "sql-coach", description: "Coach SQL." }],
+          mcp_servers: [],
         },
         enabled: true,
       },
@@ -74,6 +75,7 @@ const preview: PluginPreview = {
     { dir: "sql", name: "sql-coach", description: "Coach SQL.", skip_reason: null },
     { dir: "bad", name: null, description: null, skip_reason: "invalid name" },
   ],
+  mcp_servers: [],
   unsupported: [],
   conflicts: [],
 };
@@ -138,11 +140,80 @@ describe("PluginsSection", () => {
       expect(vi.mocked(installPluginLocalDir)).toHaveBeenCalledWith(
         "/tmp/plugin",
         "plugin",
+        [],
       ),
     );
     expect(
       await screen.findByText("1 skill was skipped during install."),
     ).toBeTruthy();
+  });
+
+  it("installs an MCP-only plugin and sends only the checked environment reads (#1757)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue({
+      ...preview,
+      skills: [],
+      mcp_servers: [
+        {
+          name: "github",
+          transport: {
+            kind: "stdio",
+            command: "npx",
+            args: ["-y", "gh"],
+            cwd: "./work",
+          },
+          config: [
+            {
+              server: "github",
+              face: "env",
+              key: "GITHUB_TOKEN",
+              var: "TOKEN",
+              secret: true,
+            },
+            {
+              server: "github",
+              face: "header",
+              key: "X-Trace",
+              var: "TRACE",
+              secret: false,
+            },
+          ],
+        },
+      ],
+    });
+    vi.mocked(installPluginLocalDir).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+
+    expect(await screen.findByText("Needs configuration")).toBeTruthy();
+    expect(screen.getByText(/npx -y gh/)).toBeTruthy();
+
+    // The install button is enabled on an MCP-only package, and only the
+    // checked request travels to the backend.
+    fireEvent.click(screen.getByLabelText(/GITHUB_TOKEN/));
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(installPluginLocalDir)).toHaveBeenCalledWith(
+        "/tmp/plugin",
+        "plugin",
+        [
+          {
+            server: "github",
+            face: "env",
+            key: "GITHUB_TOKEN",
+            var: "TOKEN",
+          },
+        ],
+      ),
+    );
   });
 
   it("lists the components the source does not import", async () => {
@@ -231,6 +302,7 @@ describe("PluginsSection", () => {
       expect(vi.mocked(installPluginLocalDir)).toHaveBeenCalledWith(
         "/tmp/plugin",
         "Renamed Tools",
+        [],
       ),
     );
   });
@@ -283,6 +355,7 @@ describe("PluginsSection", () => {
         "main",
         "plugins/demo",
         "hello-world",
+        [],
       ),
     );
   });

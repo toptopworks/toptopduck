@@ -16,8 +16,12 @@ import {
   listSkills,
   getSkillsDir,
   rescanBuiltinCliTools,
+  previewPluginLocalDir,
+  installPluginLocalDir,
+  listPlugins,
 } from "../../../api";
 import type { AppConfig } from "../../../types/app-config";
+import type { InstallReport, PluginPreview } from "../../../types/plugins";
 import type { AdapterEntry } from "../../../types/runtime";
 import type { SettingsSection, WorkspaceExitIntent } from "../sections";
 import { chooseOption, openSelect, renderSettings } from "./helpers";
@@ -50,6 +54,12 @@ vi.mock("../../../api", async (importOriginal) => {
     listSkills: vi.fn(),
     getSkillsDir: vi.fn(),
     rescanBuiltinCliTools: vi.fn(),
+    // The MCP pane reads the plugin listing for owner annotations (#1757);
+    // a bare mock keeps an unvisited pane from touching Tauri.
+    listPlugins: vi.fn(),
+    // The plugins pane's install flow (issue #1757 refresh guard tests).
+    previewPluginLocalDir: vi.fn(),
+    installPluginLocalDir: vi.fn(),
   };
 });
 
@@ -321,6 +331,120 @@ describe("SettingsView (ADR-0075 per-control persistence + rail chrome)", () => 
     await waitFor(() => expect(onCommitAppConfig).toHaveBeenCalledTimes(3));
     expect(onCommitAppConfig.mock.calls[2][0].theme).toBe("light");
     expect(onCommitAppConfig.mock.calls[2][0].engine.threads).toBe(8);
+  });
+
+  // --- Post-install config refresh guard (issue #1757) ---------------------
+
+  const pluginPreviewFixture: PluginPreview = {
+    suggested_name: "Data Tools",
+    slug: "data-tools",
+    slug_error: null,
+    skills: [
+      {
+        dir: "sql",
+        name: "sql-coach",
+        description: "Coach SQL.",
+        skip_reason: null,
+      },
+    ],
+    mcp_servers: [],
+    unsupported: [],
+    conflicts: [],
+  };
+
+  const installReportFixture: InstallReport = {
+    plugin: {
+      id: "opaque",
+      slug: "data-tools",
+      display_name: "Data Tools",
+      source: { kind: "local", data: "/tmp/data-tools" },
+      version: "0.1.0",
+      active_version: "0.1.0",
+      components: {
+        skills: [{ name: "sql-coach", description: "Coach SQL." }],
+        mcp_servers: [],
+      },
+      enabled: true,
+    },
+    skipped: [],
+  };
+
+  it("derives the next commit from disk after a failed post-install re-read (#1757)", async () => {
+    // The install IPC succeeded but the config re-read behind it failed:
+    // the in-memory snapshot lags disk. A commit derived from that snapshot
+    // would write the stale FULL config back and delete the freshly
+    // installed components -- the guard must re-read disk before deriving.
+    const diskConfig = {
+      ...baseConfig,
+      theme: "dark" as const,
+      // A field the stale snapshot does NOT carry, proving which config
+      // the commit payload derived from.
+      engine: { ...baseConfig.engine, threads: 8 },
+    };
+    vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(pluginPreviewFixture);
+    vi.mocked(installPluginLocalDir).mockResolvedValue(installReportFixture);
+    vi.mocked(getAppConfig)
+      .mockRejectedValueOnce(new Error("read failed after install"))
+      .mockResolvedValue(diskConfig);
+    const onCommitAppConfig = vi.fn<CommitFn>().mockResolvedValue(undefined);
+
+    renderView({ onCommitAppConfig, initialSection: "plugins" });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+    await screen.findByText("Will install");
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() =>
+      expect(vi.mocked(installPluginLocalDir)).toHaveBeenCalled(),
+    );
+    // The post-install re-read failed and flagged the snapshot stale.
+    await waitFor(() =>
+      expect(vi.mocked(getAppConfig)).toHaveBeenCalledTimes(1),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    openSelect(screen.getByRole("combobox", { name: "Theme" }));
+    chooseOption("Dark");
+
+    await waitFor(() => expect(onCommitAppConfig).toHaveBeenCalledTimes(1));
+    expect(onCommitAppConfig.mock.calls[0][0].theme).toBe("dark");
+    // The payload carries the disk-only field: the commit derived from the
+    // re-read config, not the stale pre-install snapshot (threads 2).
+    expect(onCommitAppConfig.mock.calls[0][0].engine.threads).toBe(8);
+  });
+
+  it("refuses a commit while the post-install re-read keeps failing (#1757)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(pluginPreviewFixture);
+    vi.mocked(installPluginLocalDir).mockResolvedValue(installReportFixture);
+    vi.mocked(getAppConfig).mockRejectedValue(
+      new Error("read failed after install"),
+    );
+    const onCommitAppConfig = vi.fn<CommitFn>().mockResolvedValue(undefined);
+
+    renderView({ onCommitAppConfig, initialSection: "plugins" });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+    await screen.findByText("Will install");
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() =>
+      expect(vi.mocked(getAppConfig)).toHaveBeenCalledTimes(1),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    openSelect(screen.getByRole("combobox", { name: "Theme" }));
+    chooseOption("Dark");
+
+    // The re-read still fails: the commit is refused instead of deriving
+    // from a snapshot that may lag disk, and the error is surfaced.
+    expect(
+      await screen.findByText("read failed after install"),
+    ).toBeInTheDocument();
+    expect(onCommitAppConfig).not.toHaveBeenCalled();
   });
 
   // --- Sessions directory row (issue #452) ---------------------------------

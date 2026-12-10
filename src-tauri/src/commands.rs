@@ -46,7 +46,9 @@ use crate::persistence::{
     default_sessions_root, scan_sessions_dir, scan_sessions_dir_including_archived,
     validate_sessions_dir, SaveError, SessionMetadata, SessionsRoot, RECIPE_FILE_NAME,
 };
-use crate::plugins::{InstallReport, PluginError, PluginListing, PluginPreview, PluginsRoot};
+use crate::plugins::{
+    InstallReport, PluginError, PluginListing, PluginMcpHostRead, PluginPreview, PluginsRoot,
+};
 use crate::provider::live_config::{ActiveKeyError, LiveProviderConfig};
 use crate::runtime::acp::adapter::{
     detect_adapter, v1_adapters, AdapterId, AdapterSpec, StreamFormat,
@@ -4827,10 +4829,18 @@ pub fn preview_plugin_local_dir(source_dir: String) -> Result<PluginPreview, Plu
 #[tauri::command]
 pub fn install_plugin_local_dir(
     plugins: State<'_, PluginsRoot>,
+    live: State<'_, crate::provider::live_config::LiveProviderConfig>,
     source_dir: String,
     name: String,
+    env_reads: Vec<PluginMcpHostRead>,
 ) -> Result<InstallReport, PluginError> {
-    crate::plugins::install_local_dir(&plugins.0, std::path::Path::new(&source_dir), Some(&name))
+    crate::plugins::install_local_dir(
+        &plugins.0,
+        std::path::Path::new(&source_dir),
+        Some(&name),
+        &live,
+        &env_reads,
+    )
 }
 
 /// Preview a public GitHub repository source (issue #1756): the repository
@@ -4856,14 +4866,25 @@ pub async fn preview_plugin_github(
 #[tauri::command]
 pub async fn install_plugin_github(
     plugins: State<'_, PluginsRoot>,
+    live: State<'_, crate::provider::live_config::LiveProviderConfig>,
     url: String,
     git_ref: String,
     subdir: String,
     name: String,
+    env_reads: Vec<PluginMcpHostRead>,
 ) -> Result<InstallReport, PluginError> {
     let root = plugins.0.clone();
+    let live = live.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::plugins::install_github(&root, &url, &git_ref, &subdir, Some(&name))
+        crate::plugins::install_github(
+            &root,
+            &url,
+            &git_ref,
+            &subdir,
+            Some(&name),
+            &live,
+            &env_reads,
+        )
     })
     .await
     .map_err(|e| PluginError::FileFailure(format!("GitHub install task failed: {e}")))?

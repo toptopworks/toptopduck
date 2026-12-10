@@ -6,6 +6,7 @@ import { GitBranch, PackagePlus, RefreshCw } from "lucide-react";
 
 import { listPlugins } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
+import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { invalidateSkills } from "../../skills/registry";
 import {
   PluginInstallDialog,
@@ -25,9 +26,13 @@ import {
 // diagnosis. The install record is the source of truth -- the pane lists
 // records, never directory-derived guesses.
 
-const PLUGINS_QUERY_KEY = ["plugins"] as const;
-
-export function PluginsSection() {
+export function PluginsSection({
+  onAppConfigChanged,
+}: {
+  /** Re-read the shell's app-config after an install wrote MCP servers in
+   *  Rust (issue #1757); absent in isolated tests. */
+  onAppConfigChanged?: () => void;
+}) {
   const intl = useIntl();
   const queryClient = useQueryClient();
   const { data: listing, error, refetch, isFetching } = useQuery({
@@ -200,6 +205,7 @@ export function PluginsSection() {
             setLastSkipped(skipped);
             void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
             invalidateSkills(queryClient);
+            onAppConfigChanged?.();
           }}
         />
       ) : (

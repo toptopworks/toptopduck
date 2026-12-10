@@ -189,6 +189,8 @@ pub fn install_github(
     git_ref: &str,
     subdir: &str,
     name: Option<&str>,
+    live: &crate::provider::live_config::LiveProviderConfig,
+    env_reads: &[crate::plugins::model::PluginMcpHostRead],
 ) -> Result<InstallReport, PluginError> {
     let spec = parse_source(url, git_ref, subdir)?;
     let temp = tempfile::tempdir().map_err(|e| {
@@ -202,7 +204,15 @@ pub fn install_github(
         subdir: spec.subdir.clone(),
         commit,
     });
-    install_materialized(plugins_root, &root, origin, Some(&spec.repo), name)
+    install_materialized(
+        plugins_root,
+        &root,
+        origin,
+        Some(&spec.repo),
+        name,
+        live,
+        env_reads,
+    )
 }
 
 /// Fetch the spec into `dest` and return the plugin root (the single extracted

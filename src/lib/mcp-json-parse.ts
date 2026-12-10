@@ -228,11 +228,15 @@ function parseTransport(
   config: Record<string, unknown>,
 ): McpTransport {
   if (typeof config.command === "string") {
-    return {
+    const transport: McpTransport = {
       type: "stdio",
       command: config.command,
       args: Array.isArray(config.args) ? config.args.map(String) : [],
     };
+    // Preserve a declared working directory; omit the field when absent so
+    // the normalized shape matches pre-#1757 configs.
+    if (typeof config.cwd === "string") transport.cwd = config.cwd;
+    return transport;
   }
   if (typeof config.url === "string") {
     const rawType = typeof config.type === "string" ? config.type : "http";
@@ -268,6 +272,12 @@ export function configToWebJson(config: McpServerDraft): string {
     entry.type = "stdio";
     entry.command = config.transport.command;
     entry.args = config.transport.args;
+    // Serialize the working directory too: a JSON-mode save round-trips
+    // through this serializer, and dropping the field here would let the
+    // backend's slot replace clear an installed cwd (#1757).
+    if (typeof config.transport.cwd === "string") {
+      entry.cwd = config.transport.cwd;
+    }
 
     // Merge non-secret env values + secret key names (values blanked).
     const kv: Record<string, string> = { ...config.env };
