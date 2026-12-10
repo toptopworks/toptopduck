@@ -105,6 +105,27 @@ pub struct PluginSkillComponent {
     pub description: String,
 }
 
+/// A component kind a source declares but this build does not import
+/// (ADR-0161 Decision 9): commands / agents / hooks are reported on the
+/// consent face, never imported or executed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginUnsupportedKind {
+    Command,
+    Agent,
+    Hook,
+}
+
+/// One declared-but-unsupported component row in the consent preview. The
+/// frontend maps `kind` to the localized reason; the backend never ships UI
+/// wording.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginUnsupportedComponent {
+    pub kind: PluginUnsupportedKind,
+    /// The component's file / directory name (no path).
+    pub name: String,
+}
+
 /// One listing row: the record plus a load-time diagnosis. `load_error` is
 /// `Some` when the record points at a missing / unreadable version or skills
 /// directory -- the plugin still lists (its record is authoritative), but it
@@ -129,8 +150,8 @@ pub struct PluginListing {
 /// confirm dialog lists what will be installed before the user commits.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginPreview {
-    /// The default plugin name (the source directory's file name); the dialog
-    /// seeds its name input with it.
+    /// The default plugin name (the manifest `name` when present, else the
+    /// source directory's file name); the dialog seeds its name input with it.
     pub suggested_name: String,
     /// The normalized slug of `suggested_name`.
     pub slug: String,
@@ -139,6 +160,10 @@ pub struct PluginPreview {
     pub slug_error: Option<String>,
     /// One row per immediate child skill directory.
     pub skills: Vec<PluginPreviewSkill>,
+    /// Components the source declares that this build will not import
+    /// (Claude plugin commands / agents / hooks). Rendered as the consent
+    /// face's "not supported" group.
+    pub unsupported: Vec<PluginUnsupportedComponent>,
     /// Names shared by more than one child (frontmatter `name` collisions):
     /// a non-empty list means the whole install will be refused.
     pub conflicts: Vec<String>,
@@ -200,6 +225,12 @@ pub enum PluginError {
     /// refused and the conflicting names are listed (ADR-0161 Decision 8).
     #[error("duplicate skill names in the plugin: {0}")]
     DuplicateSkillNames(String),
+    /// The source carries a recognized plugin manifest that is unreadable /
+    /// invalid / not the declared layout. A recognized marker is a hard error:
+    /// the installer never falls back to scanning the source as a pure-skills
+    /// directory (that would misread the format's component directories).
+    #[error("invalid plugin manifest: {0}")]
+    InvalidManifest(String),
     /// `installed.json` is corrupt / carries an unsupported format version.
     /// The record is authority, so the install refuses to overwrite it.
     #[error("plugin install record is unusable: {0}")]

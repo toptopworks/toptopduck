@@ -538,6 +538,15 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         },
         { names: e.data },
       );
+    case "InvalidManifest":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.invalidManifest",
+          defaultMessage:
+            "The folder's plugin manifest is unreadable or is not a supported plugin format: {detail}",
+        },
+        { detail: e.data },
+      );
     case "RecordCorrupt":
       return intl.formatMessage({
         id: "error.plugin.recordCorrupt",

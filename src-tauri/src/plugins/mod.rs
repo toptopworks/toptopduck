@@ -4,9 +4,12 @@
 //! Submodules:
 //! - [`model`]: the persisted record + the IPC listing / preview / error types.
 //! - [`store`]: `installed.json` atomic read / write.
-//! - [`install`]: pure-skills directory scan / preview / install, and the
+//! - [`format`]: source-format detection + manifest adaptation (Claude plugin,
+//!   Agent Plugins 1.0, pure-skills directory).
+//! - [`install`]: scan / preview / install over a detected source, and the
 //!   record-driven skill scan with qualified runtime ids.
 
+pub mod format;
 pub mod install;
 pub mod model;
 pub mod store;
@@ -17,8 +20,9 @@ pub use install::{
 pub use model::{
     InstallReport, InstalledPlugins, PluginComponents, PluginEntry, PluginError, PluginListing,
     PluginPreview, PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource,
-    PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
-    INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,
+    PluginUnsupportedComponent, PluginUnsupportedKind, PluginsRoot, SkippedPluginSkill,
+    INITIAL_VERSION, INSTALLED_FILE_NAME, INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME,
+    PLUGIN_SLUG_MAX,
 };
 pub use store::{installed_path, read_installed, write_installed};
 

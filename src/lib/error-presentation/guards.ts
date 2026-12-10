@@ -372,6 +372,7 @@ export function isPluginError(e: unknown): e is PluginError {
     case "SourceUnreadable":
     case "NoSkills":
     case "DuplicateSkillNames":
+    case "InvalidManifest":
     case "RecordCorrupt":
     case "FileFailure":
       return typeof (e as { data?: unknown }).data === "string";

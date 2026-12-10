@@ -1272,17 +1272,18 @@ export async function listPlugins(): Promise<PluginListing> {
   return invoke<PluginListing>("list_plugins");
 }
 
-/** Preview a local pure-skills directory before installing: skills that will
- *  install, those skipped (with the reason), and same-name conflicts. */
+/** Preview a local plugin source (pure-skills directory or either manifest
+ *  layout) before installing: skills that will install, those skipped (with
+ *  the reason), declared-but-unsupported components, and same-name conflicts. */
 export async function previewPluginLocalDir(
   sourceDir: string,
 ): Promise<PluginPreview> {
   return invoke<PluginPreview>("preview_plugin_local_dir", { sourceDir });
 }
 
-/** Install a local pure-skills directory as one plugin. `name` seeds the slug;
- *  a slug conflict / invalid name is a typed refusal the dialog renders for a
- *  rename. */
+/** Install a local plugin source as one plugin. `name` seeds the slug; a slug
+ *  conflict, invalid name, or malformed manifest is a typed refusal the dialog
+ *  renders for a rename/repair. */
 export async function installPluginLocalDir(
   sourceDir: string,
   name: string,

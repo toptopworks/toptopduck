@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { installPluginLocalDir, previewPluginLocalDir } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
+import type { PluginUnsupportedKind } from "../../types/plugins";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -16,14 +17,49 @@ import {
 } from "../ui/dialog";
 import { FieldHint } from "./settings-chrome";
 
-// The install consent face (ADR-0161 Decision 9, issue #1754): previews a
-// local pure-skills folder, lets the user rename the plugin (the slug must be
-// free and usable), and commits the whole-package install. The backend is the
-// authority on normalization; the preview's own `slug` / `slug_error` drive
-// the default-name diagnosis, while an edited name re-derives the hint
-// client-side for display only.
+// The install consent face (ADR-0161 Decision 9, issues #1754/#1755):
+// previews a local plugin folder (pure-skills directory or either manifest
+// layout), lets the user rename the plugin (the slug must be free and usable),
+// lists the components that will not be imported, and commits the whole-package
+// install. The backend is the authority on normalization; the preview's own
+// `slug` / `slug_error` drive the default-name diagnosis, while an edited name
+// re-derives the hint client-side for display only.
 
 const SLUG_MAX = 64;
+
+/** The localized reason a declared component kind is not imported. The
+ *  backend sends only the kind -- UI wording lives here, in both catalogs. */
+function UnsupportedReason({ kind }: { kind: PluginUnsupportedKind }) {
+  switch (kind) {
+    case "command":
+      return (
+        <FormattedMessage
+          id="settings.plugins.installDialog.unsupported.command"
+          defaultMessage="Commands are not imported or executed."
+        />
+      );
+    case "agent":
+      return (
+        <FormattedMessage
+          id="settings.plugins.installDialog.unsupported.agent"
+          defaultMessage="Agents are not imported or executed."
+        />
+      );
+    case "hook":
+      return (
+        <FormattedMessage
+          id="settings.plugins.installDialog.unsupported.hook"
+          defaultMessage="Hooks are not imported or executed."
+        />
+      );
+    default: {
+      const unhandled: never = kind;
+      throw new Error(
+        `unhandled plugin component kind: ${JSON.stringify(unhandled)}`,
+      );
+    }
+  }
+}
 
 /** The runtime slug a name will normalize to -- presentation only, so the
  *  hint shows what the backend will derive. */
@@ -73,6 +109,7 @@ export function PluginInstallDialog({
   const skipped = (preview?.skills ?? []).filter(
     (skill) => skill.skip_reason !== null,
   );
+  const unsupported = preview?.unsupported ?? [];
   // The backend's diagnosis of the DEFAULT name; an edited name is validated
   // on confirm (the backend re-normalizes and can refuse), so only the
   // default-name state gates the button upfront.
@@ -203,6 +240,30 @@ export function PluginInstallDialog({
                     <li key={skill.dir} className="text-muted-foreground text-sm">
                       <span className="font-medium">{skill.dir}</span> —{" "}
                       {skill.skip_reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {unsupported.length > 0 && (
+              <div>
+                <p className="mb-1 text-sm font-medium">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.unsupportedHeading"
+                    defaultMessage="Not supported yet"
+                  />
+                </p>
+                <ul className="space-y-1">
+                  {unsupported.map((item) => (
+                    <li
+                      key={`${item.kind}:${item.name}`}
+                      className="text-muted-foreground text-sm"
+                    >
+                      <span className="font-medium">{item.name}</span> —{" "}
+                      <span>
+                        <UnsupportedReason kind={item.kind} />
+                      </span>
                     </li>
                   ))}
                 </ul>

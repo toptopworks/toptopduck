@@ -10,6 +10,7 @@
   "PluginError": [
     "DuplicateSkillNames",
     "FileFailure",
+    "InvalidManifest",
     "InvalidSlug",
     "NoSkills",
     "RecordCorrupt",
