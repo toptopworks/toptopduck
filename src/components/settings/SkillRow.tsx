@@ -65,6 +65,11 @@ export function SkillRow({
   onDelete,
 }: SkillRowProps) {
   const intl = useIntl();
+  // The plugin master switch (ADR-0161 Decision 13): while the owning plugin
+  // is off the component switch is locked -- `skill.enabled` is the AND of
+  // both layers, so a write here would change nothing visible. The
+  // component's own state is preserved and returns with the plugin.
+  const pluginDisabled = skill.plugin !== null && !skill.plugin.enabled;
   return (
     <div
       data-testid="skill-row"
@@ -99,6 +104,14 @@ export function SkillRow({
           {skill.plugin !== null && (
             <NameBadge>{skill.plugin.display_name}</NameBadge>
           )}
+          {pluginDisabled && (
+            <NameBadge>
+              <FormattedMessage
+                id="settings.skills.pluginDisabled"
+                defaultMessage="Plugin disabled"
+              />
+            </NameBadge>
+          )}
           {skill.covers_builtin && (
             <NameBadge>
               <FormattedMessage
@@ -116,7 +129,7 @@ export function SkillRow({
         <Switch
           className="mr-1.5"
           checked={skill.enabled}
-          disabled={busy}
+          disabled={busy || pluginDisabled}
           onCheckedChange={onToggleEnabled}
           aria-label={intl.formatMessage(
             {

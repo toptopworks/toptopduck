@@ -60,6 +60,10 @@ pub struct SkillPluginRef {
     pub id: String,
     pub slug: String,
     pub display_name: String,
+    /// The plugin-level master switch (ADR-0161 Decision 13). The row's own
+    /// `enabled` is already AND-ed with it; the settings switch reads this
+    /// half to stay writable-looking-but-gated while the plugin is off.
+    pub enabled: bool,
 }
 
 /// One registry skill as it crosses IPC (issue #362). The declaration face

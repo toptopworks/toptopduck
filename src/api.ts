@@ -1273,6 +1273,16 @@ export async function listPlugins(): Promise<PluginListing> {
   return invoke<PluginListing>("list_plugins");
 }
 
+/** Flip one plugin's master switch (ADR-0161 Decision 13): a disabled plugin's
+ *  skills and MCP servers go dormant; component-level state is preserved.
+ *  Returns the fresh listing. */
+export async function setPluginEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<PluginListing> {
+  return invoke<PluginListing>("set_plugin_enabled", { id, enabled });
+}
+
 /** Preview a local plugin source (pure-skills directory or either manifest
  *  layout) before installing: skills that will install, those skipped (with
  *  the reason), declared-but-unsupported components, and same-name conflicts. */

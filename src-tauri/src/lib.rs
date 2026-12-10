@@ -777,6 +777,7 @@ pub fn run() {
             commands::list_skill_sources,
             commands::import_skills,
             commands::list_plugins,
+            commands::set_plugin_enabled,
             commands::preview_plugin_local_dir,
             commands::install_plugin_local_dir,
             commands::preview_plugin_github,

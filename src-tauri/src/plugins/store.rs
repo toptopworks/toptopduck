@@ -10,10 +10,26 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::persistence::io::{write_str_atomic, WritePerms};
 
 use super::model::{InstalledPlugins, PluginError, INSTALLED_FILE_NAME, INSTALLED_FORMAT_VERSION};
+
+/// Serializes the installed-record read-modify-write. The local-dir command
+/// runs on the main thread while the GitHub commands run on the blocking
+/// pool, so the writers can overlap; this lock keeps one writer at a time
+/// for every caller (installs, the enable toggle, and the #1759 update path),
+/// the same shape as SAVE_ENTRY_LOCK in persistence::memory.
+static INSTALL_RECORD_LOCK: std::sync::Mutex<()> = Mutex::new(());
+
+/// Hold the record lock for a read-modify-write. Poisoning is treated as a
+/// panic in an earlier writer -- this writer still owns the on-disk state.
+pub(crate) fn lock_install_record() -> MutexGuard<'static, ()> {
+    INSTALL_RECORD_LOCK
+        .lock()
+        .expect("plugins install lock poisoned")
+}
 
 /// The record file path under a plugins root.
 pub fn installed_path(root: &Path) -> PathBuf {
@@ -56,6 +72,28 @@ pub fn read_installed(root: &Path) -> Result<InstalledPlugins, PluginError> {
         )));
     }
     Ok(file)
+}
+
+/// Flip one record's master switch (ADR-0161 Decision 13). A missing id is a
+/// no-op -- another window may have uninstalled the plugin between the
+/// listing read and the toggle; the caller re-reads the listing either way.
+/// A corrupt record stays a typed refusal: the toggle never overwrites state
+/// it could not read.
+pub fn set_plugin_enabled(root: &Path, id: &str, enabled: bool) -> Result<(), PluginError> {
+    let _guard = lock_install_record();
+    let mut file = read_installed(root)?;
+    match file.plugins.iter_mut().find(|plugin| plugin.id == id) {
+        Some(record) if record.enabled != enabled => {
+            record.enabled = enabled;
+            write_installed(root, &file)?;
+        }
+        Some(_) => {}
+        None => log::warn!(
+            target: "plugins",
+            "enable toggle: no installed plugin with id `{id}`"
+        ),
+    }
+    Ok(())
 }
 
 /// Write the install record atomically, creating the plugins root first.
@@ -109,6 +147,52 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = InstalledPlugins::empty();
         write_installed(tmp.path(), &file).expect("write");
+        assert_eq!(read_installed(tmp.path()).unwrap(), file);
+    }
+
+    /// The record shape a toggle test needs: id + the master switch, with
+    /// every other field at a harmless default.
+    fn record(id: &str, enabled: bool) -> super::super::model::PluginRecord {
+        super::super::model::PluginRecord {
+            id: id.into(),
+            slug: id.into(),
+            display_name: id.into(),
+            source: super::super::model::PluginSource::Local("/tmp/src".into()),
+            version: "0.1.0".into(),
+            active_version: "0.1.0".into(),
+            components: super::super::model::PluginComponents::default(),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn set_plugin_enabled_flips_one_record_and_persists() {
+        // ADR-0161 Decision 13: the toggle is a record write, not a runtime
+        // flag -- a fresh read (the restart) sees the same state, and the
+        // sibling plugin keeps its own switch.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut file = InstalledPlugins::empty();
+        file.plugins.push(record("one", true));
+        file.plugins.push(record("two", true));
+        write_installed(tmp.path(), &file).unwrap();
+
+        set_plugin_enabled(tmp.path(), "one", false).expect("disable");
+
+        let fresh = read_installed(tmp.path()).unwrap();
+        assert!(!fresh.plugins[0].enabled, "the flip survives the restart");
+        assert!(fresh.plugins[1].enabled, "the sibling is untouched");
+    }
+
+    #[test]
+    fn set_plugin_enabled_on_a_missing_id_is_a_no_op() {
+        // A stale listing (another window uninstalled) must not error the
+        // toggle or invent a record.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut file = InstalledPlugins::empty();
+        file.plugins.push(record("one", true));
+        write_installed(tmp.path(), &file).unwrap();
+
+        set_plugin_enabled(tmp.path(), "gone", false).expect("no-op");
         assert_eq!(read_installed(tmp.path()).unwrap(), file);
     }
 }

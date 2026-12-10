@@ -97,6 +97,33 @@ describe("SkillsSection (issue #362)", () => {
     vi.mocked(rescanBuiltinCliTools).mockResolvedValue(scanResult());
   });
 
+  it("locks a plugin component switch while its plugin is off (#1758)", async () => {
+    // ADR-0161 Decision 13: the row's `enabled` is the AND of both layers, so
+    // the switch must not offer a write that cannot land.
+    vi.mocked(listSkills).mockResolvedValue({
+      skills: [
+        skillEntry("data-tools:sql-coach", {
+          acquired: "plugin",
+          enabled: false,
+          plugin: {
+            id: "opaque",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            enabled: false,
+          },
+        }),
+      ],
+      ignored: [],
+      root_error: null,
+    });
+    renderPane();
+
+    expect(await screen.findByText("Plugin disabled")).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: /Enable skill/ }),
+    ).toBeDisabled();
+  });
+
   it("skips the stale config sync when the mount rescan lands after a user write", async () => {
     // The write-generation guard (the CliSection #683 contract) on this
     // pane: the mount rescan read the config BEFORE the toggle's write,

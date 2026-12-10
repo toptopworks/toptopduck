@@ -84,8 +84,10 @@ pub(crate) struct SkillInvocationCtx<'a> {
     /// The plugins root: the qualified-id arm of the same resolution reads
     /// the install record here (ADR-0161 Decision 5).
     pub plugins_root: &'a std::path::Path,
-    /// The machine-level disabled skill ids (ADR-0118 enable axis) -- the
-    /// invocation eligibility gate. A plain slice (registry-sized volume).
+    /// The machine-level disabled skill ids (ADR-0118 enable axis) plus the
+    /// qualified ids of every component of a disabled plugin (ADR-0161
+    /// Decision 13) -- the invocation eligibility gate. A plain slice
+    /// (registry-sized volume).
     pub disabled: &'a [String],
 }
 
