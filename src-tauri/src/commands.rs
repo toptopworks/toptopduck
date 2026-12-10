@@ -4819,9 +4819,11 @@ pub fn list_plugins(plugins: State<'_, PluginsRoot>) -> PluginListing {
 }
 
 /// Flip one plugin's master switch (ADR-0161 Decision 13): a disabled
-/// plugin's skills leave the listing and the new-session seed, and its MCP
-/// servers leave the turn's effective set. Component-level state is preserved
-/// untouched. Returns the fresh listing -- the record stays the authority.
+/// plugin's skills go dormant -- they stay in the settings listing with the
+/// switch locked, leave the new-session seed, and are refused at the
+/// invocation gate -- and its MCP servers leave the turn's effective set.
+/// Component-level state is preserved untouched. Returns the fresh listing
+/// -- the record stays the authority.
 #[tauri::command]
 pub fn set_plugin_enabled(
     plugins: State<'_, PluginsRoot>,

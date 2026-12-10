@@ -216,9 +216,10 @@ export function PluginsSection({
                 )}
               </div>
               {/* The master switch (ADR-0161 Decision 13): off means every
-                  component is dormant -- skills leave the listing / seed and
-                  MCP servers leave the turn's effective set. Component-level
-                  state is preserved and returns on re-enable. */}
+                  component is dormant -- skills stay in the settings listing
+                  gated (seed and invocation refuse them) and MCP servers
+                  leave the turn's effective set. Component-level state is
+                  preserved and returns on re-enable. */}
               <Switch
                 className="mt-0.5"
                 checked={plugin.enabled}

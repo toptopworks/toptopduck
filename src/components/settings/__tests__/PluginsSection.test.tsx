@@ -14,6 +14,7 @@ import {
   previewPluginLocalDir,
   setPluginEnabled,
 } from "../../../api";
+import { invalidateSkills } from "../../../skills/registry";
 import type { PluginListing, PluginPreview } from "../../../types/plugins";
 
 // The pane drives everything through IPC + the directory picker; mock both so
@@ -29,6 +30,14 @@ vi.mock("../../../api", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
 }));
+// The toggle's only coupling to the skills pane is the registry invalidation
+// (#1758): spy it so a dropped call fails this suite instead of leaving the
+// skills registry stale.
+vi.mock("../../../skills/registry", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../skills/registry")>();
+  return { ...actual, invalidateSkills: vi.fn() };
+});
 
 function renderPane() {
   const client = new QueryClient({
@@ -90,6 +99,7 @@ describe("PluginsSection", () => {
     vi.mocked(previewPluginGithub).mockReset();
     vi.mocked(installPluginGithub).mockReset();
     vi.mocked(setPluginEnabled).mockReset();
+    vi.mocked(invalidateSkills).mockReset();
     vi.mocked(dialogPlugin.open).mockReset();
   });
 
@@ -129,6 +139,9 @@ describe("PluginsSection", () => {
       expect(vi.mocked(setPluginEnabled)).toHaveBeenCalledWith("opaque", false),
     );
     expect(await screen.findByText("Disabled")).toBeTruthy();
+    // The skills pane learns about the flip only through this invalidation;
+    // dropping it was a surviving mutant before this pin.
+    expect(vi.mocked(invalidateSkills)).toHaveBeenCalledTimes(1);
   });
 
   it("surfaces a corrupt install record instead of an empty install", async () => {

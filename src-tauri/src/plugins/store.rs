@@ -151,16 +151,35 @@ mod tests {
     }
 
     /// The record shape a toggle test needs: id + the master switch, with
-    /// every other field at a harmless default.
+    /// every other field populated -- a Github source, a skill, and an MCP
+    /// server -- so the round-trip pins component-field preservation, not
+    /// just the switch flip over defaults.
     fn record(id: &str, enabled: bool) -> super::super::model::PluginRecord {
         super::super::model::PluginRecord {
             id: id.into(),
             slug: id.into(),
             display_name: id.into(),
-            source: super::super::model::PluginSource::Local("/tmp/src".into()),
+            source: super::super::model::PluginSource::Github(
+                super::super::model::PluginGithubSource {
+                    owner: "toptopworks".into(),
+                    repo: "data-tools".into(),
+                    git_ref: Some("v1".into()),
+                    subdir: Some("pkg".into()),
+                    commit: "abc123".into(),
+                },
+            ),
             version: "0.1.0".into(),
             active_version: "0.1.0".into(),
-            components: super::super::model::PluginComponents::default(),
+            components: super::super::model::PluginComponents {
+                skills: vec![super::super::model::PluginSkillComponent {
+                    name: "sql-coach".into(),
+                    description: "Coach SQL.".into(),
+                }],
+                mcp_servers: vec![super::super::model::PluginMcpComponent {
+                    declared_name: "github".into(),
+                    server_id: crate::mcp::config::McpServerId("srv-1".into()),
+                }],
+            },
             enabled,
         }
     }
@@ -169,18 +188,28 @@ mod tests {
     fn set_plugin_enabled_flips_one_record_and_persists() {
         // ADR-0161 Decision 13: the toggle is a record write, not a runtime
         // flag -- a fresh read (the restart) sees the same state, and the
-        // sibling plugin keeps its own switch.
+        // sibling plugin keeps its own switch. The populated fixture pins
+        // preservation: a disable-then-enable cycle must return the record
+        // exactly as it started, every component field included.
         let tmp = tempfile::tempdir().unwrap();
         let mut file = InstalledPlugins::empty();
         file.plugins.push(record("one", true));
         file.plugins.push(record("two", true));
         write_installed(tmp.path(), &file).unwrap();
+        let before = file.plugins[0].clone();
 
         set_plugin_enabled(tmp.path(), "one", false).expect("disable");
 
         let fresh = read_installed(tmp.path()).unwrap();
         assert!(!fresh.plugins[0].enabled, "the flip survives the restart");
         assert!(fresh.plugins[1].enabled, "the sibling is untouched");
+
+        set_plugin_enabled(tmp.path(), "one", true).expect("re-enable");
+        assert_eq!(
+            read_installed(tmp.path()).unwrap().plugins[0],
+            before,
+            "the round-trip preserves every component field"
+        );
     }
 
     #[test]
