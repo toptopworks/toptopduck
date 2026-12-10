@@ -361,10 +361,14 @@ describe("SettingsView (ADR-0075 per-control persistence + rail chrome)", () => 
       version: "0.1.0",
       active_version: "0.1.0",
       components: {
-        skills: [{ name: "sql-coach", description: "Coach SQL." }],
+        skills: [
+          { name: "sql-coach", description: "Coach SQL.", digest: "digest-a" },
+        ],
         mcp_servers: [],
       },
       enabled: true,
+      content_digest: "package-digest",
+      previous: null,
     },
     skipped: [],
   };

@@ -17,21 +17,24 @@ pub mod github;
 pub mod install;
 pub mod model;
 pub mod store;
+pub mod update;
 
 pub use github::{install_github, parse_source, preview_github, GithubSpec};
 pub use install::{
     install_local_dir, list_plugin_skills, plugin_load_error, preview_local_dir, PluginSkillScan,
 };
 pub use model::{
-    InstallReport, InstalledPlugins, PluginComponents, PluginEntry, PluginError,
+    InstallReport, InstalledPlugins, PluginComponents, PluginDiff, PluginEntry, PluginError,
     PluginGithubSource, PluginListing, PluginMcpComponent, PluginMcpConfigFace,
     PluginMcpConfigRequest, PluginMcpHostRead, PluginMcpServer, PluginPreview,
     PluginPreviewMcpServer, PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord,
     PluginSkillComponent, PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind,
-    PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
-    INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,
+    PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot, PluginsRoot, SkippedPluginSkill,
+    INITIAL_VERSION, INSTALLED_FILE_NAME, INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME,
+    PLUGIN_SLUG_MAX,
 };
 pub use store::{installed_path, read_installed, write_installed};
+pub use update::{check_update, rollback_plugin, update_plugin};
 
 /// The plugin page's listing: every installed record plus the record-file and
 /// per-plugin load diagnosis the page renders.
@@ -230,10 +233,14 @@ mod tests {
                     .map(|name| model::PluginMcpComponent {
                         declared_name: (*name).into(),
                         server_id: crate::mcp::config::McpServerId((*name).into()),
+                        declaration: None,
+                        resolved: None,
                     })
                     .collect(),
             },
             enabled,
+            content_digest: String::new(),
+            previous: None,
         }
     }
 
@@ -284,11 +291,13 @@ mod tests {
         off.components.skills = vec![model::PluginSkillComponent {
             name: "sql-coach".into(),
             description: "Coach SQL.".into(),
+            digest: String::new(),
         }];
         let mut on = plugin("on", true, &[]);
         on.components.skills = vec![model::PluginSkillComponent {
             name: "pdf-tools".into(),
             description: "PDF.".into(),
+            digest: String::new(),
         }];
         write_plugins(tmp.path(), vec![off, on]);
         assert_eq!(disabled_plugin_skill_ids(tmp.path()), ["off:sql-coach"]);

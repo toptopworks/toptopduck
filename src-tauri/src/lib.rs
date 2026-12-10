@@ -782,6 +782,9 @@ pub fn run() {
             commands::install_plugin_local_dir,
             commands::preview_plugin_github,
             commands::install_plugin_github,
+            commands::check_plugin_update,
+            commands::update_plugin,
+            commands::rollback_plugin,
             // Desktop-only with the tray surface (issue #1142 handshake).
             #[cfg(desktop)]
             commands::tray_ready,

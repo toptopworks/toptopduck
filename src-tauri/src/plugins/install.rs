@@ -37,6 +37,8 @@ use crate::skills::model::{
     SkippedSkill,
 };
 use crate::skills::registry::is_linked;
+use sha2::{Digest, Sha256};
+
 use crate::skills::{frontmatter, registry};
 
 /// Recursion depth cap for the package copy; a runaway tree fails instead of
@@ -57,6 +59,228 @@ struct ScanChild {
 struct ScannedSkill {
     name: String,
     description: String,
+}
+
+/// One installable skill with its content digest (#1759).
+pub(crate) struct PreparedSkill {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) digest: String,
+}
+
+/// A source scanned and digested but not yet materialized. Install, update
+/// check, and update apply all share this one evaluation (ADR-0161 Decision
+/// 11: the digest must be computed from the same content the install copies).
+pub(crate) struct PreparedSource {
+    /// The materializable root (the local source or the GitHub extraction).
+    pub(crate) root: PathBuf,
+    pub(crate) detected: DetectedSource,
+    pub(crate) installable: Vec<PreparedSkill>,
+    pub(crate) skipped: Vec<SkippedPluginSkill>,
+    pub(crate) content_digest: String,
+}
+
+/// Evaluate a source: detect the layout, scan its skills, and digest the
+/// installable content. Refusals match the install path (duplicate names,
+/// no supported components).
+pub(crate) fn prepare_source(source: &Path) -> Result<PreparedSource, PluginError> {
+    let detected = detect(source)?;
+    let children = scan_detected(&detected)?;
+
+    let duplicates = duplicate_names(&children);
+    if !duplicates.is_empty() {
+        return Err(PluginError::DuplicateSkillNames(duplicates.join(", ")));
+    }
+
+    let mut installable = Vec::new();
+    let mut skipped = Vec::new();
+    for child in children {
+        match child.skill {
+            Ok(skill) => {
+                let digest = hash_skill_dir(&child.path)?;
+                installable.push(PreparedSkill {
+                    path: child.path,
+                    name: skill.name,
+                    description: skill.description,
+                    digest,
+                });
+            }
+            Err(reason) => skipped.push(SkippedPluginSkill {
+                dir: child.dir,
+                reason,
+            }),
+        }
+    }
+    if installable.is_empty() && detected.mcp_servers.is_empty() {
+        let detail = if skipped.is_empty() {
+            "no skill directories or MCP servers were found in the plugin source".to_string()
+        } else {
+            skipped
+                .iter()
+                .map(|s| format!("{}: {}", s.dir, s.reason))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        return Err(PluginError::NoSkills(detail));
+    }
+
+    let content_digest = compute_content_digest(&detected, source, &installable)?;
+    Ok(PreparedSource {
+        root: source.to_path_buf(),
+        detected,
+        installable,
+        skipped,
+        content_digest,
+    })
+}
+
+/// SHA-256 of everything the install materializes: every skill directory, the
+/// manifest layout's package content, and the raw MCP declarations. Canonical
+/// bytes -- sorted entries, length-prefixed file bodies -- so identical
+/// content digests identically across sources (local folder vs GitHub
+/// archive).
+fn compute_content_digest(
+    detected: &DetectedSource,
+    source: &Path,
+    installable: &[PreparedSkill],
+) -> Result<String, PluginError> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"toptopduck-plugin-v1\0");
+    hasher.update(format!("{:?}", detected.format).as_bytes());
+    hasher.update([0]);
+
+    let mut skills: Vec<&PreparedSkill> = installable.iter().collect();
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    for skill in skills {
+        hasher.update(b"S\0");
+        hasher.update(skill.name.as_bytes());
+        hasher.update([0]);
+        hasher.update(skill.digest.as_bytes());
+        hasher.update([0]);
+    }
+
+    if detected.format != SourceFormat::PureSkills {
+        hasher.update(b"P\0");
+        hash_package_content(source, &mut hasher)?;
+    }
+
+    let mut declarations: Vec<&PluginMcpServer> = detected.mcp_servers.iter().collect();
+    declarations.sort_by(|a, b| a.name.cmp(&b.name));
+    let bytes = serde_json::to_vec(&declarations)
+        .map_err(|e| PluginError::FileFailure(format!("serialize MCP declarations failed: {e}")))?;
+    hasher.update(b"M\0");
+    hasher.update(bytes);
+
+    Ok(finish_hex(hasher))
+}
+
+fn finish_hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// SHA-256 of one skill directory's relative paths + file bodies.
+pub(crate) fn hash_skill_dir(dir: &Path) -> Result<String, PluginError> {
+    let mut hasher = Sha256::new();
+    hash_tree(dir, dir, 0, &mut hasher)?;
+    Ok(finish_hex(hasher))
+}
+
+/// Walk a tree in sorted order, feeding the relative path and body of every
+/// file. Linked entries are skipped here (the copy step refuses them, so a
+/// link-bearing source fails honestly at apply time).
+fn hash_tree(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    hasher: &mut Sha256,
+) -> Result<(), PluginError> {
+    if depth >= COPY_DEPTH_CAP {
+        return Err(PluginError::FileFailure(format!(
+            "hash recursion depth cap ({COPY_DEPTH_CAP}) exceeded at `{}`",
+            dir.display()
+        )));
+    }
+    let mut entries = fs::read_dir(dir)
+        .map_err(|e| fs_failure("read a plugin directory for hashing", dir, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| PluginError::FileFailure(format!("read `{}` failed: {e}", dir.display())))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_linked(&meta) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if meta.is_dir() {
+            hasher.update(b"D\0");
+            hasher.update(rel.as_bytes());
+            hasher.update([0]);
+            hash_tree(root, &path, depth + 1, hasher)?;
+        } else if meta.is_file() {
+            let bytes = fs::read(&path)
+                .map_err(|e| fs_failure("read a plugin file for hashing", &path, e))?;
+            hasher.update(b"F\0");
+            hasher.update(rel.as_bytes());
+            hasher.update([0]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+    }
+    Ok(())
+}
+
+/// Hash the manifest layout's non-skill package content with the same
+/// inclusion rules the copy uses (hidden entries and the excluded component
+/// directories are not materialized).
+fn hash_package_content(source: &Path, hasher: &mut Sha256) -> Result<(), PluginError> {
+    let mut entries = fs::read_dir(source)
+        .map_err(|e| fs_failure("read the plugin package for hashing", source, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| {
+            PluginError::FileFailure(format!("read `{}` failed: {e}", source.display()))
+        })?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || PACKAGE_COPY_EXCLUDED.contains(&name.as_ref()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_linked(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            hasher.update(b"PD\0");
+            hasher.update(name.as_bytes());
+            hasher.update([0]);
+            hash_tree(&path, &path, 0, hasher)?;
+        } else if meta.is_file() {
+            let bytes = fs::read(&path)
+                .map_err(|e| fs_failure("read a package file for hashing", &path, e))?;
+            hasher.update(b"PF\0");
+            hasher.update(name.as_bytes());
+            hasher.update([0]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+    }
+    Ok(())
 }
 
 /// Scan every skills directory the detected layout declares (no rows when a
@@ -247,16 +471,16 @@ pub fn preview_materialized(
 // ---------------------------------------------------------------------------
 
 /// One resolved MCP server plus the keychain values its install must write.
-struct ResolvedMcp {
-    declared_name: String,
-    config: McpServerConfig,
-    secrets: Vec<ResolvedSecret>,
+pub(crate) struct ResolvedMcp {
+    pub(crate) declared_name: String,
+    pub(crate) config: McpServerConfig,
+    pub(crate) secrets: Vec<ResolvedSecret>,
 }
 
-struct ResolvedSecret {
-    face: PluginMcpConfigFace,
-    key: String,
-    value: String,
+pub(crate) struct ResolvedSecret {
+    pub(crate) face: PluginMcpConfigFace,
+    pub(crate) key: String,
+    pub(crate) value: String,
 }
 
 /// The values one face (env or headers) contributes to the installed config:
@@ -277,29 +501,37 @@ fn preview_mcp_servers(
 ) -> Result<Vec<PluginPreviewMcpServer>, PluginError> {
     let mut out = Vec::new();
     for declaration in declarations {
-        refuse_secret_literals(declaration)?;
-        refuse_secret_placeholders(declaration)?;
-        let transport = match &declaration.transport {
-            McpTransport::Stdio { command, args, cwd } => PluginPreviewMcpTransport::Stdio {
-                command: command.clone(),
-                args: args.clone(),
-                cwd: cwd.clone(),
-            },
-            McpTransport::Sse { url, .. } | McpTransport::Http { url, .. } => {
-                PluginPreviewMcpTransport::Remote { url: url.clone() }
-            }
-        };
-        out.push(PluginPreviewMcpServer {
-            name: declaration.name.clone(),
-            transport,
-            config: mcp_config_requests(declaration),
-        });
+        out.push(preview_mcp_server(declaration)?);
     }
     Ok(out)
 }
 
+/// The consent preview row for one declaration (#1759 reuses this for the
+/// update dialog's re-consent face).
+pub(crate) fn preview_mcp_server(
+    declaration: &PluginMcpServer,
+) -> Result<PluginPreviewMcpServer, PluginError> {
+    refuse_secret_literals(declaration)?;
+    refuse_secret_placeholders(declaration)?;
+    let transport = match &declaration.transport {
+        McpTransport::Stdio { command, args, cwd } => PluginPreviewMcpTransport::Stdio {
+            command: command.clone(),
+            args: args.clone(),
+            cwd: cwd.clone(),
+        },
+        McpTransport::Sse { url, .. } | McpTransport::Http { url, .. } => {
+            PluginPreviewMcpTransport::Remote { url: url.clone() }
+        }
+    };
+    Ok(PluginPreviewMcpServer {
+        name: declaration.name.clone(),
+        transport,
+        config: mcp_config_requests(declaration),
+    })
+}
+
 /// Every `${VAR}` request a declaration raises, one row per (face, key, var).
-fn mcp_config_requests(declaration: &PluginMcpServer) -> Vec<PluginMcpConfigRequest> {
+pub(crate) fn mcp_config_requests(declaration: &PluginMcpServer) -> Vec<PluginMcpConfigRequest> {
     let mut requests = Vec::new();
     for (key, value) in &declaration.env {
         push_requests(
@@ -481,12 +713,13 @@ fn header_map(transport: &McpTransport) -> Option<&BTreeMap<String, String>> {
 /// Resolve every declaration into a ready-to-persist `McpServerConfig` plus
 /// its keychain values. Runs BEFORE the package copy, so a refusal (secret
 /// literal, unresolved placeholder, unset host variable) writes nothing.
-fn resolve_mcp_servers(
+pub(crate) fn resolve_mcp_servers(
     declarations: &[PluginMcpServer],
     plugin_display_name: &str,
     root: &Path,
     data: &Path,
     env_reads: &[PluginMcpHostRead],
+    existing_ids: &BTreeMap<String, McpServerId>,
 ) -> Result<Vec<ResolvedMcp>, PluginError> {
     let mut out = Vec::with_capacity(declarations.len());
     for declaration in declarations {
@@ -545,7 +778,10 @@ fn resolve_mcp_servers(
         out.push(ResolvedMcp {
             declared_name: declaration.name.clone(),
             config: McpServerConfig {
-                id: McpServerId(uuid::Uuid::new_v4().simple().to_string()),
+                id: existing_ids
+                    .get(&declaration.name)
+                    .cloned()
+                    .unwrap_or_else(|| McpServerId(uuid::Uuid::new_v4().simple().to_string())),
                 display_name: format!("{plugin_display_name} / {}", declaration.name),
                 transport,
                 env: env.plain,
@@ -802,39 +1038,13 @@ pub fn install_materialized(
     env_reads: &[PluginMcpHostRead],
 ) -> Result<InstallReport, PluginError> {
     let _install_guard = lock_install_record();
-    let detected = detect(source)?;
-    let children = scan_detected(&detected)?;
-
-    let duplicates = duplicate_names(&children);
-    if !duplicates.is_empty() {
-        return Err(PluginError::DuplicateSkillNames(duplicates.join(", ")));
-    }
-
-    let mut installable = Vec::new();
-    let mut skipped = Vec::new();
-    for child in children {
-        match child.skill {
-            Ok(skill) => installable.push((child.path, skill)),
-            Err(reason) => skipped.push(SkippedPluginSkill {
-                dir: child.dir,
-                reason,
-            }),
-        }
-    }
-    // A package may carry only MCP servers (#1757): the refusal applies only
-    // when NEITHER a skill nor an MCP declaration is installable.
-    if installable.is_empty() && detected.mcp_servers.is_empty() {
-        let detail = if skipped.is_empty() {
-            "no skill directories or MCP servers were found in the plugin source".to_string()
-        } else {
-            skipped
-                .iter()
-                .map(|s| format!("{}: {}", s.dir, s.reason))
-                .collect::<Vec<_>>()
-                .join("; ")
-        };
-        return Err(PluginError::NoSkills(detail));
-    }
+    let PreparedSource {
+        detected,
+        installable,
+        skipped,
+        content_digest,
+        ..
+    } = prepare_source(source)?;
 
     let fallback = fallback_display_name(source, &detected, fallback_name);
     let display_name = name
@@ -871,6 +1081,7 @@ pub fn install_materialized(
         &final_dir,
         &data_dir,
         env_reads,
+        &BTreeMap::new(),
     )?;
     let mcp_ids: Vec<McpServerId> = resolved_mcp
         .iter()
@@ -900,14 +1111,13 @@ pub fn install_materialized(
             )));
         }
     }
-    for (source_skill, skill) in &installable {
+    for skill in &installable {
         let target = staging_skills.join(&skill.name);
-        if let Err(e) = copy_dir_rejecting_links(source_skill, &target, 0) {
+        if let Err(e) = copy_dir_rejecting_links(&skill.path, &target, 0) {
             let _ = fs::remove_dir_all(&staging);
             return Err(PluginError::FileFailure(format!(
-                "copy skill `{}` from `{}` failed: {e}",
-                skill.name,
-                source_skill.display()
+                "copy skill `{}` failed: {e}",
+                skill.name
             )));
         }
     }
@@ -984,9 +1194,10 @@ pub fn install_materialized(
         components: PluginComponents {
             skills: installable
                 .iter()
-                .map(|(_, skill)| PluginSkillComponent {
+                .map(|skill| PluginSkillComponent {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
+                    digest: skill.digest.clone(),
                 })
                 .collect(),
             mcp_servers: resolved_mcp
@@ -994,10 +1205,18 @@ pub fn install_materialized(
                 .map(|resolved| PluginMcpComponent {
                     declared_name: resolved.declared_name.clone(),
                     server_id: resolved.config.id.clone(),
+                    declaration: detected
+                        .mcp_servers
+                        .iter()
+                        .find(|declaration| declaration.name == resolved.declared_name)
+                        .cloned(),
+                    resolved: Some(resolved.config.clone()),
                 })
                 .collect(),
         },
         enabled: true,
+        content_digest,
+        previous: None,
     };
     installed.plugins.push(record.clone());
     if let Err(e) = write_installed(plugins_root, &installed) {
@@ -1028,7 +1247,7 @@ pub struct PluginSkillScan {
 }
 
 /// Resolve a record's skills directory.
-fn skills_dir(plugins_root: &Path, record: &PluginRecord) -> std::path::PathBuf {
+pub(crate) fn skills_dir(plugins_root: &Path, record: &PluginRecord) -> std::path::PathBuf {
     plugins_root
         .join(&record.id)
         .join("versions")
@@ -1117,7 +1336,7 @@ pub fn plugin_load_error(plugins_root: &Path, record: &PluginRecord) -> Option<S
 
 /// Whether any declaration references `${PLUGIN_DATA}` (including the Claude
 /// alias) anywhere -- the only case that needs a minted data directory.
-fn uses_plugin_data(declarations: &[PluginMcpServer]) -> bool {
+pub(crate) fn uses_plugin_data(declarations: &[PluginMcpServer]) -> bool {
     fn references(value: &str) -> bool {
         value.contains("${PLUGIN_DATA}") || value.contains("${CLAUDE_PLUGIN_DATA}")
     }
@@ -1152,7 +1371,7 @@ const PACKAGE_COPY_EXCLUDED: &[&str] = &[
 /// directory, preserving relative paths so `${PLUGIN_ROOT}` / a relative
 /// `cwd` resolve inside the materialized package. Hidden entries carry the
 /// manifests (`.claude-plugin`, `.mcp.json`, `.claude`) and are skipped.
-fn copy_package_content(source: &Path, staging: &Path) -> Result<(), String> {
+pub(crate) fn copy_package_content(source: &Path, staging: &Path) -> Result<(), String> {
     let entries =
         fs::read_dir(source).map_err(|e| format!("read `{}` failed: {e}", source.display()))?;
     for entry in entries {
@@ -1187,7 +1406,7 @@ fn copy_package_content(source: &Path, staging: &Path) -> Result<(), String> {
 /// inside the plugin root). Unlike the loose-import copy, which follows links
 /// by design, a package source must be self-contained -- following a link
 /// would pull content from outside the picked folder into app data.
-fn copy_dir_rejecting_links(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+pub(crate) fn copy_dir_rejecting_links(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
     if depth >= COPY_DEPTH_CAP {
         return Err(format!(
             "copy recursion depth cap ({COPY_DEPTH_CAP}) exceeded at `{}`",

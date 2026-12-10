@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::mcp::config::{McpServerId, McpTransport};
+use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 
 /// The install record file name under the plugins root.
 pub const INSTALLED_FILE_NAME: &str = "installed.json";
@@ -82,6 +82,30 @@ pub struct PluginRecord {
     /// skills are out of the listing's enabled set and out of the new-session
     /// seed. The full two-level toggle UI lands in #1758.
     pub enabled: bool,
+    /// SHA-256 of the materialized package content (ADR-0161 Decision 11,
+    /// #1759). Version strings alone cannot detect a change -- a pure-skills
+    /// source always lands at [`INITIAL_VERSION`] -- so the update check
+    /// compares this digest too. Empty for records written before the field.
+    #[serde(default)]
+    pub content_digest: String,
+    /// The retained previous version (`None` until the first update). The
+    /// rollback / forward switch swaps this with the live fields; the version
+    /// directories of both stay on disk.
+    #[serde(default)]
+    pub previous: Option<PluginVersionSnapshot>,
+}
+
+/// One retained plugin version (ADR-0161 Decision 11): the display version,
+/// the version directory name the runtime resolves, the content digest, and
+/// the component list of that version. A rollback swaps this with the live
+/// record fields, so the previous version's MCP configs can be re-pointed at
+/// its own directory without re-reading the source.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginVersionSnapshot {
+    pub version: String,
+    pub dir: String,
+    pub content_digest: String,
+    pub components: PluginComponents,
 }
 
 /// Where an installed plugin came from. Adjacently tagged like the other
@@ -131,12 +155,24 @@ pub struct PluginMcpComponent {
     pub declared_name: String,
     /// The stable `McpServerId` of the installed registry entry.
     pub server_id: McpServerId,
+    /// The raw declaration (placeholders intact) as installed, retained so an
+    /// update can diff the capability surface and re-derive consent without
+    /// re-reading the source (#1759). `None` for earlier records.
+    #[serde(default)]
+    pub declaration: Option<PluginMcpServer>,
+    /// The resolved config the install persisted. Retained per version so a
+    /// rollback can re-point the server at the previous version directory
+    /// (the resolved fields embed `${PLUGIN_ROOT}` paths) without re-reading
+    /// the source or the host environment.
+    #[serde(default)]
+    pub resolved: Option<McpServerConfig>,
 }
 
 /// One MCP server declaration parsed from a package (never persisted in this
 /// raw form -- the install materializes it into an `McpServerConfig`). Values
-/// still carry their `${VAR}` / `${PLUGIN_ROOT}` placeholders.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// still carry their `${VAR}` / `${PLUGIN_ROOT}` placeholders. Serialized in
+/// the record's component list so an update can diff and re-consent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginMcpServer {
     pub name: String,
     pub transport: McpTransport,
@@ -221,6 +257,10 @@ pub struct PluginMcpHostRead {
 pub struct PluginSkillComponent {
     pub name: String,
     pub description: String,
+    /// SHA-256 of the installed skill directory's contents (#1759): the
+    /// per-component half of the update diff.
+    #[serde(default)]
+    pub digest: String,
 }
 
 /// A component kind a source declares but this build does not import
@@ -394,6 +434,63 @@ pub enum PluginError {
     /// larger value), or the selected variable is unset.
     #[error("plugin MCP configuration is incomplete: {0}")]
     McpConfigRequired(String),
+    /// The requested plugin id is not in the install record (a stale listing
+    /// from another window). Carries the id.
+    #[error("plugin not installed: {0}")]
+    PluginNotFound(String),
+    /// Rollback was requested but no retained previous version exists, or its
+    /// version directory is gone. Carries the reason.
+    #[error("plugin rollback unavailable: {0}")]
+    RollbackUnavailable(String),
+}
+
+/// The component-level difference between the installed record and a fetched
+/// candidate (#1759). Names are the stable keys (`name` for skills,
+/// `declared_name` for MCP servers); `changed` means the stable key is
+/// unchanged but its content differs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginDiff {
+    pub skills_added: Vec<String>,
+    pub skills_removed: Vec<String>,
+    pub skills_changed: Vec<String>,
+    pub mcp_added: Vec<String>,
+    pub mcp_removed: Vec<String>,
+    pub mcp_changed: Vec<String>,
+}
+
+/// The manual update check's result for one plugin (ADR-0161 Decision 11).
+/// `available` compares the version string's equality AND the content digest
+/// (semver never orders); `requires_consent` is true when the capability
+/// surface changed or a server still needs `${VAR}` decisions.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginUpdateCheck {
+    pub plugin_id: String,
+    pub current_version: String,
+    pub new_version: String,
+    pub available: bool,
+    pub requires_consent: bool,
+    /// The candidate's content digest; the apply command pins it so a source
+    /// that moved between check and apply is refused, not applied unseen.
+    pub digest: String,
+    pub diff: PluginDiff,
+    /// Added / changed MCP servers -- the re-consent face's rows.
+    pub consent_servers: Vec<PluginPreviewMcpServer>,
+}
+
+/// The apply command's outcome (#1759). Non-errors are explicit states: an
+/// apply that races a moved source or a consent change must surface the fresh
+/// check instead of switching the version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PluginUpdateOutcome {
+    /// The new version is active and the record is written.
+    Applied { plugin: PluginRecord },
+    /// Same version string and same digest -- nothing to switch.
+    NoUpdate,
+    /// The source changed since the previewed check; re-check and re-consent.
+    SourceChanged { check: PluginUpdateCheck },
+    /// The capability surface changed and the caller did not consent.
+    ConsentRequired { check: PluginUpdateCheck },
 }
 
 /// Normalize a raw plugin name into its slug (ADR-0161 Decision 4): lowercase
@@ -485,13 +582,18 @@ mod tests {
                     skills: vec![PluginSkillComponent {
                         name: "sql-coach".into(),
                         description: "Coach SQL.".into(),
+                        digest: "skill-digest".into(),
                     }],
                     mcp_servers: vec![PluginMcpComponent {
                         declared_name: "github".into(),
                         server_id: McpServerId("abc".into()),
+                        declaration: None,
+                        resolved: None,
                     }],
                 },
                 enabled: true,
+                content_digest: "package-digest".into(),
+                previous: None,
             }],
         };
         let json = serde_json::to_value(&plugins).unwrap();

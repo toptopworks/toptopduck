@@ -18,8 +18,10 @@
     "InvalidSlug",
     "McpConfigRequired",
     "NoSkills",
+    "PluginNotFound",
     "RecordCorrupt",
     "RefNotFound",
+    "RollbackUnavailable",
     "SecretLiteral",
     "SlugConflict",
     "SourceUnreadable"

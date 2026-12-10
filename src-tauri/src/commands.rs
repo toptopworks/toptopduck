@@ -47,7 +47,8 @@ use crate::persistence::{
     validate_sessions_dir, SaveError, SessionMetadata, SessionsRoot, RECIPE_FILE_NAME,
 };
 use crate::plugins::{
-    InstallReport, PluginError, PluginListing, PluginMcpHostRead, PluginPreview, PluginsRoot,
+    InstallReport, PluginError, PluginListing, PluginMcpHostRead, PluginPreview, PluginUpdateCheck,
+    PluginUpdateOutcome, PluginsRoot,
 };
 use crate::provider::live_config::{ActiveKeyError, LiveProviderConfig};
 use crate::runtime::acp::adapter::{
@@ -4910,6 +4911,55 @@ pub async fn install_plugin_github(
     })
     .await
     .map_err(|e| PluginError::FileFailure(format!("GitHub install task failed: {e}")))?
+}
+
+/// Re-fetch one installed plugin's source and report whether it changed
+/// (ADR-0161 Decision 11, issue #1759). Read-only: the active version keeps
+/// working when the source is unreachable. Async so a GitHub fetch runs off
+/// the main thread.
+#[tauri::command]
+pub async fn check_plugin_update(
+    plugins: State<'_, PluginsRoot>,
+    id: String,
+) -> Result<PluginUpdateCheck, PluginError> {
+    let root = plugins.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::plugins::check_update(&root, &id))
+        .await
+        .map_err(|e| PluginError::FileFailure(format!("plugin update check task failed: {e}")))?
+}
+
+/// Apply a previewed plugin update (ADR-0161 Decision 11, issue #1759).
+/// `expected_digest` pins the previewed candidate; `consented` records the
+/// user's review of the capability-surface diff. Neither a moved source nor a
+/// missing consent switches the active version.
+#[tauri::command]
+pub async fn update_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    expected_digest: String,
+    consented: bool,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<PluginUpdateOutcome, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::update_plugin(&root, &id, &expected_digest, consented, &env_reads, &live)
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("plugin update task failed: {e}")))?
+}
+
+/// Switch one plugin back to its retained previous version (ADR-0161
+/// Decision 11, issue #1759). The retained directory stays on disk; the
+/// `previous` slot then holds the version rolled away from.
+#[tauri::command]
+pub fn rollback_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::rollback_plugin(&plugins.0, &id, &live)
 }
 
 /// Set one skill's machine-level enablement (issue #961, ADR-0118 Decision

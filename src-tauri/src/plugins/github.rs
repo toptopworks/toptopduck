@@ -217,7 +217,7 @@ pub fn install_github(
 
 /// Fetch the spec into `dest` and return the plugin root (the single extracted
 /// top directory, narrowed by the subdirectory) plus the resolved commit SHA.
-fn fetch_to(spec: &GithubSpec, dest: &Path) -> Result<(PathBuf, String), PluginError> {
+pub(crate) fn fetch_to(spec: &GithubSpec, dest: &Path) -> Result<(PathBuf, String), PluginError> {
     let client = crate::egress::blocking_client().map_err(|e| {
         PluginError::GithubUnreachable(format!("cannot build the HTTP client: {e}"))
     })?;

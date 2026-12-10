@@ -9,11 +9,7 @@ import {
   previewPluginLocalDir,
 } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
-import type {
-  PluginMcpConfigRequest,
-  PluginPreviewMcpTransport,
-  PluginUnsupportedKind,
-} from "../../types/plugins";
+import type { PluginUnsupportedKind } from "../../types/plugins";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -24,6 +20,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog";
+import { McpConfigRequestList } from "./McpConfigRequestList";
+import { requestKey, transportSummary } from "./plugin-consent";
 import { FieldHint } from "./settings-chrome";
 
 // The install consent face (ADR-0161 Decision 9, issues #1754/#1755/#1756):
@@ -79,19 +77,6 @@ function slugPreview(name: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, SLUG_MAX);
-}
-
-/** One config request's stable identity (server + face + key + var). */
-function requestKey(request: PluginMcpConfigRequest): string {
-  return [request.server, request.face, request.key, request.var].join("\u0000");
-}
-
-/** The consent row's transport summary: the full stdio command line (+ cwd)
- *  or the remote URL. Never translated -- these are package values. */
-function transportSummary(transport: PluginPreviewMcpTransport): string {
-  if (transport.kind === "remote") return transport.url;
-  const argv = [transport.command, ...transport.args].join(" ");
-  return transport.cwd ? `${argv}  (cwd: ${transport.cwd})` : argv;
 }
 
 /** The two install surfaces the consent dialog serves (#1754 / #1756). The
@@ -318,51 +303,19 @@ export function PluginInstallDialog({
                     defaultMessage="Nothing is read from your environment by default. Check a variable to read it from the host environment during install."
                   />
                 </p>
-                <ul className="space-y-1">
-                  {configRequests.map((request) => {
-                    const key = requestKey(request);
-                    return (
-                      <li key={key} className="text-sm">
-                        <label className="flex cursor-pointer items-start gap-2">
-                          <input
-                            type="checkbox"
-                            className="mt-0.5 size-4 shrink-0 cursor-pointer"
-                            checked={envReads.has(key)}
-                            disabled={busy}
-                            onChange={(event) => {
-                              setEnvReads((prev) => {
-                                const next = new Set(prev);
-                                if (event.target.checked) next.add(key);
-                                else next.delete(key);
-                                return next;
-                              });
-                            }}
-                          />
-                          <span>
-                            <FormattedMessage
-                              id="settings.plugins.installDialog.configRequest"
-                              defaultMessage="Read ${var} from the host environment for {key} on {server}"
-                              values={{
-                                var: request.var,
-                                key: request.key,
-                                server: request.server,
-                              }}
-                            />
-                            {request.secret && (
-                              <span className="text-muted-foreground">
-                                {" · "}
-                                <FormattedMessage
-                                  id="settings.plugins.installDialog.configSecret"
-                                  defaultMessage="stored in the keychain"
-                                />
-                              </span>
-                            )}
-                          </span>
-                        </label>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <McpConfigRequestList
+                  requests={configRequests}
+                  selected={envReads}
+                  disabled={busy}
+                  onToggle={(key, checked) => {
+                    setEnvReads((prev) => {
+                      const next = new Set(prev);
+                      if (checked) next.add(key);
+                      else next.delete(key);
+                      return next;
+                    });
+                  }}
+                />
               </div>
             )}
 

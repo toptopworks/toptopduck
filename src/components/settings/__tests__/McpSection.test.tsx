@@ -139,9 +139,18 @@ describe("McpSection (issue #387)", () => {
             active_version: "0.1.0",
             components: {
               skills: [],
-              mcp_servers: [{ declared_name: "github", server_id: "srv-1" }],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
             },
             enabled: true,
+            content_digest: "",
+            previous: null,
           },
           load_error: null,
         },
@@ -173,9 +182,18 @@ describe("McpSection (issue #387)", () => {
             active_version: "0.1.0",
             components: {
               skills: [],
-              mcp_servers: [{ declared_name: "github", server_id: "srv-1" }],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
             },
             enabled: false,
+            content_digest: "",
+            previous: null,
           },
           load_error: null,
         },

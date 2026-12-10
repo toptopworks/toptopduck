@@ -35,6 +35,8 @@ import type {
   PluginListing,
   PluginMcpHostRead,
   PluginPreview,
+  PluginUpdateCheck,
+  PluginUpdateOutcome,
 } from "./types/plugins";
 import type {
   ListedWorkspaceDataset,
@@ -1335,6 +1337,36 @@ export async function installPluginGithub(
     name,
     envReads,
   });
+}
+
+/** Re-fetch one installed plugin's source and report whether it changed
+ *  (ADR-0161 Decision 11, issue #1759). Read-only: an unreachable source
+ *  rejects while the active version keeps working. */
+export async function checkPluginUpdate(id: string): Promise<PluginUpdateCheck> {
+  return invoke<PluginUpdateCheck>("check_plugin_update", { id });
+}
+
+/** Apply a previewed update. `expectedDigest` pins the previewed candidate so
+ *  a moved source surfaces as `source_changed`; `consented` records the user's
+ *  review of the capability-surface diff. */
+export async function updatePlugin(
+  id: string,
+  expectedDigest: string,
+  consented: boolean,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<PluginUpdateOutcome> {
+  return invoke<PluginUpdateOutcome>("update_plugin", {
+    id,
+    expectedDigest,
+    consented,
+    envReads,
+  });
+}
+
+/** Switch one plugin back to its retained previous version (issue #1759).
+ *  Returns the fresh listing. */
+export async function rollbackPlugin(id: string): Promise<PluginListing> {
+  return invoke<PluginListing>("rollback_plugin", { id });
 }
 
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------

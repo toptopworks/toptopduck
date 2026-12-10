@@ -4,15 +4,33 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { GitBranch, PackagePlus, RefreshCw } from "lucide-react";
 
-import { listPlugins, setPluginEnabled } from "../../api";
+import {
+  checkPluginUpdate,
+  listPlugins,
+  rollbackPlugin,
+  setPluginEnabled,
+} from "../../api";
 import { Switch } from "../ui/switch";
+import { Button } from "../ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { fmtError } from "../../lib/error-presentation";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { invalidateSkills } from "../../skills/registry";
+import type { PluginRecord, PluginUpdateCheck } from "../../types/plugins";
 import {
   PluginInstallDialog,
   type PluginInstallSource,
 } from "./PluginInstallDialog";
+import { PluginUpdateDialog } from "./PluginUpdateDialog";
 import { PluginGithubInstallDialog } from "./PluginGithubInstallDialog";
 import {
   HeaderActionButton,
@@ -45,6 +63,21 @@ export function PluginsSection({
   );
   const [githubOpen, setGithubOpen] = useState(false);
   const [lastSkipped, setLastSkipped] = useState(0);
+  // Update check / rollback state (issue #1759). The check is per row; the
+  // dialog opens only when the source actually differs.
+  const [updateTarget, setUpdateTarget] = useState<{
+    plugin: PluginRecord;
+    check: PluginUpdateCheck;
+  } | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState<PluginRecord | null>(
+    null,
+  );
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [upToDateId, setUpToDateId] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
   // The master switch (ADR-0161 Decision 13). The command returns the fresh
   // listing, which replaces the shared cache: the skills pane (plugin rows
   // carry the master state) and the MCP pane (owned rows gate on it) both
@@ -57,9 +90,49 @@ export function PluginsSection({
       invalidateSkills(queryClient);
     },
   });
-  // The listing read and the toggle write share one error line: the pane
-  // never stacks two alerts for the same surface.
-  const displayError = toggleMutation.error ?? error;
+  // Manual update check (ADR-0161 Decision 11): a source that differs opens
+  // the review dialog; an unchanged source reports "up to date" on its row.
+  const checkMutation = useMutation({
+    mutationFn: checkPluginUpdate,
+    onMutate: (id: string) => {
+      setCheckingId(id);
+      setUpToDateId(null);
+      setRowError(null);
+    },
+    onSuccess: (check) => {
+      setCheckingId(null);
+      const plugin = listing?.plugins
+        .map((entry) => entry.plugin)
+        .find((entry) => entry.id === check.plugin_id);
+      if (plugin === undefined) return;
+      if (check.available) setUpdateTarget({ plugin, check });
+      else setUpToDateId(check.plugin_id);
+    },
+    onError: (checkError, id) => {
+      setCheckingId(null);
+      setRowError({ id, message: fmtError(checkError, intl) });
+    },
+  });
+  const rollbackMutation = useMutation({
+    mutationFn: rollbackPlugin,
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
+      invalidateSkills(queryClient);
+      onAppConfigChanged?.();
+      setRollbackTarget(null);
+    },
+  });
+  function refreshAfterUpdate() {
+    setUpdateTarget(null);
+    setUpToDateId(null);
+    void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
+    invalidateSkills(queryClient);
+    onAppConfigChanged?.();
+  }
+
+  // The listing read and the toggle / rollback writes share one error line:
+  // the pane never stacks two alerts for the same surface.
+  const displayError = toggleMutation.error ?? rollbackMutation.error ?? error;
 
   async function pickFolder() {
     // Directory picker: `multiple: false` narrows the plugin's union return to
@@ -214,6 +287,54 @@ export function PluginsSection({
                     />
                   </p>
                 )}
+                {upToDateId === plugin.id && (
+                  <p className="text-muted-foreground mt-1 text-xs">
+                    <FormattedMessage
+                      id="settings.plugins.upToDate"
+                      defaultMessage="Up to date"
+                    />
+                  </p>
+                )}
+                {rowError !== null && rowError.id === plugin.id && (
+                  <p className="text-destructive mt-1 text-xs" role="alert">
+                    {rowError.message}
+                  </p>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={checkingId === plugin.id}
+                  onClick={() => checkMutation.mutate(plugin.id)}
+                >
+                  {checkingId === plugin.id ? (
+                    <FormattedMessage
+                      id="settings.plugins.checking"
+                      defaultMessage="Checking…"
+                    />
+                  ) : (
+                    <FormattedMessage
+                      id="settings.plugins.checkUpdate"
+                      defaultMessage="Check for updates"
+                    />
+                  )}
+                </Button>
+                {plugin.previous !== null && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={rollbackMutation.isPending}
+                    onClick={() => setRollbackTarget(plugin)}
+                  >
+                    <FormattedMessage
+                      id="settings.plugins.rollback"
+                      defaultMessage="Roll back"
+                    />
+                  </Button>
+                )}
               </div>
               {/* The master switch (ADR-0161 Decision 13): off means every
                   component is dormant -- skills stay in the settings listing
@@ -265,6 +386,64 @@ export function PluginsSection({
           />
         )
       )}
+
+      {updateTarget !== null && (
+        <PluginUpdateDialog
+          plugin={updateTarget.plugin}
+          check={updateTarget.check}
+          onClose={() => setUpdateTarget(null)}
+          onApplied={refreshAfterUpdate}
+        />
+      )}
+
+      <AlertDialog
+        open={rollbackTarget !== null}
+        onOpenChange={(next) => {
+          if (!next && !rollbackMutation.isPending) setRollbackTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <FormattedMessage
+                id="settings.plugins.rollbackTitle"
+                defaultMessage="Roll back plugin"
+              />
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <FormattedMessage
+                id="settings.plugins.rollbackDescription"
+                defaultMessage="Switch {name} back to version {version}? The newer version stays on disk and can be switched back."
+                values={{
+                  name: rollbackTarget?.display_name ?? "",
+                  version: rollbackTarget?.previous?.version ?? "",
+                }}
+              />
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={rollbackMutation.isPending}
+              onClick={() => setRollbackTarget(null)}
+            >
+              <FormattedMessage
+                id="settings.plugins.updateDialog.cancel"
+                defaultMessage="Cancel"
+              />
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={rollbackMutation.isPending}
+              onClick={() =>
+                rollbackTarget && rollbackMutation.mutate(rollbackTarget.id)}
+            >
+              <FormattedMessage
+                id="settings.plugins.rollbackConfirm"
+                defaultMessage="Roll back"
+              />
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
