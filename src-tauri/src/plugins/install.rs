@@ -572,7 +572,10 @@ fn resolve_mcp_servers(
 /// that is exactly one unresolved placeholder is omitted (a secret-named key
 /// stays declared so the user can fill it after install); a fully resolved
 /// secret value becomes a keychain write; an embedded unresolved placeholder
-/// refuses the install with an actionable message.
+/// refuses the install with an actionable message -- unless the key is
+/// secret-named, which stays declared in the keychain whatever the
+/// placeholder shape (its declared value is never persisted; the user
+/// supplies the real one after install).
 fn process_values(
     server_name: &str,
     face: PluginMcpConfigFace,
@@ -617,8 +620,10 @@ fn process_values(
         }
         if !unresolved.is_empty() {
             // An unset value is representable only when the WHOLE value is a
-            // placeholder; a secret-named key is declared in the keychain
-            // either way (the user supplies the value after install).
+            // placeholder; a secret-named key skips that constraint and is
+            // declared in the keychain either way -- its declared value is
+            // never persisted, so the placeholder shape does not matter (the
+            // user supplies the value after install).
             if secret_named(key)
                 || (unresolved.len() == 1
                     && exact_placeholder(&value) == Some(unresolved[0].as_str()))
@@ -1945,6 +1950,90 @@ mod tests {
         let server = &live.mcp_servers()[0];
         assert!(server.env.is_empty(), "the secret never enters the config");
         assert_eq!(server.keychain_env_keys, vec!["GITHUB_TOKEN"]);
+    }
+
+    #[test]
+    fn a_cwd_parent_dir_escape_is_refused_at_install() {
+        // `./a/../../x` passes the parse-time grammar (the `./` prefix is
+        // legal) and the built-in escape scan (no built-in reference): the
+        // install-side parent-component check in `resolve_cwd` is the only
+        // rejection point for this shape, so pin it end to end.
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","cwd":"./a/../../x"}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+
+        let err = install_with(plugins.path(), source.path(), &live, &[])
+            .expect_err("the escape must be refused");
+        assert!(
+            err.to_string().contains("escapes the plugin package"),
+            "got: {err}"
+        );
+        assert!(live.mcp_servers().is_empty(), "nothing is persisted");
+        // The refusal happens at resolve, before any copy: the plugins root
+        // holds no materialized content.
+        let entries: Vec<_> = fs::read_dir(plugins.path()).unwrap().collect();
+        assert!(entries.is_empty(), "no staged content survives");
+    }
+
+    #[test]
+    fn a_record_write_failure_rolls_back_the_mcp_install() {
+        // A directory at the record's atomic-write temp path makes the
+        // record write fail AFTER the registry entry and keychain value are
+        // already persisted -- the late-failure rollback tier no other test
+        // reaches. Everything the install wrote must be undone.
+        use crate::plugins::INSTALLED_FILE_NAME;
+        const VAR: &str = "TTD_PLUGIN_TEST_ROLLBACK_1757";
+        std::env::set_var(VAR, "s3cret");
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"GITHUB_TOKEN":"${TTD_PLUGIN_TEST_ROLLBACK_1757}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        // write_str_atomic creates `<record>.tmp` before renaming; a
+        // directory there makes the create fail, so the record write fails
+        // while the registry and keychain already hold the install's writes.
+        fs::create_dir_all(plugins.path().join(format!("{INSTALLED_FILE_NAME}.tmp"))).unwrap();
+        let reads = vec![PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "GITHUB_TOKEN".into(),
+            var: VAR.into(),
+        }];
+
+        let err = install_with(plugins.path(), source.path(), &live, &reads)
+            .expect_err("the record write must fail");
+        std::env::remove_var(VAR);
+        assert!(
+            err.to_string().contains("write plugin record failed"),
+            "got: {err}"
+        );
+
+        // The rollback removed the registry entry and the materialized
+        // directory; the plugins root holds only the live config fixture
+        // and the blocking temp dir (no record was ever renamed into place).
+        assert!(live.mcp_servers().is_empty());
+        let mut entries: Vec<String> = fs::read_dir(plugins.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                "app-config.json".to_string(),
+                format!("{INSTALLED_FILE_NAME}.tmp")
+            ]
+        );
     }
 
     #[test]
