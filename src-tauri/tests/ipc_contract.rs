@@ -603,11 +603,11 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
     // page's projection of it. `src/types/plugins.ts` mirrors these literals
     // -- a serde rename here fails the build before the TS side can drift.
     use toptopduck_lib::plugins::{
-        InstallReport, PluginComponents, PluginEntry, PluginListing, PluginMcpComponent,
-        PluginMcpConfigFace, PluginMcpConfigRequest, PluginPreview, PluginPreviewMcpServer,
-        PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord, PluginSkillComponent,
-        PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateOutcome,
-        SkippedPluginSkill,
+        InstallReport, PluginComponents, PluginDiff, PluginEntry, PluginListing,
+        PluginMcpComponent, PluginMcpConfigFace, PluginMcpConfigRequest, PluginPreview,
+        PluginPreviewMcpServer, PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord,
+        PluginSkillComponent, PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind,
+        PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot, SkippedPluginSkill,
     };
     let record = PluginRecord {
         id: "opaque".into(),
@@ -691,7 +691,7 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
     );
     assert_wire(
         &InstallReport {
-            plugin: record,
+            plugin: record.clone(),
             skipped: vec![SkippedPluginSkill {
                 dir: "bad".into(),
                 reason: "invalid frontmatter name".into(),
@@ -702,6 +702,73 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
     // The update outcome carries its state as the tag; the applied / check
     // payloads nest the pinned shapes above.
     assert_wire(&PluginUpdateOutcome::NoUpdate, r#"{"outcome":"no_update"}"#);
+    // The update check pins in full (#1759): the diff's six lists, the digest
+    // the apply command pins, and the re-consent rows the dialog renders.
+    let update_check = PluginUpdateCheck {
+        plugin_id: "opaque".into(),
+        current_version: "1.0.0".into(),
+        new_version: "1.1.0".into(),
+        available: true,
+        requires_consent: true,
+        digest: "digest-v2".into(),
+        diff: PluginDiff {
+            skills_added: vec!["new-skill".into()],
+            skills_removed: vec!["old-skill".into()],
+            skills_changed: vec!["sql-coach".into()],
+            mcp_added: vec!["github".into()],
+            mcp_removed: vec![],
+            mcp_changed: vec![],
+        },
+        consent_servers: vec![PluginPreviewMcpServer {
+            name: "github".into(),
+            transport: PluginPreviewMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "srv".into()],
+                cwd: None,
+            },
+            config: vec![PluginMcpConfigRequest {
+                server: "github".into(),
+                face: PluginMcpConfigFace::Env,
+                key: "TOKEN".into(),
+                var: "GITHUB_TOKEN".into(),
+                secret: true,
+            }],
+        }],
+    };
+    assert_wire(
+        &update_check,
+        r#"{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","secret":true}]}]}"#,
+    );
+    assert_wire(
+        &PluginUpdateOutcome::SourceChanged {
+            check: update_check.clone(),
+        },
+        r#"{"outcome":"source_changed","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","secret":true}]}]}}"#,
+    );
+    assert_wire(
+        &PluginUpdateOutcome::ConsentRequired {
+            check: update_check.clone(),
+        },
+        r#"{"outcome":"consent_required","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","secret":true}]}]}}"#,
+    );
+    // A record carrying a retained previous snapshot pins the snapshot's four
+    // fields in place (rollback reads them without re-fetching the source).
+    let retained = PluginRecord {
+        previous: Some(PluginVersionSnapshot {
+            version: "0.9.0".into(),
+            dir: "0.9.0".into(),
+            content_digest: "old-digest".into(),
+            components: PluginComponents {
+                skills: vec![],
+                mcp_servers: vec![],
+            },
+        }),
+        ..record
+    };
+    assert_wire(
+        &retained,
+        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":{"version":"0.9.0","dir":"0.9.0","content_digest":"old-digest","components":{"skills":[],"mcp_servers":[]}}}"#,
+    );
 }
 
 #[test]

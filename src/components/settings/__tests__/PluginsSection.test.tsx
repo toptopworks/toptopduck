@@ -599,6 +599,48 @@ describe("PluginsSection", () => {
     );
   });
 
+  it("surfaces a moved source as a stale banner without closing (#1759)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({
+        diff: { ...emptyDiff, skills_changed: ["sql-coach"] },
+      }),
+    );
+    const moved = updateCheck({
+      new_version: "2.0.0",
+      digest: "moved-digest",
+      diff: {
+        ...emptyDiff,
+        skills_changed: ["sql-coach"],
+        skills_removed: ["old-skill"],
+      },
+    });
+    vi.mocked(updatePlugin).mockResolvedValue({
+      outcome: "source_changed",
+      check: moved,
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    );
+    await screen.findByText("Update plugin");
+
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+
+    expect(
+      await screen.findByText(
+        "The source changed while this dialog was open. Review the refreshed changes.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("old-skill")).toBeTruthy();
+    expect(
+      screen.getByText("Update plugin"),
+      "the dialog stays open for the refreshed review",
+    ).toBeTruthy();
+    expect(screen.queryByText("Updating…")).toBeNull();
+  });
+
   it("confirms a rollback before switching versions (#1759)", async () => {
     const withPrevious: PluginListing = structuredClone(installedListing);
     withPrevious.plugins[0].plugin.previous = {

@@ -50,18 +50,19 @@ struct SecretWrite {
     previous: Option<String>,
 }
 
+/// `Err` is a real keychain failure (ADR-0029 trust root): aborting the write
+/// beats recording "no previous value", which a later undo would act on by
+/// clearing a secret it never owned.
 fn read_secret(
     live: &LiveProviderConfig,
     id: &McpServerId,
     face: PluginMcpConfigFace,
     key: &str,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     match face {
-        PluginMcpConfigFace::Env => get_mcp_secret(live.keychain(), id, key).ok().flatten(),
-        PluginMcpConfigFace::Header => get_mcp_header_secret(live.keychain(), id, key)
-            .ok()
-            .flatten(),
-        PluginMcpConfigFace::Field => None,
+        PluginMcpConfigFace::Env => get_mcp_secret(live.keychain(), id, key),
+        PluginMcpConfigFace::Header => get_mcp_header_secret(live.keychain(), id, key),
+        PluginMcpConfigFace::Field => Ok(None),
     }
 }
 
@@ -315,7 +316,7 @@ pub fn update_plugin(
     if !check.available {
         return Ok(PluginUpdateOutcome::NoUpdate);
     }
-    if !expected_digest.is_empty() && expected_digest != check.digest {
+    if expected_digest != check.digest {
         return Ok(PluginUpdateOutcome::SourceChanged { check });
     }
     if check.requires_consent && !consented {
@@ -488,7 +489,23 @@ pub fn update_plugin(
     for resolved in &resolved_mcp {
         for secret in &resolved.secrets {
             let id = &resolved.config.id;
-            let previous = read_secret(live, id, secret.face, &secret.key);
+            let previous = match read_secret(live, id, secret.face, &secret.key) {
+                Ok(previous) => previous,
+                Err(e) => {
+                    undo_update_writes(
+                        live,
+                        &old,
+                        &old_configs,
+                        &old_ids,
+                        &new_ids,
+                        &written_secrets,
+                    );
+                    let _ = fs::remove_dir_all(&final_dir);
+                    return Err(PluginError::FileFailure(format!(
+                        "read plugin MCP secret failed: {e}"
+                    )));
+                }
+            };
             if let Err(e) = write_secret(live, id, secret.face, &secret.key, &secret.value) {
                 undo_update_writes(
                     live,
@@ -509,6 +526,26 @@ pub fn update_plugin(
                 key: secret.key.clone(),
                 previous,
             });
+        }
+    }
+
+    // Remove the dropped servers before the record lands: the removal is part
+    // of what the user consented to, so its failure must abort (and undo) the
+    // update rather than leave a live server the record no longer lists.
+    if !removed_ids.is_empty() {
+        if let Err(e) = live.remove_mcp_servers(&removed_ids) {
+            undo_update_writes(
+                live,
+                &old,
+                &old_configs,
+                &old_ids,
+                &new_ids,
+                &written_secrets,
+            );
+            let _ = fs::remove_dir_all(&final_dir);
+            return Err(PluginError::FileFailure(format!(
+                "remove dropped plugin MCP servers failed: {e}"
+            )));
         }
     }
 
@@ -534,6 +571,25 @@ pub fn update_plugin(
             .collect(),
         mcp_servers: mcp_components,
     };
+    // A legacy component (written before this field existed) carries no
+    // resolved config; the pre-apply live config is exactly that version
+    // directory's authoritative config, so backfill it -- a rollback that
+    // silently drops its servers would leave them running the new version.
+    let retained_components = PluginComponents {
+        skills: old.components.skills.clone(),
+        mcp_servers: old
+            .components
+            .mcp_servers
+            .iter()
+            .cloned()
+            .map(|mut component| {
+                if component.resolved.is_none() {
+                    component.resolved = old_configs.get(component.server_id.as_str()).cloned();
+                }
+                component
+            })
+            .collect(),
+    };
     let record = PluginRecord {
         id: old.id.clone(),
         slug: old.slug.clone(),
@@ -548,7 +604,7 @@ pub fn update_plugin(
             version: old.version.clone(),
             dir: old.active_version.clone(),
             content_digest: old.content_digest.clone(),
-            components: old.components.clone(),
+            components: retained_components,
         }),
     };
     installed.plugins[index] = record.clone();
@@ -566,16 +622,11 @@ pub fn update_plugin(
     }
 
     // Post-commit cleanup is best-effort: the record already points at the
-    // new version, so a stale directory or config row is inert.
+    // new version, so a stale directory is inert.
     prune_versions(
         &versions_dir,
         &[new_dir.as_str(), old.active_version.as_str()],
     );
-    if !removed_ids.is_empty() {
-        if let Err(e) = live.remove_mcp_servers(&removed_ids) {
-            log::warn!(target: "plugins", "plugin update: removing dropped MCP servers failed: {e}");
-        }
-    }
     Ok(PluginUpdateOutcome::Applied { plugin: record })
 }
 
@@ -947,6 +998,154 @@ mod tests {
         assert_eq!(plugin.version, "0.1.0", "the display version is unchanged");
         assert!(plugin.active_version.starts_with("0.1.0+"));
         assert_eq!(plugin.previous.as_ref().unwrap().dir, "0.1.0");
+    }
+
+    #[test]
+    fn a_stale_previewed_digest_refuses_the_moved_source() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+
+        // Preview at the first edit, then move the source again before apply.
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL v2.\n");
+        let previewed = check_update(plugins.path(), &record.id).unwrap();
+        assert!(previewed.available);
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL v3.\n");
+
+        let outcome = update_plugin(
+            plugins.path(),
+            &record.id,
+            &previewed.digest,
+            false,
+            &[],
+            &live,
+        )
+        .expect("apply with a stale digest");
+        let PluginUpdateOutcome::SourceChanged { check } = outcome else {
+            panic!("expected a source-changed refusal");
+        };
+        assert_ne!(check.digest, previewed.digest);
+        assert_eq!(
+            only_record(plugins.path()).active_version,
+            "1.0.0",
+            "the active version must not move on a stale pin"
+        );
+
+        // An empty expected digest is a stale pin too, never a bypass.
+        let outcome = update_plugin(plugins.path(), &record.id, "", false, &[], &live)
+            .expect("apply with an empty digest");
+        assert!(matches!(outcome, PluginUpdateOutcome::SourceChanged { .. }));
+    }
+
+    #[test]
+    fn a_changed_same_name_server_requires_consent_and_re_resolves() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_file(source.path(), ".mcp.json", MCP_V1);
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+        let server_id = record.components.mcp_servers[0].server_id.clone();
+
+        // Same declared name, different command: the surface changed under a
+        // stable key, so consent reopens and the apply re-resolves.
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/srv2"}}"#,
+        );
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert!(check.available);
+        assert!(check.requires_consent, "a changed server reopens consent");
+        assert_eq!(check.diff.mcp_changed, ["srv"]);
+        assert_eq!(check.consent_servers.len(), 1);
+
+        let outcome = update_plugin(plugins.path(), &record.id, &check.digest, false, &[], &live)
+            .expect("apply without consent");
+        assert!(matches!(
+            outcome,
+            PluginUpdateOutcome::ConsentRequired { .. }
+        ));
+
+        let outcome = update_plugin(plugins.path(), &record.id, &check.digest, true, &[], &live)
+            .expect("apply with consent");
+        let PluginUpdateOutcome::Applied { plugin } = outcome else {
+            panic!("expected an applied update");
+        };
+        assert_eq!(
+            plugin.components.mcp_servers[0].server_id, server_id,
+            "a same-name server keeps its stable id across the re-resolve"
+        );
+        assert!(
+            stdio_command(&live).contains("srv2"),
+            "the changed command is re-resolved"
+        );
+    }
+
+    #[test]
+    fn a_legacy_snapshot_without_resolved_configs_is_healed_on_update() {
+        // A pre-#1759 record carries no retained declaration or resolved
+        // config; the snapshot the update writes must backfill resolved from
+        // the live pre-apply configs so a rollback re-points the server
+        // honestly instead of silently leaving it on the new directory.
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_file(source.path(), ".mcp.json", MCP_V1);
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+
+        // Degrade the record to the pre-#1759 shape (no retained MCP state).
+        let mut installed = read_installed(plugins.path()).unwrap();
+        for component in &mut installed.plugins[0].components.mcp_servers {
+            component.declaration = None;
+            component.resolved = None;
+        }
+        crate::plugins::write_installed(plugins.path(), &installed).unwrap();
+
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V2,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL v2.\n");
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert!(check.available);
+        let outcome = update_plugin(plugins.path(), &record.id, &check.digest, true, &[], &live)
+            .expect("apply");
+        let PluginUpdateOutcome::Applied { plugin } = outcome else {
+            panic!("expected an applied update");
+        };
+        let snapshot = plugin.previous.as_ref().unwrap();
+        assert!(
+            snapshot.components.mcp_servers[0].resolved.is_some(),
+            "the snapshot backfills the retained config for a legacy record"
+        );
+
+        let listing = rollback_plugin(plugins.path(), &record.id, &live).expect("rollback");
+        let restored = &listing.plugins[0].plugin;
+        assert_eq!(restored.active_version, "1.0.0");
+        assert!(
+            stdio_command(&live).contains("1.0.0"),
+            "rollback re-points the server at the previous directory"
+        );
     }
 
     #[test]
