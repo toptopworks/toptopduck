@@ -7,8 +7,10 @@ import { PluginsSection } from "../PluginsSection";
 import { TooltipProvider } from "../../ui/tooltip";
 import * as dialogPlugin from "@tauri-apps/plugin-dialog";
 import {
+  installPluginGithub,
   installPluginLocalDir,
   listPlugins,
+  previewPluginGithub,
   previewPluginLocalDir,
 } from "../../../api";
 import type { PluginListing, PluginPreview } from "../../../types/plugins";
@@ -19,6 +21,8 @@ vi.mock("../../../api", () => ({
   listPlugins: vi.fn(),
   previewPluginLocalDir: vi.fn(),
   installPluginLocalDir: vi.fn(),
+  previewPluginGithub: vi.fn(),
+  installPluginGithub: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
@@ -79,6 +83,8 @@ describe("PluginsSection", () => {
     vi.mocked(listPlugins).mockReset();
     vi.mocked(previewPluginLocalDir).mockReset();
     vi.mocked(installPluginLocalDir).mockReset();
+    vi.mocked(previewPluginGithub).mockReset();
+    vi.mocked(installPluginGithub).mockReset();
     vi.mocked(dialogPlugin.open).mockReset();
   });
 
@@ -227,6 +233,82 @@ describe("PluginsSection", () => {
         "Renamed Tools",
       ),
     );
+  });
+
+  it("previews a GitHub repository and installs it with its ref and subdirectory", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(previewPluginGithub).mockResolvedValue({
+      ...preview,
+      suggested_name: "hello-world",
+      slug: "hello-world",
+    });
+    vi.mocked(installPluginGithub).mockResolvedValue({
+      plugin: {
+        ...installedListing.plugins[0].plugin,
+        slug: "hello-world",
+        display_name: "hello-world",
+      },
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from GitHub…" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Repository URL"), {
+      target: { value: "https://github.com/octocat/Hello-World" },
+    });
+    fireEvent.change(
+      screen.getByLabelText("Branch, tag, or commit (optional)"),
+      { target: { value: "main" } },
+    );
+    fireEvent.change(screen.getByLabelText("Subdirectory (optional)"), {
+      target: { value: "plugins/demo" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(await screen.findByText("Will install")).toBeTruthy();
+    await waitFor(() =>
+      expect(vi.mocked(previewPluginGithub)).toHaveBeenCalledWith(
+        "https://github.com/octocat/Hello-World",
+        "main",
+        "plugins/demo",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() =>
+      expect(vi.mocked(installPluginGithub)).toHaveBeenCalledWith(
+        "https://github.com/octocat/Hello-World",
+        "main",
+        "plugins/demo",
+        "hello-world",
+      ),
+    );
+  });
+
+  it("renders a GitHub source rejection inside the consent dialog", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(previewPluginGithub).mockRejectedValue({
+      kind: "InvalidGithubSource",
+      data: "not a repository",
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from GitHub…" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Repository URL"), {
+      target: { value: "octocat/Hello-World" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(
+      await screen.findByText(
+        "Check the GitHub URL, ref, and subdirectory: not a repository",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Install plugin")).toBeTruthy();
   });
 
   it("renders an install rejection inside the dialog without closing it", async () => {

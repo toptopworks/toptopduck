@@ -4833,6 +4833,42 @@ pub fn install_plugin_local_dir(
     crate::plugins::install_local_dir(&plugins.0, std::path::Path::new(&source_dir), Some(&name))
 }
 
+/// Preview a public GitHub repository source (issue #1756): the repository
+/// (or a subdirectory / ref inside it) is fetched to a temporary directory and
+/// scanned through the same consent pipeline as a local folder. Async so the
+/// blocking fetch runs off the main thread.
+#[tauri::command]
+pub async fn preview_plugin_github(
+    url: String,
+    git_ref: String,
+    subdir: String,
+) -> Result<PluginPreview, PluginError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::preview_github(&url, &git_ref, &subdir)
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("GitHub preview task failed: {e}")))?
+}
+
+/// Install a public GitHub repository source as one plugin (issue #1756).
+/// The record stores the repository coordinates plus the resolved commit SHA;
+/// the temporary extraction directory never lands in it.
+#[tauri::command]
+pub async fn install_plugin_github(
+    plugins: State<'_, PluginsRoot>,
+    url: String,
+    git_ref: String,
+    subdir: String,
+    name: String,
+) -> Result<InstallReport, PluginError> {
+    let root = plugins.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::install_github(&root, &url, &git_ref, &subdir, Some(&name))
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("GitHub install task failed: {e}")))?
+}
+
 /// Set one skill's machine-level enablement (issue #961, ADR-0118 Decision
 /// 2): the app-config disabled-name set is the single axis. Disabled =
 /// dormant (out of the new-session seed, grayed in the settings pane; the

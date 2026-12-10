@@ -563,6 +563,40 @@ fn skill_entry_serializes_with_snake_case_acquired() {
 }
 
 #[test]
+fn github_source_wire_shape_is_pinned() {
+    // The github arm of PluginSource (issue #1756): the record persists
+    // these field names verbatim and `src/types/plugins.ts` mirrors them.
+    // The local arm rides the test above; this pins the github literal in
+    // its full and null forms so a rename fails the build before the TS
+    // side can drift.
+    use toptopduck_lib::plugins::{PluginGithubSource, PluginSource};
+
+    let full = PluginSource::Github(PluginGithubSource {
+        owner: "octocat".into(),
+        repo: "hello-world".into(),
+        git_ref: Some("main".into()),
+        subdir: Some("plugins/demo".into()),
+        commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
+    });
+    assert_wire(
+        &full,
+        r#"{"kind":"github","data":{"owner":"octocat","repo":"hello-world","git_ref":"main","subdir":"plugins/demo","commit":"7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"}}"#,
+    );
+
+    let default_branch = PluginSource::Github(PluginGithubSource {
+        owner: "octocat".into(),
+        repo: "hello-world".into(),
+        git_ref: None,
+        subdir: None,
+        commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
+    });
+    assert_wire(
+        &default_branch,
+        r#"{"kind":"github","data":{"owner":"octocat","repo":"hello-world","git_ref":null,"subdir":null,"commit":"7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"}}"#,
+    );
+}
+
+#[test]
 fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
     // The plugin commands' payload shapes (issue #1754): the record is the
     // source of truth; the listing / preview / install report are the plugin

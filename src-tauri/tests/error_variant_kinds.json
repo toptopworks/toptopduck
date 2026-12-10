@@ -8,12 +8,17 @@
     "NoTransform"
   ],
   "PluginError": [
+    "ArchiveInvalid",
+    "DownloadTooLarge",
     "DuplicateSkillNames",
     "FileFailure",
+    "GithubUnreachable",
+    "InvalidGithubSource",
     "InvalidManifest",
     "InvalidSlug",
     "NoSkills",
     "RecordCorrupt",
+    "RefNotFound",
     "SlugConflict",
     "SourceUnreadable"
   ],

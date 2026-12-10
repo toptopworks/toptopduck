@@ -205,6 +205,11 @@ fn plugin_error() -> Vec<PluginError> {
         PluginError::InvalidManifest(String::new()),
         PluginError::RecordCorrupt(String::new()),
         PluginError::FileFailure(String::new()),
+        PluginError::InvalidGithubSource(String::new()),
+        PluginError::GithubUnreachable(String::new()),
+        PluginError::RefNotFound(String::new()),
+        PluginError::ArchiveInvalid(String::new()),
+        PluginError::DownloadTooLarge(String::new()),
     ]
 }
 

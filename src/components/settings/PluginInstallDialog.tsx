@@ -2,7 +2,12 @@ import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useQuery } from "@tanstack/react-query";
 
-import { installPluginLocalDir, previewPluginLocalDir } from "../../api";
+import {
+  installPluginGithub,
+  installPluginLocalDir,
+  previewPluginGithub,
+  previewPluginLocalDir,
+} from "../../api";
 import { fmtError } from "../../lib/error-presentation";
 import type { PluginUnsupportedKind } from "../../types/plugins";
 import { Button } from "../ui/button";
@@ -17,13 +22,14 @@ import {
 } from "../ui/dialog";
 import { FieldHint } from "./settings-chrome";
 
-// The install consent face (ADR-0161 Decision 9, issues #1754/#1755):
-// previews a local plugin folder (pure-skills directory or either manifest
-// layout), lets the user rename the plugin (the slug must be free and usable),
-// lists the components that will not be imported, and commits the whole-package
-// install. The backend is the authority on normalization; the preview's own
-// `slug` / `slug_error` drive the default-name diagnosis, while an edited name
-// re-derives the hint client-side for display only.
+// The install consent face (ADR-0161 Decision 9, issues #1754/#1755/#1756):
+// previews a local folder or a public GitHub repository (pure-skills directory
+// or either manifest layout), lets the user rename the plugin (the slug must
+// be free and usable), lists the components that will not be imported, and
+// commits the whole-package install. The backend is the authority on
+// normalization; the preview's own `slug` / `slug_error` drive the
+// default-name diagnosis, while an edited name re-derives the hint client-side
+// for display only.
 
 const SLUG_MAX = 64;
 
@@ -71,12 +77,18 @@ function slugPreview(name: string): string {
     .slice(0, SLUG_MAX);
 }
 
+/** The two install surfaces the consent dialog serves (#1754 / #1756). The
+ *  GitHub arm carries the user's raw inputs; the backend fetches and scans. */
+export type PluginInstallSource =
+  | { kind: "local"; dir: string }
+  | { kind: "github"; url: string; gitRef: string; subdir: string };
+
 export function PluginInstallDialog({
-  sourceDir,
+  source,
   onClose,
   onInstalled,
 }: {
-  sourceDir: string;
+  source: PluginInstallSource;
   onClose: () => void;
   onInstalled: (skipped: number) => void;
 }) {
@@ -90,8 +102,11 @@ export function PluginInstallDialog({
     error: previewError,
     isLoading,
   } = useQuery({
-    queryKey: ["plugins", "preview", sourceDir],
-    queryFn: () => previewPluginLocalDir(sourceDir),
+    queryKey: ["plugins", "preview", source],
+    queryFn: () =>
+      source.kind === "local"
+        ? previewPluginLocalDir(source.dir)
+        : previewPluginGithub(source.url, source.gitRef, source.subdir),
     retry: false,
   });
 
@@ -120,7 +135,15 @@ export function PluginInstallDialog({
     setBusy(true);
     setInstallError(null);
     try {
-      const report = await installPluginLocalDir(sourceDir, name);
+      const report =
+        source.kind === "local"
+          ? await installPluginLocalDir(source.dir, name)
+          : await installPluginGithub(
+              source.url,
+              source.gitRef,
+              source.subdir,
+              name,
+            );
       onInstalled(report.skipped.length);
     } catch (e) {
       setInstallError(fmtError(e, intl));
@@ -149,10 +172,17 @@ export function PluginInstallDialog({
             />
           </DialogTitle>
           <DialogDescription>
-            <FormattedMessage
-              id="settings.plugins.installDialog.description"
-              defaultMessage="Review the skills that will be installed from this folder."
-            />
+            {source.kind === "local" ? (
+              <FormattedMessage
+                id="settings.plugins.installDialog.description"
+                defaultMessage="Review the skills that will be installed from this folder."
+              />
+            ) : (
+              <FormattedMessage
+                id="settings.plugins.installDialog.githubDescription"
+                defaultMessage="Review the skills that will be installed from this repository."
+              />
+            )}
           </DialogDescription>
         </DialogHeader>
 
