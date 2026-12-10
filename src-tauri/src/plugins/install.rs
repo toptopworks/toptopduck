@@ -27,7 +27,7 @@ use super::model::{
     PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
     INITIAL_VERSION,
 };
-use super::store::{read_installed, write_installed};
+use super::store::{lock_install_record, read_installed, write_installed};
 use crate::app_config::io::is_secret_header_name;
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use crate::mcp::import::is_secret_env_key;
@@ -42,13 +42,6 @@ use crate::skills::{frontmatter, registry};
 /// Recursion depth cap for the package copy; a runaway tree fails instead of
 /// overflowing the stack.
 const COPY_DEPTH_CAP: usize = 32;
-
-/// Serializes the installed-record read-modify-write. The local-dir command
-/// runs on the main thread while the GitHub commands run on the blocking
-/// pool, so the writers can overlap; this lock keeps one writer at a time
-/// for every caller (the #1759 update path included), the same shape as
-/// SAVE_ENTRY_LOCK in persistence::memory.
-static INSTALL_RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// One evaluated child directory: either a materializable skill or the
 /// English reason it is skipped.
@@ -808,9 +801,7 @@ pub fn install_materialized(
     live: &LiveProviderConfig,
     env_reads: &[PluginMcpHostRead],
 ) -> Result<InstallReport, PluginError> {
-    let _install_guard = INSTALL_RECORD_LOCK
-        .lock()
-        .expect("plugins install lock poisoned");
+    let _install_guard = lock_install_record();
     let detected = detect(source)?;
     let children = scan_detected(&detected)?;
 
@@ -1067,13 +1058,18 @@ pub fn list_plugin_skills(plugins_root: &Path) -> PluginSkillScan {
             let skill_dir = dir.join(&component.name);
             match registry::load_skill(&skill_dir) {
                 Ok(mut entry) => {
-                    entry.id = format!("{}:{}", record.slug, component.name);
+                    entry.id = super::qualified_skill_id(&record.slug, &component.name);
                     entry.acquired = Acquired::Plugin;
                     entry.link_target = Some(skill_dir.to_string_lossy().into_owned());
                     entry.plugin = Some(SkillPluginRef {
                         id: record.id.clone(),
                         slug: record.slug.clone(),
                         display_name: record.display_name.clone(),
+                        // The master switch as its own field (ADR-0161
+                        // Decision 13): the row's `enabled` is the AND of
+                        // both layers, so the settings row needs the plugin
+                        // half to explain a locked-off switch.
+                        enabled: record.enabled,
                     });
                     // The plugin-level master switch (ADR-0161 Decision 13):
                     // `apply_enablement` keeps this AND-ed with the
@@ -1090,7 +1086,7 @@ pub fn list_plugin_skills(plugins_root: &Path) -> PluginSkillScan {
                         component.name
                     );
                     ignored.push(SkippedSkill {
-                        dir: format!("{}:{}", record.slug, component.name),
+                        dir: super::qualified_skill_id(&record.slug, &component.name),
                         reason: e.to_string(),
                     });
                 }
@@ -1513,6 +1509,11 @@ mod tests {
 
         let scan = list_plugin_skills(plugins.path());
         assert!(!scan.skills[0].enabled);
+        let badge = scan.skills[0].plugin.as_ref().expect("badge ref");
+        assert!(
+            !badge.enabled,
+            "the badge carries the master switch so the row can explain the gate"
+        );
     }
 
     fn put_manifest(source: &Path, rel: &str, body: &str) {

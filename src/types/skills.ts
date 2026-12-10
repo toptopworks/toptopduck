@@ -23,6 +23,10 @@ export interface SkillPluginRef {
   id: string;
   slug: string;
   display_name: string;
+  // The plugin-level master switch (ADR-0161 Decision 13). `enabled` on the
+  // row is already AND-ed with it; the row switch reads this half to explain
+  // (and gate) the component control while the plugin is off.
+  enabled: boolean;
 }
 
 // One registry skill as it crosses IPC (list_skills + the mutating commands'

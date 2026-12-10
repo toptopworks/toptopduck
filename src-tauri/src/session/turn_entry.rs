@@ -202,7 +202,11 @@ fn assemble_turn_inputs<'a>(
     // creation-time enabled set wholesale, every turn.
     let snapshot = session.discovery_snapshot();
     let skills = resolve_prompt_fragments(skills_root, plugins_root, &snapshot);
-    let disabled_skills: Vec<String> = live.load().disabled_skills.iter().cloned().collect();
+    let mut disabled_skills: Vec<String> = live.load().disabled_skills.iter().cloned().collect();
+    // ADR-0161 Decision 13: the plugin master switch joins the invocation
+    // gate's disabled axis. The new-session seed already omits these ids, but
+    // a known id must not stay invocable after a mid-session plugin disable.
+    disabled_skills.extend(crate::plugins::disabled_plugin_skill_ids(plugins_root));
     // The enable axis gates BOTH invocation actors (ADR-0119 Decision 3), so
     // the user channel filters disabled names at materialization time.
     let user_invocations = session.materialize_user_invocations(
@@ -671,5 +675,56 @@ You are a focused analyst.
         );
         assert_eq!(inputs.cli_tools[0].name, "pandoc-guide");
         assert!(inputs.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn a_disabled_plugins_skill_ids_join_the_turn_gate() {
+        // ADR-0161 Decision 13: the plugin master switch feeds the invocation
+        // gate's disabled axis. The new-session seed already omits these ids;
+        // the gate is what stops a known id from being served mid-session.
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_root = tmp.path().join("plugins");
+        std::fs::create_dir_all(&plugins_root).unwrap();
+        std::fs::write(
+            plugins_root.join("installed.json"),
+            serde_json::json!({
+                "format_version": 1,
+                "plugins": [{
+                    "id": "opaque",
+                    "slug": "data-tools",
+                    "display_name": "Data Tools",
+                    "source": { "kind": "local", "data": "/tmp/src" },
+                    "version": "0.1.0",
+                    "active_version": "0.1.0",
+                    "components": {
+                        "skills": [{ "name": "sql-coach", "description": "Coach SQL." }],
+                        "mcp_servers": []
+                    },
+                    "enabled": false
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write record");
+
+        let session = Session::with_provider(Box::new(crate::UnwiredProvider)).expect("session");
+        let live = LiveProviderConfig::new(KeychainStore::new(), tmp.path().join("config.json"));
+        let skills_root = tmp.path().join("skills");
+        let agents_root = tmp.path().join("agents");
+        let assembled = assemble_turn_inputs(
+            &session,
+            &skills_root,
+            &plugins_root,
+            &agents_root,
+            &live,
+            &[],
+        );
+        assert!(
+            assembled
+                .disabled_skills
+                .contains(&"data-tools:sql-coach".to_string()),
+            "the disabled plugin's component joins the gate: {:?}",
+            assembled.disabled_skills
+        );
     }
 }

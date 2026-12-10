@@ -1673,11 +1673,18 @@ pub async fn ask(
     // read each server's secret env at spawn (ADR-0029 -- the value never
     // crosses IPC back out).
     let live = live.inner().clone();
-    // ADR-0106: the effective set is single-axis -- config-level enablement
-    // only (see [`LiveProviderConfig::enabled_mcp_servers`]). Fresh
-    // per-turn snapshot of the app-config file; a config edit between turns
-    // is reflected next turn.
-    let mcp_servers = live.enabled_mcp_servers();
+    // The plugins root is read below to close the plugin-level master switch
+    // over the effective MCP set, and moves beside the skills root into the
+    // turn's deps; clone it first.
+    let plugins_root = plugins_root.0.clone();
+    // ADR-0106: the effective set starts from config-level enablement (see
+    // [`LiveProviderConfig::enabled_mcp_servers`]) -- a fresh per-turn
+    // snapshot, so an edit between turns is reflected next turn. ADR-0161
+    // Decision 13 subtracts the MCP servers owned by a disabled plugin: the
+    // plugin master switch is absolute, applied here at the command boundary
+    // (the same seam as the skills enablement overlay).
+    let mcp_servers =
+        crate::plugins::filter_plugin_disabled_servers(&plugins_root, live.enabled_mcp_servers());
     // ADR-0059: build the side-channel `turn-progress` emit callback here at the
     // command boundary (the only layer allowed to hold a Tauri AppHandle,
     // ADR-0029) and inject it into the turn via Session::ask_with_phase. Each
@@ -1704,9 +1711,9 @@ pub async fn ask(
     // registry root is read below to resolve each mounted skill's SKILL.md body
     // + whole-file SHA-256 for prompt injection + provenance (issue #364).
     let skills_root = skills_root.0.clone();
-    // The plugins root rides beside it (ADR-0161): per-turn skill resolution
-    // reads the install record for qualified ids.
-    let plugins_root = plugins_root.0.clone();
+    // The plugins root (cloned above for the MCP gate) also rides beside the
+    // skills root (ADR-0161): per-turn skill resolution reads the install
+    // record for qualified ids.
     // Clone the agents-root path the same way (issue #933): the turn's
     // delegation assembly scans the agent-definitions registry under the
     // held session lock below, next to the skills + CLI reads.
@@ -4809,6 +4816,21 @@ pub fn list_skills(
 #[tauri::command]
 pub fn list_plugins(plugins: State<'_, PluginsRoot>) -> PluginListing {
     crate::plugins::list_plugins(&plugins.0)
+}
+
+/// Flip one plugin's master switch (ADR-0161 Decision 13): a disabled
+/// plugin's skills go dormant -- they stay in the settings listing with the
+/// switch locked, leave the new-session seed, and are refused at the
+/// invocation gate -- and its MCP servers leave the turn's effective set.
+/// Component-level state is preserved untouched. Returns the fresh listing
+/// -- the record stays the authority.
+#[tauri::command]
+pub fn set_plugin_enabled(
+    plugins: State<'_, PluginsRoot>,
+    id: String,
+    enabled: bool,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::set_plugin_enabled(&plugins.0, &id, enabled)
 }
 
 /// Preview a local plugin source before installing (ADR-0161 Decision 9): a

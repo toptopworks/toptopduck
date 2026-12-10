@@ -21,6 +21,7 @@ describe("SkillRow plugin badge", () => {
                 id: "opaque",
                 slug: "data-tools",
                 display_name: "Data Tools",
+                enabled: true,
               },
             })}
             onToggleEnabled={() => {}}
@@ -32,5 +33,34 @@ describe("SkillRow plugin badge", () => {
     expect(screen.getByText("Data Tools")).toBeTruthy();
     expect(screen.getByText("plugin")).toBeTruthy();
     expect(screen.getByText("data-tools:sql-coach")).toBeTruthy();
+  });
+
+  it("locks the component switch while the owning plugin is off", () => {
+    // ADR-0161 Decision 13: the row's enabled is the AND of both layers, so
+    // the component switch must not pretend a write can turn the skill on.
+    render(
+      <IntlProvider locale="en">
+        <TooltipProvider>
+          <SkillRow
+            skill={skillEntry("data-tools:sql-coach", {
+              acquired: "plugin",
+              enabled: false,
+              plugin: {
+                id: "opaque",
+                slug: "data-tools",
+                display_name: "Data Tools",
+                enabled: false,
+              },
+            })}
+            onToggleEnabled={() => {}}
+            onOpen={() => {}}
+          />
+        </TooltipProvider>
+      </IntlProvider>,
+    );
+    expect(screen.getByText("Plugin disabled")).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: /Enable skill/ }),
+    ).toBeDisabled();
   });
 });

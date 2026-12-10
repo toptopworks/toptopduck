@@ -129,11 +129,22 @@ export function McpSection({
     queryKey: PLUGINS_QUERY_KEY,
     queryFn: listPlugins,
   });
+  // The owning plugin per server, with its master switch (ADR-0161 Decision
+  // 13): a server owned by a disabled plugin is dormant regardless of its own
+  // config flag -- the backend drops it from the turn's effective set, and the
+  // row shows the effective state with the component switch locked (its own
+  // state is preserved and returns when the plugin is re-enabled).
   const owners = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<
+      string,
+      { displayName: string; pluginEnabled: boolean }
+    >();
     for (const entry of pluginListing?.plugins ?? []) {
       for (const server of entry.plugin.components.mcp_servers) {
-        map.set(server.server_id, entry.plugin.display_name);
+        map.set(server.server_id, {
+          displayName: entry.plugin.display_name,
+          pluginEnabled: entry.plugin.enabled,
+        });
       }
     }
     return map;
@@ -461,27 +472,31 @@ export function McpSection({
             />
           </div>
         ) : (
-          filteredServers.map((server) => (
-            <McpServerRow
-              key={server.id}
-              server={server}
-              owner={owners.get(server.id)}
-              probeState={probeStates[server.id] ?? { kind: "idle" }}
-              expanded={expandedRows.has(server.id)}
-              toggling={togglingId === server.id}
-              onToggleRow={() => toggleRow(server.id)}
-              onToggleEnabled={(next) => void handleToggleEnabled(server, next)}
-              onProbe={() => void handleProbe(server)}
-              onEdit={() => handleEdit(server)}
-              onDelete={() =>
-                setDeleteTarget({
-                  id: server.id,
-                  displayName: server.display_name,
-                  keychainEnvKeys: server.keychain_env_keys,
-                  keychainHeaderKeys: server.keychain_header_keys,
-                })}
-            />
-          ))
+          filteredServers.map((server) => {
+            const owner = owners.get(server.id);
+            return (
+              <McpServerRow
+                key={server.id}
+                server={server}
+                owner={owner?.displayName}
+                ownerDisabled={owner?.pluginEnabled === false}
+                probeState={probeStates[server.id] ?? { kind: "idle" }}
+                expanded={expandedRows.has(server.id)}
+                toggling={togglingId === server.id}
+                onToggleRow={() => toggleRow(server.id)}
+                onToggleEnabled={(next) => void handleToggleEnabled(server, next)}
+                onProbe={() => void handleProbe(server)}
+                onEdit={() => handleEdit(server)}
+                onDelete={() =>
+                  setDeleteTarget({
+                    id: server.id,
+                    displayName: server.display_name,
+                    keychainEnvKeys: server.keychain_env_keys,
+                    keychainHeaderKeys: server.keychain_header_keys,
+                  })}
+              />
+            );
+          })
         )}
       </SettingsCard>
 
@@ -562,6 +577,10 @@ type McpServerRowProps = {
   server: McpServerConfig;
   /** The owning plugin's display name, when a plugin installed this server. */
   owner?: string;
+  /** The owning plugin's master switch is off (ADR-0161 Decision 13): the
+   *  server is dormant regardless of its own flag; the switch shows the
+   *  effective state and is locked. */
+  ownerDisabled: boolean;
   probeState: ProbeState;
   expanded: boolean;
   /** The row's enable-toggle write is in flight (ADR-0106): the switch is
@@ -580,6 +599,7 @@ type McpServerRowProps = {
 function McpServerRow({
   server,
   owner,
+  ownerDisabled,
   probeState,
   expanded,
   toggling,
@@ -590,6 +610,9 @@ function McpServerRow({
   onDelete,
 }: McpServerRowProps) {
   const intl = useIntl();
+  // The effective state: the plugin master switch is absolute, so a component
+  // enabled on its own still reads dormant while its plugin is off.
+  const effectiveEnabled = server.enabled && !ownerDisabled;
   return (
     <div
       data-testid={`mcp-server-row-${server.id}`}
@@ -610,16 +633,26 @@ function McpServerRow({
               className={cn(
                 "text-sm font-medium truncate",
                 // A disabled server is dormant (ADR-0106): the quieted name
-                // keeps the row's state legible at a glance.
-                !server.enabled && "text-muted-foreground",
+                // keeps the row's state legible at a glance. A plugin-disabled
+                // server is dormant even when its own flag is on.
+                !effectiveEnabled && "text-muted-foreground",
               )}
             >
               {server.display_name}
             </span>
-            {!server.enabled && (
+            {ownerDisabled ? (
               <NameBadge>
-                <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
+                <FormattedMessage
+                  id="settings.mcp.pluginDisabled"
+                  defaultMessage="Plugin disabled"
+                />
               </NameBadge>
+            ) : (
+              !server.enabled && (
+                <NameBadge>
+                  <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
+                </NameBadge>
+              )
             )}
             {owner !== undefined && (
               <NameBadge>
@@ -658,8 +691,8 @@ function McpServerRow({
            * native switch semantics carry the state, no tooltip wrapper). */}
           <Switch
             className="mr-1.5"
-            checked={server.enabled}
-            disabled={toggling}
+            checked={effectiveEnabled}
+            disabled={toggling || ownerDisabled}
             onCheckedChange={onToggleEnabled}
             aria-label={intl.formatMessage(
               {

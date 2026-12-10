@@ -157,6 +157,43 @@ describe("McpSection (issue #387)", () => {
     expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
   });
 
+  it("shows a plugin-owned server as dormant while the owning plugin is off (#1758)", async () => {
+    // ADR-0161 Decision 13: the plugin master switch is absolute -- the row
+    // shows the effective state and the component switch is locked, while the
+    // component's own config flag stays untouched underneath.
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [{ declared_name: "github", server_id: "srv-1" }],
+            },
+            enabled: false,
+          },
+          load_error: null,
+        },
+      ],
+      error: null,
+    });
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin disabled")).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Toggle server My Server" }),
+    ).toBeDisabled();
+  });
+
   it("renders the empty state when no servers are configured", () => {
     renderWithProviders(
       <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
