@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
@@ -21,10 +22,12 @@ import type {
 import {
   clearMcpServerSecret,
   clearMcpServerHeaderSecret,
+  listPlugins,
   probeMcpServer,
   upsertMcpServer,
 } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
+import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { cn } from "../../lib/utils";
 import {
   AlertDialog,
@@ -118,6 +121,23 @@ export function McpSection({
   const [importEpoch, setImportEpoch] = useState(0);
 
   const servers = appConfig.mcp_servers.servers;
+  // Plugin ownership annotation (ADR-0161 Decision 6, #1757): the owner lives
+  // in the plugin record's component list, never on McpServerConfig. The
+  // listing shares its cache with the plugins pane, so an install refreshes
+  // both. A listing failure leaves rows unannotated (their config still shows).
+  const { data: pluginListing } = useQuery({
+    queryKey: PLUGINS_QUERY_KEY,
+    queryFn: listPlugins,
+  });
+  const owners = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of pluginListing?.plugins ?? []) {
+      for (const server of entry.plugin.components.mcp_servers) {
+        map.set(server.server_id, entry.plugin.display_name);
+      }
+    }
+    return map;
+  }, [pluginListing]);
   const existingNames = useMemo(
     () => new Set(servers.map((s) => s.display_name)),
     [servers],
@@ -445,6 +465,7 @@ export function McpSection({
             <McpServerRow
               key={server.id}
               server={server}
+              owner={owners.get(server.id)}
               probeState={probeStates[server.id] ?? { kind: "idle" }}
               expanded={expandedRows.has(server.id)}
               toggling={togglingId === server.id}
@@ -539,6 +560,8 @@ export function McpSection({
 
 type McpServerRowProps = {
   server: McpServerConfig;
+  /** The owning plugin's display name, when a plugin installed this server. */
+  owner?: string;
   probeState: ProbeState;
   expanded: boolean;
   /** The row's enable-toggle write is in flight (ADR-0106): the switch is
@@ -556,6 +579,7 @@ type McpServerRowProps = {
 
 function McpServerRow({
   server,
+  owner,
   probeState,
   expanded,
   toggling,
@@ -595,6 +619,15 @@ function McpServerRow({
             {!server.enabled && (
               <NameBadge>
                 <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
+              </NameBadge>
+            )}
+            {owner !== undefined && (
+              <NameBadge>
+                <FormattedMessage
+                  id="settings.mcp.ownedByPlugin"
+                  defaultMessage="Plugin: {name}"
+                  values={{ name: owner }}
+                />
               </NameBadge>
             )}
             {probeState.kind === "done" &&

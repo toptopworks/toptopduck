@@ -115,6 +115,14 @@ pub enum McpTransport {
         /// Argv passed to the executable. Empty is valid (a server may take none).
         #[serde(default)]
         args: Vec<String>,
+        /// Optional working directory the child spawns in (Agent Plugins 1.0
+        /// `cwd`). A plugin install expands `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`
+        /// to absolute paths before persisting; a hand-edited `./`-relative
+        /// value resolves against the app process CWD. `#[serde(default)]`
+        /// keeps configs written before this field existed, and partial
+        /// hand-edits, deserializing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// A Server-Sent-Events MCP transport: the client opens `url` for a
     /// bidirectional SSE channel; JSON-RPC requests are POSTed to the
@@ -151,6 +159,7 @@ impl McpTransport {
         Self::Stdio {
             command: command.into(),
             args,
+            cwd: None,
         }
     }
 }
@@ -577,7 +586,7 @@ mod tests {
         let json = r#"{"type":"stdio","command":"/bin/srv"}"#;
         let t: McpTransport = serde_json::from_str(json).unwrap();
         match t {
-            McpTransport::Stdio { command, args } => {
+            McpTransport::Stdio { command, args, .. } => {
                 assert_eq!(command, "/bin/srv");
                 assert!(args.is_empty(), "missing args -> empty default");
             }
@@ -877,7 +886,7 @@ mod tests {
         assert_eq!(reg.servers[0].display_name, "New");
         assert_eq!(stored.display_name, "New");
         match &reg.servers[0].transport {
-            McpTransport::Stdio { command, args } => {
+            McpTransport::Stdio { command, args, .. } => {
                 assert_eq!(command, "/bin/new");
                 assert_eq!(args.len(), 1);
             }

@@ -159,6 +159,7 @@ function SectionContent({
   onSessionsDirChanged,
   onDefaultRuntimeChanged,
   onCliToolsChanged,
+  onPluginsChanged,
   onNewSkill,
   onIpcBusy,
   initialEditProfileId,
@@ -170,6 +171,10 @@ function SectionContent({
   onSessionsDirChanged: (cfg: AppConfig) => void;
   onDefaultRuntimeChanged: (cfg: AppConfig) => void;
   onCliToolsChanged: (cfg: AppConfig) => void;
+  /** A plugin install writes app-config in Rust and returns only the install
+   *  report; this refreshes the shell's snapshot so freshly installed MCP
+   *  servers appear in the MCP pane (issue #1757). */
+  onPluginsChanged: () => void;
   /** The skills pane's New button (issues #1033/#1040): the create exit
    *  rides the single close path (busy-gated) and carries the "new-skill"
    *  intent to the shell's onClose. */
@@ -198,7 +203,7 @@ function SectionContent({
     case "agents":
       return <AgentsSection onAppConfigSync={onCliToolsChanged} />;
     case "plugins":
-      return <PluginsSection />;
+      return <PluginsSection onAppConfigChanged={onPluginsChanged} />;
     case "runtime":
       return (
         <RuntimeSection
@@ -383,6 +388,19 @@ export function SettingsView({
     onCliToolsChanged(cfg);
   }, [onCliToolsChanged]);
 
+  // A plugin install persists app-config inside Rust and returns only the
+  // install report, so the shell re-reads the config (issue #1757): the MCP
+  // pane must show the servers the install just created. A read failure is
+  // left to the pane's next mount (the install itself already succeeded).
+  const handlePluginsChanged = useCallback(() => {
+    void getAppConfig()
+      .then((cfg) => {
+        latestRef.current = cfg;
+        onCliToolsChanged(cfg);
+      })
+      .catch(() => undefined);
+  }, [onCliToolsChanged]);
+
   // The Profiles pane's close-contract controls (flush / addDirty / discardAdd /
   // busy / dialogOpen); null when the pane is not mounted.
   const profilesControlsRef = useRef<ProfilesControls | null>(null);
@@ -562,6 +580,7 @@ export function SettingsView({
             onSessionsDirChanged={handleSessionsDirChanged}
             onDefaultRuntimeChanged={handleDefaultRuntimeChanged}
             onCliToolsChanged={handleCliToolsChanged}
+            onPluginsChanged={handlePluginsChanged}
             onNewSkill={() => void requestClose("new-skill")}
             onIpcBusy={handlePaneIpcBusy}
             initialEditProfileId={initialEditProfileId}

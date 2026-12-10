@@ -12,7 +12,10 @@
 //! types, and the slug rule. The scan + materialization live in [`super::install`];
 //! the record IO lives in [`super::store`].
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use crate::mcp::config::{McpServerId, McpTransport};
 
 /// The install record file name under the plugins root.
 pub const INSTALLED_FILE_NAME: &str = "installed.json";
@@ -108,11 +111,108 @@ pub struct PluginGithubSource {
     pub commit: String,
 }
 
-/// The components an install materialized. #1754 materializes skills only;
-/// the MCP arm is added by #1757 (additive wire change).
+/// The components an install materialized (#1754 skills, #1757 MCP servers).
+/// The wire shape is additive: a record written before the MCP arm
+/// deserializes with an empty server list.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginComponents {
     pub skills: Vec<PluginSkillComponent>,
+    #[serde(default)]
+    pub mcp_servers: Vec<PluginMcpComponent>,
+}
+
+/// One installed MCP server owned by a plugin (ADR-0161 Decision 6): the
+/// declared name from the package plus the stable registry id the install
+/// minted. The owner lives HERE, never as a field on `McpServerConfig`; the
+/// MCP settings pane resolves the other direction from this list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginMcpComponent {
+    /// The server's name inside the package's MCP map.
+    pub declared_name: String,
+    /// The stable `McpServerId` of the installed registry entry.
+    pub server_id: McpServerId,
+}
+
+/// One MCP server declaration parsed from a package (never persisted in this
+/// raw form -- the install materializes it into an `McpServerConfig`). Values
+/// still carry their `${VAR}` / `${PLUGIN_ROOT}` placeholders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginMcpServer {
+    pub name: String,
+    pub transport: McpTransport,
+    /// Non-secret env values, as declared (`${VAR}` placeholders intact).
+    pub env: BTreeMap<String, String>,
+}
+
+/// The face a `${VAR}` config request sits on: a stdio env value, a remote
+/// request-header value, or a transport field (command / args / cwd / url).
+/// Wire strings `env` / `header` / `field`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginMcpConfigFace {
+    Env,
+    Header,
+    Field,
+}
+
+impl std::fmt::Display for PluginMcpConfigFace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Env => "env",
+            Self::Header => "header",
+            Self::Field => "field",
+        })
+    }
+}
+
+/// One `${VAR}` config request shown in the consent dialog's "needs
+/// configuration" group. The user either enables "read from the host
+/// environment" for it or leaves it unset; nothing is read by default.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginMcpConfigRequest {
+    /// The declaring server's map name.
+    pub server: String,
+    pub face: PluginMcpConfigFace,
+    /// The env key or header name carrying the placeholder.
+    pub key: String,
+    /// The placeholder variable name (without `${` / `}`).
+    pub var: String,
+    /// Whether the target key name looks like a credential (its resolved
+    /// value then goes to the keychain, never the config).
+    pub secret: bool,
+}
+
+/// The consent dialog's transport summary for one declared server.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginPreviewMcpTransport {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+    },
+    Remote {
+        url: String,
+    },
+}
+
+/// One MCP server row in the consent preview: what will connect and which
+/// `${VAR}` requests need the user's decision.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPreviewMcpServer {
+    pub name: String,
+    pub transport: PluginPreviewMcpTransport,
+    pub config: Vec<PluginMcpConfigRequest>,
+}
+
+/// One config request the user opted into reading from the host environment
+/// at install time. Default is empty (nothing is read).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginMcpHostRead {
+    pub server: String,
+    pub face: PluginMcpConfigFace,
+    pub key: String,
+    pub var: String,
 }
 
 /// One installed skill component: its spec name + description, so the plugin
@@ -178,6 +278,11 @@ pub struct PluginPreview {
     pub slug_error: Option<String>,
     /// One row per immediate child skill directory.
     pub skills: Vec<PluginPreviewSkill>,
+    /// MCP servers the package declares. Rendered under "will install" with
+    /// their transport detail, plus a "needs configuration" group for the
+    /// `${VAR}` requests.
+    #[serde(default)]
+    pub mcp_servers: Vec<PluginPreviewMcpServer>,
     /// Components the source declares that this build will not import
     /// (Claude plugin commands / agents / hooks). Rendered as the consent
     /// face's "not supported" group.
@@ -279,6 +384,16 @@ pub enum PluginError {
     /// The downloaded archive exceeds the install size ceiling.
     #[error("GitHub repository archive is too large: {0}")]
     DownloadTooLarge(String),
+    /// A secret-named env / header carries a literal value (ADR-0161
+    /// Decision 10): credential values live in the OS keychain, so the whole
+    /// install is refused rather than persisting a plaintext secret.
+    #[error("plugin MCP declaration carries a secret literal: {0}")]
+    SecretLiteral(String),
+    /// A `${VAR}` config request could not be resolved: the user did not
+    /// enable host-environment reading for it (and it is embedded in a
+    /// larger value), or the selected variable is unset.
+    #[error("plugin MCP configuration is incomplete: {0}")]
+    McpConfigRequired(String),
 }
 
 /// Normalize a raw plugin name into its slug (ADR-0161 Decision 4): lowercase
@@ -370,6 +485,10 @@ mod tests {
                     skills: vec![PluginSkillComponent {
                         name: "sql-coach".into(),
                         description: "Coach SQL.".into(),
+                    }],
+                    mcp_servers: vec![PluginMcpComponent {
+                        declared_name: "github".into(),
+                        server_id: McpServerId("abc".into()),
                     }],
                 },
                 enabled: true,

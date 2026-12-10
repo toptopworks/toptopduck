@@ -595,6 +595,23 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         id: "error.plugin.downloadTooLarge",
         defaultMessage: "This repository is too large to install",
       });
+    case "SecretLiteral":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.secretLiteral",
+          defaultMessage:
+            "The plugin declares a secret value in plain text: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "McpConfigRequired":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.mcpConfigRequired",
+          defaultMessage: "The plugin's MCP configuration is incomplete: {detail}",
+        },
+        { detail: e.data },
+      );
     default: {
       const unhandled: never = e;
       throw new Error(`unhandled PluginError kind: ${JSON.stringify(unhandled)}`);

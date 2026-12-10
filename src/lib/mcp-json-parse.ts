@@ -228,11 +228,15 @@ function parseTransport(
   config: Record<string, unknown>,
 ): McpTransport {
   if (typeof config.command === "string") {
-    return {
+    const transport: McpTransport = {
       type: "stdio",
       command: config.command,
       args: Array.isArray(config.args) ? config.args.map(String) : [],
     };
+    // Preserve a declared working directory; omit the field when absent so
+    // the normalized shape matches pre-#1757 configs.
+    if (typeof config.cwd === "string") transport.cwd = config.cwd;
+    return transport;
   }
   if (typeof config.url === "string") {
     const rawType = typeof config.type === "string" ? config.type : "http";

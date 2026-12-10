@@ -574,8 +574,19 @@ mod tests {
             "---\nname: sql-coach\ndescription: Coach SQL.\n---\nCoach SQL.\n",
         )
         .expect("SKILL.md");
-        crate::plugins::install_local_dir(plugins.path(), source.path(), Some("data-tools"))
-            .expect("install");
+        crate::provider::keychain::pin_mock_keyring();
+        let live = crate::provider::live_config::LiveProviderConfig::new(
+            crate::provider::keychain::KeychainStore::new(),
+            plugins.path().join("app-config.json"),
+        );
+        crate::plugins::install_local_dir(
+            plugins.path(),
+            source.path(),
+            Some("data-tools"),
+            &live,
+            &[],
+        )
+        .expect("install");
 
         let cfg = crate::app_config::AppConfig::defaults();
         let listing = list_with_enablement(&cfg, root.path(), plugins.path());

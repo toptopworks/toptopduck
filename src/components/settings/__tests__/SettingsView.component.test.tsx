@@ -50,6 +50,9 @@ vi.mock("../../../api", async (importOriginal) => {
     listSkills: vi.fn(),
     getSkillsDir: vi.fn(),
     rescanBuiltinCliTools: vi.fn(),
+    // The MCP pane reads the plugin listing for owner annotations (#1757);
+    // a bare mock keeps an unvisited pane from touching Tauri.
+    listPlugins: vi.fn(),
   };
 });
 

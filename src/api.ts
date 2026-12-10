@@ -33,6 +33,7 @@ import type {
 import type {
   InstallReport,
   PluginListing,
+  PluginMcpHostRead,
   PluginPreview,
 } from "./types/plugins";
 import type {
@@ -1287,8 +1288,13 @@ export async function previewPluginLocalDir(
 export async function installPluginLocalDir(
   sourceDir: string,
   name: string,
+  envReads: PluginMcpHostRead[] = [],
 ): Promise<InstallReport> {
-  return invoke<InstallReport>("install_plugin_local_dir", { sourceDir, name });
+  return invoke<InstallReport>("install_plugin_local_dir", {
+    sourceDir,
+    name,
+    envReads,
+  });
 }
 
 /** Preview a public GitHub repository source (issue #1756): the repository,
@@ -1310,12 +1316,14 @@ export async function installPluginGithub(
   gitRef: string,
   subdir: string,
   name: string,
+  envReads: PluginMcpHostRead[] = [],
 ): Promise<InstallReport> {
   return invoke<InstallReport>("install_plugin_github", {
     url,
     gitRef,
     subdir,
     name,
+    envReads,
   });
 }
 

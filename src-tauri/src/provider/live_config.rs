@@ -290,6 +290,45 @@ impl LiveProviderConfig {
         Ok(stored)
     }
 
+    /// Upsert a batch of MCP servers in ONE read-modify-write. The plugin
+    /// install (#1757) commits a package's servers together, so a failure
+    /// part-way cannot persist a subset; each entry passes the same
+    /// header-face validation as the single-server path.
+    pub fn upsert_mcp_servers(
+        &self,
+        servers: Vec<McpServerConfig>,
+    ) -> Result<(), app_config::WriteError> {
+        for server in &servers {
+            crate::mcp::config::validate_mcp_server_headers(server)
+                .map_err(app_config::WriteError::Validation)?;
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .expect("app-config write_lock poisoned");
+        let mut cfg = self.load_for_write()?;
+        for server in servers {
+            cfg.mcp_servers.upsert(server);
+        }
+        self.store_inner(cfg)?;
+        Ok(())
+    }
+
+    /// Remove MCP servers by id in ONE read-modify-write -- the plugin
+    /// install rollback path (#1757). Idempotent: unknown ids are ignored.
+    pub fn remove_mcp_servers(&self, ids: &[McpServerId]) -> Result<(), app_config::WriteError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .expect("app-config write_lock poisoned");
+        let mut cfg = self.load_for_write()?;
+        cfg.mcp_servers
+            .servers
+            .retain(|server| !ids.contains(&server.id));
+        self.store_inner(cfg)?;
+        Ok(())
+    }
+
     /// Upsert one CLI tool registration (issue #671, ADR-0108 Decision 2 +
     /// ADR-0109 Decision 9): validate, then read-modify-write under the same
     /// write_lock as every registry write. Returns the updated FULL config
@@ -3445,8 +3484,14 @@ mod tests {
             "---\nname: sql-coach\ndescription: Coach SQL.\n---\nCoach SQL.\n",
         )
         .expect("SKILL.md");
-        crate::plugins::install_local_dir(plugins.path(), source.path(), Some("data-tools"))
-            .expect("install");
+        crate::plugins::install_local_dir(
+            plugins.path(),
+            source.path(),
+            Some("data-tools"),
+            &live,
+            &[],
+        )
+        .expect("install");
 
         live.create_agent(
             agents.path(),

@@ -977,8 +977,8 @@ fn stdio_command(
     secrets: &[SecretEnv],
     tool_output_dir: Option<&str>,
 ) -> Result<Command, ClientError> {
-    let (command, args) = match &config.transport {
-        McpTransport::Stdio { command, args } => (command.clone(), args.clone()),
+    let (command, args, cwd) = match &config.transport {
+        McpTransport::Stdio { command, args, cwd } => (command.clone(), args.clone(), cwd.clone()),
         McpTransport::Sse { .. } | McpTransport::Http { .. } => {
             return Err(ClientError::UnsupportedTransport(transport_label(
                 &config.transport,
@@ -992,6 +992,12 @@ fn stdio_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    // The Agent Plugins stdio `cwd` face: a plugin-installed server carries
+    // an install-time-expanded absolute path; a hand-edited relative value
+    // resolves against the app process CWD.
+    if let Some(dir) = &cwd {
+        cmd.current_dir(dir);
+    }
     if let Some(dir) = tool_output_dir {
         if config.env.contains_key(TOOL_OUTPUT_ENV)
             || secrets.iter().any(|(k, _)| k == TOOL_OUTPUT_ENV)
