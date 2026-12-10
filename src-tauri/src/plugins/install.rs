@@ -37,6 +37,13 @@ use crate::skills::{frontmatter, registry};
 /// overflowing the stack.
 const COPY_DEPTH_CAP: usize = 32;
 
+/// Serializes the installed-record read-modify-write. The local-dir command
+/// runs on the main thread while the GitHub commands run on the blocking
+/// pool, so the writers can overlap; this lock keeps one writer at a time
+/// for every caller (the #1759 update path included), the same shape as
+/// SAVE_ENTRY_LOCK in persistence::memory.
+static INSTALL_RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// One evaluated child directory: either a materializable skill or the
 /// English reason it is skipped.
 struct ScanChild {
@@ -264,6 +271,9 @@ pub fn install_materialized(
     fallback_name: Option<&str>,
     name: Option<&str>,
 ) -> Result<InstallReport, PluginError> {
+    let _install_guard = INSTALL_RECORD_LOCK
+        .lock()
+        .expect("plugins install lock poisoned");
     let detected = detect(source)?;
     let children = scan_detected(&detected)?;
 
