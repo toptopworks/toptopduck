@@ -2,12 +2,16 @@ import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { PackagePlus, RefreshCw } from "lucide-react";
+import { GitBranch, PackagePlus, RefreshCw } from "lucide-react";
 
 import { listPlugins } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
 import { invalidateSkills } from "../../skills/registry";
-import { PluginInstallDialog } from "./PluginInstallDialog";
+import {
+  PluginInstallDialog,
+  type PluginInstallSource,
+} from "./PluginInstallDialog";
+import { PluginGithubInstallDialog } from "./PluginGithubInstallDialog";
 import {
   HeaderActionButton,
   NameBadge,
@@ -15,10 +19,11 @@ import {
   SettingsCard,
 } from "./settings-chrome";
 
-// Plugins settings pane (ADR-0161, issue #1754): install a local pure-skills
-// directory as one plugin, list the installed records with their components,
-// and show the record / per-plugin load diagnosis. The install record is the
-// source of truth -- the pane lists records, never directory-derived guesses.
+// Plugins settings pane (ADR-0161, issues #1754/#1756): install a plugin from
+// a local folder or a public GitHub repository as one unit, list the installed
+// records with their components, and show the record / per-plugin load
+// diagnosis. The install record is the source of truth -- the pane lists
+// records, never directory-derived guesses.
 
 const PLUGINS_QUERY_KEY = ["plugins"] as const;
 
@@ -29,7 +34,10 @@ export function PluginsSection() {
     queryKey: PLUGINS_QUERY_KEY,
     queryFn: listPlugins,
   });
-  const [installSource, setInstallSource] = useState<string | null>(null);
+  const [installSource, setInstallSource] = useState<PluginInstallSource | null>(
+    null,
+  );
+  const [githubOpen, setGithubOpen] = useState(false);
   const [lastSkipped, setLastSkipped] = useState(0);
 
   async function pickFolder() {
@@ -38,7 +46,7 @@ export function PluginsSection() {
     // (parallel to ComposerContextPanel.pickFiles).
     const picked = await open({ directory: true, multiple: false });
     const path = typeof picked === "string" ? picked : null;
-    if (path) setInstallSource(path);
+    if (path) setInstallSource({ kind: "local", dir: path });
   }
 
   return (
@@ -60,6 +68,14 @@ export function PluginsSection() {
               })}
               icon={PackagePlus}
               onClick={() => void pickFolder()}
+            />
+            <HeaderActionButton
+              label={intl.formatMessage({
+                id: "settings.plugins.installGithub",
+                defaultMessage: "Install from GitHub…",
+              })}
+              icon={GitBranch}
+              onClick={() => setGithubOpen(true)}
             />
             <HeaderActionButton
               label={intl.formatMessage({
@@ -117,7 +133,7 @@ export function PluginsSection() {
           <p className="text-muted-foreground mt-1 text-sm">
             <FormattedMessage
               id="settings.plugins.emptyHint"
-              defaultMessage="Pick a folder that contains one or more Agent Skills directories."
+              defaultMessage="Install a plugin from a local folder or a public GitHub repository."
             />
           </p>
         </SettingsCard>
@@ -175,9 +191,9 @@ export function PluginsSection() {
         </SettingsCard>
       )}
 
-      {installSource !== null && (
+      {installSource !== null ? (
         <PluginInstallDialog
-          sourceDir={installSource}
+          source={installSource}
           onClose={() => setInstallSource(null)}
           onInstalled={(skipped) => {
             setInstallSource(null);
@@ -186,6 +202,16 @@ export function PluginsSection() {
             invalidateSkills(queryClient);
           }}
         />
+      ) : (
+        githubOpen && (
+          <PluginGithubInstallDialog
+            onClose={() => setGithubOpen(false)}
+            onPreview={(source) => {
+              setGithubOpen(false);
+              setInstallSource({ kind: "github", ...source });
+            }}
+          />
+        )
       )}
     </div>
   );

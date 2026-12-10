@@ -166,16 +166,26 @@ fn duplicate_names(children: &[ScanChild]) -> Vec<String> {
     dupes.into_iter().collect()
 }
 
-/// The default display name: the manifest `name`, else the source directory
-/// name, else a literal fallback.
-fn fallback_display_name(source: &Path, detected: &DetectedSource) -> String {
-    detected.name.clone().unwrap_or_else(|| {
-        source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("plugin")
-            .to_string()
-    })
+/// The default display name: the manifest `name`, else the caller's
+/// repository-level fallback (GitHub sources name the repository, never the
+/// `repo-<sha>` extraction directory), else the source directory name, else a
+/// literal fallback.
+fn fallback_display_name(
+    source: &Path,
+    detected: &DetectedSource,
+    explicit: Option<&str>,
+) -> String {
+    detected
+        .name
+        .clone()
+        .or_else(|| explicit.map(str::to_string))
+        .unwrap_or_else(|| {
+            source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("plugin")
+                .to_string()
+        })
 }
 
 /// The preview the consent dialog renders before install (ADR-0161 Decision
@@ -183,9 +193,19 @@ fn fallback_display_name(source: &Path, detected: &DetectedSource) -> String {
 /// name / slug (manifest `name` when present), and any conflict. No
 /// filesystem writes.
 pub fn preview_local_dir(source: &Path) -> Result<PluginPreview, PluginError> {
+    preview_materialized(source, None)
+}
+
+/// Preview an already-materialized source (a local directory or an extracted
+/// GitHub archive). `fallback_name` supplies the non-manifest default name
+/// (the repository name for GitHub sources).
+pub fn preview_materialized(
+    source: &Path,
+    fallback_name: Option<&str>,
+) -> Result<PluginPreview, PluginError> {
     let detected = detect(source)?;
     let children = scan_detected(&detected)?;
-    let suggested_name = fallback_display_name(source, &detected);
+    let suggested_name = fallback_display_name(source, &detected, fallback_name);
     let slug = normalize_slug(&suggested_name);
     let slug_error = validate_slug(&slug).err().map(|e| e.to_string());
     let skills = children
@@ -225,6 +245,25 @@ pub fn install_local_dir(
     source: &Path,
     name: Option<&str>,
 ) -> Result<InstallReport, PluginError> {
+    install_materialized(
+        plugins_root,
+        source,
+        PluginSource::Local(source.to_string_lossy().into_owned()),
+        None,
+        name,
+    )
+}
+
+/// Install an already-materialized source (local directory or extracted
+/// GitHub archive) under `origin`. Every source shares this one scan / copy /
+/// record path; only the recorded origin and the fallback display name differ.
+pub fn install_materialized(
+    plugins_root: &Path,
+    source: &Path,
+    origin: PluginSource,
+    fallback_name: Option<&str>,
+    name: Option<&str>,
+) -> Result<InstallReport, PluginError> {
     let detected = detect(source)?;
     let children = scan_detected(&detected)?;
 
@@ -257,11 +296,11 @@ pub fn install_local_dir(
         return Err(PluginError::NoSkills(detail));
     }
 
-    let fallback_name = fallback_display_name(source, &detected);
+    let fallback = fallback_display_name(source, &detected, fallback_name);
     let display_name = name
         .map(str::trim)
         .filter(|n| !n.is_empty())
-        .unwrap_or(&fallback_name)
+        .unwrap_or(&fallback)
         .to_string();
     let slug = normalize_slug(&display_name);
     validate_slug(&slug)?;
@@ -319,7 +358,7 @@ pub fn install_local_dir(
         id,
         slug,
         display_name,
-        source: PluginSource::Local(source.to_string_lossy().into_owned()),
+        source: origin,
         version: version.clone(),
         active_version: version,
         components: PluginComponents {
@@ -528,6 +567,36 @@ mod tests {
         let installed = read_installed(plugins.path()).unwrap();
         assert_eq!(installed.plugins.len(), 1);
         assert_eq!(installed.plugins[0].slug, "data-tools");
+    }
+
+    #[test]
+    fn a_materialized_github_source_records_the_origin_and_repo_fallback_name() {
+        use crate::plugins::model::PluginGithubSource;
+
+        // The extraction directory is named `repo-<sha>`; the GitHub path
+        // overrides the fallback with the repository name and records the
+        // coordinates -- never the temporary path.
+        let source = tempfile::tempdir().unwrap();
+        put_skill(source.path(), "s", "sql-coach", "Body.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let origin = PluginSource::Github(PluginGithubSource {
+            owner: "octocat".into(),
+            repo: "hello-world".into(),
+            git_ref: None,
+            subdir: None,
+            commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
+        });
+
+        let report = install_materialized(
+            plugins.path(),
+            source.path(),
+            origin.clone(),
+            Some("hello-world"),
+            None,
+        )
+        .expect("install");
+        assert_eq!(report.plugin.slug, "hello-world");
+        assert_eq!(report.plugin.source, origin);
     }
 
     #[test]

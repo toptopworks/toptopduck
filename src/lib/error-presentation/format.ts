@@ -558,6 +558,40 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         id: "error.plugin.fileFailure",
         defaultMessage: "The plugin operation failed on disk",
       });
+    case "InvalidGithubSource":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.invalidGithubSource",
+          defaultMessage:
+            "Check the GitHub URL, ref, and subdirectory: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "GithubUnreachable":
+      return intl.formatMessage({
+        id: "error.plugin.githubUnreachable",
+        defaultMessage:
+          "Couldn't reach the repository (private, missing, or offline)",
+      });
+    case "RefNotFound":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.refNotFound",
+          defaultMessage:
+            "Branch, tag, or commit \"{ref}\" not found; leave the field empty to use the default branch",
+        },
+        { ref: e.data },
+      );
+    case "ArchiveInvalid":
+      return intl.formatMessage({
+        id: "error.plugin.archiveInvalid",
+        defaultMessage: "The downloaded files can't be installed as a plugin",
+      });
+    case "DownloadTooLarge":
+      return intl.formatMessage({
+        id: "error.plugin.downloadTooLarge",
+        defaultMessage: "This repository is too large to install",
+      });
     default: {
       const unhandled: never = e;
       throw new Error(`unhandled PluginError kind: ${JSON.stringify(unhandled)}`);

@@ -375,6 +375,11 @@ export function isPluginError(e: unknown): e is PluginError {
     case "InvalidManifest":
     case "RecordCorrupt":
     case "FileFailure":
+    case "InvalidGithubSource":
+    case "GithubUnreachable":
+    case "RefNotFound":
+    case "ArchiveInvalid":
+    case "DownloadTooLarge":
       return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;

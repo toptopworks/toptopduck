@@ -8,21 +8,26 @@
 //!   Agent Plugins 1.0, pure-skills directory).
 //! - [`install`]: scan / preview / install over a detected source, and the
 //!   record-driven skill scan with qualified runtime ids.
+//! - [`github`]: the public-repository source (#1756) -- URL parsing, archive
+//!   fetch, and extraction into a temporary directory before the shared
+//!   install path runs.
 
 pub mod format;
+pub mod github;
 pub mod install;
 pub mod model;
 pub mod store;
 
+pub use github::{install_github, parse_source, preview_github, GithubSpec};
 pub use install::{
     install_local_dir, list_plugin_skills, plugin_load_error, preview_local_dir, PluginSkillScan,
 };
 pub use model::{
-    InstallReport, InstalledPlugins, PluginComponents, PluginEntry, PluginError, PluginListing,
-    PluginPreview, PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource,
-    PluginUnsupportedComponent, PluginUnsupportedKind, PluginsRoot, SkippedPluginSkill,
-    INITIAL_VERSION, INSTALLED_FILE_NAME, INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME,
-    PLUGIN_SLUG_MAX,
+    InstallReport, InstalledPlugins, PluginComponents, PluginEntry, PluginError,
+    PluginGithubSource, PluginListing, PluginPreview, PluginPreviewSkill, PluginRecord,
+    PluginSkillComponent, PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind,
+    PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
+    INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,
 };
 pub use store::{installed_path, read_installed, write_installed};
 

@@ -16,8 +16,22 @@ export interface PluginComponents {
   skills: PluginSkillComponent[];
 }
 
-// Where the plugin came from. #1756 adds the GitHub arm.
-export type PluginSource = { kind: "local"; data: string };
+// A public GitHub repository origin (#1756). `git_ref` is the user-supplied
+// branch / tag / commit (null = the default branch); `commit` is the resolved
+// SHA, display only.
+export interface PluginGithubSource {
+  owner: string;
+  repo: string;
+  git_ref: string | null;
+  subdir: string | null;
+  commit: string;
+}
+
+// Where the plugin came from: a picked local folder or a public GitHub
+// repository.
+export type PluginSource =
+  | { kind: "local"; data: string }
+  | { kind: "github"; data: PluginGithubSource };
 
 // One installed plugin record (persisted verbatim in installed.json).
 export interface PluginRecord {
@@ -103,4 +117,9 @@ export type PluginError =
   | { kind: "DuplicateSkillNames"; data: string }
   | { kind: "InvalidManifest"; data: string }
   | { kind: "RecordCorrupt"; data: string }
-  | { kind: "FileFailure"; data: string };
+  | { kind: "FileFailure"; data: string }
+  | { kind: "InvalidGithubSource"; data: string }
+  | { kind: "GithubUnreachable"; data: string }
+  | { kind: "RefNotFound"; data: string }
+  | { kind: "ArchiveInvalid"; data: string }
+  | { kind: "DownloadTooLarge"; data: string };

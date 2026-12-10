@@ -1291,6 +1291,34 @@ export async function installPluginLocalDir(
   return invoke<InstallReport>("install_plugin_local_dir", { sourceDir, name });
 }
 
+/** Preview a public GitHub repository source (issue #1756): the repository,
+ *  or a subdirectory / ref inside it, is fetched to a temporary directory and
+ *  scanned through the same consent pipeline as a local folder. */
+export async function previewPluginGithub(
+  url: string,
+  gitRef: string,
+  subdir: string,
+): Promise<PluginPreview> {
+  return invoke<PluginPreview>("preview_plugin_github", { url, gitRef, subdir });
+}
+
+/** Install a public GitHub repository source as one plugin; the record stores
+ *  the repository coordinates plus the resolved commit SHA, never the
+ *  temporary extraction path. */
+export async function installPluginGithub(
+  url: string,
+  gitRef: string,
+  subdir: string,
+  name: string,
+): Promise<InstallReport> {
+  return invoke<InstallReport>("install_plugin_github", {
+    url,
+    gitRef,
+    subdir,
+    name,
+  });
+}
+
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------
 //
 // The IPC contract for the in-flow approval card (ADR-0083) + the

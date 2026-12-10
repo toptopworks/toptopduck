@@ -5786,6 +5786,7 @@ dependencies = [
  "sqlparser",
  "sys-locale",
  "system-configuration",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

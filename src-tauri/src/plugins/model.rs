@@ -82,12 +82,30 @@ pub struct PluginRecord {
 }
 
 /// Where an installed plugin came from. Adjacently tagged like the other
-/// typed wire enums; the `local` arm carries the user-picked absolute path.
+/// typed wire enums; the `local` arm carries the user-picked absolute path,
+/// the `github` arm the repository coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum PluginSource {
     /// Installed from a local directory the user picked (#1754).
     Local(String),
+    /// Installed from a public GitHub repository (#1756).
+    Github(PluginGithubSource),
+}
+
+/// A public GitHub repository origin (#1756). The update path (#1759)
+/// re-resolves from these coordinates, so the temporary extraction directory
+/// never lands in the record. `git_ref` is the user-supplied branch / tag /
+/// commit (`None` = the repository's default branch); `commit` is the
+/// resolved SHA -- display only, version comparison never reads it (ADR-0161
+/// Decision 11).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginGithubSource {
+    pub owner: String,
+    pub repo: String,
+    pub git_ref: Option<String>,
+    pub subdir: Option<String>,
+    pub commit: String,
 }
 
 /// The components an install materialized. #1754 materializes skills only;
@@ -241,6 +259,26 @@ pub enum PluginError {
     /// (ADR-0069 invariant, pinned by the error-variant golden test).
     #[error("{0}")]
     FileFailure(String),
+    /// The supplied GitHub source is not usable (#1756): the URL is not a
+    /// public repository URL, or the ref / subdirectory is malformed.
+    #[error("invalid GitHub source: {0}")]
+    InvalidGithubSource(String),
+    /// The repository could not be reached -- missing, private, rate-limited,
+    /// the network failed, or the reply was unusable. Unauthenticated GitHub
+    /// cannot tell a private repository from a missing one, so the kinds
+    /// share this variant.
+    #[error("cannot reach the GitHub repository: {0}")]
+    GithubUnreachable(String),
+    /// The repository exists but the requested branch / tag / commit does not.
+    #[error("GitHub ref not found: {0}")]
+    RefNotFound(String),
+    /// The downloaded archive is not a readable single-root tar.gz, or an
+    /// entry would escape the extraction root (absolute / `..` / link).
+    #[error("invalid GitHub repository archive: {0}")]
+    ArchiveInvalid(String),
+    /// The downloaded archive exceeds the install size ceiling.
+    #[error("GitHub repository archive is too large: {0}")]
+    DownloadTooLarge(String),
 }
 
 /// Normalize a raw plugin name into its slug (ADR-0161 Decision 4): lowercase
@@ -342,6 +380,23 @@ mod tests {
         assert_eq!(json["plugins"][0]["source"]["data"], "/tmp/data-tools");
         let back: InstalledPlugins = serde_json::from_value(json).unwrap();
         assert_eq!(back, plugins);
+    }
+
+    #[test]
+    fn github_source_round_trips_with_the_tagged_record() {
+        let source = PluginSource::Github(PluginGithubSource {
+            owner: "octocat".into(),
+            repo: "hello-world".into(),
+            git_ref: Some("main".into()),
+            subdir: Some("plugins/demo".into()),
+            commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
+        });
+        let json = serde_json::to_value(&source).unwrap();
+        assert_eq!(json["kind"], "github");
+        assert_eq!(json["data"]["owner"], "octocat");
+        assert_eq!(json["data"]["git_ref"], "main");
+        let back: PluginSource = serde_json::from_value(json).unwrap();
+        assert_eq!(back, source);
     }
 
     #[test]

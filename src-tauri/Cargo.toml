@@ -188,6 +188,11 @@ csv = "1"
 # (~60KB vs ~393KB raw). Already in the tree transitively; used directly
 # so encode/decode does not hand-roll a deflate wrapper.
 flate2 = "1"
+# Tar reader for GitHub repository archives (#1756): the source tarball is
+# unpacked into a temporary directory before the shared scan / copy pipeline
+# runs. Already in the tree transitively; declared directly so the traversal
+# and link rejection rules are pinned at the call site (ADR-0161 Decision 3).
+tar = "0.4"
 # Body chunk type the MCP transports read through (the pump channel's
 # payload; reqwest's `Response::chunk` yields it). A transitive dep of the
 # reqwest/rustls graph, declared explicitly since the transport names it.
