@@ -145,6 +145,8 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     DownloadTooLarge: "error.plugin.downloadTooLarge",
     SecretLiteral: "error.plugin.secretLiteral",
     McpConfigRequired: "error.plugin.mcpConfigRequired",
+    PluginNotFound: "error.plugin.pluginNotFound",
+    RollbackUnavailable: "error.plugin.rollbackUnavailable",
   },
   RenameSessionError: {
     EmptyName: "error.session.renameEmpty",

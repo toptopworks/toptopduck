@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "react-intl";
 
@@ -7,15 +13,23 @@ import { PluginsSection } from "../PluginsSection";
 import { TooltipProvider } from "../../ui/tooltip";
 import * as dialogPlugin from "@tauri-apps/plugin-dialog";
 import {
+  checkPluginUpdate,
   installPluginGithub,
   installPluginLocalDir,
   listPlugins,
   previewPluginGithub,
   previewPluginLocalDir,
+  rollbackPlugin,
   setPluginEnabled,
+  updatePlugin,
 } from "../../../api";
 import { invalidateSkills } from "../../../skills/registry";
-import type { PluginListing, PluginPreview } from "../../../types/plugins";
+import type {
+  PluginDiff,
+  PluginListing,
+  PluginPreview,
+  PluginUpdateCheck,
+} from "../../../types/plugins";
 
 // The pane drives everything through IPC + the directory picker; mock both so
 // the test never touches Tauri.
@@ -26,6 +40,9 @@ vi.mock("../../../api", () => ({
   previewPluginGithub: vi.fn(),
   installPluginGithub: vi.fn(),
   setPluginEnabled: vi.fn(),
+  checkPluginUpdate: vi.fn(),
+  updatePlugin: vi.fn(),
+  rollbackPlugin: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
@@ -67,10 +84,14 @@ const installedListing: PluginListing = {
         version: "0.1.0",
         active_version: "0.1.0",
         components: {
-          skills: [{ name: "sql-coach", description: "Coach SQL." }],
+          skills: [
+            { name: "sql-coach", description: "Coach SQL.", digest: "digest-a" },
+          ],
           mcp_servers: [],
         },
         enabled: true,
+        content_digest: "package-digest",
+        previous: null,
       },
       load_error: null,
     },
@@ -99,9 +120,37 @@ describe("PluginsSection", () => {
     vi.mocked(previewPluginGithub).mockReset();
     vi.mocked(installPluginGithub).mockReset();
     vi.mocked(setPluginEnabled).mockReset();
+    vi.mocked(checkPluginUpdate).mockReset();
+    vi.mocked(updatePlugin).mockReset();
+    vi.mocked(rollbackPlugin).mockReset();
     vi.mocked(invalidateSkills).mockReset();
     vi.mocked(dialogPlugin.open).mockReset();
   });
+
+  const emptyDiff: PluginDiff = {
+    skills_added: [],
+    skills_removed: [],
+    skills_changed: [],
+    mcp_added: [],
+    mcp_removed: [],
+    mcp_changed: [],
+  };
+
+  function updateCheck(
+    overrides: Partial<PluginUpdateCheck> = {},
+  ): PluginUpdateCheck {
+    return {
+      plugin_id: "opaque",
+      current_version: "0.1.0",
+      new_version: "1.1.0",
+      available: true,
+      requires_consent: false,
+      digest: "candidate-digest",
+      diff: emptyDiff,
+      consent_servers: [],
+      ...overrides,
+    };
+  }
 
   it("renders the empty state when no plugin is installed", async () => {
     vi.mocked(listPlugins).mockResolvedValue(emptyListing);
@@ -446,5 +495,130 @@ describe("PluginsSection", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByText("Install plugin")).toBeTruthy();
     expect(screen.getByText("Will install")).toBeTruthy();
+  });
+
+  it("reports an unchanged source as up to date (#1759)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({ available: false, new_version: "0.1.0" }),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    );
+
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+    expect(screen.queryByText("Update plugin")).toBeNull();
+  });
+
+  it("opens the diff preview and applies with the pinned digest (#1759)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({
+        diff: {
+          ...emptyDiff,
+          skills_added: ["new-skill"],
+          skills_changed: ["sql-coach"],
+        },
+      }),
+    );
+    vi.mocked(updatePlugin).mockResolvedValue({
+      outcome: "applied",
+      plugin: installedListing.plugins[0].plugin,
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    );
+    expect(await screen.findByText("Update plugin")).toBeTruthy();
+    expect(screen.getByText("new-skill")).toBeTruthy();
+    expect(screen.getByText("sql-coach")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+
+    await waitFor(() =>
+      expect(updatePlugin).toHaveBeenCalledWith(
+        "opaque",
+        "candidate-digest",
+        false,
+        [],
+      ),
+    );
+    expect(invalidateSkills).toHaveBeenCalled();
+  });
+
+  it("gates a capability-surface update behind the review checkbox (#1759)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({
+        requires_consent: true,
+        diff: { ...emptyDiff, mcp_added: ["github"] },
+        consent_servers: [
+          {
+            name: "github",
+            transport: {
+              kind: "stdio",
+              command: "npx",
+              args: ["-y", "srv"],
+              cwd: null,
+            },
+            config: [],
+          },
+        ],
+      }),
+    );
+    vi.mocked(updatePlugin).mockResolvedValue({
+      outcome: "applied",
+      plugin: installedListing.plugins[0].plugin,
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    );
+    const confirm = await screen.findByRole("button", { name: "Update" });
+    expect(confirm).toBeDisabled();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I reviewed these changes and want to update/,
+      }),
+    );
+    expect(confirm).not.toBeDisabled();
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(updatePlugin).toHaveBeenCalledWith(
+        "opaque",
+        "candidate-digest",
+        true,
+        [],
+      ),
+    );
+  });
+
+  it("confirms a rollback before switching versions (#1759)", async () => {
+    const withPrevious: PluginListing = structuredClone(installedListing);
+    withPrevious.plugins[0].plugin.previous = {
+      version: "0.0.9",
+      dir: "0.0.9",
+      content_digest: "old-digest",
+      components: { skills: [], mcp_servers: [] },
+    };
+    vi.mocked(listPlugins).mockResolvedValue(withPrevious);
+    vi.mocked(rollbackPlugin).mockResolvedValue(installedListing);
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Roll back" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Roll back plugin")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+
+    await waitFor(() =>
+      expect(rollbackPlugin).toHaveBeenCalledWith("opaque", expect.anything()),
+    );
   });
 });

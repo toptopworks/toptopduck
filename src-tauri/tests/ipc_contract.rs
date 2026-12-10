@@ -606,7 +606,8 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
         InstallReport, PluginComponents, PluginEntry, PluginListing, PluginMcpComponent,
         PluginMcpConfigFace, PluginMcpConfigRequest, PluginPreview, PluginPreviewMcpServer,
         PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord, PluginSkillComponent,
-        PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind, SkippedPluginSkill,
+        PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateOutcome,
+        SkippedPluginSkill,
     };
     let record = PluginRecord {
         id: "opaque".into(),
@@ -619,17 +620,22 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
             skills: vec![PluginSkillComponent {
                 name: "sql-coach".into(),
                 description: "Coach SQL.".into(),
+                digest: String::new(),
             }],
             mcp_servers: vec![PluginMcpComponent {
                 declared_name: "github".into(),
                 server_id: toptopduck_lib::mcp::config::McpServerId("srv-1".into()),
+                declaration: None,
+                resolved: None,
             }],
         },
         enabled: true,
+        content_digest: String::new(),
+        previous: None,
     };
     assert_wire(
         &record,
-        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1"}]},"enabled":true}"#,
+        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null}"#,
     );
     assert_wire(
         &PluginListing {
@@ -639,7 +645,7 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
             }],
             error: None,
         },
-        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1"}]},"enabled":true},"load_error":"version directory is missing"}],"error":null}"#,
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"load_error":"version directory is missing"}],"error":null}"#,
     );
     assert_wire(
         &PluginPreview {
@@ -691,8 +697,11 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
                 reason: "invalid frontmatter name".into(),
             }],
         },
-        r#"{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL."}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1"}]},"enabled":true},"skipped":[{"dir":"bad","reason":"invalid frontmatter name"}]}"#,
+        r#"{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"skipped":[{"dir":"bad","reason":"invalid frontmatter name"}]}"#,
     );
+    // The update outcome carries its state as the tag; the applied / check
+    // payloads nest the pinned shapes above.
+    assert_wire(&PluginUpdateOutcome::NoUpdate, r#"{"outcome":"no_update"}"#);
 }
 
 #[test]

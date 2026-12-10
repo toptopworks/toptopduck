@@ -5,10 +5,23 @@
 // (`<app_data>/plugins/installed.json`) is the single source of truth, and
 // plugin skills enter the runtime as `plugin-slug:skill-name`.
 
+import type { McpServerConfig, McpTransport } from "./mcp";
+
 // One installed skill component: its spec name + description.
 export interface PluginSkillComponent {
   name: string;
   description: string;
+  // SHA-256 of the installed skill directory's contents (issue #1759), the
+  // per-component half of the update diff.
+  digest: string;
+}
+
+// One MCP server declaration as parsed from the package, placeholders intact
+// (issue #1759 retains it in the record so an update can diff and re-consent).
+export interface PluginMcpDeclaration {
+  name: string;
+  transport: McpTransport;
+  env: Record<string, string>;
 }
 
 // One installed MCP server owned by a plugin: the declared name in the
@@ -17,6 +30,11 @@ export interface PluginSkillComponent {
 export interface PluginMcpComponent {
   declared_name: string;
   server_id: string;
+  // The raw declaration, retained for update diffing / re-consent (#1759).
+  declaration: PluginMcpDeclaration | null;
+  // The resolved config this version persisted, retained so a rollback can
+  // re-point the server at the previous version directory.
+  resolved: McpServerConfig | null;
 }
 
 // The components an install materialized (skills + MCP servers, #1757).
@@ -96,6 +114,20 @@ export interface PluginRecord {
   components: PluginComponents;
   // Plugin-level master switch (full two-level UI lands in #1758).
   enabled: boolean;
+  // SHA-256 of the materialized package content (ADR-0161 Decision 11); empty
+  // for records written before the update path existed.
+  content_digest: string;
+  // The retained previous version; null until the first update.
+  previous: PluginVersionSnapshot | null;
+}
+
+// One retained plugin version (ADR-0161 Decision 11): the display version, the
+// version directory name, the content digest, and that version's components.
+export interface PluginVersionSnapshot {
+  version: string;
+  dir: string;
+  content_digest: string;
+  components: PluginComponents;
 }
 
 // One listing row: the record plus the load-time diagnosis.
@@ -158,6 +190,42 @@ export interface InstallReport {
   skipped: { dir: string; reason: string }[];
 }
 
+// The component-level difference between the installed record and a fetched
+// candidate (issue #1759). Names are the stable keys (skill `name`, MCP
+// `declared_name`); `changed` means the key is unchanged but its content is
+// not.
+export interface PluginDiff {
+  skills_added: string[];
+  skills_removed: string[];
+  skills_changed: string[];
+  mcp_added: string[];
+  mcp_removed: string[];
+  mcp_changed: string[];
+}
+
+// The manual update check's result (ADR-0161 Decision 11). Version strings are
+// compared for equality only; the digest decides whether content changed.
+export interface PluginUpdateCheck {
+  plugin_id: string;
+  current_version: string;
+  new_version: string;
+  available: boolean;
+  requires_consent: boolean;
+  // The candidate's digest; apply pins it so a moved source is re-checked.
+  digest: string;
+  diff: PluginDiff;
+  // Added / changed servers: the re-consent face's rows.
+  consent_servers: PluginPreviewMcpServer[];
+}
+
+// The apply outcome; a moved source or a missing consent surfaces the fresh
+// check instead of switching the active version.
+export type PluginUpdateOutcome =
+  | { outcome: "applied"; plugin: PluginRecord }
+  | { outcome: "no_update" }
+  | { outcome: "source_changed"; check: PluginUpdateCheck }
+  | { outcome: "consent_required"; check: PluginUpdateCheck };
+
 // Typed reject for the plugin commands. Adjacently tagged `{ kind, data }`
 // like every other typed IPC error; the kind set is disjoint from the other
 // top-level rejects (ADR-0069).
@@ -180,4 +248,8 @@ export type PluginError =
   | { kind: "SecretLiteral"; data: string }
   // A `${VAR}` request the user did not opt into (embedded), or a selected
   // host variable that is unset.
-  | { kind: "McpConfigRequired"; data: string };
+  | { kind: "McpConfigRequired"; data: string }
+  // The requested plugin id is no longer in the install record (#1759).
+  | { kind: "PluginNotFound"; data: string }
+  // Rollback was requested without a usable retained previous version.
+  | { kind: "RollbackUnavailable"; data: string };

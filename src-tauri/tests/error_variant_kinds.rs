@@ -212,6 +212,8 @@ fn plugin_error() -> Vec<PluginError> {
         PluginError::DownloadTooLarge(String::new()),
         PluginError::SecretLiteral(String::new()),
         PluginError::McpConfigRequired(String::new()),
+        PluginError::PluginNotFound(String::new()),
+        PluginError::RollbackUnavailable(String::new()),
     ]
 }
 

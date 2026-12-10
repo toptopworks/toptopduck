@@ -382,6 +382,8 @@ export function isPluginError(e: unknown): e is PluginError {
     case "DownloadTooLarge":
     case "SecretLiteral":
     case "McpConfigRequired":
+    case "PluginNotFound":
+    case "RollbackUnavailable":
       return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;

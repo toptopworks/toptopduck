@@ -612,6 +612,19 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         },
         { detail: e.data },
       );
+    case "PluginNotFound":
+      return intl.formatMessage({
+        id: "error.plugin.pluginNotFound",
+        defaultMessage: "This plugin is no longer installed",
+      });
+    case "RollbackUnavailable":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.rollbackUnavailable",
+          defaultMessage: "This plugin can't be rolled back: {detail}",
+        },
+        { detail: e.data },
+      );
     default: {
       const unhandled: never = e;
       throw new Error(`unhandled PluginError kind: ${JSON.stringify(unhandled)}`);

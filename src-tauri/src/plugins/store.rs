@@ -174,13 +174,18 @@ mod tests {
                 skills: vec![super::super::model::PluginSkillComponent {
                     name: "sql-coach".into(),
                     description: "Coach SQL.".into(),
+                    digest: "skill-digest".into(),
                 }],
                 mcp_servers: vec![super::super::model::PluginMcpComponent {
                     declared_name: "github".into(),
                     server_id: crate::mcp::config::McpServerId("srv-1".into()),
+                    declaration: None,
+                    resolved: None,
                 }],
             },
             enabled,
+            content_digest: "package-digest".into(),
+            previous: None,
         }
     }
 
