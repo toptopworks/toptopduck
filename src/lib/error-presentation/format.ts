@@ -568,11 +568,14 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         { detail: e.data },
       );
     case "GithubUnreachable":
-      return intl.formatMessage({
-        id: "error.plugin.githubUnreachable",
-        defaultMessage:
-          "Couldn't reach the repository (private, missing, or offline)",
-      });
+      return intl.formatMessage(
+        {
+          id: "error.plugin.githubUnreachable",
+          defaultMessage:
+            "Couldn't reach the repository (private, missing, rate-limited, or offline): {detail}",
+        },
+        { detail: e.data },
+      );
     case "RefNotFound":
       return intl.formatMessage(
         {

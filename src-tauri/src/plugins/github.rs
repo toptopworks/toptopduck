@@ -211,8 +211,8 @@ fn fetch_to(spec: &GithubSpec, dest: &Path) -> Result<(PathBuf, String), PluginE
     let client = crate::egress::blocking_client().map_err(|e| {
         PluginError::GithubUnreachable(format!("cannot build the HTTP client: {e}"))
     })?;
-    let commit = resolve_commit(&client, spec)?;
-    let bytes = download_archive(&client, &spec.owner, &spec.repo, &commit)?;
+    let commit = resolve_commit(&client, spec, API_BASE)?;
+    let bytes = download_archive(&client, &spec.owner, &spec.repo, &commit, CODELOAD_BASE)?;
     let root = extract_archive(&bytes, dest)?;
     let root = resolve_subdir(&root, spec.subdir.as_deref())?;
     Ok((root, commit))
@@ -225,9 +225,10 @@ fn fetch_to(spec: &GithubSpec, dest: &Path) -> Result<(PathBuf, String), PluginE
 fn resolve_commit(
     client: &reqwest::blocking::Client,
     spec: &GithubSpec,
+    api_base: &str,
 ) -> Result<String, PluginError> {
     let git_ref = spec.git_ref.as_deref().unwrap_or(DEFAULT_REF);
-    let url = commits_url(&spec.owner, &spec.repo, git_ref)?;
+    let url = commits_url(api_base, &spec.owner, &spec.repo, git_ref)?;
     let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -243,7 +244,7 @@ fn resolve_commit(
         return validate_sha(body.trim());
     }
     if status.as_u16() == 404 {
-        if spec.git_ref.is_some() && repo_exists(client, &spec.owner, &spec.repo)? {
+        if spec.git_ref.is_some() && repo_exists(client, &spec.owner, &spec.repo, api_base)? {
             return Err(PluginError::RefNotFound(git_ref.to_string()));
         }
         return Err(PluginError::GithubUnreachable(format!(
@@ -269,8 +270,13 @@ fn resolve_commit(
 
 /// Build the commits URL, pushing the ref as path segments so slashes in
 /// branch names survive and every segment is percent-encoded.
-fn commits_url(owner: &str, repo: &str, git_ref: &str) -> Result<reqwest::Url, PluginError> {
-    let mut url = reqwest::Url::parse(&format!("{API_BASE}/repos/{owner}/{repo}/commits"))
+fn commits_url(
+    api_base: &str,
+    owner: &str,
+    repo: &str,
+    git_ref: &str,
+) -> Result<reqwest::Url, PluginError> {
+    let mut url = reqwest::Url::parse(&format!("{api_base}/repos/{owner}/{repo}/commits"))
         .map_err(|e| {
             PluginError::InvalidGithubSource(format!("cannot build the GitHub API URL: {e}"))
         })?;
@@ -289,8 +295,9 @@ fn repo_exists(
     client: &reqwest::blocking::Client,
     owner: &str,
     repo: &str,
+    api_base: &str,
 ) -> Result<bool, PluginError> {
-    let url = format!("{API_BASE}/repos/{owner}/{repo}");
+    let url = format!("{api_base}/repos/{owner}/{repo}");
     let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -324,8 +331,9 @@ fn download_archive(
     owner: &str,
     repo: &str,
     commit: &str,
+    codeload_base: &str,
 ) -> Result<Vec<u8>, PluginError> {
-    let url = format!("{CODELOAD_BASE}/{owner}/{repo}/tar.gz/{commit}");
+    let url = format!("{codeload_base}/{owner}/{repo}/tar.gz/{commit}");
     let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -671,6 +679,171 @@ mod tests {
         assert!(matches!(
             resolve_subdir(&root, Some("../escape")),
             Err(PluginError::InvalidGithubSource(_))
+        ));
+    }
+
+    #[test]
+    fn validates_and_normalizes_the_commit_sha() {
+        assert_eq!(
+            validate_sha("7FD1A60B01F91B314F59955A4E4D4E80D8EDF11D").unwrap(),
+            "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        );
+        for bad in ["short", &"a".repeat(39), &"a".repeat(41), &"z".repeat(40)] {
+            assert!(matches!(
+                validate_sha(bad),
+                Err(PluginError::GithubUnreachable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn commits_url_encodes_each_ref_segment() {
+        let url = commits_url("https://api.github.com", "o", "r", "feat/x y").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://api.github.com/repos/o/r/commits/feat/x%20y"
+        );
+    }
+
+    #[test]
+    fn resolve_commit_sorts_the_status_arms() {
+        // Each ref rides its own path so one mock server serves every arm.
+        // The client must disable proxies outright: on Windows the system
+        // proxy registry settings capture loopback requests too, which
+        // would reroute the mock calls away from the server.
+        let mut server = mockito::Server::new();
+        let base = server.url();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let sha = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
+
+        server
+            .mock("GET", "/repos/o/r/commits/ok")
+            .with_status(200)
+            .with_body(sha)
+            .create();
+        server
+            .mock("GET", "/repos/o/r/commits/garbage")
+            .with_status(200)
+            .with_body("not-a-sha")
+            .create();
+        server
+            .mock("GET", "/repos/o/r/commits/missing")
+            .with_status(422)
+            .create();
+        server
+            .mock("GET", "/repos/o/r/commits/limited")
+            .with_status(403)
+            .create();
+        server
+            .mock("GET", "/repos/o/r/commits/flooded")
+            .with_status(429)
+            .create();
+        server
+            .mock("GET", "/repos/o/r/commits/broken")
+            .with_status(500)
+            .create();
+        server
+            .mock("GET", "/repos/o/r/commits/gone")
+            .with_status(404)
+            .create();
+        server
+            .mock("GET", "/repos/o/r")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .create();
+        server
+            .mock("GET", "/repos/vanished-owner/r/commits/main")
+            .with_status(404)
+            .create();
+        server
+            .mock("GET", "/repos/vanished-owner/r")
+            .with_status(404)
+            .create();
+
+        fn with_ref(r: &str) -> GithubSpec {
+            GithubSpec {
+                owner: "o".into(),
+                repo: "r".into(),
+                git_ref: Some(r.into()),
+                subdir: None,
+            }
+        }
+        let vanished = GithubSpec {
+            owner: "vanished-owner".into(),
+            repo: "r".into(),
+            git_ref: Some("main".into()),
+            subdir: None,
+        };
+
+        assert_eq!(
+            resolve_commit(&client, &with_ref("ok"), &base).unwrap(),
+            sha
+        );
+        assert!(matches!(
+            resolve_commit(&client, &with_ref("garbage"), &base),
+            Err(PluginError::GithubUnreachable(_))
+        ));
+        assert!(matches!(
+            resolve_commit(&client, &with_ref("missing"), &base),
+            Err(PluginError::RefNotFound(_))
+        ));
+        for limited in ["limited", "flooded"] {
+            match resolve_commit(&client, &with_ref(limited), &base) {
+                Err(PluginError::GithubUnreachable(detail)) => {
+                    assert!(detail.contains("anonymous API limit"), "{detail}");
+                }
+                other => panic!("expected the rate-limit message, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            resolve_commit(&client, &with_ref("broken"), &base),
+            Err(PluginError::GithubUnreachable(_))
+        ));
+        // A 404 with the repository probe succeeding: the ref is missing.
+        assert!(matches!(
+            resolve_commit(&client, &with_ref("gone"), &base),
+            Err(PluginError::RefNotFound(_))
+        ));
+        // A 404 with the probe 404 too: the repository is missing / private.
+        match resolve_commit(&client, &vanished, &base) {
+            Err(PluginError::GithubUnreachable(detail)) => {
+                assert!(
+                    detail.contains("was not found or is not public"),
+                    "{detail}"
+                );
+            }
+            other => panic!("expected the missing-repository message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn download_archive_reads_the_body_and_reports_the_status() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        server
+            .mock("GET", "/o/r/tar.gz/abc")
+            .with_status(200)
+            .with_body("tarball-bytes")
+            .create();
+        server
+            .mock("GET", "/o/r/tar.gz/def")
+            .with_status(500)
+            .create();
+        assert_eq!(
+            download_archive(&client, "o", "r", "abc", &base).unwrap(),
+            b"tarball-bytes".to_vec()
+        );
+        assert!(matches!(
+            download_archive(&client, "o", "r", "def", &base),
+            Err(PluginError::GithubUnreachable(_))
         ));
     }
 }
