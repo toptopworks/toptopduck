@@ -553,6 +553,18 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         defaultMessage:
           "The plugin install record is unusable; repair or remove it before installing again",
       });
+    case "RecordUnsupportedVersion":
+      return intl.formatMessage({
+        id: "error.plugin.recordUnsupportedVersion",
+        defaultMessage:
+          "The plugin install record was written by a newer version of the app; reset it before installing again",
+      });
+    case "RecordChanged":
+      return intl.formatMessage({
+        id: "error.plugin.recordChanged",
+        defaultMessage:
+          "The plugin record changed while it was being repaired; try again",
+      });
     case "FileFailure":
       return intl.formatMessage({
         id: "error.plugin.fileFailure",

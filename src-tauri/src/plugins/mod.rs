@@ -16,6 +16,7 @@ pub mod format;
 pub mod github;
 pub mod install;
 pub mod model;
+pub mod repair;
 pub mod store;
 pub mod uninstall;
 pub mod update;
@@ -25,22 +26,28 @@ pub use install::{
     install_local_dir, list_plugin_skills, plugin_load_error, preview_local_dir, PluginSkillScan,
 };
 pub use model::{
-    InstallReport, InstalledPlugins, PluginComponents, PluginDiff, PluginEntry, PluginError,
-    PluginGithubSource, PluginListing, PluginMcpComponent, PluginMcpConfigFace,
-    PluginMcpConfigRequest, PluginMcpHostRead, PluginMcpServer, PluginPreview,
-    PluginPreviewMcpServer, PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord,
-    PluginSkillComponent, PluginSource, PluginUninstallImpact, PluginUninstallServerImpact,
-    PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome,
-    PluginVersionSnapshot, PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
+    InstallReport, InstalledPlugins, PluginAnomaly, PluginComponents, PluginDiff, PluginDriftKind,
+    PluginEntry, PluginError, PluginGithubSource, PluginListing, PluginMcpComponent,
+    PluginMcpConfigFace, PluginMcpConfigRequest, PluginMcpHostRead, PluginMcpServer,
+    PluginOwnershipDrift, PluginPreview, PluginPreviewMcpServer, PluginPreviewMcpTransport,
+    PluginPreviewSkill, PluginRecord, PluginRecordError, PluginSkillComponent, PluginSource,
+    PluginUninstallImpact, PluginUninstallServerImpact, PluginUnsupportedComponent,
+    PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot,
+    PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
     INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,
 };
+pub use repair::{reinstall_github, reinstall_local_dir, repair_plugin, reset_record};
 pub use store::{installed_path, read_installed, write_installed};
 pub use uninstall::{preview_uninstall, uninstall_plugin};
 pub use update::{check_update, rollback_plugin, update_plugin};
 
 /// The plugin page's listing: every installed record plus the record-file and
-/// per-plugin load diagnosis the page renders.
-pub fn list_plugins(root: &std::path::Path) -> model::PluginListing {
+/// per-plugin diagnosis the page renders (issue #1761). The live config is
+/// read only to diagnose ownership drift -- the record stays the authority.
+pub fn list_plugins(
+    root: &std::path::Path,
+    live: &crate::provider::live_config::LiveProviderConfig,
+) -> model::PluginListing {
     match read_installed(root) {
         Ok(file) => {
             // A missing record file with plugin directories still on disk is
@@ -50,18 +57,39 @@ pub fn list_plugins(root: &std::path::Path) -> model::PluginListing {
             // install. Never inferred as plugins (no directory reverse
             // engineering); the check only raises the diagnostic.
             let error = (!installed_path(root).exists() && has_plugin_dirs(root)).then(|| {
-                format!(
+                model::PluginRecordError::Missing(format!(
                     "the install record `{}` is missing while plugin directories exist; \
                      reinstall the affected plugins",
                     installed_path(root).display()
-                )
+                ))
             });
+            // A degraded live-config read must not diagnose every record-owned
+            // server as missing (issue #1761): an unreadable app-config keeps
+            // the drift list silent; only the version probe still reports.
+            let live_servers: Option<
+                std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>,
+            > = match live.try_mcp_servers() {
+                Ok(servers) => Some(
+                    servers
+                        .into_iter()
+                        .map(|server| (server.id.as_str().to_string(), server))
+                        .collect(),
+                ),
+                Err(e) => {
+                    log::warn!(
+                        target: "plugins",
+                        "skipping the ownership-drift diagnosis, \
+                         the live MCP config is unreadable: {e}"
+                    );
+                    None
+                }
+            };
             model::PluginListing {
                 plugins: file
                     .plugins
                     .into_iter()
                     .map(|plugin| model::PluginEntry {
-                        load_error: plugin_load_error(root, &plugin),
+                        anomaly: plugin_anomaly(root, &plugin, live_servers.as_ref()),
                         plugin,
                     })
                     .collect(),
@@ -70,8 +98,73 @@ pub fn list_plugins(root: &std::path::Path) -> model::PluginListing {
         }
         Err(e) => model::PluginListing {
             plugins: Vec::new(),
-            error: Some(e.to_string()),
+            error: Some(match e {
+                PluginError::RecordCorrupt(detail) => model::PluginRecordError::Corrupt(detail),
+                PluginError::RecordUnsupportedVersion(detail) => {
+                    model::PluginRecordError::UnsupportedVersion(detail)
+                }
+                PluginError::FileFailure(detail) => model::PluginRecordError::Unreadable(detail),
+                other => model::PluginRecordError::Corrupt(other.to_string()),
+            }),
         },
+    }
+}
+
+/// Diagnose one record against the installed files and the live MCP config
+/// (#1761). `version_unreadable` reuses the existing load probe; the drift
+/// list names every record-owned server whose live entry is missing or no
+/// longer matches the record's retained `resolved` config. `live` is `None`
+/// when the live config itself is unreadable -- drift stays undiagnosed
+/// rather than reported from a degraded snapshot.
+fn plugin_anomaly(
+    root: &std::path::Path,
+    record: &model::PluginRecord,
+    live: Option<&std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>>,
+) -> Option<model::PluginAnomaly> {
+    let version_unreadable = plugin_load_error(root, record);
+    let ownership_drift = live
+        .map(|live| {
+            record
+                .components
+                .mcp_servers
+                .iter()
+                .filter_map(|component| {
+                    component_drift(component, live).map(|kind| model::PluginOwnershipDrift {
+                        declared_name: component.declared_name.clone(),
+                        kind,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let anomaly = model::PluginAnomaly {
+        version_unreadable,
+        ownership_drift,
+    };
+    (!anomaly.is_empty()).then_some(anomaly)
+}
+
+/// What diverged for one record-owned MCP server, if anything. The single
+/// drift rule shared by the listing diagnosis and the repair reconciliation
+/// (issue #1761) -- changing one without the other would make the page offer a
+/// repair that no-ops, or repair what the page never diagnosed.
+pub(crate) fn component_drift(
+    component: &model::PluginMcpComponent,
+    live: &std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>,
+) -> Option<model::PluginDriftKind> {
+    let server = match live.get(component.server_id.as_str()) {
+        Some(server) => server,
+        None => return Some(model::PluginDriftKind::Missing),
+    };
+    // A legacy component carries no retained config, so there is no baseline
+    // to compare the live entry against; only absence is diagnosable.
+    let resolved = component.resolved.as_ref()?;
+    if server.display_name != resolved.display_name {
+        Some(model::PluginDriftKind::DisplayNameChanged)
+    } else if server.transport != resolved.transport {
+        Some(model::PluginDriftKind::TransportChanged)
+    } else {
+        None
     }
 }
 
@@ -95,9 +188,10 @@ pub fn set_plugin_enabled(
     root: &std::path::Path,
     id: &str,
     enabled: bool,
+    live: &crate::provider::live_config::LiveProviderConfig,
 ) -> Result<model::PluginListing, PluginError> {
     store::set_plugin_enabled(root, id, enabled)?;
-    Ok(list_plugins(root))
+    Ok(list_plugins(root, live))
 }
 
 /// The runtime identity of one plugin skill (ADR-0161 Decision 5): the
@@ -189,10 +283,18 @@ pub fn filter_plugin_disabled_servers(
 mod tests {
     use super::*;
 
+    fn test_live(root: &std::path::Path) -> crate::provider::live_config::LiveProviderConfig {
+        crate::provider::keychain::pin_mock_keyring();
+        crate::provider::live_config::LiveProviderConfig::new(
+            crate::provider::keychain::KeychainStore::new(),
+            root.join("app-config.json"),
+        )
+    }
+
     #[test]
     fn a_missing_record_with_no_plugin_dirs_is_the_clean_install() {
         let tmp = tempfile::tempdir().unwrap();
-        let listing = list_plugins(tmp.path());
+        let listing = list_plugins(tmp.path(), &test_live(tmp.path()));
         assert!(listing.plugins.is_empty());
         assert!(listing.error.is_none());
     }
@@ -201,10 +303,33 @@ mod tests {
     fn a_missing_record_with_version_dirs_raises_the_diagnostic() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("some-id").join("versions")).unwrap();
-        let listing = list_plugins(tmp.path());
+        let listing = list_plugins(tmp.path(), &test_live(tmp.path()));
         assert!(listing.plugins.is_empty(), "the record stays the authority");
-        let error = listing.error.expect("missing-record diagnostic");
-        assert!(error.contains("is missing"), "got: {error}");
+        match listing.error.expect("missing-record diagnostic") {
+            model::PluginRecordError::Missing(detail) => {
+                assert!(detail.contains("is missing"), "got: {detail}");
+            }
+            other => panic!("expected Missing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_record_file_is_diagnosed_as_unreadable_not_corrupt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = test_live(tmp.path());
+        // A directory where the record file should be makes every read fail
+        // with a non-NotFound error -- the permissions / sharing-violation
+        // face. The page must word it as unreadable, not offer a reset.
+        std::fs::create_dir_all(installed_path(tmp.path())).unwrap();
+        match list_plugins(tmp.path(), &live)
+            .error
+            .expect("unreadable diagnostic")
+        {
+            model::PluginRecordError::Unreadable(detail) => {
+                assert!(detail.contains("cannot read"), "got: {detail}");
+            }
+            other => panic!("expected Unreadable, got {other:?}"),
+        }
     }
 
     fn server(id: &str) -> crate::mcp::config::McpServerConfig {

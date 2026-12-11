@@ -374,6 +374,8 @@ export function isPluginError(e: unknown): e is PluginError {
     case "DuplicateSkillNames":
     case "InvalidManifest":
     case "RecordCorrupt":
+    case "RecordUnsupportedVersion":
+    case "RecordChanged":
     case "FileFailure":
     case "InvalidGithubSource":
     case "GithubUnreachable":

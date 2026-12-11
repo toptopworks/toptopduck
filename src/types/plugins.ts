@@ -130,20 +130,47 @@ export interface PluginVersionSnapshot {
   components: PluginComponents;
 }
 
-// One listing row: the record plus the load-time diagnosis.
-export interface PluginEntry {
-  plugin: PluginRecord;
-  // Why the record's active version / skills directory is unreadable, when it
-  // is -- the plugin lists but loads no skills.
-  load_error: string | null;
+// The record-file-level state (issue #1761): typed so the page can word
+// "corrupt", "unsupported version", and "missing record" differently and offer
+// the matching repair action.
+export type PluginRecordError =
+  | { kind: "Corrupt"; detail: string }
+  | { kind: "UnsupportedVersion"; detail: string }
+  | { kind: "Missing"; detail: string }
+  | { kind: "Unreadable"; detail: string };
+
+// What diverged for one record-owned MCP server (issue #1761).
+export type PluginDriftKind =
+  | "missing"
+  | "display_name_changed"
+  | "transport_changed";
+
+export interface PluginOwnershipDrift {
+  declared_name: string;
+  kind: PluginDriftKind;
 }
 
-// The plugin page's listing. `error` is the record-file-level failure
-// (corrupt / unsupported-version installed.json); a missing file is the valid
-// empty install.
+// One plugin row's diagnoses (issue #1761). `version_unreadable` is the
+// record's active version / skills directory failing to load;
+// `ownership_drift` names the record-owned MCP servers whose live config is
+// missing or diverged. Both can be present at once.
+export interface PluginAnomaly {
+  version_unreadable: string | null;
+  ownership_drift: PluginOwnershipDrift[];
+}
+
+// One listing row: the record plus its typed load-time diagnosis.
+export interface PluginEntry {
+  plugin: PluginRecord;
+  // A healthy row carries no anomaly.
+  anomaly: PluginAnomaly | null;
+}
+
+// The plugin page's listing. `error` is the record-file-level state; a
+// missing file with no plugin directories is the valid empty install.
 export interface PluginListing {
   plugins: PluginEntry[];
-  error: string | null;
+  error: PluginRecordError | null;
 }
 
 // One MCP server row in the uninstall impact list (issue #1760): its declared
@@ -255,6 +282,8 @@ export type PluginError =
   | { kind: "DuplicateSkillNames"; data: string }
   | { kind: "InvalidManifest"; data: string }
   | { kind: "RecordCorrupt"; data: string }
+  | { kind: "RecordUnsupportedVersion"; data: string }
+  | { kind: "RecordChanged"; data: string }
   | { kind: "FileFailure"; data: string }
   | { kind: "InvalidGithubSource"; data: string }
   | { kind: "GithubUnreachable"; data: string }

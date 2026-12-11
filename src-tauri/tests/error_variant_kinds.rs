@@ -204,6 +204,8 @@ fn plugin_error() -> Vec<PluginError> {
         PluginError::DuplicateSkillNames(String::new()),
         PluginError::InvalidManifest(String::new()),
         PluginError::RecordCorrupt(String::new()),
+        PluginError::RecordUnsupportedVersion(String::new()),
+        PluginError::RecordChanged(String::new()),
         PluginError::FileFailure(String::new()),
         PluginError::InvalidGithubSource(String::new()),
         PluginError::GithubUnreachable(String::new()),

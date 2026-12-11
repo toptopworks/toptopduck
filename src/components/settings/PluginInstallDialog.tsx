@@ -7,6 +7,8 @@ import {
   installPluginLocalDir,
   previewPluginGithub,
   previewPluginLocalDir,
+  reinstallPluginGithub,
+  reinstallPluginLocalDir,
 } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
 import type { PluginUnsupportedKind } from "../../types/plugins";
@@ -87,10 +89,14 @@ export type PluginInstallSource =
 
 export function PluginInstallDialog({
   source,
+  replacePlugin,
   onClose,
   onInstalled,
 }: {
   source: PluginInstallSource;
+  /** Set when the dialog replaces an existing plugin (issue #1761): the
+   *  record keeps its id / slug / display name / switches. */
+  replacePlugin?: { id: string; display_name: string };
   onClose: () => void;
   onInstalled: (skipped: number) => void;
 }) {
@@ -115,7 +121,10 @@ export function PluginInstallDialog({
     retry: false,
   });
 
-  const name = editedName ?? preview?.suggested_name ?? "";
+  // A replacement keeps the record's identity: the source's own name is
+  // ignored (the slug is immutable, ADR-0161 Decision 4).
+  const name =
+    replacePlugin?.display_name ?? editedName ?? preview?.suggested_name ?? "";
   // The backend's normalized slug for the default name; an edited name uses
   // the client-side projection (display only -- install re-validates).
   const slug =
@@ -136,7 +145,11 @@ export function PluginInstallDialog({
   // on confirm (the backend re-normalizes and can refuse), so only the
   // default-name state gates the button upfront.
   const defaultNameError =
-    name === preview?.suggested_name ? preview?.slug_error ?? null : null;
+    replacePlugin !== undefined
+      ? null
+      : name === preview?.suggested_name
+        ? preview?.slug_error ?? null
+        : null;
 
   async function install() {
     setBusy(true);
@@ -152,14 +165,24 @@ export function PluginInstallDialog({
     try {
       const report =
         source.kind === "local"
-          ? await installPluginLocalDir(source.dir, name, reads)
-          : await installPluginGithub(
-              source.url,
-              source.gitRef,
-              source.subdir,
-              name,
-              reads,
-            );
+          ? replacePlugin !== undefined
+            ? await reinstallPluginLocalDir(replacePlugin.id, source.dir, reads)
+            : await installPluginLocalDir(source.dir, name, reads)
+          : replacePlugin !== undefined
+            ? await reinstallPluginGithub(
+                replacePlugin.id,
+                source.url,
+                source.gitRef,
+                source.subdir,
+                reads,
+              )
+            : await installPluginGithub(
+                source.url,
+                source.gitRef,
+                source.subdir,
+                name,
+                reads,
+              );
       onInstalled(report.skipped.length);
     } catch (e) {
       setInstallError(fmtError(e, intl));
@@ -182,10 +205,17 @@ export function PluginInstallDialog({
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>
-            <FormattedMessage
-              id="settings.plugins.installDialog.title"
-              defaultMessage="Install plugin"
-            />
+            {replacePlugin !== undefined ? (
+              <FormattedMessage
+                id="settings.plugins.anomaly.reinstall"
+                defaultMessage="Reinstall…"
+              />
+            ) : (
+              <FormattedMessage
+                id="settings.plugins.installDialog.title"
+                defaultMessage="Install plugin"
+              />
+            )}
           </DialogTitle>
           <DialogDescription>
             {source.kind === "local" ? (
@@ -211,36 +241,46 @@ export function PluginInstallDialog({
 
         {preview !== undefined && (
           <div className="space-y-4">
-            <div className="space-y-1">
-              <label className="text-sm font-medium" htmlFor="plugin-name">
+            {replacePlugin !== undefined ? (
+              <p className="text-muted-foreground text-sm">
                 <FormattedMessage
-                  id="settings.plugins.installDialog.nameLabel"
-                  defaultMessage="Plugin name"
+                  id="settings.plugins.installDialog.replacing"
+                  defaultMessage="Replacing {name}. Its name and slug stay the same."
+                  values={{ name: replacePlugin.display_name }}
                 />
-              </label>
-              <Input
-                id="plugin-name"
-                value={name}
-                onChange={(event) => setEditedName(event.target.value)}
-                disabled={busy}
-              />
-              <FieldHint label="plugin-name">
-                <FormattedMessage
-                  id="settings.plugins.installDialog.nameHint"
-                  defaultMessage={"The slug \"{slug}\" names this plugin's skills at runtime. Rename it if it is taken or unusable."}
-                  values={{ slug }}
-                />
-              </FieldHint>
-              {defaultNameError !== null && (
-                <p className="text-destructive text-sm" role="alert">
+              </p>
+            ) : (
+              <div className="space-y-1">
+                <label className="text-sm font-medium" htmlFor="plugin-name">
                   <FormattedMessage
-                    id="settings.plugins.installDialog.slugError"
-                    defaultMessage="This name cannot be used: {detail}"
-                    values={{ detail: defaultNameError }}
+                    id="settings.plugins.installDialog.nameLabel"
+                    defaultMessage="Plugin name"
                   />
-                </p>
-              )}
-            </div>
+                </label>
+                <Input
+                  id="plugin-name"
+                  value={name}
+                  onChange={(event) => setEditedName(event.target.value)}
+                  disabled={busy}
+                />
+                <FieldHint label="plugin-name">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.nameHint"
+                    defaultMessage={"The slug \"{slug}\" names this plugin's skills at runtime. Rename it if it is taken or unusable."}
+                    values={{ slug }}
+                  />
+                </FieldHint>
+                {defaultNameError !== null && (
+                  <p className="text-destructive text-sm" role="alert">
+                    <FormattedMessage
+                      id="settings.plugins.installDialog.slugError"
+                      defaultMessage="This name cannot be used: {detail}"
+                      values={{ detail: defaultNameError }}
+                    />
+                  </p>
+                )}
+              </div>
+            )}
 
             <div>
               <p className="mb-1 text-sm font-medium">
@@ -404,6 +444,11 @@ export function PluginInstallDialog({
               <FormattedMessage
                 id="settings.plugins.installDialog.installing"
                 defaultMessage="Installing…"
+              />
+            ) : replacePlugin !== undefined ? (
+              <FormattedMessage
+                id="settings.plugins.installDialog.reinstallConfirm"
+                defaultMessage="Reinstall"
               />
             ) : (
               <FormattedMessage

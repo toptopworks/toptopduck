@@ -1015,6 +1015,21 @@ impl LiveProviderConfig {
         self.load().mcp_servers.servers.clone()
     }
 
+    /// [`Self::mcp_servers`] for callers that must not mistake a degraded
+    /// read for an empty registry (issue #1761): a present-but-unreadable
+    /// config is an error instead of the defaults, so drift diagnosis can
+    /// stay silent rather than report every server as missing. An absent
+    /// file keeps the `mcp_servers` semantics (the migration-time value).
+    pub fn try_mcp_servers(&self) -> Result<Vec<McpServerConfig>, String> {
+        match app_config::parse_at(&self.path) {
+            Ok(cfg) => Ok(cfg.mcp_servers.servers),
+            Err(app_config::AppConfigReadError::Missing) => {
+                Ok(self.load_missing().mcp_servers.servers)
+            }
+            Err(reason) => Err(format!("{reason}: {}", self.path.display())),
+        }
+    }
+
     /// ADR-0106: the effective MCP set -- the configured servers whose
     /// config-level `enabled` flag is on. Single-axis by decision: no
     /// per-session or skill-declared contribution exists, and disabled means

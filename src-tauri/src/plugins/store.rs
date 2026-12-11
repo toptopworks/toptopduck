@@ -50,8 +50,11 @@ pub fn read_installed(root: &Path) -> Result<InstalledPlugins, PluginError> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(InstalledPlugins::empty()),
+        // A read failure is not necessarily corruption (a permission problem
+        // or a transient sharing violation); keep it distinct so the page does
+        // not offer to reset a record it may be able to read on retry.
         Err(e) => {
-            return Err(PluginError::RecordCorrupt(format!(
+            return Err(PluginError::FileFailure(format!(
                 "cannot read `{}`: {e}",
                 path.display()
             )))
@@ -64,7 +67,7 @@ pub fn read_installed(root: &Path) -> Result<InstalledPlugins, PluginError> {
         ))
     })?;
     if file.format_version != INSTALLED_FORMAT_VERSION {
-        return Err(PluginError::RecordCorrupt(format!(
+        return Err(PluginError::RecordUnsupportedVersion(format!(
             "`{}` has unsupported format_version {} (this build reads {})",
             path.display(),
             file.format_version,
@@ -130,7 +133,8 @@ mod tests {
             read_installed(tmp.path()),
             Err(PluginError::RecordCorrupt(_))
         ));
-        // An unknown format version is equally refused.
+        // An unknown format version is a distinct typed refusal (issue #1761)
+        // so the page can offer the reset action instead of "corrupt".
         fs::write(
             installed_path(tmp.path()),
             r#"{"format_version": 99, "plugins": []}"#,
@@ -138,7 +142,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             read_installed(tmp.path()),
-            Err(PluginError::RecordCorrupt(_))
+            Err(PluginError::RecordUnsupportedVersion(_))
         ));
     }
 
