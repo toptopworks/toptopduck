@@ -62,6 +62,13 @@ import {
 // diagnosis. The install record is the source of truth -- the pane lists
 // records, never directory-derived guesses.
 
+/** Drop one keyed entry, returning a new record (issue #1775). */
+function clearEntry<T>(record: Record<string, T>, id: string): Record<string, T> {
+  const next = { ...record };
+  delete next[id];
+  return next;
+}
+
 export function PluginsSection({
   onAppConfigChanged,
 }: {
@@ -101,12 +108,17 @@ export function PluginsSection({
   const [reinstallChoice, setReinstallChoice] =
     useState<PluginRecord | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
-  const [checkingId, setCheckingId] = useState<string | null>(null);
-  const [upToDateId, setUpToDateId] = useState<string | null>(null);
-  const [rowError, setRowError] = useState<{
-    id: string;
-    message: string;
-  } | null>(null);
+  // Row feedback is keyed by plugin id (issue #1775): one row's action must
+  // not erase another row's in-flight check, up-to-date mark, repair spinner,
+  // or error. Per-row icon actions make concurrent rows the normal workflow.
+  const [checkingIds, setCheckingIds] = useState<Record<string, true>>({});
+  const [upToDateIds, setUpToDateIds] = useState<Record<string, true>>({});
+  const [repairingIds, setRepairingIds] = useState<Record<string, true>>({});
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  // The single pane-level error line reflects the most recent failed action
+  // (issue #1775): a later rollback failure replaces an earlier toggle failure
+  // instead of being masked by it. The listing read stays the fallback.
+  const [paneError, setPaneError] = useState<unknown>(null);
   // The master switch (ADR-0161 Decision 13). The command returns the fresh
   // listing, which replaces the shared cache: the skills pane (plugin rows
   // carry the master state) and the MCP pane (owned rows gate on it) both
@@ -114,40 +126,51 @@ export function PluginsSection({
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       setPluginEnabled(id, enabled),
+    onMutate: () => setPaneError(null),
     onSuccess: (fresh) => {
       queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
       invalidateSkills(queryClient);
     },
+    onError: (toggleError) => setPaneError(toggleError),
   });
   // Manual update check (ADR-0161 Decision 11): a source that differs opens
   // the review dialog; an unchanged source reports "up to date" on its row.
   const checkMutation = useMutation({
     mutationFn: checkPluginUpdate,
     onMutate: (id: string) => {
-      setCheckingId(id);
-      setUpToDateId(null);
-      setRowError(null);
+      setCheckingIds((prev) => ({ ...prev, [id]: true }));
+      setUpToDateIds((prev) => clearEntry(prev, id));
+      setRowErrors((prev) => clearEntry(prev, id));
     },
     onSuccess: (check) => {
-      setCheckingId(null);
-      const plugin = findPlugin(check.plugin_id);
-      if (plugin === undefined) return;
+      const id = check.plugin_id;
+      setCheckingIds((prev) => clearEntry(prev, id));
+      const plugin = findPlugin(id);
+      if (plugin === undefined) {
+        // The listing was replaced between click and response and no longer
+        // holds this plugin: give up explicitly and re-read the record, so the
+        // finished check is accounted for instead of vanishing silently.
+        void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
+        return;
+      }
       if (check.available) setUpdateTarget({ plugin, check });
-      else setUpToDateId(check.plugin_id);
+      else setUpToDateIds((prev) => ({ ...prev, [id]: true }));
     },
     onError: (checkError, id) => {
-      setCheckingId(null);
-      setRowError({ id, message: fmtError(checkError, intl) });
+      setCheckingIds((prev) => clearEntry(prev, id));
+      setRowErrors((prev) => ({ ...prev, [id]: fmtError(checkError, intl) }));
     },
   });
   const rollbackMutation = useMutation({
     mutationFn: rollbackPlugin,
+    onMutate: () => setPaneError(null),
     onSuccess: (fresh) => {
       queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
       invalidateSkills(queryClient);
       onAppConfigChanged?.();
       setRollbackTarget(null);
     },
+    onError: (rollbackError) => setPaneError(rollbackError),
   });
   // Anomaly repair (issue #1761): one command reconciles drifted MCP servers
   // and re-materializes a broken version from the recorded source. A failure
@@ -155,9 +178,8 @@ export function PluginsSection({
   const repairMutation = useMutation({
     mutationFn: repairPlugin,
     onMutate: (id: string) => {
-      setRowError(null);
-      setCheckingId(null);
-      return id;
+      setRepairingIds((prev) => ({ ...prev, [id]: true }));
+      setRowErrors((prev) => clearEntry(prev, id));
     },
     onSuccess: (fresh) => {
       queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
@@ -165,7 +187,10 @@ export function PluginsSection({
       onAppConfigChanged?.();
     },
     onError: (repairError, id) => {
-      setRowError({ id, message: fmtError(repairError, intl) });
+      setRowErrors((prev) => ({ ...prev, [id]: fmtError(repairError, intl) }));
+    },
+    onSettled: (_data, _error, id) => {
+      setRepairingIds((prev) => clearEntry(prev, id));
     },
   });
   // Record reset (issue #1761): the backend backs the record up and writes an
@@ -212,27 +237,32 @@ export function PluginsSection({
   // can retry without reopening it.
   const previewUninstallMutation = useMutation({
     mutationFn: previewPluginUninstall,
-    onMutate: () => setRowError(null),
+    onMutate: (id: string) =>
+      setRowErrors((prev) => clearEntry(prev, id)),
     onSuccess: (impact) => {
       // Drop any failure text left from a previous attempt before reopening.
       uninstallMutation.reset();
       setUninstallTarget(impact);
     },
     onError: (previewError, id) => {
-      setRowError({ id, message: fmtError(previewError, intl) });
+      setRowErrors((prev) => ({
+        ...prev,
+        [id]: fmtError(previewError, intl),
+      }));
     },
   });
   function refreshAfterUpdate() {
     setUpdateTarget(null);
-    setUpToDateId(null);
+    setUpToDateIds({});
     void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
     invalidateSkills(queryClient);
     onAppConfigChanged?.();
   }
 
   // The listing read and the toggle / rollback writes share one error line:
-  // the pane never stacks two alerts for the same surface.
-  const displayError = toggleMutation.error ?? rollbackMutation.error ?? error;
+  // the pane never stacks two alerts for the same surface, and the latest
+  // failed write owns the line.
+  const displayError = paneError ?? error;
 
   async function pickFolder(replace?: PluginRecord) {
     // Directory picker: `multiple: false` narrows the plugin's union return to
@@ -422,15 +452,12 @@ export function PluginsSection({
                   {anomaly !== null && (
                     <PluginAnomalyNotice
                       anomaly={anomaly}
-                      repairing={
-                        repairMutation.isPending &&
-                        repairMutation.variables === plugin.id
-                      }
+                      repairing={repairingIds[plugin.id] === true}
                       onRepair={() => repairMutation.mutate(plugin.id)}
                       onReinstall={() => setReinstallChoice(plugin)}
                     />
                   )}
-                  {checkingId === plugin.id && (
+                  {checkingIds[plugin.id] === true && (
                     <p className="text-muted-foreground mt-1 text-xs">
                       <FormattedMessage
                         id="settings.plugins.checking"
@@ -438,7 +465,7 @@ export function PluginsSection({
                       />
                     </p>
                   )}
-                  {upToDateId === plugin.id && (
+                  {upToDateIds[plugin.id] === true && (
                     <p className="text-muted-foreground mt-1 text-xs">
                       <FormattedMessage
                         id="settings.plugins.upToDate"
@@ -446,9 +473,9 @@ export function PluginsSection({
                       />
                     </p>
                   )}
-                  {rowError !== null && rowError.id === plugin.id && (
+                  {rowErrors[plugin.id] !== undefined && (
                     <p className="text-destructive mt-1 text-xs" role="alert">
-                      {rowError.message}
+                      {rowErrors[plugin.id]}
                     </p>
                   )}
                 </div>
@@ -476,8 +503,8 @@ export function PluginsSection({
                     )}
                   />
                   <RowActionButton
-                    disabled={checkingId === plugin.id}
-                    spinning={checkingId === plugin.id}
+                    disabled={checkingIds[plugin.id] === true}
+                    spinning={checkingIds[plugin.id] === true}
                     label={intl.formatMessage(
                       {
                         id: "settings.plugins.checkUpdateLabel",

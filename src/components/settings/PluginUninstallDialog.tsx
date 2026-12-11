@@ -52,52 +52,46 @@ export function PluginUninstallDialog({
           <AlertDialogDescription>
             <FormattedMessage
               id="settings.plugins.uninstallDescription"
-              defaultMessage="This permanently deletes the plugin's files, its MCP servers, and their stored credentials. This cannot be undone."
+              defaultMessage="Permanently deletes the plugin's files, MCP servers, and stored credentials. This cannot be undone."
             />
           </AlertDialogDescription>
         </AlertDialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {impact.skills.length > 0 && (
-            <div>
-              <p className="mb-1 text-sm font-medium">
+            <section>
+              <p className="text-muted-foreground mb-2 text-xs font-semibold uppercase tracking-[0.05em]">
                 <FormattedMessage
                   id="settings.plugins.uninstallSkillsHeading"
                   defaultMessage="Skills that will be removed"
                 />
-                <span className="text-muted-foreground font-normal">
-                  {" "}
-                  ({impact.skills.length})
-                </span>
+                <span className="ml-1">({impact.skills.length})</span>
               </p>
-              <ul className="space-y-1">
+              <ul className="border-border divide-border divide-y overflow-hidden rounded-md border">
                 {impact.skills.map((skill) => (
-                  <li key={skill} className="text-sm">
+                  <li key={skill} className="px-3 py-2 text-sm">
                     {skill}
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           )}
 
           {impact.mcp_servers.length > 0 && (
-            <div>
-              <p className="mb-1 text-sm font-medium">
+            <section>
+              <p className="text-muted-foreground mb-2 text-xs font-semibold uppercase tracking-[0.05em]">
                 <FormattedMessage
                   id="settings.plugins.uninstallServersHeading"
                   defaultMessage="MCP servers and credentials that will be removed"
                 />
-                <span className="text-muted-foreground font-normal">
-                  {" "}
-                  ({impact.mcp_servers.length})
-                </span>
+                <span className="ml-1">({impact.mcp_servers.length})</span>
               </p>
-              <ul className="space-y-1">
+              <ul className="border-border divide-border divide-y overflow-hidden rounded-md border">
                 {impact.mcp_servers.map((server) => (
-                  <li key={server.declared_name} className="text-sm">
+                  <li key={server.declared_name} className="px-3 py-2 text-sm">
                     <span className="font-medium">{server.declared_name}</span>
                     {server.env_keys.length > 0 && (
-                      <span className="text-muted-foreground block text-xs">
+                      <span className="text-muted-foreground mt-0.5 block text-xs">
                         <FormattedMessage
                           id="settings.plugins.uninstallEnvKeys"
                           defaultMessage="Environment: {keys}"
@@ -106,7 +100,7 @@ export function PluginUninstallDialog({
                       </span>
                     )}
                     {server.header_keys.length > 0 && (
-                      <span className="text-muted-foreground block text-xs">
+                      <span className="text-muted-foreground mt-0.5 block text-xs">
                         <FormattedMessage
                           id="settings.plugins.uninstallHeaderKeys"
                           defaultMessage="Headers: {keys}"
@@ -117,10 +111,10 @@ export function PluginUninstallDialog({
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           )}
 
-          <p className="text-muted-foreground text-sm">
+          <p className="text-muted-foreground text-[0.82rem]">
             <FormattedMessage
               id="settings.plugins.uninstallKeep"
               defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."

@@ -35,6 +35,7 @@ import type {
   PluginDiff,
   PluginListing,
   PluginPreview,
+  PluginRecord,
   PluginUpdateCheck,
 } from "../../../types/plugins";
 
@@ -171,6 +172,42 @@ describe("PluginsSection", () => {
     };
   }
 
+  // One installed row, for the multi-row concurrency cases (issue #1775).
+  function pluginEntry(
+    id: string,
+    displayName: string,
+    overrides: {
+      plugin?: Partial<PluginRecord>;
+      anomaly?: PluginAnomaly | null;
+    } = {},
+  ): PluginListing["plugins"][number] {
+    return {
+      plugin: {
+        id,
+        slug: id,
+        display_name: displayName,
+        source: { kind: "local", data: `/tmp/${id}` },
+        version: "0.1.0",
+        active_version: "0.1.0",
+        components: {
+          skills: [
+            {
+              name: `${id}-skill`,
+              description: "Skill.",
+              digest: `digest-${id}`,
+            },
+          ],
+          mcp_servers: [],
+        },
+        enabled: true,
+        content_digest: `package-${id}`,
+        previous: null,
+        ...overrides.plugin,
+      },
+      anomaly: overrides.anomaly ?? null,
+    };
+  }
+
   it("renders the empty state when no plugin is installed", async () => {
     vi.mocked(listPlugins).mockResolvedValue(emptyListing);
     renderPane();
@@ -243,6 +280,201 @@ describe("PluginsSection", () => {
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByText("Checking for updates…")).toBeNull();
+  });
+
+  it("keeps each row's in-flight check independent (#1775)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("alpha", "Alpha Tools"),
+        pluginEntry("beta", "Beta Tools"),
+      ],
+      error: null,
+    });
+    const pending = new Map<string, (check: PluginUpdateCheck) => void>();
+    vi.mocked(checkPluginUpdate).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          pending.set(id, resolve);
+        }),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Alpha Tools for updates" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check Beta Tools for updates" }),
+    );
+
+    // Row B's check must not erase row A's in-flight state or re-enable its
+    // button (a second concurrent request for A would then be possible).
+    await waitFor(() =>
+      expect(screen.getAllByText("Checking for updates…")).toHaveLength(2),
+    );
+    expect(
+      screen.getByRole("button", { name: "Check Alpha Tools for updates" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Check Beta Tools for updates" }),
+    ).toBeDisabled();
+
+    pending.get("alpha")?.(
+      updateCheck({ plugin_id: "alpha", available: false, new_version: "0.1.0" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText("Checking for updates…")).toHaveLength(1),
+    );
+    expect(
+      screen.getByRole("button", { name: "Check Alpha Tools for updates" }),
+    ).not.toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Check Beta Tools for updates" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps a same-row in-flight check when the row starts a repair (#1775)", async () => {
+    const anomaly: PluginAnomaly = {
+      version_unreadable: "unreadable",
+      ownership_drift: [],
+    };
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [pluginEntry("alpha", "Alpha Tools", { anomaly })],
+      error: null,
+    });
+    vi.mocked(checkPluginUpdate).mockReturnValue(
+      new Promise<PluginUpdateCheck>(() => {}),
+    );
+    vi.mocked(repairPlugin).mockReturnValue(
+      new Promise<PluginListing>(() => {}),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Alpha Tools for updates" }),
+    );
+    expect(await screen.findByText("Checking for updates…")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+    // A repair on the same row must not lift the check's in-flight guard:
+    // the line stays and a second concurrent check stays impossible.
+    expect(screen.getByText("Checking for updates…")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check Alpha Tools for updates" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps a row's error when another row acts (#1775)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("alpha", "Alpha Tools"),
+        pluginEntry("beta", "Beta Tools"),
+      ],
+      error: null,
+    });
+    vi.mocked(checkPluginUpdate)
+      .mockRejectedValueOnce(new Error("alpha source unreachable"))
+      .mockImplementation(() => new Promise<PluginUpdateCheck>(() => {}));
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Alpha Tools for updates" }),
+    );
+    expect(await screen.findByText("alpha source unreachable")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check Beta Tools for updates" }),
+    );
+    expect(screen.getByText("alpha source unreachable")).toBeTruthy();
+  });
+
+  it("keeps two rows' repair indicators independent (#1775)", async () => {
+    const anomaly: PluginAnomaly = {
+      version_unreadable: "unreadable",
+      ownership_drift: [],
+    };
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("alpha", "Alpha Tools", { anomaly }),
+        pluginEntry("beta", "Beta Tools", { anomaly }),
+      ],
+      error: null,
+    });
+    vi.mocked(repairPlugin).mockImplementation(
+      () => new Promise<PluginListing>(() => {}),
+    );
+
+    renderPane();
+    const [alphaRepair, betaRepair] = await screen.findAllByRole("button", {
+      name: "Repair",
+    });
+    fireEvent.click(alphaRepair);
+    fireEvent.click(betaRepair);
+
+    await waitFor(() =>
+      expect(screen.getAllByText("Repairing…")).toHaveLength(2),
+    );
+  });
+
+  it("gives up explicitly when the checked plugin left the listing (#1775)", async () => {
+    vi.mocked(listPlugins)
+      .mockResolvedValueOnce(installedListing)
+      .mockResolvedValueOnce(emptyListing)
+      .mockResolvedValue(installedListing);
+    let resolveCheck!: (check: PluginUpdateCheck) => void;
+    vi.mocked(checkPluginUpdate).mockReturnValue(
+      new Promise((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+    expect(await screen.findByText("Checking for updates…")).toBeTruthy();
+
+    // Replace the listing while the check is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByText("Data Tools")).toBeNull());
+
+    resolveCheck(updateCheck({ plugin_id: "opaque", available: false }));
+
+    // The give-up re-reads the record: the row comes back without its
+    // in-flight line stuck on it and without a stray alert.
+    expect(await screen.findByText("Data Tools")).toBeTruthy();
+    expect(screen.queryByText("Checking for updates…")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the latest failure instead of a stale toggle error (#1775)", async () => {
+    const withPrevious: PluginListing = structuredClone(installedListing);
+    withPrevious.plugins[0].plugin.previous = {
+      version: "0.0.9",
+      dir: "0.0.9",
+      content_digest: "old-digest",
+      components: { skills: [], mcp_servers: [] },
+    };
+    vi.mocked(listPlugins).mockResolvedValue(withPrevious);
+    vi.mocked(setPluginEnabled).mockRejectedValue(new Error("toggle failed"));
+    vi.mocked(rollbackPlugin).mockRejectedValue(new Error("rollback failed"));
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Enable plugin Data Tools" }),
+    );
+    expect(await screen.findByText("toggle failed")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+
+    // A rollback failure replaces the earlier toggle failure on the single
+    // pane-level line instead of being masked by it.
+    expect(await screen.findByText("rollback failed")).toBeTruthy();
+    expect(screen.queryByText("toggle failed")).toBeNull();
   });
 
   it("folds anomaly diagnostics into a one-line summary (#1773)", async () => {
