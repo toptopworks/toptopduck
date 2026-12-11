@@ -631,7 +631,7 @@
   "settings.plugins.title": "插件",
   "settings.plugins.uninstallLabel": "卸载 {name}",
   "settings.plugins.uninstallConfirm": "卸载",
-  "settings.plugins.uninstallDescription": "这会永久删除插件的文件、其 MCP server 及其保存的凭据。此操作无法撤销。",
+  "settings.plugins.uninstallDescription": "永久删除插件文件、MCP server 及已保存的凭据。此操作不可撤销。",
   "settings.plugins.uninstallEnvKeys": "环境变量：{keys}",
   "settings.plugins.uninstallHeaderKeys": "请求头：{keys}",
   "settings.plugins.uninstallKeep": "你手动添加的 MCP server、账号会话以及该插件之外的技能不受影响。",

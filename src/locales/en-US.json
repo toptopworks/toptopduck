@@ -631,7 +631,7 @@
   "settings.plugins.title": "Plugins",
   "settings.plugins.uninstallLabel": "Uninstall {name}",
   "settings.plugins.uninstallConfirm": "Uninstall",
-  "settings.plugins.uninstallDescription": "This permanently deletes the plugin's files, its MCP servers, and their stored credentials. This cannot be undone.",
+  "settings.plugins.uninstallDescription": "Permanently deletes the plugin's files, MCP servers, and stored credentials. This cannot be undone.",
   "settings.plugins.uninstallEnvKeys": "Environment: {keys}",
   "settings.plugins.uninstallHeaderKeys": "Headers: {keys}",
   "settings.plugins.uninstallKeep": "MCP servers you added yourself, account sessions, and skills outside this plugin are not affected.",
