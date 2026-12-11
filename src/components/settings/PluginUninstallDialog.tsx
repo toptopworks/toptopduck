@@ -40,8 +40,8 @@ export function PluginUninstallDialog({
         if (!next && !isPending) onCancel();
       }}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
+      <AlertDialogContent className="flex max-h-[85vh] flex-col gap-4">
+        <AlertDialogHeader className="shrink-0">
           <AlertDialogTitle>
             <FormattedMessage
               id="settings.plugins.uninstallTitle"
@@ -57,74 +57,84 @@ export function PluginUninstallDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {impact.skills.length > 0 && (
-          <div>
-            <p className="mb-1 text-sm font-medium">
-              <FormattedMessage
-                id="settings.plugins.uninstallSkillsHeading"
-                defaultMessage="Skills that will be removed"
-              />
-            </p>
-            <ul className="space-y-1">
-              {impact.skills.map((skill) => (
-                <li key={skill} className="text-sm">
-                  {skill}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+          {impact.skills.length > 0 && (
+            <div>
+              <p className="mb-1 text-sm font-medium">
+                <FormattedMessage
+                  id="settings.plugins.uninstallSkillsHeading"
+                  defaultMessage="Skills that will be removed"
+                />
+                <span className="text-muted-foreground font-normal">
+                  {" "}
+                  ({impact.skills.length})
+                </span>
+              </p>
+              <ul className="space-y-1">
+                {impact.skills.map((skill) => (
+                  <li key={skill} className="text-sm">
+                    {skill}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
-        {impact.mcp_servers.length > 0 && (
-          <div>
-            <p className="mb-1 text-sm font-medium">
-              <FormattedMessage
-                id="settings.plugins.uninstallServersHeading"
-                defaultMessage="MCP servers and credentials that will be removed"
-              />
-            </p>
-            <ul className="space-y-1">
-              {impact.mcp_servers.map((server) => (
-                <li key={server.declared_name} className="text-sm">
-                  <span className="font-medium">{server.declared_name}</span>
-                  {server.env_keys.length > 0 && (
-                    <span className="text-muted-foreground block text-xs">
-                      <FormattedMessage
-                        id="settings.plugins.uninstallEnvKeys"
-                        defaultMessage="Environment: {keys}"
-                        values={{ keys: server.env_keys.join(", ") }}
-                      />
-                    </span>
-                  )}
-                  {server.header_keys.length > 0 && (
-                    <span className="text-muted-foreground block text-xs">
-                      <FormattedMessage
-                        id="settings.plugins.uninstallHeaderKeys"
-                        defaultMessage="Headers: {keys}"
-                        values={{ keys: server.header_keys.join(", ") }}
-                      />
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+          {impact.mcp_servers.length > 0 && (
+            <div>
+              <p className="mb-1 text-sm font-medium">
+                <FormattedMessage
+                  id="settings.plugins.uninstallServersHeading"
+                  defaultMessage="MCP servers and credentials that will be removed"
+                />
+                <span className="text-muted-foreground font-normal">
+                  {" "}
+                  ({impact.mcp_servers.length})
+                </span>
+              </p>
+              <ul className="space-y-1">
+                {impact.mcp_servers.map((server) => (
+                  <li key={server.declared_name} className="text-sm">
+                    <span className="font-medium">{server.declared_name}</span>
+                    {server.env_keys.length > 0 && (
+                      <span className="text-muted-foreground block text-xs">
+                        <FormattedMessage
+                          id="settings.plugins.uninstallEnvKeys"
+                          defaultMessage="Environment: {keys}"
+                          values={{ keys: server.env_keys.join(", ") }}
+                        />
+                      </span>
+                    )}
+                    {server.header_keys.length > 0 && (
+                      <span className="text-muted-foreground block text-xs">
+                        <FormattedMessage
+                          id="settings.plugins.uninstallHeaderKeys"
+                          defaultMessage="Headers: {keys}"
+                          values={{ keys: server.header_keys.join(", ") }}
+                        />
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
-        <p className="text-muted-foreground text-sm">
-          <FormattedMessage
-            id="settings.plugins.uninstallKeep"
-            defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
-          />
-        </p>
+          <p className="text-muted-foreground text-sm">
+            <FormattedMessage
+              id="settings.plugins.uninstallKeep"
+              defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
+            />
+          </p>
+        </div>
 
         {error !== null && (
-          <p className="text-destructive text-sm" role="alert">
+          <p className="text-destructive shrink-0 text-sm" role="alert">
             {fmtError(error, intl)}
           </p>
         )}
 
-        <AlertDialogFooter>
+        <AlertDialogFooter className="shrink-0">
           <AlertDialogCancel disabled={isPending} onClick={onCancel}>
             <FormattedMessage
               id="settings.plugins.updateDialog.cancel"

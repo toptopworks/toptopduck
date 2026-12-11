@@ -398,7 +398,7 @@ describe("SettingsView (ADR-0075 per-control persistence + rail chrome)", () => 
     fireEvent.click(
       await screen.findByRole("button", { name: "Install from folder…" }),
     );
-    await screen.findByText("Will install");
+    await within(await screen.findByRole("dialog")).findByText("Skills");
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
     await waitFor(() =>
       expect(vi.mocked(installPluginLocalDir)).toHaveBeenCalled(),
@@ -433,7 +433,7 @@ describe("SettingsView (ADR-0075 per-control persistence + rail chrome)", () => 
     fireEvent.click(
       await screen.findByRole("button", { name: "Install from folder…" }),
     );
-    await screen.findByText("Will install");
+    await within(await screen.findByRole("dialog")).findByText("Skills");
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
     await waitFor(() =>
       expect(vi.mocked(getAppConfig)).toHaveBeenCalledTimes(1),

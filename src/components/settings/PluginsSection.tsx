@@ -40,7 +40,6 @@ import {
 } from "./PluginInstallDialog";
 import { PluginUpdateDialog } from "./PluginUpdateDialog";
 import { PluginUninstallDialog } from "./PluginUninstallDialog";
-import { PluginGithubInstallDialog } from "./PluginGithubInstallDialog";
 import {
   HeaderActionButton,
   NameBadge,
@@ -67,10 +66,13 @@ export function PluginsSection({
     queryKey: PLUGINS_QUERY_KEY,
     queryFn: listPlugins,
   });
-  const [installSource, setInstallSource] = useState<PluginInstallSource | null>(
-    null,
-  );
-  const [githubOpen, setGithubOpen] = useState(false);
+  // One state owns the whole install flow (issue #1771): a null source means
+  // the dialog opens on its GitHub source step; a set source goes straight to
+  // the consent face.
+  const [installFlow, setInstallFlow] = useState<{
+    source: PluginInstallSource | null;
+    replacePlugin?: PluginRecord;
+  } | null>(null);
   const [lastSkipped, setLastSkipped] = useState(0);
   // Update check / rollback state (issue #1759). The check is per row; the
   // dialog opens only when the source actually differs.
@@ -89,7 +91,6 @@ export function PluginsSection({
   // Anomaly repair / replacement / record reset (issue #1761).
   const [reinstallChoice, setReinstallChoice] =
     useState<PluginRecord | null>(null);
-  const [replaceTarget, setReplaceTarget] = useState<PluginRecord | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [upToDateId, setUpToDateId] = useState<string | null>(null);
@@ -171,14 +172,12 @@ export function PluginsSection({
   // The row that opened the install flow in reinstall mode. The dialog keeps
   // the record identity; only the source's components replace the old ones.
   function startReinstall(target: PluginRecord) {
-    setReplaceTarget(target);
     setReinstallChoice(null);
     void pickFolder(target);
   }
   function startReinstallGithub(target: PluginRecord) {
-    setReplaceTarget(target);
     setReinstallChoice(null);
-    setGithubOpen(true);
+    setInstallFlow({ source: null, replacePlugin: target });
   }
   function findPlugin(id: string): PluginRecord | undefined {
     return listing?.plugins
@@ -233,8 +232,10 @@ export function PluginsSection({
     const picked = await open({ directory: true, multiple: false });
     const path = typeof picked === "string" ? picked : null;
     if (path) {
-      setReplaceTarget(replace ?? null);
-      setInstallSource({ kind: "local", dir: path });
+      setInstallFlow({
+        source: { kind: "local", dir: path },
+        replacePlugin: replace,
+      });
     }
   }
 
@@ -264,10 +265,7 @@ export function PluginsSection({
                 defaultMessage: "Install from GitHub…",
               })}
               icon={GitBranch}
-              onClick={() => {
-                setReplaceTarget(null);
-                setGithubOpen(true);
-              }}
+              onClick={() => setInstallFlow({ source: null })}
             />
             <HeaderActionButton
               label={intl.formatMessage({
@@ -586,33 +584,19 @@ export function PluginsSection({
         </SettingsCard>
       )}
 
-      {installSource !== null ? (
+      {installFlow !== null && (
         <PluginInstallDialog
-          source={installSource}
-          replacePlugin={replaceTarget ?? undefined}
-          onClose={() => {
-            setInstallSource(null);
-            setReplaceTarget(null);
-          }}
+          source={installFlow.source}
+          replacePlugin={installFlow.replacePlugin}
+          onClose={() => setInstallFlow(null)}
           onInstalled={(skipped) => {
-            setInstallSource(null);
-            setReplaceTarget(null);
+            setInstallFlow(null);
             setLastSkipped(skipped);
             void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
             invalidateSkills(queryClient);
             onAppConfigChanged?.();
           }}
         />
-      ) : (
-        githubOpen && (
-          <PluginGithubInstallDialog
-            onClose={() => setGithubOpen(false)}
-            onPreview={(source) => {
-              setGithubOpen(false);
-              setInstallSource({ kind: "github", ...source });
-            }}
-          />
-        )
       )}
 
       {updateTarget !== null && (
