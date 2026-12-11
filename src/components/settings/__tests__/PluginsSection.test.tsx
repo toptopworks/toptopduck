@@ -477,6 +477,145 @@ describe("PluginsSection", () => {
     expect(screen.queryByText("toggle failed")).toBeNull();
   });
 
+  it("settles one row's repair without touching the other row (#1775)", async () => {
+    const anomaly: PluginAnomaly = {
+      version_unreadable: "unreadable",
+      ownership_drift: [],
+    };
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("alpha", "Alpha Tools", { anomaly }),
+        pluginEntry("beta", "Beta Tools", { anomaly }),
+      ],
+      error: null,
+    });
+    const pending = new Map<
+      string,
+      {
+        resolve: (listing: PluginListing) => void;
+        reject: (error: Error) => void;
+      }
+    >();
+    vi.mocked(repairPlugin).mockImplementation(
+      (id) =>
+        new Promise<PluginListing>((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+        }),
+    );
+
+    renderPane();
+    const [alphaRepair, betaRepair] = await screen.findAllByRole("button", {
+      name: "Repair",
+    });
+    fireEvent.click(alphaRepair);
+    fireEvent.click(betaRepair);
+    await waitFor(() =>
+      expect(screen.getAllByText("Repairing…")).toHaveLength(2),
+    );
+
+    pending.get("alpha")?.resolve({
+      plugins: [
+        pluginEntry("alpha", "Alpha Tools"),
+        pluginEntry("beta", "Beta Tools", { anomaly }),
+      ],
+      error: null,
+    });
+
+    // Alpha's success clears only alpha's indicator; beta keeps repairing.
+    await waitFor(() =>
+      expect(screen.getAllByText("Repairing…")).toHaveLength(1),
+    );
+    expect(screen.queryByText("beta repair failed")).toBeNull();
+
+    pending.get("beta")?.reject(new Error("beta repair failed"));
+
+    // The failure lands on beta's row error line and clears its indicator.
+    expect(await screen.findByText("beta repair failed")).toBeTruthy();
+    expect(screen.queryByText("Repairing…")).toBeNull();
+  });
+
+  it("clears the pane error when a later write succeeds (#1775)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(setPluginEnabled)
+      .mockRejectedValueOnce(new Error("toggle failed"))
+      .mockResolvedValueOnce({
+        ...installedListing,
+        plugins: [
+          {
+            ...installedListing.plugins[0],
+            plugin: { ...installedListing.plugins[0].plugin, enabled: false },
+          },
+        ],
+      });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Enable plugin Data Tools" }),
+    );
+    expect(await screen.findByText("toggle failed")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Enable plugin Data Tools" }),
+    );
+    // The successful retry clears the stale failure off the shared line
+    // instead of leaving it on the pane.
+    await waitFor(() =>
+      expect(screen.queryByText("toggle failed")).toBeNull(),
+    );
+  });
+
+  it("clears every row's up-to-date mark when an update applies (#1775)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("alpha", "Alpha Tools"),
+        pluginEntry("opaque", "Data Tools"),
+      ],
+      error: null,
+    });
+    vi.mocked(checkPluginUpdate).mockImplementation((id) =>
+      id === "alpha"
+        ? Promise.resolve(
+            updateCheck({
+              plugin_id: "alpha",
+              available: false,
+              new_version: "0.1.0",
+            }),
+          )
+        : Promise.resolve(updateCheck()),
+    );
+    vi.mocked(updatePlugin).mockResolvedValue({
+      outcome: "applied",
+      plugin: pluginEntry("opaque", "Data Tools").plugin,
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Check Alpha Tools for updates",
+      }),
+    );
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check Data Tools for updates" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    await waitFor(() =>
+      expect(vi.mocked(updatePlugin)).toHaveBeenCalledWith(
+        "opaque",
+        "candidate-digest",
+        false,
+        [],
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Update plugin")).toBeNull(),
+    );
+    // Applying the update deliberately resets the pane's transient marks:
+    // alpha's untouched up-to-date line goes with it.
+    expect(screen.queryByText("Up to date")).toBeNull();
+  });
+
   it("folds anomaly diagnostics into a one-line summary (#1773)", async () => {
     const cases: Array<{ anomaly: PluginAnomaly; summary: string; expanded: RegExp[] }> = [
       {

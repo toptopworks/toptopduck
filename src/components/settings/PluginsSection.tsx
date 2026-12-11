@@ -111,6 +111,9 @@ export function PluginsSection({
   // Row feedback is keyed by plugin id (issue #1775): one row's action must
   // not erase another row's in-flight check, up-to-date mark, repair spinner,
   // or error. Per-row icon actions make concurrent rows the normal workflow.
+  // The post-update refresh is the deliberate exception: applying an update
+  // clears every row's up-to-date mark, because those marks are transient
+  // check feedback and the pane re-reads the listing right after.
   const [checkingIds, setCheckingIds] = useState<Record<string, true>>({});
   const [upToDateIds, setUpToDateIds] = useState<Record<string, true>>({});
   const [repairingIds, setRepairingIds] = useState<Record<string, true>>({});
