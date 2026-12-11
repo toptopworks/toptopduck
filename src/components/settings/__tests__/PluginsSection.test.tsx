@@ -236,7 +236,7 @@ describe("PluginsSection", () => {
       await screen.findByRole("button", { name: "Install from folder…" }),
     );
 
-    expect(await screen.findByText("Will install")).toBeTruthy();
+    expect(await screen.findByText("Skills")).toBeTruthy();
     expect(screen.getByText("sql-coach")).toBeTruthy();
     expect(screen.getByText("Will be skipped")).toBeTruthy();
 
@@ -445,7 +445,7 @@ describe("PluginsSection", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
 
-    expect(await screen.findByText("Will install")).toBeTruthy();
+    expect(await screen.findByText("Skills")).toBeTruthy();
     await waitFor(() =>
       expect(vi.mocked(previewPluginGithub)).toHaveBeenCalledWith(
         "https://github.com/octocat/Hello-World",
@@ -466,7 +466,7 @@ describe("PluginsSection", () => {
     );
   });
 
-  it("renders a GitHub source rejection inside the consent dialog", async () => {
+  it("keeps the GitHub source fields editable after a preview rejection (#1771)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(emptyListing);
     vi.mocked(previewPluginGithub).mockRejectedValue({
       kind: "InvalidGithubSource",
@@ -487,7 +487,53 @@ describe("PluginsSection", () => {
         "Check the GitHub URL, ref, and subdirectory: not a repository",
       ),
     ).toBeTruthy();
+    // The same dialog keeps the source step mounted after the rejection, so
+    // the URL can be corrected and previewed again without reopening.
+    expect(screen.getByText("Install from GitHub")).toBeTruthy();
+    const url = screen.getByLabelText("Repository URL") as HTMLInputElement;
+    expect(url.value).toBe("octocat/Hello-World");
+    expect(url.disabled).toBe(false);
+  });
+
+  it("retries the same rejected GitHub preview into the consent face (#1771)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(previewPluginGithub)
+      .mockRejectedValueOnce({
+        kind: "InvalidGithubSource",
+        data: "not a repository",
+      })
+      .mockResolvedValue(preview);
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from GitHub…" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Repository URL"), {
+      target: { value: "https://github.com/octocat/Hello-World" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(
+      await screen.findByText(
+        "Check the GitHub URL, ref, and subdirectory: not a repository",
+      ),
+    ).toBeTruthy();
+
+    // Retrying identical inputs must refetch: the attempt counter in the
+    // query key is what turns the resubmission into a new query entry.
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(await screen.findByText("Skills")).toBeTruthy();
     expect(screen.getByText("Install plugin")).toBeTruthy();
+    await waitFor(() =>
+      expect(vi.mocked(previewPluginGithub)).toHaveBeenCalledTimes(2),
+    );
+    expect(vi.mocked(previewPluginGithub)).toHaveBeenNthCalledWith(
+      2,
+      "https://github.com/octocat/Hello-World",
+      "",
+      "",
+    );
   });
 
   it("renders an install rejection inside the dialog without closing it", async () => {
@@ -505,14 +551,14 @@ describe("PluginsSection", () => {
     );
     // Wait for the preview face before clicking: the Install button mounts
     // disabled while the preview query is in flight.
-    expect(await screen.findByText("Will install")).toBeTruthy();
+    expect(await screen.findByText("Skills")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
 
     // The typed rejection renders inside the still-open consent face, so
     // the user can rename and retry.
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByText("Install plugin")).toBeTruthy();
-    expect(screen.getByText("Will install")).toBeTruthy();
+    expect(screen.getByText("Skills")).toBeTruthy();
   });
 
   it("reports an unchanged source as up to date (#1759)", async () => {

@@ -162,8 +162,8 @@ export function PluginUpdateDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-4 sm:max-w-xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle>
             <FormattedMessage
               id="settings.plugins.updateDialog.title"
@@ -184,7 +184,7 @@ export function PluginUpdateDialog({
         </DialogHeader>
 
         {stale && (
-          <p className="text-muted-foreground text-sm" role="status">
+          <p className="text-muted-foreground shrink-0 text-sm" role="status">
             <FormattedMessage
               id="settings.plugins.updateDialog.sourceChanged"
               defaultMessage="The source changed while this dialog was open. Review the refreshed changes."
@@ -192,7 +192,7 @@ export function PluginUpdateDialog({
           </p>
         )}
 
-        <div className="space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {emptyDiff ? (
             <p className="text-muted-foreground text-sm">
               <FormattedMessage
@@ -287,12 +287,12 @@ export function PluginUpdateDialog({
         </div>
 
         {applyError !== null && (
-          <p className="text-destructive text-sm" role="alert">
+          <p className="text-destructive shrink-0 text-sm" role="alert">
             {applyError}
           </p>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button
             type="button"
             variant="outline"
