@@ -20,6 +20,7 @@
     "McpConfigRequired",
     "NoSkills",
     "PluginNotFound",
+    "RecordChanged",
     "RecordCorrupt",
     "RecordUnsupportedVersion",
     "RefNotFound",

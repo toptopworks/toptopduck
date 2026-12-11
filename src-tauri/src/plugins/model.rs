@@ -483,6 +483,11 @@ pub enum PluginError {
     /// version). The record stays untouched; the plugin page offers a reset.
     #[error("plugin install record has an unsupported format version: {0}")]
     RecordUnsupportedVersion(String),
+    /// The record changed between the pre-flight read and the locked apply
+    /// (a concurrent update / reinstall / rollback landed in between). The
+    /// stale candidate is refused rather than applied over the fresh record.
+    #[error("plugin record changed during the operation: {0}")]
+    RecordChanged(String),
     /// An underlying filesystem failure. Carries the English technical
     /// detail. Named `FileFailure` (not `FsFailure`) to keep the top-level
     /// kind set disjoint from `SkillError` / the other typed rejects

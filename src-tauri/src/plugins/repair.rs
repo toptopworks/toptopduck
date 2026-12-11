@@ -48,8 +48,16 @@ pub fn repair_plugin(
         .cloned()
         .ok_or_else(|| PluginError::PluginNotFound(id.to_string()))?;
 
+    // A degraded live-config read would diagnose every owned server as
+    // missing and "repair" them from a snapshot that never existed; refuse
+    // up front instead (the listing stays silent for the same condition).
     let live_servers: BTreeMap<String, McpServerConfig> = live
-        .mcp_servers()
+        .try_mcp_servers()
+        .map_err(|e| {
+            PluginError::FileFailure(format!(
+                "cannot read the live MCP configuration to diagnose drift: {e}"
+            ))
+        })?
         .into_iter()
         .map(|server| (server.id.as_str().to_string(), server))
         .collect();
@@ -76,6 +84,15 @@ pub fn repair_plugin(
         .position(|plugin| plugin.id == id)
         .ok_or_else(|| PluginError::PluginNotFound(id.to_string()))?;
     let old = installed.plugins[index].clone();
+    // The candidate was fetched against the pre-lock snapshot. Update
+    // re-checks under the lock (build_check against the fresh record);
+    // repair must too, or a concurrent update / reinstall / rollback that
+    // landed during the fetch gets silently rolled back by the stale one.
+    if record_moved_since(&record, &old) {
+        return Err(PluginError::RecordChanged(format!(
+            "plugin `{id}` changed while its repair source was being fetched; try again"
+        )));
+    }
     let new_version = candidate
         .prepared
         .detected
@@ -96,6 +113,17 @@ pub fn repair_plugin(
         live,
     )?;
     Ok(list_plugins(plugins_root, live))
+}
+
+/// Whether the locked re-read moved past the pre-lock snapshot the candidate
+/// was fetched against: a changed content digest, active version, or source
+/// means a concurrent update / reinstall / rollback already landed. The
+/// enable switch is deliberately excluded -- toggling it mid-repair must not
+/// refuse the repair (the apply preserves the fresh flag).
+fn record_moved_since(pre_lock: &PluginRecord, locked: &PluginRecord) -> bool {
+    locked.content_digest != pre_lock.content_digest
+        || locked.active_version != pre_lock.active_version
+        || locked.source != pre_lock.source
 }
 
 /// Restore every record-owned server whose live entry is missing or diverged
@@ -327,6 +355,111 @@ mod tests {
     }
 
     #[test]
+    fn repair_names_a_display_name_drift_and_keeps_the_live_switch() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools","version":"1.0.0"}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"run"}}"#,
+        );
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+        let component = record.components.mcp_servers[0].clone();
+
+        let mut drifted = live
+            .mcp_servers()
+            .into_iter()
+            .find(|server| server.id == component.server_id)
+            .unwrap();
+        let recorded = drifted.clone();
+        drifted.display_name = "Renamed".into();
+        drifted.enabled = false;
+        live.upsert_mcp_servers(vec![drifted]).unwrap();
+
+        let listing = list_plugins(plugins.path(), &live);
+        let anomaly = listing.plugins[0].anomaly.as_ref().expect("drift");
+        assert_eq!(anomaly.ownership_drift.len(), 1);
+        assert_eq!(
+            anomaly.ownership_drift[0].kind,
+            crate::plugins::model::PluginDriftKind::DisplayNameChanged
+        );
+
+        let repaired = repair_plugin(plugins.path(), &record.id, &live).expect("repair");
+        assert!(repaired.plugins[0].anomaly.is_none());
+        let restored = live
+            .mcp_servers()
+            .into_iter()
+            .find(|server| server.id == component.server_id)
+            .unwrap();
+        assert_eq!(restored.display_name, recorded.display_name);
+        assert!(
+            !restored.enabled,
+            "a live entry keeps its switch across the reconcile"
+        );
+    }
+
+    #[test]
+    fn repair_names_a_transport_drift_and_restores_it() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools","version":"1.0.0"}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"run"}}"#,
+        );
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+        let component = record.components.mcp_servers[0].clone();
+
+        let mut drifted = live
+            .mcp_servers()
+            .into_iter()
+            .find(|server| server.id == component.server_id)
+            .unwrap();
+        match &mut drifted.transport {
+            crate::mcp::config::McpTransport::Stdio { command, .. } => {
+                *command = "tampered".into();
+            }
+            other => panic!("expected a stdio transport, got {other:?}"),
+        }
+        live.upsert_mcp_servers(vec![drifted]).unwrap();
+
+        let listing = list_plugins(plugins.path(), &live);
+        let anomaly = listing.plugins[0].anomaly.as_ref().expect("drift");
+        assert_eq!(
+            anomaly.ownership_drift[0].kind,
+            crate::plugins::model::PluginDriftKind::TransportChanged
+        );
+
+        let repaired = repair_plugin(plugins.path(), &record.id, &live).expect("repair");
+        assert!(repaired.plugins[0].anomaly.is_none());
+        let restored = live
+            .mcp_servers()
+            .into_iter()
+            .find(|server| server.id == component.server_id)
+            .unwrap();
+        match &restored.transport {
+            crate::mcp::config::McpTransport::Stdio { command, .. } => {
+                assert_eq!(command, "run");
+            }
+            other => panic!("expected a stdio transport, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn repair_rematerializes_a_missing_active_version_from_the_recorded_source() {
         let source = tempfile::tempdir().unwrap();
         put_skill(source.path(), "sql-src", "sql-coach", "Coach SQL.\n");
@@ -500,5 +633,49 @@ mod review_tests {
         let err = reset_record(plugins.path(), &live).unwrap_err();
         assert!(matches!(err, PluginError::FileFailure(_)), "got: {err}");
         assert_eq!(read_installed(plugins.path()).unwrap(), file);
+    }
+
+    #[test]
+    fn record_moved_since_ignores_only_the_enable_switch() {
+        fn sample(enabled: bool, digest: &str, active: &str) -> PluginRecord {
+            PluginRecord {
+                id: "p".into(),
+                slug: "data-tools".into(),
+                display_name: "Data Tools".into(),
+                source: PluginSource::Local("/tmp/x".into()),
+                version: "1.0.0".into(),
+                active_version: active.into(),
+                components: PluginComponents {
+                    skills: vec![],
+                    mcp_servers: vec![],
+                },
+                enabled,
+                content_digest: digest.into(),
+                previous: None,
+            }
+        }
+
+        // A mid-repair enable toggle must not refuse the repair.
+        assert!(!record_moved_since(
+            &sample(true, "d", "v"),
+            &sample(false, "d", "v")
+        ));
+        assert!(record_moved_since(
+            &sample(true, "d", "v"),
+            &sample(true, "d2", "v")
+        ));
+        assert!(record_moved_since(
+            &sample(true, "d", "v"),
+            &sample(true, "d", "v2")
+        ));
+        let mut github = sample(true, "d", "v");
+        github.source = PluginSource::Github(PluginGithubSource {
+            owner: "o".into(),
+            repo: "r".into(),
+            git_ref: Some("main".into()),
+            subdir: Some(String::new()),
+            commit: String::new(),
+        });
+        assert!(record_moved_since(&sample(true, "d", "v"), &github));
     }
 }

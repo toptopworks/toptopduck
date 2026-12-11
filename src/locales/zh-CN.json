@@ -184,6 +184,7 @@
   "error.plugin.mcpConfigRequired": "插件的 MCP 配置不完整：{detail}",
   "error.plugin.noSkills": "所选文件夹中没有可安装的技能或 MCP server",
   "error.plugin.pluginNotFound": "该插件已不再安装",
+  "error.plugin.recordChanged": "插件记录在修复期间被修改；请重试",
   "error.plugin.recordCorrupt": "插件安装记录不可用；请修复或删除后重试",
   "error.plugin.recordUnsupportedVersion": "插件安装记录由更新版本的应用写入；请重置后重试",
   "error.plugin.refNotFound": "未找到分支、标签或提交「{ref}」；留空则使用默认分支",

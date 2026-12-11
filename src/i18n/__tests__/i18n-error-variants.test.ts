@@ -138,6 +138,7 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     InvalidManifest: "error.plugin.invalidManifest",
     RecordCorrupt: "error.plugin.recordCorrupt",
     RecordUnsupportedVersion: "error.plugin.recordUnsupportedVersion",
+    RecordChanged: "error.plugin.recordChanged",
     FileFailure: "error.plugin.fileFailure",
     InvalidGithubSource: "error.plugin.invalidGithubSource",
     GithubUnreachable: "error.plugin.githubUnreachable",

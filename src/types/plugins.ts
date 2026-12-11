@@ -283,6 +283,7 @@ export type PluginError =
   | { kind: "InvalidManifest"; data: string }
   | { kind: "RecordCorrupt"; data: string }
   | { kind: "RecordUnsupportedVersion"; data: string }
+  | { kind: "RecordChanged"; data: string }
   | { kind: "FileFailure"; data: string }
   | { kind: "InvalidGithubSource"; data: string }
   | { kind: "GithubUnreachable"; data: string }

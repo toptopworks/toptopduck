@@ -21,6 +21,8 @@ import {
   previewPluginLocalDir,
   previewPluginUninstall,
   repairPlugin,
+  reinstallPluginGithub,
+  reinstallPluginLocalDir,
   resetPluginRecord,
   rollbackPlugin,
   setPluginEnabled,
@@ -50,6 +52,8 @@ vi.mock("../../../api", () => ({
   previewPluginUninstall: vi.fn(),
   uninstallPlugin: vi.fn(),
   repairPlugin: vi.fn(),
+  reinstallPluginGithub: vi.fn(),
+  reinstallPluginLocalDir: vi.fn(),
   resetPluginRecord: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -134,6 +138,8 @@ describe("PluginsSection", () => {
     vi.mocked(previewPluginUninstall).mockReset();
     vi.mocked(uninstallPlugin).mockReset();
     vi.mocked(repairPlugin).mockReset();
+    vi.mocked(reinstallPluginGithub).mockReset();
+    vi.mocked(reinstallPluginLocalDir).mockReset();
     vi.mocked(resetPluginRecord).mockReset();
     vi.mocked(invalidateSkills).mockReset();
     vi.mocked(dialogPlugin.open).mockReset();
@@ -855,5 +861,165 @@ describe("PluginsSection", () => {
 
     await waitFor(() => expect(resetPluginRecord).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+  });
+
+  it("reinstalls an anomalous plugin from a folder keeping its record (#1761)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: "skills directory is unreadable",
+            ownership_drift: [],
+          },
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/replacement");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+    vi.mocked(reinstallPluginLocalDir).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Reinstall…" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "From folder…",
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Replacing Data Tools/)).toBeTruthy();
+    expect(
+      within(dialog).queryByLabelText("Plugin name"),
+    ).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reinstall" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(reinstallPluginLocalDir)).toHaveBeenCalledWith(
+        "opaque",
+        "/tmp/replacement",
+        [],
+      ),
+    );
+    expect(vi.mocked(installPluginLocalDir)).not.toHaveBeenCalled();
+  });
+
+  it("reinstalls an anomalous plugin from GitHub keeping its record (#1761)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: "skills directory is unreadable",
+            ownership_drift: [],
+          },
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(previewPluginGithub).mockResolvedValue(preview);
+    vi.mocked(reinstallPluginGithub).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Reinstall…" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "From GitHub…",
+      }),
+    );
+
+    fireEvent.change(await screen.findByLabelText("Repository URL"), {
+      target: { value: "https://github.com/octocat/Hello-World" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(await screen.findByText(/Replacing Data Tools/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reinstall" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(reinstallPluginGithub)).toHaveBeenCalledWith(
+        "opaque",
+        "https://github.com/octocat/Hello-World",
+        "",
+        "",
+        [],
+      ),
+    );
+    expect(vi.mocked(installPluginGithub)).not.toHaveBeenCalled();
+  });
+
+  it("words each record state and gates the reset action (#1761)", async () => {
+    const cases = [
+      {
+        kind: "UnsupportedVersion",
+        hint: /written by a newer version/,
+        reset: true,
+      },
+      {
+        kind: "Missing",
+        hint: /missing while plugin folders exist/,
+        reset: true,
+      },
+      {
+        kind: "Unreadable",
+        hint: /permissions or a temporary file error/,
+        reset: false,
+      },
+    ] as const;
+    for (const state of cases) {
+      vi.mocked(listPlugins).mockResolvedValue({
+        plugins: [],
+        error: { kind: state.kind, detail: "diagnostic" },
+      });
+      const { unmount } = renderPane();
+
+      expect(await screen.findByText(state.hint)).toBeTruthy();
+      const reset = screen.queryByRole("button", {
+        name: "Reset install record…",
+      });
+      if (state.reset) {
+        expect(reset).toBeTruthy();
+      } else {
+        expect(reset).toBeNull();
+      }
+      unmount();
+    }
+  });
+
+  it("words display-name and transport drift from their kinds (#1761)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: null,
+            ownership_drift: [
+              { declared_name: "github", kind: "display_name_changed" },
+              { declared_name: "search", kind: "transport_changed" },
+            ],
+          },
+        },
+      ],
+      error: null,
+    });
+
+    renderPane();
+    expect(
+      await screen.findByText(
+        "Server github's display name differs from the plugin record.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Server search's transport differs from the plugin record.",
+      ),
+    ).toBeTruthy();
   });
 });

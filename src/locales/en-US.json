@@ -184,6 +184,7 @@
   "error.plugin.mcpConfigRequired": "The plugin's MCP configuration is incomplete: {detail}",
   "error.plugin.noSkills": "The selected folder contains no installable skills or MCP servers",
   "error.plugin.pluginNotFound": "This plugin is no longer installed",
+  "error.plugin.recordChanged": "The plugin record changed while it was being repaired; try again",
   "error.plugin.recordCorrupt": "The plugin install record is unusable; repair or remove it before installing again",
   "error.plugin.recordUnsupportedVersion": "The plugin install record was written by a newer version of the app; reset it before installing again",
   "error.plugin.refNotFound": "Branch, tag, or commit \"{ref}\" not found; leave the field empty to use the default branch",

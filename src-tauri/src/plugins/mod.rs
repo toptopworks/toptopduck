@@ -63,20 +63,33 @@ pub fn list_plugins(
                     installed_path(root).display()
                 ))
             });
-            let live_servers: std::collections::BTreeMap<
-                String,
-                crate::mcp::config::McpServerConfig,
-            > = live
-                .mcp_servers()
-                .into_iter()
-                .map(|server| (server.id.as_str().to_string(), server))
-                .collect();
+            // A degraded live-config read must not diagnose every record-owned
+            // server as missing (issue #1761): an unreadable app-config keeps
+            // the drift list silent; only the version probe still reports.
+            let live_servers: Option<
+                std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>,
+            > = match live.try_mcp_servers() {
+                Ok(servers) => Some(
+                    servers
+                        .into_iter()
+                        .map(|server| (server.id.as_str().to_string(), server))
+                        .collect(),
+                ),
+                Err(e) => {
+                    log::warn!(
+                        target: "plugins",
+                        "skipping the ownership-drift diagnosis, \
+                         the live MCP config is unreadable: {e}"
+                    );
+                    None
+                }
+            };
             model::PluginListing {
                 plugins: file
                     .plugins
                     .into_iter()
                     .map(|plugin| model::PluginEntry {
-                        anomaly: plugin_anomaly(root, &plugin, &live_servers),
+                        anomaly: plugin_anomaly(root, &plugin, live_servers.as_ref()),
                         plugin,
                     })
                     .collect(),
@@ -100,24 +113,30 @@ pub fn list_plugins(
 /// Diagnose one record against the installed files and the live MCP config
 /// (#1761). `version_unreadable` reuses the existing load probe; the drift
 /// list names every record-owned server whose live entry is missing or no
-/// longer matches the record's retained `resolved` config.
+/// longer matches the record's retained `resolved` config. `live` is `None`
+/// when the live config itself is unreadable -- drift stays undiagnosed
+/// rather than reported from a degraded snapshot.
 fn plugin_anomaly(
     root: &std::path::Path,
     record: &model::PluginRecord,
-    live: &std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>,
+    live: Option<&std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>>,
 ) -> Option<model::PluginAnomaly> {
     let version_unreadable = plugin_load_error(root, record);
-    let ownership_drift = record
-        .components
-        .mcp_servers
-        .iter()
-        .filter_map(|component| {
-            component_drift(component, live).map(|kind| model::PluginOwnershipDrift {
-                declared_name: component.declared_name.clone(),
-                kind,
-            })
+    let ownership_drift = live
+        .map(|live| {
+            record
+                .components
+                .mcp_servers
+                .iter()
+                .filter_map(|component| {
+                    component_drift(component, live).map(|kind| model::PluginOwnershipDrift {
+                        declared_name: component.declared_name.clone(),
+                        kind,
+                    })
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
     let anomaly = model::PluginAnomaly {
         version_unreadable,
         ownership_drift,
@@ -291,6 +310,25 @@ mod tests {
                 assert!(detail.contains("is missing"), "got: {detail}");
             }
             other => panic!("expected Missing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_record_file_is_diagnosed_as_unreadable_not_corrupt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = test_live(tmp.path());
+        // A directory where the record file should be makes every read fail
+        // with a non-NotFound error -- the permissions / sharing-violation
+        // face. The page must word it as unreadable, not offer a reset.
+        std::fs::create_dir_all(installed_path(tmp.path())).unwrap();
+        match list_plugins(tmp.path(), &live)
+            .error
+            .expect("unreadable diagnostic")
+        {
+            model::PluginRecordError::Unreadable(detail) => {
+                assert!(detail.contains("cannot read"), "got: {detail}");
+            }
+            other => panic!("expected Unreadable, got {other:?}"),
         }
     }
 
