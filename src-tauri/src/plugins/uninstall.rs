@@ -48,17 +48,13 @@ struct Cleanup {
 /// unioned -- the uninstall must not strand an account either side names.
 struct ServerKeys {
     declared_name: String,
-    /// Listed as an MCP entry to remove (active components only).
-    active: bool,
     env: BTreeSet<String>,
     header: BTreeSet<String>,
 }
 
 /// Accumulate every snapshot's servers (plus the live registry's keychain key
-/// lists) into one map keyed by server id. A server's keys can differ between
-/// the record's resolved config (install time) and the live entry (the user
-/// edited it since), so both are unioned -- the uninstall must not strand an
-/// account either side names.
+/// lists) into one map keyed by server id; see [`ServerKeys`] for why the
+/// key lists are unioned.
 fn collect_server_keys(
     record: &PluginRecord,
     live: &LiveProviderConfig,
@@ -76,11 +72,9 @@ fn collect_server_keys(
                 .entry(component.server_id.as_str().to_string())
                 .or_insert_with(|| ServerKeys {
                     declared_name: component.declared_name.clone(),
-                    active: false,
                     env: BTreeSet::new(),
                     header: BTreeSet::new(),
                 });
-            entry.active |= active;
             if active {
                 entry.declared_name = component.declared_name.clone();
             }
@@ -108,7 +102,6 @@ fn collect_server_keys(
 /// One declared name's impact row while merging servers that share a name.
 #[derive(Default)]
 struct NameImpact {
-    active: bool,
     env: BTreeSet<String>,
     header: BTreeSet<String>,
 }
@@ -120,7 +113,6 @@ fn server_impact_rows(servers: &BTreeMap<String, ServerKeys>) -> Vec<PluginUnins
     let mut by_name: BTreeMap<String, NameImpact> = BTreeMap::new();
     for entry in servers.values() {
         let slot = by_name.entry(entry.declared_name.clone()).or_default();
-        slot.active |= entry.active;
         slot.env.extend(entry.env.iter().cloned());
         slot.header.extend(entry.header.iter().cloned());
     }
@@ -459,6 +451,38 @@ mod tests {
         uninstall_plugin(root.path(), "opaque", &live).expect("uninstall");
         assert_eq!(
             get_mcp_secret(live.keychain(), &owned.id, "GITHUB_TOKEN").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn uninstall_clears_a_key_added_to_the_live_registry_after_install() {
+        let root = tempfile::tempdir().unwrap();
+        let live = live(root.path());
+        make_dir(root.path(), "opaque");
+        // At install time the server named only A; the user later added B
+        // from the MCP pane, so B lives only in the live entry's key list.
+        let installed_config = server("srv-1", &["A"], &[]);
+        write(
+            root.path(),
+            record(
+                "opaque",
+                vec![component("github", "srv-1", Some(installed_config.clone()))],
+                None,
+            ),
+        );
+        let mut edited = installed_config;
+        edited.keychain_env_keys = key_list(&["A", "B"]);
+        live.upsert_mcp_server(edited).unwrap();
+        live.set_mcp_secret(&McpServerId("srv-1".into()), "B", "secret")
+            .unwrap();
+
+        let impact = preview_uninstall(root.path(), "opaque", &live).expect("preview");
+        assert_eq!(impact.mcp_servers[0].env_keys, ["A", "B"]);
+
+        uninstall_plugin(root.path(), "opaque", &live).expect("uninstall");
+        assert_eq!(
+            get_mcp_secret(live.keychain(), &McpServerId("srv-1".into()), "B").unwrap(),
             None
         );
     }

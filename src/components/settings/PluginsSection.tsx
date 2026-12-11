@@ -81,11 +81,9 @@ export function PluginsSection({
   );
   // Hard-delete uninstall (issue #1760): the confirm dialog opens only after
   // the backend returns the impact list, so the user reviews names before
-  // anything is written.
-  const [uninstallTarget, setUninstallTarget] = useState<{
-    plugin: PluginRecord;
-    impact: PluginUninstallImpact;
-  } | null>(null);
+  // anything is written. The impact itself carries the plugin's identity.
+  const [uninstallTarget, setUninstallTarget] =
+    useState<PluginUninstallImpact | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [upToDateId, setUpToDateId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{
@@ -160,21 +158,9 @@ export function PluginsSection({
     mutationFn: previewPluginUninstall,
     onMutate: () => setRowError(null),
     onSuccess: (impact) => {
-      const plugin = findPlugin(impact.plugin_id);
-      if (plugin === undefined) {
-        setRowError({
-          id: impact.plugin_id,
-          message: intl.formatMessage({
-            id: "error.plugin.pluginNotFound",
-            defaultMessage: "This plugin is no longer installed",
-          }),
-        });
-        void refetch();
-        return;
-      }
       // Drop any failure text left from a previous attempt before reopening.
       uninstallMutation.reset();
-      setUninstallTarget({ plugin, impact });
+      setUninstallTarget(impact);
     },
     onError: (previewError, id) => {
       setRowError({ id, message: fmtError(previewError, intl) });
@@ -520,11 +506,10 @@ export function PluginsSection({
 
       {uninstallTarget !== null && (
         <PluginUninstallDialog
-          plugin={uninstallTarget.plugin}
-          impact={uninstallTarget.impact}
+          impact={uninstallTarget}
           isPending={uninstallMutation.isPending}
           error={uninstallMutation.error}
-          onConfirm={() => uninstallMutation.mutate(uninstallTarget.plugin.id)}
+          onConfirm={() => uninstallMutation.mutate(uninstallTarget.plugin_id)}
           onCancel={() => setUninstallTarget(null)}
         />
       )}

@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { fmtError } from "../../lib/error-presentation";
-import type { PluginRecord, PluginUninstallImpact } from "../../types/plugins";
+import type { PluginUninstallImpact } from "../../types/plugins";
 
 // The uninstall confirmation face (ADR-0161 Decision 12, issue #1760): lists
 // exactly what the hard delete removes (skills, plugin-owned MCP servers, the
@@ -20,17 +20,15 @@ import type { PluginRecord, PluginUninstallImpact } from "../../types/plugins";
 // a plain Button, not AlertDialogAction, whose click auto-closes the dialog.
 
 export function PluginUninstallDialog({
-  plugin,
   impact,
   isPending,
   error,
   onConfirm,
   onCancel,
 }: {
-  plugin: PluginRecord;
   impact: PluginUninstallImpact;
   isPending: boolean;
-  error: unknown | null;
+  error: unknown;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -48,7 +46,7 @@ export function PluginUninstallDialog({
             <FormattedMessage
               id="settings.plugins.uninstallTitle"
               defaultMessage="Uninstall plugin {name}?"
-              values={{ name: plugin.display_name }}
+              values={{ name: impact.display_name }}
             />
           </AlertDialogTitle>
           <AlertDialogDescription>

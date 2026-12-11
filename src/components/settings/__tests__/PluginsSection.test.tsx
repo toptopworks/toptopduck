@@ -60,7 +60,7 @@ vi.mock("../../../skills/registry", async (importOriginal) => {
   return { ...actual, invalidateSkills: vi.fn() };
 });
 
-function renderPane() {
+function renderPane(props: { onAppConfigChanged?: () => void } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -68,7 +68,7 @@ function renderPane() {
     <QueryClientProvider client={client}>
       <IntlProvider locale="en">
         <TooltipProvider>
-          <PluginsSection />
+          <PluginsSection {...props} />
         </TooltipProvider>
       </IntlProvider>
     </QueryClientProvider>,
@@ -690,7 +690,8 @@ describe("PluginsSection", () => {
     vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
 
-    renderPane();
+    const onAppConfigChanged = vi.fn();
+    renderPane({ onAppConfigChanged });
     fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
 
     const dialog = await screen.findByRole("alertdialog");
@@ -706,6 +707,7 @@ describe("PluginsSection", () => {
       expect(uninstallPlugin).toHaveBeenCalledWith("opaque", expect.anything()),
     );
     await waitFor(() => expect(invalidateSkills).toHaveBeenCalled());
+    await waitFor(() => expect(onAppConfigChanged).toHaveBeenCalled());
     expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
   });
 
