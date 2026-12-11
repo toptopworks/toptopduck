@@ -2,7 +2,14 @@ import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { GitBranch, PackagePlus, RefreshCw } from "lucide-react";
+import {
+  GitBranch,
+  History,
+  PackagePlus,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 
 import {
   checkPluginUpdate,
@@ -40,10 +47,12 @@ import {
 } from "./PluginInstallDialog";
 import { PluginUpdateDialog } from "./PluginUpdateDialog";
 import { PluginUninstallDialog } from "./PluginUninstallDialog";
+import { PluginAnomalyNotice } from "./PluginAnomalyNotice";
 import {
   HeaderActionButton,
   NameBadge,
   PaneHeader,
+  RowActionButton,
   SettingsCard,
 } from "./settings-chrome";
 
@@ -256,7 +265,7 @@ export function PluginsSection({
                 id: "settings.plugins.install",
                 defaultMessage: "Install from folder…",
               })}
-              icon={PackagePlus}
+              icon={Plus}
               onClick={() => void pickFolder()}
             />
             <HeaderActionButton
@@ -366,221 +375,153 @@ export function PluginsSection({
 
       {listing && listing.plugins.length > 0 && (
         <SettingsCard>
-          {listing.plugins.map(({ plugin, anomaly }) => (
-            <div
-              key={plugin.id}
-              data-testid="plugin-row"
-              className="flex items-start gap-3 px-4 py-3"
-            >
-              <PackagePlus
-                className="text-muted-foreground mt-0.5 size-4 shrink-0"
-                aria-hidden
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-sm font-medium">
-                    {plugin.display_name}
-                  </span>
-                  <NameBadge>{plugin.slug}</NameBadge>
-                  <NameBadge>
-                    <FormattedMessage
-                      id="settings.plugins.version"
-                      defaultMessage="v{version}"
-                      values={{ version: plugin.version }}
-                    />
-                  </NameBadge>
-                  {!plugin.enabled && (
+          {listing.plugins.map(({ plugin, anomaly }) => {
+            return (
+              <div
+                key={plugin.id}
+                data-testid="plugin-row"
+                className="flex items-start gap-3 px-4 py-3"
+              >
+                <PackagePlus
+                  className="text-muted-foreground mt-0.5 size-4 shrink-0"
+                  aria-hidden
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium">
+                      {plugin.display_name}
+                    </span>
+                    <NameBadge>{plugin.slug}</NameBadge>
                     <NameBadge>
                       <FormattedMessage
-                        id="common.disabled"
-                        defaultMessage="Disabled"
+                        id="settings.plugins.version"
+                        defaultMessage="v{version}"
+                        values={{ version: plugin.version }}
                       />
                     </NameBadge>
-                  )}
-                </div>
-                <p className="text-muted-foreground truncate text-xs">
-                  <FormattedMessage
-                    id="settings.plugins.components"
-                    defaultMessage="Skills: {names}"
-                    values={{
-                      names: plugin.components.skills
-                        .map((component) => component.name)
-                        .join(", "),
-                    }}
-                  />
-                </p>
-                {anomaly?.version_unreadable != null && (
-                  <p className="text-destructive mt-1 text-xs">
+                    {!plugin.enabled && (
+                      <NameBadge>
+                        <FormattedMessage
+                          id="common.disabled"
+                          defaultMessage="Disabled"
+                        />
+                      </NameBadge>
+                    )}
+                  </div>
+                  <p className="text-muted-foreground truncate text-xs">
                     <FormattedMessage
-                      id="settings.plugins.loadError"
-                      defaultMessage="Couldn't read this plugin's files: {detail}"
-                      values={{ detail: anomaly.version_unreadable }}
+                      id="settings.plugins.components"
+                      defaultMessage="Skills: {names}"
+                      values={{
+                        names: plugin.components.skills
+                          .map((component) => component.name)
+                          .join(", "),
+                      }}
                     />
                   </p>
-                )}
-                {anomaly !== null && anomaly.ownership_drift.length > 0 && (
-                  <div className="mt-1 text-xs">
-                    <p className="text-destructive font-medium">
+                  {anomaly !== null && (
+                    <PluginAnomalyNotice
+                      anomaly={anomaly}
+                      repairing={
+                        repairMutation.isPending &&
+                        repairMutation.variables === plugin.id
+                      }
+                      onRepair={() => repairMutation.mutate(plugin.id)}
+                      onReinstall={() => setReinstallChoice(plugin)}
+                    />
+                  )}
+                  {checkingId === plugin.id && (
+                    <p className="text-muted-foreground mt-1 text-xs">
                       <FormattedMessage
-                        id="settings.plugins.anomaly.ownershipHeading"
-                        defaultMessage="MCP servers that no longer match the plugin record"
+                        id="settings.plugins.checking"
+                        defaultMessage="Checking for updates…"
                       />
                     </p>
-                    <ul className="text-muted-foreground list-disc pl-4">
-                      {anomaly.ownership_drift.map((drift) => (
-                        <li key={`${drift.declared_name}:${drift.kind}`}>
-                          {drift.kind === "missing" && (
-                            <FormattedMessage
-                              id="settings.plugins.anomaly.drift.missing"
-                              defaultMessage="Server {name} is missing from the MCP configuration."
-                              values={{ name: drift.declared_name }}
-                            />
-                          )}
-                          {drift.kind === "display_name_changed" && (
-                            <FormattedMessage
-                              id="settings.plugins.anomaly.drift.displayNameChanged"
-                              defaultMessage="Server {name}'s display name differs from the plugin record."
-                              values={{ name: drift.declared_name }}
-                            />
-                          )}
-                          {drift.kind === "transport_changed" && (
-                            <FormattedMessage
-                              id="settings.plugins.anomaly.drift.transportChanged"
-                              defaultMessage="Server {name}'s transport differs from the plugin record."
-                              values={{ name: drift.declared_name }}
-                            />
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {upToDateId === plugin.id && (
-                  <p className="text-muted-foreground mt-1 text-xs">
-                    <FormattedMessage
-                      id="settings.plugins.upToDate"
-                      defaultMessage="Up to date"
-                    />
-                  </p>
-                )}
-                {rowError !== null && rowError.id === plugin.id && (
-                  <p className="text-destructive mt-1 text-xs" role="alert">
-                    {rowError.message}
-                  </p>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {anomaly !== null && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
+                  )}
+                  {upToDateId === plugin.id && (
+                    <p className="text-muted-foreground mt-1 text-xs">
+                      <FormattedMessage
+                        id="settings.plugins.upToDate"
+                        defaultMessage="Up to date"
+                      />
+                    </p>
+                  )}
+                  {rowError !== null && rowError.id === plugin.id && (
+                    <p className="text-destructive mt-1 text-xs" role="alert">
+                      {rowError.message}
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {/* The master switch (ADR-0161 Decision 13): off means every
+                      component is dormant -- skills stay in the settings listing
+                      gated (seed and invocation refuse them) and MCP servers
+                      leave the turn's effective set. Component-level state is
+                      preserved and returns on re-enable. */}
+                  <Switch
+                    className="mt-0.5 mr-1.5"
+                    checked={plugin.enabled}
                     disabled={
-                      repairMutation.isPending &&
-                      repairMutation.variables === plugin.id
+                      toggleMutation.isPending &&
+                      toggleMutation.variables?.id === plugin.id
                     }
-                    onClick={() => repairMutation.mutate(plugin.id)}
-                  >
-                    {repairMutation.isPending &&
-                      repairMutation.variables === plugin.id ? (
-                          <FormattedMessage
-                            id="settings.plugins.anomaly.repairing"
-                            defaultMessage="Repairing…"
-                          />
-                        ) : (
-                          <FormattedMessage
-                            id="settings.plugins.anomaly.repair"
-                            defaultMessage="Repair"
-                          />
-                        )}
-                  </Button>
-                )}
-                {anomaly !== null && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setReinstallChoice(plugin)}
-                  >
-                    <FormattedMessage
-                      id="settings.plugins.anomaly.reinstall"
-                      defaultMessage="Reinstall…"
-                    />
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={checkingId === plugin.id}
-                  onClick={() => checkMutation.mutate(plugin.id)}
-                >
-                  {checkingId === plugin.id ? (
-                    <FormattedMessage
-                      id="settings.plugins.checking"
-                      defaultMessage="Checking…"
-                    />
-                  ) : (
-                    <FormattedMessage
-                      id="settings.plugins.checkUpdate"
-                      defaultMessage="Check for updates"
+                    onCheckedChange={(enabled) =>
+                      toggleMutation.mutate({ id: plugin.id, enabled })}
+                    aria-label={intl.formatMessage(
+                      {
+                        id: "settings.plugins.enabledLabel",
+                        defaultMessage: "Enable plugin {name}",
+                      },
+                      { name: plugin.display_name },
+                    )}
+                  />
+                  <RowActionButton
+                    disabled={checkingId === plugin.id}
+                    spinning={checkingId === plugin.id}
+                    label={intl.formatMessage(
+                      {
+                        id: "settings.plugins.checkUpdateLabel",
+                        defaultMessage: "Check {name} for updates",
+                      },
+                      { name: plugin.display_name },
+                    )}
+                    icon={RefreshCw}
+                    onClick={() => checkMutation.mutate(plugin.id)}
+                  />
+                  {plugin.previous !== null && (
+                    <RowActionButton
+                      disabled={rollbackMutation.isPending}
+                      label={intl.formatMessage(
+                        {
+                          id: "settings.plugins.rollbackLabel",
+                          defaultMessage: "Roll back {name}",
+                        },
+                        { name: plugin.display_name },
+                      )}
+                      icon={History}
+                      onClick={() => setRollbackTarget(plugin)}
                     />
                   )}
-                </Button>
-                {plugin.previous !== null && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={rollbackMutation.isPending}
-                    onClick={() => setRollbackTarget(plugin)}
-                  >
-                    <FormattedMessage
-                      id="settings.plugins.rollback"
-                      defaultMessage="Roll back"
-                    />
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={
-                    previewUninstallMutation.isPending ||
-                    uninstallMutation.isPending
-                  }
-                  onClick={() => previewUninstallMutation.mutate(plugin.id)}
-                >
-                  <FormattedMessage
-                    id="settings.plugins.uninstall"
-                    defaultMessage="Uninstall…"
+                  <RowActionButton
+                    destructive
+                    disabled={
+                      previewUninstallMutation.isPending ||
+                      uninstallMutation.isPending
+                    }
+                    label={intl.formatMessage(
+                      {
+                        id: "settings.plugins.uninstallLabel",
+                        defaultMessage: "Uninstall {name}",
+                      },
+                      { name: plugin.display_name },
+                    )}
+                    icon={Trash2}
+                    onClick={() => previewUninstallMutation.mutate(plugin.id)}
                   />
-                </Button>
+                </div>
               </div>
-              {/* The master switch (ADR-0161 Decision 13): off means every
-                  component is dormant -- skills stay in the settings listing
-                  gated (seed and invocation refuse them) and MCP servers
-                  leave the turn's effective set. Component-level state is
-                  preserved and returns on re-enable. */}
-              <Switch
-                className="mt-0.5"
-                checked={plugin.enabled}
-                disabled={
-                  toggleMutation.isPending &&
-                  toggleMutation.variables?.id === plugin.id
-                }
-                onCheckedChange={(enabled) =>
-                  toggleMutation.mutate({ id: plugin.id, enabled })}
-                aria-label={intl.formatMessage(
-                  {
-                    id: "settings.plugins.enabledLabel",
-                    defaultMessage: "Enable plugin {name}",
-                  },
-                  { name: plugin.display_name },
-                )}
-              />
-            </div>
-          ))}
+            );
+          })}
         </SettingsCard>
       )}
 

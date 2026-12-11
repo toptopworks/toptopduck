@@ -31,6 +31,7 @@ import {
 } from "../../../api";
 import { invalidateSkills } from "../../../skills/registry";
 import type {
+  PluginAnomaly,
   PluginDiff,
   PluginListing,
   PluginPreview,
@@ -183,6 +184,125 @@ describe("PluginsSection", () => {
     expect(screen.getByText("data-tools")).toBeTruthy();
     expect(screen.getByText("v0.1.0")).toBeTruthy();
     expect(screen.getByText("Skills: sql-coach")).toBeTruthy();
+  });
+
+  it("keeps the row tail to the switch and icon actions (#1773)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    renderPane();
+
+    expect(
+      await screen.findByRole("switch", { name: "Enable plugin Data Tools" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check Data Tools for updates" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Uninstall Data Tools" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Roll back Data Tools" }),
+    ).toBeNull();
+  });
+
+  it("reports an in-flight check on the row status line (#1773)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    let resolveCheck!: (check: PluginUpdateCheck) => void;
+    vi.mocked(checkPluginUpdate).mockReturnValue(
+      new Promise((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+
+    expect(await screen.findByText("Checking for updates…")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check Data Tools for updates" }),
+    ).toBeDisabled();
+
+    resolveCheck(updateCheck({ available: false, new_version: "0.1.0" }));
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check Data Tools for updates" }),
+    ).not.toBeDisabled();
+  });
+
+  it("surfaces a failed update check on the row error line (#1773)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(checkPluginUpdate).mockRejectedValue(
+      new Error("source unreachable"),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByText("Checking for updates…")).toBeNull();
+  });
+
+  it("folds anomaly diagnostics into a one-line summary (#1773)", async () => {
+    const cases: Array<{ anomaly: PluginAnomaly; summary: string; expanded: RegExp[] }> = [
+      {
+        anomaly: {
+          version_unreadable: "skills directory is unreadable",
+          ownership_drift: [],
+        },
+        summary: "File unreadable",
+        expanded: [/Couldn't read this plugin's files/],
+      },
+      {
+        anomaly: {
+          version_unreadable: null,
+          ownership_drift: [
+            { declared_name: "github", kind: "missing" },
+            { declared_name: "search", kind: "transport_changed" },
+          ],
+        },
+        summary: "2 MCP servers drifted",
+        expanded: [/MCP servers that no longer match the plugin record/],
+      },
+      {
+        anomaly: {
+          version_unreadable: "skills directory is unreadable",
+          ownership_drift: [{ declared_name: "github", kind: "missing" }],
+        },
+        summary: "File unreadable · 1 MCP server drifted",
+        expanded: [
+          /Couldn't read this plugin's files/,
+          /MCP servers that no longer match the plugin record/,
+        ],
+      },
+    ];
+
+    for (const entry of cases) {
+      vi.mocked(listPlugins).mockResolvedValue({
+        plugins: [
+          { ...installedListing.plugins[0], anomaly: entry.anomaly },
+        ],
+        error: null,
+      });
+      const { unmount } = renderPane();
+
+      const summaryText = await screen.findByText(entry.summary);
+      const details = summaryText.closest("details") as HTMLDetailsElement;
+      expect(details.open).toBe(false);
+      // The recovery actions stay usable while the fold is collapsed.
+      expect(screen.getByRole("button", { name: "Repair" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Reinstall…" })).toBeTruthy();
+
+      fireEvent.click(summaryText.closest("summary")!);
+      expect(details.open).toBe(true);
+      for (const text of entry.expanded) {
+        expect(screen.getByText(text)).toBeTruthy();
+      }
+
+      unmount();
+    }
   });
 
   it("flips the plugin master switch and renders the returned listing (#1758)", async () => {
@@ -569,7 +689,7 @@ describe("PluginsSection", () => {
 
     renderPane();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Check for updates" }),
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
     );
 
     expect(await screen.findByText("Up to date")).toBeTruthy();
@@ -594,7 +714,7 @@ describe("PluginsSection", () => {
 
     renderPane();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Check for updates" }),
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
     );
     expect(await screen.findByText("Update plugin")).toBeTruthy();
     expect(screen.getByText("new-skill")).toBeTruthy();
@@ -640,7 +760,7 @@ describe("PluginsSection", () => {
 
     renderPane();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Check for updates" }),
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
     );
     const confirm = await screen.findByRole("button", { name: "Update" });
     expect(confirm).toBeDisabled();
@@ -686,7 +806,7 @@ describe("PluginsSection", () => {
 
     renderPane();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Check for updates" }),
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
     );
     await screen.findByText("Update plugin");
 
@@ -717,7 +837,9 @@ describe("PluginsSection", () => {
     vi.mocked(rollbackPlugin).mockResolvedValue(installedListing);
 
     renderPane();
-    fireEvent.click(await screen.findByRole("button", { name: "Roll back" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Roll back Data Tools" }),
+    );
 
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Roll back plugin")).toBeTruthy();
@@ -750,7 +872,9 @@ describe("PluginsSection", () => {
 
     const onAppConfigChanged = vi.fn();
     renderPane({ onAppConfigChanged });
-    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Uninstall Data Tools" }),
+    );
 
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Uninstall plugin Data Tools?")).toBeTruthy();
@@ -774,7 +898,9 @@ describe("PluginsSection", () => {
     vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
 
     renderPane();
-    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Uninstall Data Tools" }),
+    );
 
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -792,7 +918,9 @@ describe("PluginsSection", () => {
     });
 
     renderPane();
-    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Uninstall Data Tools" }),
+    );
 
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Uninstall" }));

@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Bot,
-  Package,
+  Blocks,
 } from "lucide-react";
 
 import { getAppConfig } from "../../api";
@@ -91,7 +91,7 @@ function SectionIcon({ section }: { section: SettingsSection }) {
     case "agents":
       return <Bot className="size-4 shrink-0" aria-hidden />;
     case "plugins":
-      return <Package className="size-4 shrink-0" aria-hidden />;
+      return <Blocks className="size-4 shrink-0" aria-hidden />;
     case "runtime":
       return <Box className="size-4 shrink-0" aria-hidden />;
     case "database-engine":

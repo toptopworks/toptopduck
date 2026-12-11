@@ -686,7 +686,7 @@ function McpServerRow({
             <p className="text-muted-foreground mt-1 text-xs">
               <FormattedMessage
                 id="settings.mcp.pluginManagedHint"
-                defaultMessage="Managed by {name}. Uninstall or reinstall it from Settings › Plugins to edit this server."
+                defaultMessage="Managed by the plugin {name}. To change it, uninstall or reinstall it from Settings › Plugins."
                 values={{ name: owner }}
               />
             </p>
@@ -713,7 +713,9 @@ function McpServerRow({
           />
 
           <RowActionButton
-            disabled={toggling || probeState.kind === "testing"}
+            disabled={
+              toggling || ownerDisabled || probeState.kind === "testing"
+            }
             spinning={probeState.kind === "testing"}
             label={intl.formatMessage(
               {

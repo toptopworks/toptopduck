@@ -262,6 +262,10 @@ describe("McpSection (issue #387)", () => {
     expect(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
     ).toBeDisabled();
+    // A dormant server has nothing to probe: Test gates with the switch.
+    expect(
+      screen.getByRole("button", { name: "Test server My Server" }),
+    ).toBeDisabled();
   });
 
   it("renders the empty state when no servers are configured", () => {
