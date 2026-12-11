@@ -527,7 +527,7 @@
   "settings.mcp.notTestedHint": "未测试",
   "settings.mcp.ownedByPlugin": "插件：{name}",
   "settings.mcp.pluginDisabled": "插件已停用",
-  "settings.mcp.pluginManagedHint": "由插件「{name}」管理。如需修改，请在设置 › 插件页重新安装该插件。",
+  "settings.mcp.pluginManagedHint": "由插件「{name}」管理。如需修改，请在设置 › 插件页卸载或重新安装该插件。",
   "settings.mcp.probeFailed": "连接失败：{error}",
   "settings.mcp.probeWarning": "已保存，但有警告：{error}",
   "settings.mcp.searchPlaceholder": "搜索服务器…",

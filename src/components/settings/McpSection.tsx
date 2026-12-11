@@ -686,7 +686,7 @@ function McpServerRow({
             <p className="text-muted-foreground mt-1 text-xs">
               <FormattedMessage
                 id="settings.mcp.pluginManagedHint"
-                defaultMessage="Managed by the plugin {name}. To change it, reinstall the plugin from Settings › Plugins."
+                defaultMessage="Managed by the plugin {name}. To change it, uninstall or reinstall it from Settings › Plugins."
                 values={{ name: owner }}
               />
             </p>

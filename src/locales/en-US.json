@@ -527,7 +527,7 @@
   "settings.mcp.notTestedHint": "Not tested",
   "settings.mcp.ownedByPlugin": "Plugin: {name}",
   "settings.mcp.pluginDisabled": "Plugin disabled",
-  "settings.mcp.pluginManagedHint": "Managed by the plugin {name}. To change it, reinstall the plugin from Settings › Plugins.",
+  "settings.mcp.pluginManagedHint": "Managed by the plugin {name}. To change it, uninstall or reinstall it from Settings › Plugins.",
   "settings.mcp.probeFailed": "Connection failed: {error}",
   "settings.mcp.probeWarning": "Saved with a warning: {error}",
   "settings.mcp.searchPlaceholder": "Search servers…",
