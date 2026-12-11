@@ -682,6 +682,15 @@ function McpServerRow({
               ? server.transport.url
               : server.transport.command}
           </div>
+          {owner !== undefined && (
+            <p className="text-muted-foreground mt-1 text-xs">
+              <FormattedMessage
+                id="settings.mcp.pluginManagedHint"
+                defaultMessage="Managed by {name}. Uninstall or reinstall it from Settings › Plugins to edit this server."
+                values={{ name: owner }}
+              />
+            </p>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -718,7 +727,7 @@ function McpServerRow({
           />
 
           <RowActionButton
-            disabled={toggling}
+            disabled={toggling || owner !== undefined}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.editLabel",
@@ -732,7 +741,7 @@ function McpServerRow({
 
           <RowActionButton
             destructive
-            disabled={toggling}
+            disabled={toggling || owner !== undefined}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.deleteLabel",

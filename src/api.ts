@@ -1753,3 +1753,48 @@ export async function onUpdateDownloadProgress(
     cb(e.payload),
   );
 }
+
+/** Repair one plugin (issue #1761): rebuild a drifted record-owned MCP server
+ *  from its retained config, and re-materialize the recorded source when the
+ *  active version directory is unreadable. Returns the fresh listing. */
+export async function repairPlugin(id: string): Promise<PluginListing> {
+  return invoke<PluginListing>("repair_plugin", { id });
+}
+
+/** Back up `installed.json` and write an empty record (issue #1761). Plugin
+ *  directories and MCP entries / credentials cannot be attributed afterwards;
+ *  the settings page states that. Returns the fresh listing. */
+export async function resetPluginRecord(): Promise<PluginListing> {
+  return invoke<PluginListing>("reset_plugin_record");
+}
+
+/** Replace an installed plugin from a local folder (issue #1761): same record
+ *  identity and switches, new components. */
+export async function reinstallPluginLocalDir(
+  id: string,
+  sourceDir: string,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<InstallReport> {
+  return invoke<InstallReport>("reinstall_plugin_local_dir", {
+    id,
+    sourceDir,
+    envReads,
+  });
+}
+
+/** Replace an installed plugin from a public GitHub repository (issue #1761). */
+export async function reinstallPluginGithub(
+  id: string,
+  url: string,
+  gitRef: string,
+  subdir: string,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<InstallReport> {
+  return invoke<InstallReport>("reinstall_plugin_github", {
+    id,
+    url,
+    gitRef,
+    subdir,
+    envReads,
+  });
+}

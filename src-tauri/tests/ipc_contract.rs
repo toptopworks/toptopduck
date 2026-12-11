@@ -603,11 +603,12 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
     // page's projection of it. `src/types/plugins.ts` mirrors these literals
     // -- a serde rename here fails the build before the TS side can drift.
     use toptopduck_lib::plugins::{
-        InstallReport, PluginComponents, PluginDiff, PluginEntry, PluginListing,
-        PluginMcpComponent, PluginMcpConfigFace, PluginMcpConfigRequest, PluginPreview,
-        PluginPreviewMcpServer, PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord,
-        PluginSkillComponent, PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind,
-        PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot, SkippedPluginSkill,
+        InstallReport, PluginAnomaly, PluginComponents, PluginDiff, PluginDriftKind, PluginEntry,
+        PluginListing, PluginMcpComponent, PluginMcpConfigFace, PluginMcpConfigRequest,
+        PluginOwnershipDrift, PluginPreview, PluginPreviewMcpServer, PluginPreviewMcpTransport,
+        PluginPreviewSkill, PluginRecord, PluginRecordError, PluginSkillComponent, PluginSource,
+        PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome,
+        PluginVersionSnapshot, SkippedPluginSkill,
     };
     let record = PluginRecord {
         id: "opaque".into(),
@@ -641,11 +642,32 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
         &PluginListing {
             plugins: vec![PluginEntry {
                 plugin: record.clone(),
-                load_error: Some("version directory is missing".into()),
+                anomaly: Some(PluginAnomaly {
+                    version_unreadable: Some("version directory is missing".into()),
+                    ownership_drift: vec![],
+                }),
             }],
             error: None,
         },
-        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"load_error":"version directory is missing"}],"error":null}"#,
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"anomaly":{"version_unreadable":"version directory is missing","ownership_drift":[]}}],"error":null}"#,
+    );
+    // Issue #1761: the record-level state and the structured ownership drift
+    // cross IPC as typed shapes -- serde renames here fail the build first.
+    assert_wire(
+        &PluginListing {
+            plugins: vec![PluginEntry {
+                plugin: record.clone(),
+                anomaly: Some(PluginAnomaly {
+                    version_unreadable: None,
+                    ownership_drift: vec![PluginOwnershipDrift {
+                        declared_name: "github".into(),
+                        kind: PluginDriftKind::Missing,
+                    }],
+                }),
+            }],
+            error: Some(PluginRecordError::Missing("record gone".into())),
+        },
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"anomaly":{"version_unreadable":null,"ownership_drift":[{"declared_name":"github","kind":"missing"}]}}],"error":{"kind":"Missing","detail":"record gone"}}"#,
     );
     assert_wire(
         &PluginPreview {

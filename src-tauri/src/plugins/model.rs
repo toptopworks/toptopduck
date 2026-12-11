@@ -284,24 +284,83 @@ pub struct PluginUnsupportedComponent {
     pub name: String,
 }
 
-/// One listing row: the record plus a load-time diagnosis. `load_error` is
-/// `Some` when the record points at a missing / unreadable version or skills
-/// directory -- the plugin still lists (its record is authoritative), but it
-/// loads no skills and the page shows the reason.
+/// The record-file-level state (issue #1761). Typed so the page can word the
+/// three situations differently and offer the matching repair action: the
+/// record is unreadable (reset), written by a newer build (reset), or absent
+/// while plugin directories remain (ADR-0161 Decision 7: reinstall).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum PluginRecordError {
+    /// `installed.json` is unreadable or is not valid JSON.
+    Corrupt(String),
+    /// `installed.json` carries a format version this build cannot read.
+    UnsupportedVersion(String),
+    /// The record file could not be read (permissions or a transient file
+    /// error). Distinct from `Corrupt`: the page must not offer the reset
+    /// action for what may be a temporary condition.
+    Unreadable(String),
+    /// No record file while plugin directories exist; the record is authority,
+    /// so nothing loads until the record is recreated by reinstalling.
+    Missing(String),
+}
+
+/// One record-owned MCP server whose live config no longer matches the record
+/// (issue #1761). The kind is typed so the page words it from its own catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDriftKind {
+    /// The server id is absent from the live MCP config.
+    Missing,
+    /// The live entry's display name differs from the record's retained config.
+    DisplayNameChanged,
+    /// The live entry's transport differs from the record's retained config.
+    TransportChanged,
+}
+
+/// One ownership-drift row: the package's declared server name plus what
+/// diverged.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginOwnershipDrift {
+    pub declared_name: String,
+    pub kind: PluginDriftKind,
+}
+
+/// One plugin row's diagnoses (issue #1761). `version_unreadable` is the
+/// record's active version / skills directory failing to load;
+/// `ownership_drift` names the record-owned MCP servers whose live config is
+/// missing or diverged. Both can be present at once. A healthy row carries no
+/// anomaly at all.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAnomaly {
+    pub version_unreadable: Option<String>,
+    pub ownership_drift: Vec<PluginOwnershipDrift>,
+}
+
+impl PluginAnomaly {
+    /// Whether nothing is wrong -- the caller turns this into `None`.
+    pub fn is_empty(&self) -> bool {
+        self.version_unreadable.is_none() && self.ownership_drift.is_empty()
+    }
+}
+
+/// One listing row: the record plus its typed load-time diagnosis. The plugin
+/// still lists when an anomaly is present (its record is authoritative), but
+/// the page shows the reason and the repair entry.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginEntry {
     pub plugin: PluginRecord,
-    pub load_error: Option<String>,
+    pub anomaly: Option<PluginAnomaly>,
 }
 
-/// The plugin page's listing. `error` is the record-file-level failure
-/// (corrupt / unsupported-version `installed.json`): when present, no plugin
-/// loads and the page renders the reason with a repair path. A missing file
-/// is the valid "nothing installed" state and lists empty.
+/// The plugin page's listing. `error` is the record-file-level state (corrupt
+/// / unsupported-version / missing `installed.json`): when present, no plugin
+/// loads and the page renders the reason with the matching repair action. A
+/// missing file with no plugin directories is the valid "nothing installed"
+/// state and lists empty.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginListing {
     pub plugins: Vec<PluginEntry>,
-    pub error: Option<String>,
+    pub error: Option<PluginRecordError>,
 }
 
 /// The uninstall confirmation face (ADR-0161 Decision 12, #1760): what the
@@ -420,6 +479,10 @@ pub enum PluginError {
     /// The record is authority, so the install refuses to overwrite it.
     #[error("plugin install record is unusable: {0}")]
     RecordCorrupt(String),
+    /// `installed.json` was written by a newer build (an unknown format
+    /// version). The record stays untouched; the plugin page offers a reset.
+    #[error("plugin install record has an unsupported format version: {0}")]
+    RecordUnsupportedVersion(String),
     /// An underlying filesystem failure. Carries the English technical
     /// detail. Named `FileFailure` (not `FsFailure`) to keep the top-level
     /// kind set disjoint from `SkillError` / the other typed rejects

@@ -21,6 +21,7 @@
     "NoSkills",
     "PluginNotFound",
     "RecordCorrupt",
+    "RecordUnsupportedVersion",
     "RefNotFound",
     "RollbackUnavailable",
     "SecretLiteral",

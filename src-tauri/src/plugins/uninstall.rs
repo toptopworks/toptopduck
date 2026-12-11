@@ -241,7 +241,7 @@ pub fn uninstall_plugin(
         // no-op, mirroring the enable toggle -- the caller re-reads the
         // listing either way.
         log::warn!(target: "plugins", "uninstall: no installed plugin with id `{id}`");
-        return Ok(list_plugins(plugins_root));
+        return Ok(list_plugins(plugins_root, live));
     };
     let record = installed.plugins[index].clone();
     let cleanup = plan_uninstall(&record, live);
@@ -269,7 +269,7 @@ pub fn uninstall_plugin(
     installed.plugins.remove(index);
     write_installed(plugins_root, &installed)?;
 
-    Ok(list_plugins(plugins_root))
+    Ok(list_plugins(plugins_root, live))
 }
 
 #[cfg(test)]

@@ -20,6 +20,8 @@ import {
   previewPluginGithub,
   previewPluginLocalDir,
   previewPluginUninstall,
+  repairPlugin,
+  resetPluginRecord,
   rollbackPlugin,
   setPluginEnabled,
   uninstallPlugin,
@@ -47,6 +49,8 @@ vi.mock("../../../api", () => ({
   rollbackPlugin: vi.fn(),
   previewPluginUninstall: vi.fn(),
   uninstallPlugin: vi.fn(),
+  repairPlugin: vi.fn(),
+  resetPluginRecord: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
@@ -97,7 +101,7 @@ const installedListing: PluginListing = {
         content_digest: "package-digest",
         previous: null,
       },
-      load_error: null,
+      anomaly: null,
     },
   ],
   error: null,
@@ -129,6 +133,8 @@ describe("PluginsSection", () => {
     vi.mocked(rollbackPlugin).mockReset();
     vi.mocked(previewPluginUninstall).mockReset();
     vi.mocked(uninstallPlugin).mockReset();
+    vi.mocked(repairPlugin).mockReset();
+    vi.mocked(resetPluginRecord).mockReset();
     vi.mocked(invalidateSkills).mockReset();
     vi.mocked(dialogPlugin.open).mockReset();
   });
@@ -202,7 +208,7 @@ describe("PluginsSection", () => {
   it("surfaces a corrupt install record instead of an empty install", async () => {
     vi.mocked(listPlugins).mockResolvedValue({
       plugins: [],
-      error: "`installed.json` is not valid plugin JSON",
+      error: { kind: "Corrupt", detail: "`installed.json` is not valid plugin JSON" },
     });
     renderPane();
     expect(
@@ -744,5 +750,110 @@ describe("PluginsSection", () => {
       within(dialog).getByText(/Couldn't clear a stored credential/),
     ).toBeTruthy();
     expect(screen.getByRole("alertdialog")).toBeTruthy();
+  });
+
+  it("repairs a plugin whose active version is unreadable (#1761)", async () => {
+    const broken: PluginListing = {
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: "skills directory `/tmp/opaque/versions/0.1.0/skills` is unreadable",
+            ownership_drift: [],
+          },
+        },
+      ],
+      error: null,
+    };
+    vi.mocked(listPlugins).mockResolvedValue(broken);
+    vi.mocked(repairPlugin).mockResolvedValue(installedListing);
+
+    renderPane();
+    expect(
+      await screen.findByText(/Couldn't read this plugin's files/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+    await waitFor(() => expect(repairPlugin).toHaveBeenCalledWith("opaque", expect.anything()));
+    await waitFor(() =>
+      expect(screen.queryByText(/Couldn't read this plugin's files/)).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Repair" })).toBeNull();
+  });
+
+  it("names ownership drift and repairs it from the record (#1761)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: null,
+            ownership_drift: [{ declared_name: "github", kind: "missing" }],
+          },
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(repairPlugin).mockResolvedValue(installedListing);
+
+    renderPane();
+    expect(
+      await screen.findByText("MCP servers that no longer match the plugin record"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Server github is missing from the MCP configuration."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+    await waitFor(() => expect(repairPlugin).toHaveBeenCalledWith("opaque", expect.anything()));
+  });
+
+  it("opens the reinstall source choice for an anomalous plugin (#1761)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: "skills directory is unreadable",
+            ownership_drift: [],
+          },
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(dialogPlugin.open).mockResolvedValue(null);
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Reinstall…" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText(/Reinstall Data Tools from a new source/),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "From folder…" }));
+    await waitFor(() => expect(dialogPlugin.open).toHaveBeenCalled());
+  });
+
+  it("resets a corrupt install record from the page (#1761)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [],
+      error: { kind: "Corrupt", detail: "`installed.json` is not valid plugin JSON" },
+    });
+    vi.mocked(resetPluginRecord).mockResolvedValue(emptyListing);
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reset install record…" }),
+    );
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText(/backed up as installed.json.bak/),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
+
+    await waitFor(() => expect(resetPluginRecord).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
   });
 });

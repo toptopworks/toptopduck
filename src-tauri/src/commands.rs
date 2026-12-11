@@ -4815,8 +4815,11 @@ pub fn list_skills(
 /// rows (with the repair path stated by the page), while a missing record is
 /// the valid empty install. Read-only -- cannot refuse.
 #[tauri::command]
-pub fn list_plugins(plugins: State<'_, PluginsRoot>) -> PluginListing {
-    crate::plugins::list_plugins(&plugins.0)
+pub fn list_plugins(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+) -> PluginListing {
+    crate::plugins::list_plugins(&plugins.0, &live)
 }
 
 /// Flip one plugin's master switch (ADR-0161 Decision 13): a disabled
@@ -4828,10 +4831,11 @@ pub fn list_plugins(plugins: State<'_, PluginsRoot>) -> PluginListing {
 #[tauri::command]
 pub fn set_plugin_enabled(
     plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
     id: String,
     enabled: bool,
 ) -> Result<PluginListing, PluginError> {
-    crate::plugins::set_plugin_enabled(&plugins.0, &id, enabled)
+    crate::plugins::set_plugin_enabled(&plugins.0, &id, enabled, &live)
 }
 
 /// Preview a local plugin source before installing (ADR-0161 Decision 9): a
@@ -4985,6 +4989,75 @@ pub fn uninstall_plugin(
     id: String,
 ) -> Result<PluginListing, PluginError> {
     crate::plugins::uninstall_plugin(&plugins.0, &id, &live)
+}
+
+/// Repair one plugin (issue #1761): reconcile its record-owned MCP servers
+/// from their retained configs, and re-materialize the recorded source when
+/// the active version directory is unreadable. Async so a GitHub re-fetch
+/// runs off the main thread.
+#[tauri::command]
+pub async fn repair_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginListing, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::plugins::repair_plugin(&root, &id, &live))
+        .await
+        .map_err(|e| PluginError::FileFailure(format!("plugin repair task failed: {e}")))?
+}
+
+/// Back up the install record and start over (issue #1761): `installed.json`
+/// moves to `installed.json.bak` and an empty record is written. Plugin
+/// directories and MCP entries / credentials cannot be attributed once the
+/// record is gone; the settings page states that.
+#[tauri::command]
+pub fn reset_plugin_record(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::reset_record(&plugins.0, &live)
+}
+
+/// Replace an installed plugin from a local folder (issue #1761): same record
+/// id, slug, display name, enable state, and component switches; the new
+/// source's components and MCP servers replace the old ones.
+#[tauri::command]
+pub fn reinstall_plugin_local_dir(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    source_dir: String,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<InstallReport, PluginError> {
+    crate::plugins::reinstall_local_dir(
+        &plugins.0,
+        &id,
+        std::path::Path::new(&source_dir),
+        &live,
+        &env_reads,
+    )
+}
+
+/// Replace an installed plugin from a public GitHub repository (issue #1761).
+#[tauri::command]
+pub async fn reinstall_plugin_github(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    url: String,
+    git_ref: String,
+    subdir: String,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<InstallReport, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::reinstall_github(&root, &id, &url, &git_ref, &subdir, &live, &env_reads)
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("plugin reinstall task failed: {e}")))?
 }
 
 /// Set one skill's machine-level enablement (issue #961, ADR-0118 Decision

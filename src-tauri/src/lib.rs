@@ -787,6 +787,10 @@ pub fn run() {
             commands::rollback_plugin,
             commands::preview_plugin_uninstall,
             commands::uninstall_plugin,
+            commands::repair_plugin,
+            commands::reset_plugin_record,
+            commands::reinstall_plugin_local_dir,
+            commands::reinstall_plugin_github,
             // Desktop-only with the tray surface (issue #1142 handshake).
             #[cfg(desktop)]
             commands::tray_ready,

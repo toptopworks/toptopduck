@@ -31,9 +31,10 @@ use super::install::{
     preview_mcp_server, resolve_mcp_servers, skills_dir, uses_plugin_data, PreparedSource,
 };
 use super::model::{
-    PluginComponents, PluginDiff, PluginError, PluginGithubSource, PluginMcpComponent,
-    PluginMcpConfigFace, PluginMcpHostRead, PluginMcpServer, PluginRecord, PluginSkillComponent,
-    PluginSource, PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot, INITIAL_VERSION,
+    InstalledPlugins, PluginComponents, PluginDiff, PluginError, PluginGithubSource,
+    PluginMcpComponent, PluginMcpConfigFace, PluginMcpHostRead, PluginMcpServer, PluginRecord,
+    PluginSkillComponent, PluginSource, PluginUpdateCheck, PluginUpdateOutcome,
+    PluginVersionSnapshot, INITIAL_VERSION,
 };
 use super::store::{lock_install_record, read_installed, write_installed};
 use super::{list_plugins, PluginListing};
@@ -97,14 +98,14 @@ fn clear_secret(
 
 /// One fetched candidate source. The temporary extraction directory (GitHub)
 /// stays alive for the whole check / apply call and never lands in the record.
-struct Candidate {
-    prepared: PreparedSource,
-    commit: Option<String>,
+pub(crate) struct Candidate {
+    pub(crate) prepared: PreparedSource,
+    pub(crate) commit: Option<String>,
     _temp: Option<tempfile::TempDir>,
 }
 
 /// Fetch the record's source and evaluate it exactly as an install would.
-fn load_candidate(record: &PluginRecord) -> Result<Candidate, PluginError> {
+pub(crate) fn load_candidate(record: &PluginRecord) -> Result<Candidate, PluginError> {
     match &record.source {
         PluginSource::Local(path) => Ok(Candidate {
             prepared: prepare_source(Path::new(path))?,
@@ -323,14 +324,66 @@ pub fn update_plugin(
         return Ok(PluginUpdateOutcome::ConsentRequired { check });
     }
 
-    let prepared = &candidate.prepared;
-    let versions_dir = plugins_root.join(&old.id).join("versions");
-    let new_dir = version_dir_name(
-        &versions_dir,
+    let source = refreshed_source(&old.source, candidate.commit.as_deref());
+    let record = apply_candidate(
+        plugins_root,
+        &mut installed,
+        index,
+        &candidate.prepared,
         &check.new_version,
-        &old.active_version,
         &check.digest,
-    );
+        source,
+        PreviousVersion::KeepOldActive,
+        env_reads,
+        live,
+    )?;
+    Ok(PluginUpdateOutcome::Applied { plugin: record })
+}
+
+/// How the applied candidate fills the record's retained `previous` slot.
+pub(crate) enum PreviousVersion {
+    /// An update: retain the version being replaced, with its MCP configs
+    /// backfilled from the pre-apply live config.
+    KeepOldActive,
+    /// A repair / reinstall: keep the record's existing `previous` untouched;
+    /// the version being replaced may itself be the unreadable one.
+    KeepExisting,
+}
+
+/// The source to record after applying a candidate: a GitHub source refreshes
+/// its display-only commit; a local source is unchanged.
+pub(crate) fn refreshed_source(old: &PluginSource, commit: Option<&str>) -> PluginSource {
+    match old {
+        PluginSource::Local(path) => PluginSource::Local(path.clone()),
+        PluginSource::Github(github) => PluginSource::Github(PluginGithubSource {
+            commit: commit
+                .map(str::to_string)
+                .unwrap_or_else(|| github.commit.clone()),
+            ..github.clone()
+        }),
+    }
+}
+
+/// Materialize `prepared` into `old`'s plugin directory and commit the record
+/// -- the shared core of update, repair, and reinstall. The record write is
+/// the commit point: before it lands, a failure restores the old MCP configs
+/// and secrets and removes the staged version; the active version never moves.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_candidate(
+    plugins_root: &Path,
+    installed: &mut InstalledPlugins,
+    index: usize,
+    prepared: &PreparedSource,
+    new_version: &str,
+    digest: &str,
+    source: PluginSource,
+    previous: PreviousVersion,
+    env_reads: &[PluginMcpHostRead],
+    live: &LiveProviderConfig,
+) -> Result<PluginRecord, PluginError> {
+    let old = installed.plugins[index].clone();
+    let versions_dir = plugins_root.join(&old.id).join("versions");
+    let new_dir = version_dir_name(&versions_dir, new_version, &old.active_version, digest);
     let final_dir = versions_dir.join(&new_dir);
     let data_dir = plugins_root.join(&old.id).join("data");
 
@@ -549,16 +602,6 @@ pub fn update_plugin(
         }
     }
 
-    let source = match &old.source {
-        PluginSource::Local(path) => PluginSource::Local(path.clone()),
-        PluginSource::Github(github) => PluginSource::Github(PluginGithubSource {
-            commit: candidate
-                .commit
-                .clone()
-                .unwrap_or_else(|| github.commit.clone()),
-            ..github.clone()
-        }),
-    };
     let new_components = PluginComponents {
         skills: prepared
             .installable
@@ -571,44 +614,59 @@ pub fn update_plugin(
             .collect(),
         mcp_servers: mcp_components,
     };
-    // A legacy component (written before this field existed) carries no
-    // resolved config; the pre-apply live config is exactly that version
-    // directory's authoritative config, so backfill it -- a rollback that
-    // silently drops its servers would leave them running the new version.
-    let retained_components = PluginComponents {
-        skills: old.components.skills.clone(),
-        mcp_servers: old
-            .components
-            .mcp_servers
-            .iter()
-            .cloned()
-            .map(|mut component| {
-                if component.resolved.is_none() {
-                    component.resolved = old_configs.get(component.server_id.as_str()).cloned();
-                }
-                component
+    let previous = match previous {
+        PreviousVersion::KeepOldActive => {
+            // A legacy component (written before the resolved field existed)
+            // carries no config; the pre-apply live config is exactly that
+            // version directory's authoritative config, so backfill it -- a
+            // rollback that silently dropped its servers would leave them
+            // running the new version.
+            let retained_components = PluginComponents {
+                skills: old.components.skills.clone(),
+                mcp_servers: old
+                    .components
+                    .mcp_servers
+                    .iter()
+                    .cloned()
+                    .map(|mut component| {
+                        if component.resolved.is_none() {
+                            component.resolved =
+                                old_configs.get(component.server_id.as_str()).cloned();
+                        }
+                        component
+                    })
+                    .collect(),
+            };
+            Some(PluginVersionSnapshot {
+                version: old.version.clone(),
+                dir: old.active_version.clone(),
+                content_digest: old.content_digest.clone(),
+                components: retained_components,
             })
-            .collect(),
+        }
+        PreviousVersion::KeepExisting => old.previous.clone(),
     };
+    // Post-commit cleanup is best-effort: the record already points at the
+    // new version, so a stale directory is inert. Keep the retained previous
+    // version (a repair may keep an older one than the replaced active dir).
+    let mut keep: Vec<String> = vec![new_dir.clone(), old.active_version.clone()];
+    if let Some(previous) = &previous {
+        keep.push(previous.dir.clone());
+    }
     let record = PluginRecord {
         id: old.id.clone(),
         slug: old.slug.clone(),
         display_name: old.display_name.clone(),
         source,
-        version: check.new_version.clone(),
+        version: new_version.to_string(),
         active_version: new_dir.clone(),
         components: new_components,
         enabled: old.enabled,
-        content_digest: check.digest.clone(),
-        previous: Some(PluginVersionSnapshot {
-            version: old.version.clone(),
-            dir: old.active_version.clone(),
-            content_digest: old.content_digest.clone(),
-            components: retained_components,
-        }),
+        content_digest: digest.to_string(),
+        previous,
     };
     installed.plugins[index] = record.clone();
-    if let Err(e) = write_installed(plugins_root, &installed) {
+    if let Err(e) = write_installed(plugins_root, installed) {
         undo_update_writes(
             live,
             &old,
@@ -621,13 +679,9 @@ pub fn update_plugin(
         return Err(e);
     }
 
-    // Post-commit cleanup is best-effort: the record already points at the
-    // new version, so a stale directory is inert.
-    prune_versions(
-        &versions_dir,
-        &[new_dir.as_str(), old.active_version.as_str()],
-    );
-    Ok(PluginUpdateOutcome::Applied { plugin: record })
+    let keep_refs: Vec<&str> = keep.iter().map(String::as_str).collect();
+    prune_versions(&versions_dir, &keep_refs);
+    Ok(record)
 }
 
 /// The version directory name for an update. A same-version candidate (the
@@ -887,7 +941,7 @@ pub fn rollback_plugin(
         return Err(e);
     }
 
-    Ok(list_plugins(plugins_root))
+    Ok(list_plugins(plugins_root, live))
 }
 
 #[cfg(test)]

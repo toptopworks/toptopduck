@@ -152,7 +152,7 @@ describe("McpSection (issue #387)", () => {
             content_digest: "",
             previous: null,
           },
-          load_error: null,
+          anomaly: null,
         },
       ],
       error: null,
@@ -164,6 +164,58 @@ describe("McpSection (issue #387)", () => {
       />,
     );
     expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+  });
+
+  it("locks edit and delete for a plugin-owned server (#1761)", async () => {
+    // Ownership consistency (ADR-0161 Decision 6): the plugin page is the only
+    // place that may replace an owned server; the MCP pane keeps the enable
+    // switch but not the edit / delete paths.
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+            enabled: true,
+            content_digest: "",
+            previous: null,
+          },
+          anomaly: null,
+        },
+      ],
+      error: null,
+    });
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Delete server My Server" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("switch", { name: "Toggle server My Server" }),
+    ).not.toBeDisabled();
   });
 
   it("shows a plugin-owned server as dormant while the owning plugin is off (#1758)", async () => {
@@ -195,7 +247,7 @@ describe("McpSection (issue #387)", () => {
             content_digest: "",
             previous: null,
           },
-          load_error: null,
+          anomaly: null,
         },
       ],
       error: null,

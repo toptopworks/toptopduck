@@ -8,6 +8,8 @@ import {
   checkPluginUpdate,
   listPlugins,
   previewPluginUninstall,
+  repairPlugin,
+  resetPluginRecord,
   rollbackPlugin,
   setPluginEnabled,
   uninstallPlugin,
@@ -84,6 +86,11 @@ export function PluginsSection({
   // anything is written. The impact itself carries the plugin's identity.
   const [uninstallTarget, setUninstallTarget] =
     useState<PluginUninstallImpact | null>(null);
+  // Anomaly repair / replacement / record reset (issue #1761).
+  const [reinstallChoice, setReinstallChoice] =
+    useState<PluginRecord | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<PluginRecord | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [upToDateId, setUpToDateId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{
@@ -132,6 +139,47 @@ export function PluginsSection({
       setRollbackTarget(null);
     },
   });
+  // Anomaly repair (issue #1761): one command reconciles drifted MCP servers
+  // and re-materializes a broken version from the recorded source. A failure
+  // lands on the row; the reinstall entry stays available beside it.
+  const repairMutation = useMutation({
+    mutationFn: repairPlugin,
+    onMutate: (id: string) => {
+      setRowError(null);
+      setCheckingId(null);
+      return id;
+    },
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
+      invalidateSkills(queryClient);
+      onAppConfigChanged?.();
+    },
+    onError: (repairError, id) => {
+      setRowError({ id, message: fmtError(repairError, intl) });
+    },
+  });
+  // Record reset (issue #1761): the backend backs the record up and writes an
+  // empty one; the page then reads the clean install.
+  const resetMutation = useMutation({
+    mutationFn: resetPluginRecord,
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
+      invalidateSkills(queryClient);
+      setResetOpen(false);
+    },
+  });
+  // The row that opened the install flow in reinstall mode. The dialog keeps
+  // the record identity; only the source's components replace the old ones.
+  function startReinstall(target: PluginRecord) {
+    setReplaceTarget(target);
+    setReinstallChoice(null);
+    void pickFolder(target);
+  }
+  function startReinstallGithub(target: PluginRecord) {
+    setReplaceTarget(target);
+    setReinstallChoice(null);
+    setGithubOpen(true);
+  }
   function findPlugin(id: string): PluginRecord | undefined {
     return listing?.plugins
       .map((entry) => entry.plugin)
@@ -178,13 +226,16 @@ export function PluginsSection({
   // the pane never stacks two alerts for the same surface.
   const displayError = toggleMutation.error ?? rollbackMutation.error ?? error;
 
-  async function pickFolder() {
+  async function pickFolder(replace?: PluginRecord) {
     // Directory picker: `multiple: false` narrows the plugin's union return to
     // string | null in practice; the typeof guard is the defensive normalize
     // (parallel to ComposerContextPanel.pickFiles).
     const picked = await open({ directory: true, multiple: false });
     const path = typeof picked === "string" ? picked : null;
-    if (path) setInstallSource({ kind: "local", dir: path });
+    if (path) {
+      setReplaceTarget(replace ?? null);
+      setInstallSource({ kind: "local", dir: path });
+    }
   }
 
   return (
@@ -213,7 +264,10 @@ export function PluginsSection({
                 defaultMessage: "Install from GitHub…",
               })}
               icon={GitBranch}
-              onClick={() => setGithubOpen(true)}
+              onClick={() => {
+                setReplaceTarget(null);
+                setGithubOpen(true);
+              }}
             />
             <HeaderActionButton
               label={intl.formatMessage({
@@ -239,15 +293,50 @@ export function PluginsSection({
             <FormattedMessage
               id="settings.plugins.recordError"
               defaultMessage="Couldn't read the plugin install record: {detail}"
-              values={{ detail: listing.error }}
+              values={{ detail: listing.error.detail }}
             />
           </p>
           <p className="text-muted-foreground mt-1 text-sm">
-            <FormattedMessage
-              id="settings.plugins.recordErrorHint"
-              defaultMessage="Remove installed.json from the plugins folder, then reinstall the affected plugins."
-            />
+            {listing.error.kind === "Corrupt" && (
+              <FormattedMessage
+                id="settings.plugins.recordCorruptHint"
+                defaultMessage="Reset the record to start over. Plugin folders and MCP entries stay on disk and must be removed by hand."
+              />
+            )}
+            {listing.error.kind === "UnsupportedVersion" && (
+              <FormattedMessage
+                id="settings.plugins.recordUnsupportedHint"
+                defaultMessage="The record was written by a newer version of this app. Reset it to start over."
+              />
+            )}
+            {listing.error.kind === "Missing" && (
+              <FormattedMessage
+                id="settings.plugins.recordMissingHint"
+                defaultMessage="The install record is missing while plugin folders exist. Reset to create a new record, then reinstall the affected plugins."
+              />
+            )}
+            {listing.error.kind === "Unreadable" && (
+              <FormattedMessage
+                id="settings.plugins.recordUnreadableHint"
+                defaultMessage="The record file could not be read (permissions or a temporary file error). Retry; if it persists, check the plugins folder."
+              />
+            )}
           </p>
+          {listing.error.kind !== "Unreadable" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              disabled={resetMutation.isPending}
+              onClick={() => setResetOpen(true)}
+            >
+              <FormattedMessage
+                id="settings.plugins.recordReset"
+                defaultMessage="Reset install record…"
+              />
+            </Button>
+          )}
         </div>
       )}
       {lastSkipped > 0 && (
@@ -279,7 +368,7 @@ export function PluginsSection({
 
       {listing && listing.plugins.length > 0 && (
         <SettingsCard>
-          {listing.plugins.map(({ plugin, load_error }) => (
+          {listing.plugins.map(({ plugin, anomaly }) => (
             <div
               key={plugin.id}
               data-testid="plugin-row"
@@ -322,14 +411,51 @@ export function PluginsSection({
                     }}
                   />
                 </p>
-                {load_error !== null && (
+                {anomaly?.version_unreadable != null && (
                   <p className="text-destructive mt-1 text-xs">
                     <FormattedMessage
                       id="settings.plugins.loadError"
                       defaultMessage="Couldn't read this plugin's files: {detail}"
-                      values={{ detail: load_error }}
+                      values={{ detail: anomaly.version_unreadable }}
                     />
                   </p>
+                )}
+                {anomaly !== null && anomaly.ownership_drift.length > 0 && (
+                  <div className="mt-1 text-xs">
+                    <p className="text-destructive font-medium">
+                      <FormattedMessage
+                        id="settings.plugins.anomaly.ownershipHeading"
+                        defaultMessage="MCP servers that no longer match the plugin record"
+                      />
+                    </p>
+                    <ul className="text-muted-foreground list-disc pl-4">
+                      {anomaly.ownership_drift.map((drift) => (
+                        <li key={`${drift.declared_name}:${drift.kind}`}>
+                          {drift.kind === "missing" && (
+                            <FormattedMessage
+                              id="settings.plugins.anomaly.drift.missing"
+                              defaultMessage="Server {name} is missing from the MCP configuration."
+                              values={{ name: drift.declared_name }}
+                            />
+                          )}
+                          {drift.kind === "display_name_changed" && (
+                            <FormattedMessage
+                              id="settings.plugins.anomaly.drift.displayNameChanged"
+                              defaultMessage="Server {name}'s display name differs from the plugin record."
+                              values={{ name: drift.declared_name }}
+                            />
+                          )}
+                          {drift.kind === "transport_changed" && (
+                            <FormattedMessage
+                              id="settings.plugins.anomaly.drift.transportChanged"
+                              defaultMessage="Server {name}'s transport differs from the plugin record."
+                              values={{ name: drift.declared_name }}
+                            />
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {upToDateId === plugin.id && (
                   <p className="text-muted-foreground mt-1 text-xs">
@@ -346,6 +472,44 @@ export function PluginsSection({
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {anomaly !== null && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      repairMutation.isPending &&
+                      repairMutation.variables === plugin.id
+                    }
+                    onClick={() => repairMutation.mutate(plugin.id)}
+                  >
+                    {repairMutation.isPending &&
+                      repairMutation.variables === plugin.id ? (
+                          <FormattedMessage
+                            id="settings.plugins.anomaly.repairing"
+                            defaultMessage="Repairing…"
+                          />
+                        ) : (
+                          <FormattedMessage
+                            id="settings.plugins.anomaly.repair"
+                            defaultMessage="Repair"
+                          />
+                        )}
+                  </Button>
+                )}
+                {anomaly !== null && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setReinstallChoice(plugin)}
+                  >
+                    <FormattedMessage
+                      id="settings.plugins.anomaly.reinstall"
+                      defaultMessage="Reinstall…"
+                    />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -425,9 +589,14 @@ export function PluginsSection({
       {installSource !== null ? (
         <PluginInstallDialog
           source={installSource}
-          onClose={() => setInstallSource(null)}
+          replacePlugin={replaceTarget ?? undefined}
+          onClose={() => {
+            setInstallSource(null);
+            setReplaceTarget(null);
+          }}
           onInstalled={(skipped) => {
             setInstallSource(null);
+            setReplaceTarget(null);
             setLastSkipped(skipped);
             void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
             invalidateSkills(queryClient);
@@ -498,6 +667,111 @@ export function PluginsSection({
               <FormattedMessage
                 id="settings.plugins.rollbackConfirm"
                 defaultMessage="Roll back"
+              />
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={reinstallChoice !== null}
+        onOpenChange={(next) => {
+          if (!next) setReinstallChoice(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <FormattedMessage
+                id="settings.plugins.anomaly.reinstallTitle"
+                defaultMessage="Reinstall {name} from a new source"
+                values={{ name: reinstallChoice?.display_name ?? "" }}
+              />
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <FormattedMessage
+                id="settings.plugins.anomaly.reinstallDescription"
+                defaultMessage="The plugin keeps its name, slug, and switches; the new source replaces its files and MCP servers."
+              />
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setReinstallChoice(null)}>
+              <FormattedMessage
+                id="settings.plugins.anomaly.reinstallCancel"
+                defaultMessage="Cancel"
+              />
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                reinstallChoice && startReinstall(reinstallChoice)}
+            >
+              <FormattedMessage
+                id="settings.plugins.anomaly.reinstallFolder"
+                defaultMessage="From folder…"
+              />
+            </AlertDialogAction>
+            <AlertDialogAction
+              onClick={() =>
+                reinstallChoice && startReinstallGithub(reinstallChoice)}
+            >
+              <FormattedMessage
+                id="settings.plugins.anomaly.reinstallGithub"
+                defaultMessage="From GitHub…"
+              />
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={resetOpen}
+        onOpenChange={(next) => {
+          if (!next && !resetMutation.isPending) setResetOpen(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <FormattedMessage
+                id="settings.plugins.recordResetTitle"
+                defaultMessage="Reset the plugin install record?"
+              />
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <FormattedMessage
+                id="settings.plugins.recordResetDescription"
+                defaultMessage="The current record is backed up as installed.json.bak and replaced with an empty one. Plugin folders, MCP entries, and stored credentials are left behind and must be removed by hand."
+              />
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {resetMutation.error !== null && (
+            <p className="text-destructive text-sm" role="alert">
+              {fmtError(resetMutation.error, intl)}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={resetMutation.isPending}
+              onClick={() => setResetOpen(false)}
+            >
+              <FormattedMessage
+                id="settings.plugins.recordResetCancel"
+                defaultMessage="Cancel"
+              />
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={resetMutation.isPending}
+              onClick={(event) => {
+                // Keep the dialog open until the reset lands so its failure
+                // can be read in place.
+                event.preventDefault();
+                resetMutation.mutate();
+              }}
+            >
+              <FormattedMessage
+                id="settings.plugins.recordResetConfirm"
+                defaultMessage="Reset"
               />
             </AlertDialogAction>
           </AlertDialogFooter>
