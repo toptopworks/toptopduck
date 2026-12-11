@@ -35,6 +35,7 @@ import type {
   PluginListing,
   PluginMcpHostRead,
   PluginPreview,
+  PluginUninstallImpact,
   PluginUpdateCheck,
   PluginUpdateOutcome,
 } from "./types/plugins";
@@ -1367,6 +1368,23 @@ export async function updatePlugin(
  *  Returns the fresh listing. */
 export async function rollbackPlugin(id: string): Promise<PluginListing> {
   return invoke<PluginListing>("rollback_plugin", { id });
+}
+
+/** The uninstall confirmation face (ADR-0161 Decision 12, issue #1760): the
+ *  skills, plugin-owned MCP servers, and keychain credential NAMES a hard
+ *  delete will remove. Read-only -- canceling writes nothing. */
+export async function previewPluginUninstall(
+  id: string,
+): Promise<PluginUninstallImpact> {
+  return invoke<PluginUninstallImpact>("preview_plugin_uninstall", { id });
+}
+
+/** Hard-delete one plugin (ADR-0161 Decision 12, issue #1760): its files,
+ *  its MCP entries, and their keychain credentials. The record entry is
+ *  removed last, so a failure leaves the plugin listed and a retry resumes.
+ *  Returns the fresh listing. */
+export async function uninstallPlugin(id: string): Promise<PluginListing> {
+  return invoke<PluginListing>("uninstall_plugin", { id });
 }
 
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------

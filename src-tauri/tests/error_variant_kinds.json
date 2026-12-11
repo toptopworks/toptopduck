@@ -9,6 +9,7 @@
   ],
   "PluginError": [
     "ArchiveInvalid",
+    "CredentialClear",
     "DownloadTooLarge",
     "DuplicateSkillNames",
     "FileFailure",

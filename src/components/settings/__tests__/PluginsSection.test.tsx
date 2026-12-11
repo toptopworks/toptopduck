@@ -19,8 +19,10 @@ import {
   listPlugins,
   previewPluginGithub,
   previewPluginLocalDir,
+  previewPluginUninstall,
   rollbackPlugin,
   setPluginEnabled,
+  uninstallPlugin,
   updatePlugin,
 } from "../../../api";
 import { invalidateSkills } from "../../../skills/registry";
@@ -43,6 +45,8 @@ vi.mock("../../../api", () => ({
   checkPluginUpdate: vi.fn(),
   updatePlugin: vi.fn(),
   rollbackPlugin: vi.fn(),
+  previewPluginUninstall: vi.fn(),
+  uninstallPlugin: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
@@ -56,7 +60,7 @@ vi.mock("../../../skills/registry", async (importOriginal) => {
   return { ...actual, invalidateSkills: vi.fn() };
 });
 
-function renderPane() {
+function renderPane(props: { onAppConfigChanged?: () => void } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -64,7 +68,7 @@ function renderPane() {
     <QueryClientProvider client={client}>
       <IntlProvider locale="en">
         <TooltipProvider>
-          <PluginsSection />
+          <PluginsSection {...props} />
         </TooltipProvider>
       </IntlProvider>
     </QueryClientProvider>,
@@ -123,6 +127,8 @@ describe("PluginsSection", () => {
     vi.mocked(checkPluginUpdate).mockReset();
     vi.mocked(updatePlugin).mockReset();
     vi.mocked(rollbackPlugin).mockReset();
+    vi.mocked(previewPluginUninstall).mockReset();
+    vi.mocked(uninstallPlugin).mockReset();
     vi.mocked(invalidateSkills).mockReset();
     vi.mocked(dialogPlugin.open).mockReset();
   });
@@ -662,5 +668,81 @@ describe("PluginsSection", () => {
     await waitFor(() =>
       expect(rollbackPlugin).toHaveBeenCalledWith("opaque", expect.anything()),
     );
+  });
+
+  function uninstallImpact() {
+    return {
+      plugin_id: "opaque",
+      display_name: "Data Tools",
+      skills: ["data-tools:sql-coach"],
+      mcp_servers: [
+        {
+          declared_name: "github",
+          env_keys: ["GITHUB_TOKEN"],
+          header_keys: ["X-TOKEN"],
+        },
+      ],
+    };
+  }
+
+  it("previews the uninstall impact and deletes only after confirmation (#1760)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
+    vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
+
+    const onAppConfigChanged = vi.fn();
+    renderPane({ onAppConfigChanged });
+    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Uninstall plugin Data Tools?")).toBeTruthy();
+    expect(within(dialog).getByText("data-tools:sql-coach")).toBeTruthy();
+    expect(within(dialog).getByText("Environment: GITHUB_TOKEN")).toBeTruthy();
+    expect(within(dialog).getByText("Headers: X-TOKEN")).toBeTruthy();
+    expect(uninstallPlugin).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Uninstall" }));
+
+    await waitFor(() =>
+      expect(uninstallPlugin).toHaveBeenCalledWith("opaque", expect.anything()),
+    );
+    await waitFor(() => expect(invalidateSkills).toHaveBeenCalled());
+    await waitFor(() => expect(onAppConfigChanged).toHaveBeenCalled());
+    expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+  });
+
+  it("writes nothing when the uninstall confirmation is canceled (#1760)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(uninstallPlugin).not.toHaveBeenCalled();
+  });
+
+  it("keeps the uninstall dialog open when a credential clear fails (#1760)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
+    vi.mocked(uninstallPlugin).mockRejectedValue({
+      kind: "CredentialClear",
+      data: "GITHUB_TOKEN",
+    });
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Uninstall" }));
+
+    expect(await within(dialog).findByRole("alert")).toBeTruthy();
+    expect(
+      within(dialog).getByText(/Couldn't clear a stored credential/),
+    ).toBeTruthy();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
   });
 });

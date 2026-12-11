@@ -699,6 +699,23 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
         },
         r#"{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"skipped":[{"dir":"bad","reason":"invalid frontmatter name"}]}"#,
     );
+    // The uninstall confirmation face (issue #1760): names only -- the
+    // keychain account names, never values. `src/types/plugins.ts` mirrors it.
+    use toptopduck_lib::plugins::{PluginUninstallImpact, PluginUninstallServerImpact};
+    assert_wire(
+        &PluginUninstallImpact {
+            plugin_id: "opaque".into(),
+            display_name: "Data Tools".into(),
+            skills: vec!["data-tools:sql-coach".into()],
+            mcp_servers: vec![PluginUninstallServerImpact {
+                declared_name: "github".into(),
+                env_keys: vec!["GITHUB_TOKEN".into()],
+                header_keys: vec!["X-TOKEN".into()],
+            }],
+        },
+        r#"{"plugin_id":"opaque","display_name":"Data Tools","skills":["data-tools:sql-coach"],"mcp_servers":[{"declared_name":"github","env_keys":["GITHUB_TOKEN"],"header_keys":["X-TOKEN"]}]}"#,
+    );
+
     // The update outcome carries its state as the tag; the applied / check
     // payloads nest the pinned shapes above.
     assert_wire(&PluginUpdateOutcome::NoUpdate, r#"{"outcome":"no_update"}"#);

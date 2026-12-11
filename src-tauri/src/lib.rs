@@ -785,6 +785,8 @@ pub fn run() {
             commands::check_plugin_update,
             commands::update_plugin,
             commands::rollback_plugin,
+            commands::preview_plugin_uninstall,
+            commands::uninstall_plugin,
             // Desktop-only with the tray surface (issue #1142 handshake).
             #[cfg(desktop)]
             commands::tray_ready,

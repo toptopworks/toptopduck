@@ -7,8 +7,10 @@ import { GitBranch, PackagePlus, RefreshCw } from "lucide-react";
 import {
   checkPluginUpdate,
   listPlugins,
+  previewPluginUninstall,
   rollbackPlugin,
   setPluginEnabled,
+  uninstallPlugin,
 } from "../../api";
 import { Switch } from "../ui/switch";
 import { Button } from "../ui/button";
@@ -25,12 +27,17 @@ import {
 import { fmtError } from "../../lib/error-presentation";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { invalidateSkills } from "../../skills/registry";
-import type { PluginRecord, PluginUpdateCheck } from "../../types/plugins";
+import type {
+  PluginRecord,
+  PluginUninstallImpact,
+  PluginUpdateCheck,
+} from "../../types/plugins";
 import {
   PluginInstallDialog,
   type PluginInstallSource,
 } from "./PluginInstallDialog";
 import { PluginUpdateDialog } from "./PluginUpdateDialog";
+import { PluginUninstallDialog } from "./PluginUninstallDialog";
 import { PluginGithubInstallDialog } from "./PluginGithubInstallDialog";
 import {
   HeaderActionButton,
@@ -72,6 +79,11 @@ export function PluginsSection({
   const [rollbackTarget, setRollbackTarget] = useState<PluginRecord | null>(
     null,
   );
+  // Hard-delete uninstall (issue #1760): the confirm dialog opens only after
+  // the backend returns the impact list, so the user reviews names before
+  // anything is written. The impact itself carries the plugin's identity.
+  const [uninstallTarget, setUninstallTarget] =
+    useState<PluginUninstallImpact | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [upToDateId, setUpToDateId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{
@@ -101,9 +113,7 @@ export function PluginsSection({
     },
     onSuccess: (check) => {
       setCheckingId(null);
-      const plugin = listing?.plugins
-        .map((entry) => entry.plugin)
-        .find((entry) => entry.id === check.plugin_id);
+      const plugin = findPlugin(check.plugin_id);
       if (plugin === undefined) return;
       if (check.available) setUpdateTarget({ plugin, check });
       else setUpToDateId(check.plugin_id);
@@ -120,6 +130,40 @@ export function PluginsSection({
       invalidateSkills(queryClient);
       onAppConfigChanged?.();
       setRollbackTarget(null);
+    },
+  });
+  function findPlugin(id: string): PluginRecord | undefined {
+    return listing?.plugins
+      .map((entry) => entry.plugin)
+      .find((entry) => entry.id === id);
+  }
+  const uninstallMutation = useMutation({
+    mutationFn: uninstallPlugin,
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
+      invalidateSkills(queryClient);
+      onAppConfigChanged?.();
+      setUninstallTarget(null);
+    },
+    onError: () => {
+      // The plugin directory may already be gone even though the record
+      // survived; refresh the row's load diagnosis.
+      void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
+    },
+  });
+  // The uninstall preview is read-only; its failure lands on the row like a
+  // failed check, while a delete failure stays inside the dialog so the user
+  // can retry without reopening it.
+  const previewUninstallMutation = useMutation({
+    mutationFn: previewPluginUninstall,
+    onMutate: () => setRowError(null),
+    onSuccess: (impact) => {
+      // Drop any failure text left from a previous attempt before reopening.
+      uninstallMutation.reset();
+      setUninstallTarget(impact);
+    },
+    onError: (previewError, id) => {
+      setRowError({ id, message: fmtError(previewError, intl) });
     },
   });
   function refreshAfterUpdate() {
@@ -335,6 +379,21 @@ export function PluginsSection({
                     />
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    previewUninstallMutation.isPending ||
+                    uninstallMutation.isPending
+                  }
+                  onClick={() => previewUninstallMutation.mutate(plugin.id)}
+                >
+                  <FormattedMessage
+                    id="settings.plugins.uninstall"
+                    defaultMessage="Uninstall…"
+                  />
+                </Button>
               </div>
               {/* The master switch (ADR-0161 Decision 13): off means every
                   component is dormant -- skills stay in the settings listing
@@ -444,6 +503,16 @@ export function PluginsSection({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {uninstallTarget !== null && (
+        <PluginUninstallDialog
+          impact={uninstallTarget}
+          isPending={uninstallMutation.isPending}
+          error={uninstallMutation.error}
+          onConfirm={() => uninstallMutation.mutate(uninstallTarget.plugin_id)}
+          onCancel={() => setUninstallTarget(null)}
+        />
+      )}
     </div>
   );
 }

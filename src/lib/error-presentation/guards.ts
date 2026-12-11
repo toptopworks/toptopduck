@@ -384,6 +384,7 @@ export function isPluginError(e: unknown): e is PluginError {
     case "McpConfigRequired":
     case "PluginNotFound":
     case "RollbackUnavailable":
+    case "CredentialClear":
       return typeof (e as { data?: unknown }).data === "string";
     default:
       return false;
