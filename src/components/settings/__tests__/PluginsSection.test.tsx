@@ -495,6 +495,47 @@ describe("PluginsSection", () => {
     expect(url.disabled).toBe(false);
   });
 
+  it("retries the same rejected GitHub preview into the consent face (#1771)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(previewPluginGithub)
+      .mockRejectedValueOnce({
+        kind: "InvalidGithubSource",
+        data: "not a repository",
+      })
+      .mockResolvedValue(preview);
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from GitHub…" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Repository URL"), {
+      target: { value: "https://github.com/octocat/Hello-World" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(
+      await screen.findByText(
+        "Check the GitHub URL, ref, and subdirectory: not a repository",
+      ),
+    ).toBeTruthy();
+
+    // Retrying identical inputs must refetch: the attempt counter in the
+    // query key is what turns the resubmission into a new query entry.
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(await screen.findByText("Skills")).toBeTruthy();
+    expect(screen.getByText("Install plugin")).toBeTruthy();
+    await waitFor(() =>
+      expect(vi.mocked(previewPluginGithub)).toHaveBeenCalledTimes(2),
+    );
+    expect(vi.mocked(previewPluginGithub)).toHaveBeenNthCalledWith(
+      2,
+      "https://github.com/octocat/Hello-World",
+      "",
+      "",
+    );
+  });
+
   it("renders an install rejection inside the dialog without closing it", async () => {
     vi.mocked(listPlugins).mockResolvedValue(emptyListing);
     vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
