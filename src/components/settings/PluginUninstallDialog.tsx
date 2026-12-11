@@ -1,0 +1,158 @@
+import { FormattedMessage, useIntl } from "react-intl";
+
+import { Button } from "../ui/button";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { fmtError } from "../../lib/error-presentation";
+import type { PluginRecord, PluginUninstallImpact } from "../../types/plugins";
+
+// The uninstall confirmation face (ADR-0161 Decision 12, issue #1760): lists
+// exactly what the hard delete removes (skills, plugin-owned MCP servers, the
+// keychain account NAMES -- never values) and requires an explicit confirm.
+// It stays open on failure so a retry needs no reopen: the confirm control is
+// a plain Button, not AlertDialogAction, whose click auto-closes the dialog.
+
+export function PluginUninstallDialog({
+  plugin,
+  impact,
+  isPending,
+  error,
+  onConfirm,
+  onCancel,
+}: {
+  plugin: PluginRecord;
+  impact: PluginUninstallImpact;
+  isPending: boolean;
+  error: unknown | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const intl = useIntl();
+  return (
+    <AlertDialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !isPending) onCancel();
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            <FormattedMessage
+              id="settings.plugins.uninstallTitle"
+              defaultMessage="Uninstall plugin {name}?"
+              values={{ name: plugin.display_name }}
+            />
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            <FormattedMessage
+              id="settings.plugins.uninstallDescription"
+              defaultMessage="This permanently deletes the plugin's files, its MCP servers, and their stored credentials. This cannot be undone."
+            />
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+
+        {impact.skills.length > 0 && (
+          <div>
+            <p className="mb-1 text-sm font-medium">
+              <FormattedMessage
+                id="settings.plugins.uninstallSkillsHeading"
+                defaultMessage="Skills that will be removed"
+              />
+            </p>
+            <ul className="space-y-1">
+              {impact.skills.map((skill) => (
+                <li key={skill} className="text-sm">
+                  {skill}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {impact.mcp_servers.length > 0 && (
+          <div>
+            <p className="mb-1 text-sm font-medium">
+              <FormattedMessage
+                id="settings.plugins.uninstallServersHeading"
+                defaultMessage="MCP servers and credentials that will be removed"
+              />
+            </p>
+            <ul className="space-y-1">
+              {impact.mcp_servers.map((server) => (
+                <li key={server.declared_name} className="text-sm">
+                  <span className="font-medium">{server.declared_name}</span>
+                  {server.env_keys.length > 0 && (
+                    <span className="text-muted-foreground block text-xs">
+                      <FormattedMessage
+                        id="settings.plugins.uninstallEnvKeys"
+                        defaultMessage="Environment: {keys}"
+                        values={{ keys: server.env_keys.join(", ") }}
+                      />
+                    </span>
+                  )}
+                  {server.header_keys.length > 0 && (
+                    <span className="text-muted-foreground block text-xs">
+                      <FormattedMessage
+                        id="settings.plugins.uninstallHeaderKeys"
+                        defaultMessage="Headers: {keys}"
+                        values={{ keys: server.header_keys.join(", ") }}
+                      />
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <p className="text-muted-foreground text-sm">
+          <FormattedMessage
+            id="settings.plugins.uninstallKeep"
+            defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
+          />
+        </p>
+
+        {error !== null && (
+          <p className="text-destructive text-sm" role="alert">
+            {fmtError(error, intl)}
+          </p>
+        )}
+
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={isPending} onClick={onCancel}>
+            <FormattedMessage
+              id="settings.plugins.updateDialog.cancel"
+              defaultMessage="Cancel"
+            />
+          </AlertDialogCancel>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={isPending}
+            onClick={onConfirm}
+          >
+            {isPending ? (
+              <FormattedMessage
+                id="settings.plugins.uninstalling"
+                defaultMessage="Uninstalling…"
+              />
+            ) : (
+              <FormattedMessage
+                id="settings.plugins.uninstallConfirm"
+                defaultMessage="Uninstall"
+              />
+            )}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

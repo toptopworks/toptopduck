@@ -214,6 +214,7 @@ fn plugin_error() -> Vec<PluginError> {
         PluginError::McpConfigRequired(String::new()),
         PluginError::PluginNotFound(String::new()),
         PluginError::RollbackUnavailable(String::new()),
+        PluginError::CredentialClear(String::new()),
     ]
 }
 

@@ -625,6 +625,15 @@ function formatPluginError(e: PluginError, intl: IntlShape): string {
         },
         { detail: e.data },
       );
+    case "CredentialClear":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.credentialClear",
+          defaultMessage:
+            "Couldn't clear a stored credential ({detail}); the plugin stays installed so you can retry",
+        },
+        { detail: e.data },
+      );
     default: {
       const unhandled: never = e;
       throw new Error(`unhandled PluginError kind: ${JSON.stringify(unhandled)}`);

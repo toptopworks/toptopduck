@@ -147,6 +147,7 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     McpConfigRequired: "error.plugin.mcpConfigRequired",
     PluginNotFound: "error.plugin.pluginNotFound",
     RollbackUnavailable: "error.plugin.rollbackUnavailable",
+    CredentialClear: "error.plugin.credentialClear",
   },
   RenameSessionError: {
     EmptyName: "error.session.renameEmpty",

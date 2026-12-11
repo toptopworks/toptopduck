@@ -47,8 +47,8 @@ use crate::persistence::{
     validate_sessions_dir, SaveError, SessionMetadata, SessionsRoot, RECIPE_FILE_NAME,
 };
 use crate::plugins::{
-    InstallReport, PluginError, PluginListing, PluginMcpHostRead, PluginPreview, PluginUpdateCheck,
-    PluginUpdateOutcome, PluginsRoot,
+    InstallReport, PluginError, PluginListing, PluginMcpHostRead, PluginPreview,
+    PluginUninstallImpact, PluginUpdateCheck, PluginUpdateOutcome, PluginsRoot,
 };
 use crate::provider::live_config::{ActiveKeyError, LiveProviderConfig};
 use crate::runtime::acp::adapter::{
@@ -4960,6 +4960,31 @@ pub fn rollback_plugin(
     id: String,
 ) -> Result<PluginListing, PluginError> {
     crate::plugins::rollback_plugin(&plugins.0, &id, &live)
+}
+
+/// The uninstall confirmation face (ADR-0161 Decision 12, issue #1760): the
+/// skills, plugin-owned MCP servers, and keychain credential names a hard
+/// delete will remove. Read-only -- the user's cancel writes nothing.
+#[tauri::command]
+pub fn preview_plugin_uninstall(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginUninstallImpact, PluginError> {
+    crate::plugins::preview_uninstall(&plugins.0, &id, &live)
+}
+
+/// Hard-delete one plugin (ADR-0161 Decision 12, issue #1760): its directory,
+/// its record-owned MCP entries, and their keychain credentials. The record
+/// entry is removed last, so a failure leaves the plugin listed and a retry
+/// resumes the cleanup. Returns the fresh listing.
+#[tauri::command]
+pub fn uninstall_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::uninstall_plugin(&plugins.0, &id, &live)
 }
 
 /// Set one skill's machine-level enablement (issue #961, ADR-0118 Decision

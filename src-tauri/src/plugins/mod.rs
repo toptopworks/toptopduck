@@ -17,6 +17,7 @@ pub mod github;
 pub mod install;
 pub mod model;
 pub mod store;
+pub mod uninstall;
 pub mod update;
 
 pub use github::{install_github, parse_source, preview_github, GithubSpec};
@@ -28,12 +29,13 @@ pub use model::{
     PluginGithubSource, PluginListing, PluginMcpComponent, PluginMcpConfigFace,
     PluginMcpConfigRequest, PluginMcpHostRead, PluginMcpServer, PluginPreview,
     PluginPreviewMcpServer, PluginPreviewMcpTransport, PluginPreviewSkill, PluginRecord,
-    PluginSkillComponent, PluginSource, PluginUnsupportedComponent, PluginUnsupportedKind,
-    PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot, PluginsRoot, SkippedPluginSkill,
-    INITIAL_VERSION, INSTALLED_FILE_NAME, INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME,
-    PLUGIN_SLUG_MAX,
+    PluginSkillComponent, PluginSource, PluginUninstallImpact, PluginUninstallServerImpact,
+    PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome,
+    PluginVersionSnapshot, PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
+    INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,
 };
 pub use store::{installed_path, read_installed, write_installed};
+pub use uninstall::{preview_uninstall, uninstall_plugin};
 pub use update::{check_update, rollback_plugin, update_plugin};
 
 /// The plugin page's listing: every installed record plus the record-file and
