@@ -1408,6 +1408,11 @@ describe("PluginsSection", () => {
     ).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "From folder…" }));
     await waitFor(() => expect(dialogPlugin.open).toHaveBeenCalled());
+
+    // A cancel resolves to null: no error line, and no install flow opens
+    // (issue #1777 acceptance).
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("resets a corrupt install record from the page (#1761)", async () => {
@@ -1759,5 +1764,58 @@ describe("PluginsSection", () => {
 
     expect(await screen.findByText("Data Tools")).toBeTruthy();
     expect(screen.queryByText("source unreachable")).toBeNull();
+  });
+
+  it("drops an in-flight repair failure once its plugin is uninstalled (#1777)", async () => {
+    let current: PluginListing = {
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: "skills directory is unreadable",
+            ownership_drift: [],
+          },
+        },
+      ],
+      error: null,
+    };
+    vi.mocked(listPlugins).mockImplementation(async () => current);
+    let rejectRepair!: (error: Error) => void;
+    vi.mocked(repairPlugin).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectRepair = reject;
+      }),
+    );
+    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
+    vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+    vi.mocked(installPluginLocalDir).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(await screen.findByRole("button", { name: "Repair" }));
+
+    // Uninstall while the repair is still in flight, and settle the repair
+    // before the post-uninstall render: the guard must consult the cache the
+    // uninstall's setQueryData just wrote, not the pre-uninstall closure.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Uninstall Data Tools" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Uninstall" }));
+    rejectRepair(new Error("repair unreachable"));
+    expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+
+    current = installedListing;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Install from folder…" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Install" }));
+
+    expect(await screen.findByText("Data Tools")).toBeTruthy();
+    expect(screen.queryByText("repair unreachable")).toBeNull();
   });
 });

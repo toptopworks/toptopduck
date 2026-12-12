@@ -37,6 +37,7 @@ import { fmtError } from "../../lib/error-presentation";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { invalidateSkills } from "../../skills/registry";
 import type {
+  PluginListing,
   PluginRecord,
   PluginUninstallImpact,
   PluginUpdateCheck,
@@ -195,6 +196,10 @@ export function PluginsSection({
       onAppConfigChanged?.();
     },
     onError: (repairError, id) => {
+      // The plugin may have been uninstalled while the repair was in flight;
+      // a dead id must not collect an error a reinstall would revive
+      // (issue #1777). Mirrors the check mutation's onError guard.
+      if (findPlugin(id) === undefined) return;
       setRowErrors((prev) => ({ ...prev, [id]: fmtError(repairError, intl) }));
     },
     onSettled: (_data, _error, id) => {
@@ -221,8 +226,13 @@ export function PluginsSection({
     setReinstallChoice(null);
     setInstallFlow({ source: null, replacePlugin: target });
   }
+  // Guards in mutation callbacks must see the listing as of *now*: a pending
+  // mutation's options only refresh after the next commit, so a closure over
+  // the rendered `listing` can lag a same-tick setQueryData (issue #1777).
+  // The query cache is the synchronous source of truth.
   function findPlugin(id: string): PluginRecord | undefined {
-    return listing?.plugins
+    const cached = queryClient.getQueryData<PluginListing>(PLUGINS_QUERY_KEY);
+    return cached?.plugins
       .map((entry) => entry.plugin)
       .find((entry) => entry.id === id);
   }
@@ -289,7 +299,7 @@ export function PluginsSection({
     }
     // Directory picker: `multiple: false` narrows the plugin's union return to
     // string | null in practice; the typeof guard is the defensive normalize
-    // (parallel to ComposerContextPanel.pickFiles). A picker failure lands on
+    // (parallel to pickDataDirectory). A picker failure lands on
     // the surface that opened it -- the row for an in-row reinstall, the pane
     // otherwise -- instead of escaping as an unhandled rejection (issue #1777).
     let picked: string | null;
