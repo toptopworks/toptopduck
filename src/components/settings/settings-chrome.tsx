@@ -192,8 +192,8 @@ export function PaneBackLink({
  *  so the tooltip's pointermove open path, and its keyboard focus path,
  *  can actually fire (#1015). The tooltip is set only where the state
  *  needs explaining -- the builtin rows' disabled-delete shutdown
- *  guidance in the skills, CLI, and agents panes -- absent everywhere
- *  else. */
+ *  guidance in the skills, CLI, and agents panes, and the MCP pane's
+ *  plugin-managed Edit / Delete guidance -- absent everywhere else. */
 export function RowActionButton({
   label,
   icon: Icon,
@@ -455,7 +455,7 @@ export function PaneHeader({
         className,
       )}
     >
-      <div className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-2">
         <h3
           className={
             size === "form"

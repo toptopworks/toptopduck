@@ -451,14 +451,16 @@ export function PluginsSection({
                     <span className="truncate text-sm font-medium">
                       {plugin.display_name}
                     </span>
-                    <NameBadge>{plugin.slug}</NameBadge>
-                    <NameBadge>
+                    {plugin.slug !== plugin.display_name && (
+                      <NameBadge>{plugin.slug}</NameBadge>
+                    )}
+                    <span className="text-muted-foreground shrink-0 font-mono text-xs">
                       <FormattedMessage
                         id="settings.plugins.version"
                         defaultMessage="v{version}"
                         values={{ version: plugin.version }}
                       />
-                    </NameBadge>
+                    </span>
                     {!plugin.enabled && (
                       <NameBadge>
                         <FormattedMessage

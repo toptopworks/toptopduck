@@ -476,7 +476,7 @@ export function PluginInstallDialog({
                       <p className="text-muted-foreground mb-1 text-sm">
                         <FormattedMessage
                           id="settings.plugins.installDialog.configHint"
-                          defaultMessage="Nothing is read from your environment by default. Check a variable to read it from the host environment during install."
+                          defaultMessage="Nothing is read by default; a checked variable is read only during install."
                         />
                       </p>
                       <McpConfigRequestList
