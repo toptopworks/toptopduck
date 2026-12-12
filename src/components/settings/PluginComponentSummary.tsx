@@ -5,7 +5,8 @@ import { NameBadge } from "./settings-chrome";
 
 /** The plugin row's component summary: the skill count ahead of the
  *  single-line name list, the MCP server count when the plugin has no
- *  skills, and nothing when it has no components at all (#1779). */
+ *  skills, and nothing when it has no components at all (#1779; #1781
+ *  supersedes the exclusive line with a dual-line summary). */
 export function PluginComponentSummary({
   components,
 }: {

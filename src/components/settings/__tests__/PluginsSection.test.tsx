@@ -275,7 +275,7 @@ describe("PluginsSection", () => {
     renderPane();
 
     const summary = await screen.findByTestId("plugin-summary");
-    expect(summary).toHaveTextContent("2 skills");
+    expect(summary.textContent?.startsWith("2 skills")).toBe(true);
     expect(screen.getByText("alpha-skill, beta-skill")).toBeTruthy();
     // Skills win the single summary line; the MCP count stays hidden.
     expect(summary).not.toHaveTextContent("MCP server");
@@ -312,6 +312,33 @@ describe("PluginsSection", () => {
 
     const summary = await screen.findByTestId("plugin-summary");
     expect(summary).toHaveTextContent("2 MCP servers");
+  });
+
+  it("renders the singular MCP server count (#1779)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("mcp-solo", "MCP Solo", {
+          plugin: {
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "web-search",
+                  server_id: "server-a",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+          },
+        }),
+      ],
+      error: null,
+    });
+    renderPane();
+
+    const summary = await screen.findByTestId("plugin-summary");
+    expect(summary).toHaveTextContent("1 MCP server");
   });
 
   it("renders no component summary when the plugin is empty (#1779)", async () => {
