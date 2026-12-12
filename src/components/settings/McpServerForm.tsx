@@ -477,7 +477,49 @@ export function McpServerForm({
     headerActions.remove(index);
   }
 
+  /** The save shell: the busy gate, the error reset, and a fatal step's
+   *  rejection landing on the form's error line. */
+  async function runSave(write: () => Promise<void>) {
+    setSaving(true);
+    setError(null);
+    try {
+      await write();
+    } catch (e) {
+      setError(fmtError(e, intl));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSave() {
+    // The secret faces every save carries: one value map per face (issue
+    // #901 — env secrets and header secrets go to distinct keychain
+    // accounts; JSON mode never writes keychain values) plus the recorded
+    // row deletions (issue #904 — only Form-mode row removals record
+    // names, so flips, pastes, and a pure JSON save clear nothing).
+    const faces: McpSecretFaces = {
+      envSecrets: mode === "form" ? collectSecretValues(envEntries) : {},
+      headerSecrets: mode === "form" ? collectSecretValues(headerEntries) : {},
+      deletedKeys: deletedSecretKeysRef.current,
+    };
+
+    // A plugin-owned server's save (#1781) builds no config at all: the
+    // plugin record owns the entry, so neither the draft nor the JSON checks
+    // below apply. Writing the credentials and probing is the whole save —
+    // an upsert would make the live config drift from the record and the
+    // repair path would pull it back.
+    if (isCredentialsOnly) {
+      await runSave(async () => {
+        const probeResult = await finalizeMcpCredentials(
+          initialServer,
+          faces,
+          { ipc: mcpIpc, formatError: (e) => fmtError(e, intl) },
+        );
+        onSaved(initialServer, probeResult);
+      });
+      return;
+    }
+
     // Build the draft from the active mode (no `enabled` — neither mode
     // edits it; the assembly below stamps the real value).
     let draft: McpServerDraft;
@@ -538,54 +580,25 @@ export function McpServerForm({
       return;
     }
 
-    // The secret faces the save carries: one value map per face (issue
-    // #901 — env secrets and header secrets go to distinct keychain
-    // accounts; JSON mode never writes keychain values) plus the recorded
-    // row deletions (issue #904 — only Form-mode row removals record
-    // names, so flips, pastes, and a pure JSON save clear nothing).
-    const faces: McpSecretFaces = {
-      envSecrets: mode === "form" ? collectSecretValues(envEntries) : {},
-      headerSecrets: mode === "form" ? collectSecretValues(headerEntries) : {},
-      deletedKeys: deletedSecretKeysRef.current,
-    };
-
-    setSaving(true);
-    setError(null);
-    try {
-      if (isCredentialsOnly) {
-        // Plugin-owned server (#1781): write the credentials only. An upsert
-        // would make the live config drift from the plugin record and the
-        // repair path would pull it back, so the config entry is left
-        // untouched.
-        const probeResult = await finalizeMcpCredentials(initialServer, faces, {
+    await runSave(async () => {
+      // The five-step save orchestration — upsert → persist minted id →
+      // secret writes → deleted-account clears → probe — lives in the
+      // secret lifecycle species (issue #1115). A fatal step (upsert or a
+      // secret write) rejects into the shell's catch; clear and probe
+      // failures ride the probe result's error channel so the row surfaces
+      // them while the save still completes (C2).
+      const { finalized, probeResult } = await finalizeMcpServer(
+        config,
+        faces,
+        {
           ipc: mcpIpc,
           formatError: (e) => fmtError(e, intl),
-        });
-        onSaved(initialServer, probeResult);
-      } else {
-        // The five-step save orchestration — upsert → persist minted id →
-        // secret writes → deleted-account clears → probe — lives in the
-        // secret lifecycle species (issue #1115). A fatal step (upsert or a
-        // secret write) rejects into the catch below; clear and probe
-        // failures ride the probe result's error channel so the row surfaces
-        // them while the save still completes (C2).
-        const { finalized, probeResult } = await finalizeMcpServer(
-          config,
-          faces,
-          {
-            ipc: mcpIpc,
-            formatError: (e) => fmtError(e, intl),
-            onUpserted: (f) => setServerId(f.id),
-          },
-        );
-        // Hand the finalized config + probe result back to the list.
-        onSaved(finalized, probeResult);
-      }
-    } catch (e) {
-      setError(fmtError(e, intl));
-    } finally {
-      setSaving(false);
-    }
+          onUpserted: (f) => setServerId(f.id),
+        },
+      );
+      // Hand the finalized config + probe result back to the list.
+      onSaved(finalized, probeResult);
+    });
   }
 
   const title = isCredentialsOnly ? (
@@ -622,7 +635,7 @@ export function McpServerForm({
           isCredentialsOnly ? (
             <FormattedMessage
               id="settings.mcp.form.credentialsDescription"
-              defaultMessage="This server is managed by its plugin, so its configuration is read-only. You can update the stored credentials here; a plugin update may overwrite them."
+              defaultMessage="This server is managed by its plugin, so its configuration is read-only. You can update the stored credentials here; re-consenting to a plugin update may overwrite them."
             />
           ) : (
             <FormattedMessage
@@ -989,15 +1002,13 @@ function KvEditor({
   isSecretsOnly?: boolean;
 }) {
   const intl = useIntl();
-  const secretCount = entries.filter((entry) => entry.isSecret).length;
-  const [expanded, setExpanded] = useState(
-    (isSecretsOnly ? secretCount : entries.length) > 0,
-  );
   // The rows on screen, paired with their index in the full entry list so
-  // the remove action addresses the right entry.
+  // the remove action addresses the right entry. A credentials-only edit
+  // shows the declared secret rows alone.
   const rows = entries
     .map((entry, index) => ({ entry, index }))
     .filter(({ entry }) => !isSecretsOnly || entry.isSecret);
+  const [expanded, setExpanded] = useState(rows.length > 0);
 
   function handleExpandChange(next: boolean) {
     setExpanded(next);
@@ -1017,6 +1028,10 @@ function KvEditor({
         section: intl.formatMessage({
           id: "settings.mcp.form.headers",
           defaultMessage: "Request headers (optional)",
+        }),
+        credentialsSection: intl.formatMessage({
+          id: "settings.mcp.form.credentialsHeaders",
+          defaultMessage: "Stored request-header credentials",
         }),
         add: intl.formatMessage({
           id: "settings.mcp.form.headersAdd",
@@ -1056,6 +1071,10 @@ function KvEditor({
           id: "settings.mcp.form.envVars",
           defaultMessage: "Environment variables (optional)",
         }),
+        credentialsSection: intl.formatMessage({
+          id: "settings.mcp.form.credentialsEnv",
+          defaultMessage: "Stored environment credentials",
+        }),
         add: intl.formatMessage({
           id: "settings.form.envAdd",
           defaultMessage: "Add variable",
@@ -1091,21 +1110,9 @@ function KvEditor({
           ),
       };
 
-  const section = isSecretsOnly
-    ? isHeaders
-      ? intl.formatMessage({
-          id: "settings.mcp.form.credentialsHeaders",
-          defaultMessage: "Stored request-header credentials",
-        })
-      : intl.formatMessage({
-          id: "settings.mcp.form.credentialsEnv",
-          defaultMessage: "Stored environment credentials",
-        })
-    : L.section;
-
   return (
     <FoldHead
-      title={section}
+      title={isSecretsOnly ? L.credentialsSection : L.section}
       expanded={expanded}
       onExpandedChange={handleExpandChange}
       action={

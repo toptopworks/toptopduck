@@ -100,9 +100,10 @@ export function PluginsSection({
     null,
   );
   // Hard-delete uninstall (issue #1760, simplified by #1781): one direct
-  // confirmation. The row already shows the component sizes and credential
-  // count, and a plugin-owned server's credentials are editable in the MCP
-  // pane, so no preview round-trip precedes the confirm.
+  // confirmation. The row already shows the current version's component
+  // sizes and credential slots (ADR-0161 Decision 12), and a plugin-owned
+  // server's credentials are editable in the MCP pane, so no preview
+  // round-trip precedes the confirm.
   const [uninstallTarget, setUninstallTarget] =
     useState<PluginRecord | null>(null);
   // Anomaly repair / replacement / record reset (issue #1761).

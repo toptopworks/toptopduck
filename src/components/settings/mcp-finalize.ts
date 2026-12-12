@@ -179,11 +179,14 @@ export function withDormantEnv(
 }
 
 /** Clear the keychain accounts behind recorded deletions (issue #904),
- *  deduped and filtered against the finalized config's key names so a
- *  re-added name keeps its (possibly re-entered) value. A delete passes
- *  empty finalized lists — the server is gone, every recorded name clears.
- *  Non-fatal the way the probe is (C2): the upsert / config removal already
- *  committed; each failure is collected for the caller to surface. */
+ *  deduped and filtered against the `retained` key names so a re-added name
+ *  keeps its (possibly re-entered) value. The full save passes the finalized
+ *  config's key lists; the delete path (the server is gone) and the
+ *  credentials-only save (the plugin-owned config still declares the slot)
+ *  pass empty lists, so every recorded name clears. Non-fatal the way the
+ *  probe is (C2): the config write — or, on a credentials-only save, the
+ *  secret writes — already landed; each failure is collected for the caller
+ *  to surface. */
 async function clearAccounts(
   ipc: Pick<
     McpFinalizeIpc,
@@ -284,7 +287,8 @@ type McpSecretIpc = Pick<
 >;
 
 /** Steps 2-4 shared by the full save and the credentials-only save. The
- *  config entry is the write authority for the secret key names. */
+ *  config entry is the write authority for the secret key names; which
+ *  deleted names clear is the caller's `retained` set. */
 async function settleSecrets(
   server: McpServerConfig,
   faces: McpSecretFaces,

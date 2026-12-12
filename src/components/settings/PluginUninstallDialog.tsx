@@ -14,11 +14,11 @@ import { fmtError } from "../../lib/error-presentation";
 
 // The uninstall confirmation face (ADR-0161 Decision 12, issue #1760; #1781
 // dropped the preview round-trip): a single confirmation. The plugin row now
-// carries the component sizes and credential count, and the MCP pane can edit
-// a plugin-owned server's credentials in place, so the delete needs no impact
-// list of its own. It stays open on failure so a retry needs no reopen: the
-// confirm control is a plain Button, not AlertDialogAction, whose click
-// auto-closes the dialog.
+// carries the current version's component sizes and credential slots
+// (ADR-0161 Decision 12), and the MCP pane can edit a plugin-owned server's
+// credentials in place, so the delete needs no impact list of its own. It
+// stays open on failure so a retry needs no reopen: the confirm control is a
+// plain Button, not AlertDialogAction, whose click auto-closes the dialog.
 
 export function PluginUninstallDialog({
   displayName,

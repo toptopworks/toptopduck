@@ -215,10 +215,11 @@ export function McpSection({
     });
   }
 
-  /** Called by the form after upsert + secrets + probe complete. Syncs the
-   *  finalized config into React state, stores the probe result, and returns
-   *  to the list. Handles both onCommit rejection and resolve-to-error so
-   *  no failure path is silently swallowed (C3). */
+  /** Called by the form after its save — an upsert on a full save, none on
+   *  a credentials-only one — plus secrets and probe. Stores the probe
+   *  result and returns to the list; a full save also syncs the finalized
+   *  config into React state, handling both onCommit rejection and
+   *  resolve-to-error so no failure path is silently swallowed (C3). */
   async function handleFormSaved(
     finalized: McpServerConfig,
     probeResult: McpProbeResult,
@@ -704,7 +705,7 @@ function McpServerRow({
               {hasCredentials ? (
                 <FormattedMessage
                   id="settings.mcp.pluginCredentialHint"
-                  defaultMessage="Configuration managed by the plugin {name}. You can update stored credentials here; a plugin update may overwrite them."
+                  defaultMessage="Configuration managed by the plugin {name}. You can update stored credentials here; re-consenting to a plugin update may overwrite them."
                   values={{ name: owner }}
                 />
               ) : (

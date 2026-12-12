@@ -9,8 +9,9 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { McpSection } from "../McpSection";
 import { upsertMirror } from "../mcp-mirror";
 import { chooseOption, openSelect } from "./helpers";
-import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, setMcpServerSecret, upsertMcpServer } from "../../../api";
+import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, setMcpServerHeaderSecret, setMcpServerSecret, upsertMcpServer } from "../../../api";
 import type { AppConfig } from "../../../types/app-config";
+import type { PluginListing } from "../../../types/plugins";
 import type {
   DiscoveredServer,
   McpServerConfig,
@@ -57,6 +58,41 @@ function makeProbeResult(overrides: Partial<McpProbeResult> = {}): McpProbeResul
 
 function makeAppConfig(servers: McpServerConfig[]): AppConfig {
   return baseAppConfig({ mcp_servers: { servers } });
+}
+
+/** A listing whose one plugin owns `srv-1` under the display name "Data
+ *  Tools": the #1757 ownership annotation the MCP rows read. */
+function ownedListing(): PluginListing {
+  return {
+    plugins: [
+      {
+        plugin: {
+          id: "p",
+          slug: "data-tools",
+          display_name: "Data Tools",
+          source: { kind: "local", data: "/tmp/x" },
+          version: "0.1.0",
+          active_version: "0.1.0",
+          components: {
+            skills: [],
+            mcp_servers: [
+              {
+                declared_name: "github",
+                server_id: "srv-1",
+                declaration: null,
+                resolved: null,
+              },
+            ],
+          },
+          enabled: true,
+          content_digest: "",
+          previous: null,
+        },
+        anomaly: null,
+      },
+    ],
+    error: null,
+  };
 }
 
 // Empty-catalog English IntlProvider + QueryClient (retry: false) +
@@ -280,6 +316,73 @@ describe("McpSection (issue #387)", () => {
       ),
     );
     // The plugin record stays the config authority: no upsert, no commit.
+    expect(upsertMcpServer).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("keeps a plugin-owned remote server locked while only its dormant env face holds credentials (#1781)", async () => {
+    // The editable face follows the transport: a remote row's env face is
+    // dormant (#901), so it alone must not open the credential editor.
+    vi.mocked(listPlugins).mockResolvedValue(ownedListing());
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([
+          makeServer({
+            transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+            keychain_env_keys: ["LEGACY_TOKEN"],
+          }),
+        ])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    ).toBeDisabled();
+  });
+
+  it("edits a plugin-owned remote server's header credentials without touching its config (#1781)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(ownedListing());
+    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
+    const onCommit = vi.fn();
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([
+          makeServer({
+            transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+            keychain_env_keys: ["LEGACY_TOKEN"],
+            keychain_header_keys: ["Authorization"],
+          }),
+        ])}
+        onCommit={onCommit}
+      />,
+    );
+    await screen.findByText("Plugin: Data Tools");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    );
+    expect(await screen.findByText("Edit stored credentials")).toBeInTheDocument();
+    // Only the header face is on screen; the dormant env face never shows.
+    expect(screen.getByText("Stored request-header credentials")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Stored environment credentials"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("URL")).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Header value (row 1)"), {
+      target: { value: "Bearer new" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() =>
+      expect(setMcpServerHeaderSecret).toHaveBeenCalledWith(
+        "srv-1",
+        "Authorization",
+        "Bearer new",
+      ),
+    );
+    // The dormant env credential never writes; the config never commits.
+    expect(setMcpServerSecret).not.toHaveBeenCalled();
     expect(upsertMcpServer).not.toHaveBeenCalled();
     expect(onCommit).not.toHaveBeenCalled();
   });

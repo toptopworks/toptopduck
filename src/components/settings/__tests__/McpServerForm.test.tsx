@@ -1243,4 +1243,76 @@ describe("McpServerForm (issue #388)", () => {
     );
     expect(upsertMcpServer).not.toHaveBeenCalled();
   });
+
+  it("edits a plugin-owned remote server through its header credentials only (#1781)", async () => {
+    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
+    // A legacy remote row: the env face is dormant (#901) and never shows.
+    const server = makeServer({
+      transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+      keychain_header_keys: ["Authorization"],
+    });
+    renderWithProviders(
+      <McpServerForm
+        initialServer={server}
+        isEdit={true}
+        isCredentialsOnly
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Edit stored credentials")).toBeInTheDocument();
+    expect(screen.getByLabelText("URL")).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Type" })).toBeDisabled();
+    expect(screen.queryByText("Add header")).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue("API_KEY")).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue("Authorization")).toHaveAttribute("readonly");
+
+    fireEvent.change(screen.getByLabelText("Header value (row 1)"), {
+      target: { value: "Bearer new" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() =>
+      expect(setMcpServerHeaderSecret).toHaveBeenCalledWith(
+        "srv-1",
+        "Authorization",
+        "Bearer new",
+      ),
+    );
+    // The dormant env credential never writes, and nothing upserts.
+    expect(setMcpServerSecret).not.toHaveBeenCalled();
+    expect(upsertMcpServer).not.toHaveBeenCalled();
+    expect(probeMcpServer).toHaveBeenCalledWith(server);
+  });
+
+  it("clears a deleted header credential of a plugin-owned remote server (#1781)", async () => {
+    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
+    renderWithProviders(
+      <McpServerForm
+        initialServer={makeServer({
+          transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+          keychain_header_keys: ["Authorization"],
+        })}
+        isEdit={true}
+        isCredentialsOnly
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove header (row 1)" }));
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() =>
+      expect(clearMcpServerHeaderSecret).toHaveBeenCalledWith(
+        "srv-1",
+        "Authorization",
+      ),
+    );
+    // The config still declares the slot, yet the account clears; the
+    // dormant env credential stays and nothing upserts.
+    expect(clearMcpServerSecret).not.toHaveBeenCalled();
+    expect(upsertMcpServer).not.toHaveBeenCalled();
+  });
 });
