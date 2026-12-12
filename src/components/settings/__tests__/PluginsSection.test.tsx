@@ -447,6 +447,45 @@ describe("PluginsSection", () => {
     ).not.toBeDisabled();
   });
 
+  it("renders the up-to-date result as a success chip and clears it on the next check (#1780)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    let resolveFirst!: (check: PluginUpdateCheck) => void;
+    let resolveSecond!: (check: PluginUpdateCheck) => void;
+    vi.mocked(checkPluginUpdate)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+    resolveFirst(updateCheck({ available: false, new_version: "0.1.0" }));
+
+    const upToDate = await screen.findByText("Up to date");
+    const chip = upToDate.closest("[data-slot='name-badge']");
+    expect(chip).not.toBeNull();
+    // The success variant's green face is the state, not just any chip.
+    expect(chip).toHaveClass("bg-green-500/10");
+    expect(chip?.querySelector("svg")).toHaveClass("lucide-check");
+
+    // The next check retires the chip while it runs.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check Data Tools for updates" }),
+    );
+    await waitFor(() => expect(screen.queryByText("Up to date")).toBeNull());
+    expect(screen.getByText("Checking for updates…")).toBeTruthy();
+    resolveSecond(updateCheck({ available: false, new_version: "0.1.0" }));
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+  });
+
   it("surfaces a failed update check on the row error line (#1773)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
     vi.mocked(checkPluginUpdate).mockRejectedValue(
