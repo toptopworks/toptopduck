@@ -101,9 +101,6 @@ export function SkillRow({
           <NameBadge>
             <AcquiredLabel acquired={skill.acquired} />
           </NameBadge>
-          {skill.plugin !== null && (
-            <NameBadge>{skill.plugin.display_name}</NameBadge>
-          )}
           {pluginDisabled && (
             <NameBadge>
               <FormattedMessage

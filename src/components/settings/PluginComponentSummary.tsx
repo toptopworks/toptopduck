@@ -21,6 +21,12 @@ export function PluginComponentSummary({
     return null;
   }
 
+  // One comma-joined name line per kind, shared by the hover hint and the
+  // row text.
+  const skillNames = skills.map((component) => component.name).join(", ");
+  const serverNames = mcpServers
+    .map((component) => component.declared_name)
+    .join(", ");
   // The declared credential slots, one `server: key` line per key. `resolved`
   // is null for a record written before the server config was retained; such a
   // server counts as zero slots.
@@ -46,8 +52,8 @@ export function PluginComponentSummary({
               values={{ count: skills.length }}
             />
           </NameBadge>
-          <span className="min-w-0 truncate">
-            {skills.map((component) => component.name).join(", ")}
+          <span className="min-w-0 truncate font-mono" title={skillNames}>
+            {skillNames}
           </span>
         </p>
       )}
@@ -61,14 +67,13 @@ export function PluginComponentSummary({
               values={{ count: mcpServers.length }}
             />
           </NameBadge>
-          <span className="min-w-0 truncate">
-            {mcpServers
-              .map((component) => component.declared_name)
-              .join(", ")}
+          <span className="min-w-0 truncate font-mono" title={serverNames}>
+            {serverNames}
           </span>
           {credentialRows.length > 0 && (
             <span
-              className="ml-auto flex shrink-0 items-center gap-1"
+              data-testid="plugin-credentials"
+              className="flex shrink-0 items-center gap-1"
               title={credentialRows.join("\n")}
             >
               <KeyRound className="size-3" aria-hidden />

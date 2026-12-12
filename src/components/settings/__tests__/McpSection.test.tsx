@@ -95,6 +95,10 @@ function ownedListing(): PluginListing {
   };
 }
 
+// The lock reason the greyed Edit / Delete carry on hover (#1785).
+const MANAGED_HINT =
+  "Installed by a plugin; manage it from the Plugins page.";
+
 // Empty-catalog English IntlProvider + QueryClient (retry: false) +
 // TooltipProvider (mirrors App ancestor — McpServerRow now uses Tooltip).
 function renderWithProviders(ui: ReactElement) {
@@ -162,7 +166,7 @@ describe("McpSection (issue #387)", () => {
     vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
   });
 
-  it("annotates a plugin-installed server with its owner (#1757)", async () => {
+  it("badges a plugin-installed server with the shared plugin chip (#1757)", async () => {
     vi.mocked(listPlugins).mockResolvedValue({
       plugins: [
         {
@@ -199,7 +203,7 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
   });
 
   it("locks edit and delete for a plugin-owned server (#1761)", async () => {
@@ -242,16 +246,29 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+    // The locked Edit / Delete ride the #1015 hoverable-inert posture: the
+    // guidance tooltip keeps them hoverable, so the lock reads aria-disabled.
     expect(
       screen.getByRole("button", { name: "Edit server My Server" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
     expect(
       screen.getByRole("button", { name: "Delete server My Server" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
     expect(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
     ).not.toBeDisabled();
+    // The collapsed row face stays clean: name, ownership chip, transport.
+    expect(screen.getByTestId("mcp-server-row-srv-1")).toHaveTextContent(
+      /^My ServerPluginstdio · \/bin\/mcp-server$/,
+    );
+    // The lock reason rides the hoverable-inert tooltip (#1015 posture):
+    // Radix opens on pointermove, delayDuration is 0 under the provider.
+    fireEvent.pointerMove(
+      screen.getByRole("button", { name: "Delete server My Server" }),
+      { pointerType: "mouse" },
+    );
+    expect(await screen.findByText(MANAGED_HINT)).toBeInTheDocument();
   });
 
   it("edits a plugin-owned server's credentials without touching its config (#1781)", async () => {
@@ -296,7 +313,7 @@ describe("McpSection (issue #387)", () => {
       />,
     );
 
-    await screen.findByText("Plugin: Data Tools");
+    await screen.findByText("Plugin");
     // A stored credential slot re-enables the edit path, in credentials mode.
     fireEvent.click(
       screen.getByRole("button", { name: "Edit server My Server" }),
@@ -335,10 +352,13 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Edit server My Server" }),
-    ).toBeDisabled();
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+    // Locked = the #1015 hoverable-inert posture (aria-disabled), since the
+    // grey Edit explains itself on hover.
+    const edit = screen.getByRole("button", { name: "Edit server My Server" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    fireEvent.pointerMove(edit, { pointerType: "mouse" });
+    expect(await screen.findByText(MANAGED_HINT)).toBeInTheDocument();
   });
 
   it("edits a plugin-owned remote server's header credentials without touching its config (#1781)", async () => {
@@ -357,7 +377,7 @@ describe("McpSection (issue #387)", () => {
         onCommit={onCommit}
       />,
     );
-    await screen.findByText("Plugin: Data Tools");
+    await screen.findByText("Plugin");
     fireEvent.click(
       screen.getByRole("button", { name: "Edit server My Server" }),
     );

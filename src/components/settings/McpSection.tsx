@@ -631,6 +631,13 @@ function McpServerRow({
       ? server.keychain_env_keys.length > 0
       : server.keychain_header_keys.length > 0;
   const canEdit = owner === undefined || hasCredentials;
+  // One read feeds the two disabled-button tooltips: a plugin-owned row's grey
+  // Edit / Delete answers itself on hover (the #1015 hoverable-inert posture),
+  // replacing the explanation the row face used to carry permanently.
+  const managedHint = intl.formatMessage({
+    id: "settings.mcp.pluginManagedHint",
+    defaultMessage: "Installed by a plugin; manage it from the Plugins page.",
+  });
   return (
     <div
       data-testid={`mcp-server-row-${server.id}`}
@@ -675,9 +682,8 @@ function McpServerRow({
             {owner !== undefined && (
               <NameBadge>
                 <FormattedMessage
-                  id="settings.mcp.ownedByPlugin"
-                  defaultMessage="Plugin: {name}"
-                  values={{ name: owner }}
+                  id="common.plugin"
+                  defaultMessage="Plugin"
                 />
               </NameBadge>
             )}
@@ -700,23 +706,6 @@ function McpServerRow({
               ? server.transport.url
               : server.transport.command}
           </div>
-          {owner !== undefined && (
-            <p className="text-muted-foreground mt-1 text-xs">
-              {hasCredentials ? (
-                <FormattedMessage
-                  id="settings.mcp.pluginCredentialHint"
-                  defaultMessage="Configuration managed by the plugin {name}. You can update stored credentials here; re-consenting to a plugin update may overwrite them."
-                  values={{ name: owner }}
-                />
-              ) : (
-                <FormattedMessage
-                  id="settings.mcp.pluginManagedHint"
-                  defaultMessage="Managed by the plugin {name}. To change it, uninstall or reinstall it from Settings › Plugins."
-                  values={{ name: owner }}
-                />
-              )}
-            </p>
-          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -756,6 +745,7 @@ function McpServerRow({
 
           <RowActionButton
             disabled={toggling || !canEdit}
+            tooltip={!canEdit ? managedHint : undefined}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.editLabel",
@@ -770,6 +760,7 @@ function McpServerRow({
           <RowActionButton
             destructive
             disabled={toggling || owner !== undefined}
+            tooltip={owner !== undefined ? managedHint : undefined}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.deleteLabel",

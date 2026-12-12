@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "react-intl";
 
 import { PluginsSection } from "../PluginsSection";
+import { PluginUninstallDialog } from "../PluginUninstallDialog";
 import { TooltipProvider } from "../../ui/tooltip";
 import * as dialogPlugin from "@tauri-apps/plugin-dialog";
 import {
@@ -37,6 +38,7 @@ import type {
   PluginRecord,
   PluginUpdateCheck,
 } from "../../../types/plugins";
+import { renderSettings } from "./helpers";
 
 // The pane drives everything through IPC + the directory picker; mock both so
 // the test never touches Tauri.
@@ -245,6 +247,18 @@ describe("PluginsSection", () => {
     expect(screen.getByText("sql-coach")).toBeTruthy();
   });
 
+  it("hides the slug chip when it repeats the display name (#1785)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [pluginEntry("github", "github")],
+      error: null,
+    });
+    renderPane();
+    expect(await screen.findByText("github")).toBeTruthy();
+    // A chip would duplicate the name verbatim; only the title span
+    // carries it.
+    expect(screen.getAllByText("github")).toHaveLength(1);
+  });
+
   it("shows skills and MCP servers on separate lines (#1779, #1781)", async () => {
     vi.mocked(listPlugins).mockResolvedValue({
       plugins: [
@@ -319,7 +333,9 @@ describe("PluginsSection", () => {
     renderPane();
 
     const badge = await screen.findByText("2 credentials");
-    expect(badge.closest("[title]")).toHaveAttribute(
+    expect(
+      badge.closest("[data-testid='plugin-credentials']"),
+    ).toHaveAttribute(
       "title",
       "web-search: API_KEY\nweb-search: X-TOKEN",
     );
@@ -357,7 +373,9 @@ describe("PluginsSection", () => {
     const summary = await screen.findByTestId("plugin-summary");
     expect(summary).toHaveTextContent("2 MCP servers");
     // No credential slots (resolved = null) -> no credential badge.
-    expect(summary.querySelector("[title]")).toBeNull();
+    expect(
+      summary.querySelector("[data-testid='plugin-credentials']"),
+    ).toBeNull();
     expect(screen.queryByText(/credential/)).toBeNull();
   });
 
@@ -1012,6 +1030,21 @@ describe("PluginsSection", () => {
 
     expect(await screen.findByText("Needs configuration")).toBeTruthy();
     expect(screen.getByText(/npx -y gh/)).toBeTruthy();
+    // The section hint and each row carry the shortened copy: the hint
+    // states the default, and every row leads with the variable it reads
+    // with the server/key metadata and the secret tail trailing muted
+    // (#1785).
+    expect(
+      screen.getByText(
+        "Nothing is read by default; a checked variable is read only during install.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByLabelText(/GITHUB_TOKEN/).closest("label")?.textContent).toBe(
+      "$TOKEN · for github: GITHUB_TOKEN · stored in the system credential store",
+    );
+    expect(screen.getByLabelText(/X-Trace/).closest("label")?.textContent).toBe(
+      "$TRACE · for github: X-Trace",
+    );
 
     // The install button is enabled on an MCP-only package, and only the
     // checked request travels to the backend.
@@ -1466,6 +1499,28 @@ describe("PluginsSection", () => {
     await waitFor(() => expect(invalidateSkills).toHaveBeenCalled());
     await waitFor(() => expect(onAppConfigChanged).toHaveBeenCalled());
     expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+  });
+
+  it("renders the uninstall description as one paragraph from the en catalog (#1785)", () => {
+    // The catalog is the shipped carrier: its en copy ends in the space that
+    // joins warning and reassurance, so the pin reads the real en-US wording.
+    renderSettings(
+      <PluginUninstallDialog
+        displayName="Data Tools"
+        isPending={false}
+        error={null}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("alertdialog");
+    const description = within(dialog).getByText(/Permanently deletes the plugin's files/);
+    expect(description.tagName).toBe("P");
+    expect(description.textContent).toBe(
+      "Permanently deletes the plugin's files, MCP servers, and stored credentials. This cannot be undone. MCP servers you added yourself, account sessions, and skills outside this plugin are not affected.",
+    );
+    // The reassurance rides the same paragraph, not a second one beside it.
+    expect(dialog.querySelectorAll("p")).toHaveLength(1);
   });
 
   it("writes nothing when the uninstall confirmation is canceled (#1760)", async () => {
