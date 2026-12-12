@@ -3,6 +3,7 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  Check,
   GitBranch,
   History,
   PackagePlus,
@@ -485,11 +486,16 @@ export function PluginsSection({
                     </p>
                   )}
                   {upToDateIds[plugin.id] === true && (
-                    <p className="text-muted-foreground mt-1 text-xs">
-                      <FormattedMessage
-                        id="settings.plugins.upToDate"
-                        defaultMessage="Up to date"
-                      />
+                    <p className="mt-1 text-xs">
+                      <NameBadge variant="success">
+                        <span className="inline-flex items-center gap-1">
+                          <Check className="size-3" aria-hidden />
+                          <FormattedMessage
+                            id="settings.plugins.upToDate"
+                            defaultMessage="Up to date"
+                          />
+                        </span>
+                      </NameBadge>
                     </p>
                   )}
                   {rowErrors[plugin.id] !== undefined && (
