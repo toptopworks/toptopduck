@@ -11,7 +11,7 @@ import { skillEntry } from "../../../test-fixtures";
 // label alone (#1785 retired the display-name badge; the qualified id
 // names the runtime identity).
 describe("SkillRow plugin badge", () => {
-  it("renders the plugin badge from the row's plugin ref", () => {
+  it("marks a plugin-acquired skill with the acquired label alone", () => {
     render(
       <IntlProvider locale="en">
         <TooltipProvider>

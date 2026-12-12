@@ -49,7 +49,7 @@ export function McpConfigRequestList({
                       {" · "}
                       <FormattedMessage
                         id="settings.plugins.installDialog.configSecret"
-                        defaultMessage="stored in the system keychain"
+                        defaultMessage="stored in the system credential store"
                       />
                     </>
                   )}

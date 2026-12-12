@@ -95,6 +95,10 @@ function ownedListing(): PluginListing {
   };
 }
 
+// The lock reason the greyed Edit / Delete carry on hover (#1785).
+const MANAGED_HINT =
+  "Installed by a plugin; manage it from the Plugins page.";
+
 // Empty-catalog English IntlProvider + QueryClient (retry: false) +
 // TooltipProvider (mirrors App ancestor — McpServerRow now uses Tooltip).
 function renderWithProviders(ui: ReactElement) {
@@ -162,7 +166,7 @@ describe("McpSection (issue #387)", () => {
     vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
   });
 
-  it("annotates a plugin-installed server with its owner (#1757)", async () => {
+  it("badges a plugin-installed server with the shared plugin chip (#1757)", async () => {
     vi.mocked(listPlugins).mockResolvedValue({
       plugins: [
         {
@@ -254,6 +258,17 @@ describe("McpSection (issue #387)", () => {
     expect(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
     ).not.toBeDisabled();
+    // The collapsed row face stays clean: name, ownership chip, transport.
+    expect(screen.getByTestId("mcp-server-row-srv-1")).toHaveTextContent(
+      /^My ServerPluginstdio · \/bin\/mcp-server$/,
+    );
+    // The lock reason rides the hoverable-inert tooltip (#1015 posture):
+    // Radix opens on pointermove, delayDuration is 0 under the provider.
+    fireEvent.pointerMove(
+      screen.getByRole("button", { name: "Delete server My Server" }),
+      { pointerType: "mouse" },
+    );
+    expect(await screen.findByText(MANAGED_HINT)).toBeInTheDocument();
   });
 
   it("edits a plugin-owned server's credentials without touching its config (#1781)", async () => {
@@ -340,9 +355,10 @@ describe("McpSection (issue #387)", () => {
     expect(await screen.findByText("Plugin")).toBeInTheDocument();
     // Locked = the #1015 hoverable-inert posture (aria-disabled), since the
     // grey Edit explains itself on hover.
-    expect(
-      screen.getByRole("button", { name: "Edit server My Server" }),
-    ).toHaveAttribute("aria-disabled", "true");
+    const edit = screen.getByRole("button", { name: "Edit server My Server" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    fireEvent.pointerMove(edit, { pointerType: "mouse" });
+    expect(await screen.findByText(MANAGED_HINT)).toBeInTheDocument();
   });
 
   it("edits a plugin-owned remote server's header credentials without touching its config (#1781)", async () => {

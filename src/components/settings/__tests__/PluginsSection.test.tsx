@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "react-intl";
 
 import { PluginsSection } from "../PluginsSection";
+import { PluginUninstallDialog } from "../PluginUninstallDialog";
 import { TooltipProvider } from "../../ui/tooltip";
 import * as dialogPlugin from "@tauri-apps/plugin-dialog";
 import {
@@ -37,6 +38,7 @@ import type {
   PluginRecord,
   PluginUpdateCheck,
 } from "../../../types/plugins";
+import { renderSettings } from "./helpers";
 
 // The pane drives everything through IPC + the directory picker; mock both so
 // the test never touches Tauri.
@@ -1028,6 +1030,21 @@ describe("PluginsSection", () => {
 
     expect(await screen.findByText("Needs configuration")).toBeTruthy();
     expect(screen.getByText(/npx -y gh/)).toBeTruthy();
+    // The section hint and each row carry the shortened copy: the hint
+    // states the default, and every row leads with the variable it reads
+    // with the server/key metadata and the secret tail trailing muted
+    // (#1785).
+    expect(
+      screen.getByText(
+        "Nothing is read by default; a checked variable is read only during install.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByLabelText(/GITHUB_TOKEN/).closest("label")?.textContent).toBe(
+      "$TOKEN · for github: GITHUB_TOKEN · stored in the system credential store",
+    );
+    expect(screen.getByLabelText(/X-Trace/).closest("label")?.textContent).toBe(
+      "$TRACE · for github: X-Trace",
+    );
 
     // The install button is enabled on an MCP-only package, and only the
     // checked request travels to the backend.
@@ -1482,6 +1499,28 @@ describe("PluginsSection", () => {
     await waitFor(() => expect(invalidateSkills).toHaveBeenCalled());
     await waitFor(() => expect(onAppConfigChanged).toHaveBeenCalled());
     expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+  });
+
+  it("renders the uninstall description as one paragraph from the en catalog (#1785)", () => {
+    // The catalog is the shipped carrier: its en copy ends in the space that
+    // joins warning and reassurance, so the pin reads the real en-US wording.
+    renderSettings(
+      <PluginUninstallDialog
+        displayName="Data Tools"
+        isPending={false}
+        error={null}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("alertdialog");
+    const description = within(dialog).getByText(/Permanently deletes the plugin's files/);
+    expect(description.tagName).toBe("P");
+    expect(description.textContent).toBe(
+      "Permanently deletes the plugin's files, MCP servers, and stored credentials. This cannot be undone. MCP servers you added yourself, account sessions, and skills outside this plugin are not affected.",
+    );
+    // The reassurance rides the same paragraph, not a second one beside it.
+    expect(dialog.querySelectorAll("p")).toHaveLength(1);
   });
 
   it("writes nothing when the uninstall confirmation is canceled (#1760)", async () => {

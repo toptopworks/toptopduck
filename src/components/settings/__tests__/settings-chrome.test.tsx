@@ -156,12 +156,14 @@ describe("RowActionButton", () => {
     // events, so the disabled-and-explained action switches to aria-disabled
     // -- hoverable, focusable, click-inert through the absent handler -- and
     // the hover opens the guidance.
+    const onClick = vi.fn();
     renderSettings(
       <RowActionButton
         label="Delete skill pandoc"
         icon={Trash2}
         disabled
         tooltip="System skills cannot be deleted; disable the skill instead"
+        onClick={onClick}
       />,
     );
     const inert = screen.getByRole("button", { name: "Delete skill pandoc" });
@@ -171,6 +173,10 @@ describe("RowActionButton", () => {
     expect(tooltip.textContent).toBe(
       "System skills cannot be deleted; disable the skill instead",
     );
+    // Click-inert through the absent handler: with the native attribute gone,
+    // the dropped onClick is what keeps the disabled action inert.
+    fireEvent.click(inert);
+    expect(onClick).not.toHaveBeenCalled();
   });
 });
 
