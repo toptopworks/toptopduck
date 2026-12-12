@@ -14,7 +14,6 @@ import {
 import {
   checkPluginUpdate,
   listPlugins,
-  previewPluginUninstall,
   repairPlugin,
   resetPluginRecord,
   rollbackPlugin,
@@ -39,7 +38,6 @@ import { invalidateSkills } from "../../skills/registry";
 import type {
   PluginListing,
   PluginRecord,
-  PluginUninstallImpact,
   PluginUpdateCheck,
 } from "../../types/plugins";
 import {
@@ -101,11 +99,13 @@ export function PluginsSection({
   const [rollbackTarget, setRollbackTarget] = useState<PluginRecord | null>(
     null,
   );
-  // Hard-delete uninstall (issue #1760): the confirm dialog opens only after
-  // the backend returns the impact list, so the user reviews names before
-  // anything is written. The impact itself carries the plugin's identity.
+  // Hard-delete uninstall (issue #1760, simplified by #1781): one direct
+  // confirmation. The row already shows the current version's component
+  // sizes and credential slots (ADR-0161 Decision 12), and a plugin-owned
+  // server's credentials are editable in the MCP pane, so no preview
+  // round-trip precedes the confirm.
   const [uninstallTarget, setUninstallTarget] =
-    useState<PluginUninstallImpact | null>(null);
+    useState<PluginRecord | null>(null);
   // Anomaly repair / replacement / record reset (issue #1761).
   const [reinstallChoice, setReinstallChoice] =
     useState<PluginRecord | null>(null);
@@ -256,25 +256,6 @@ export function PluginsSection({
       // The plugin directory may already be gone even though the record
       // survived; refresh the row's load diagnosis.
       void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
-    },
-  });
-  // The uninstall preview is read-only; its failure lands on the row like a
-  // failed check, while a delete failure stays inside the dialog so the user
-  // can retry without reopening it.
-  const previewUninstallMutation = useMutation({
-    mutationFn: previewPluginUninstall,
-    onMutate: (id: string) =>
-      setRowErrors((prev) => clearEntry(prev, id)),
-    onSuccess: (impact) => {
-      // Drop any failure text left from a previous attempt before reopening.
-      uninstallMutation.reset();
-      setUninstallTarget(impact);
-    },
-    onError: (previewError, id) => {
-      setRowErrors((prev) => ({
-        ...prev,
-        [id]: fmtError(previewError, intl),
-      }));
     },
   });
   function refreshAfterUpdate() {
@@ -569,10 +550,7 @@ export function PluginsSection({
                   )}
                   <RowActionButton
                     destructive
-                    disabled={
-                      previewUninstallMutation.isPending ||
-                      uninstallMutation.isPending
-                    }
+                    disabled={uninstallMutation.isPending}
                     label={intl.formatMessage(
                       {
                         id: "settings.plugins.uninstallLabel",
@@ -581,7 +559,12 @@ export function PluginsSection({
                       { name: plugin.display_name },
                     )}
                     icon={Trash2}
-                    onClick={() => previewUninstallMutation.mutate(plugin.id)}
+                    onClick={() => {
+                      // Drop any failure text left from a previous attempt
+                      // before reopening.
+                      uninstallMutation.reset();
+                      setUninstallTarget(plugin);
+                    }}
                   />
                 </div>
               </div>
@@ -770,10 +753,10 @@ export function PluginsSection({
 
       {uninstallTarget !== null && (
         <PluginUninstallDialog
-          impact={uninstallTarget}
+          displayName={uninstallTarget.display_name}
           isPending={uninstallMutation.isPending}
           error={uninstallMutation.error}
-          onConfirm={() => uninstallMutation.mutate(uninstallTarget.plugin_id)}
+          onConfirm={() => uninstallMutation.mutate(uninstallTarget.id)}
           onCancel={() => setUninstallTarget(null)}
         />
       )}

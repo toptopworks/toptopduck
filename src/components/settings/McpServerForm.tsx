@@ -43,6 +43,7 @@ import {
 } from "./settings-chrome";
 import {
   collectSecretValues,
+  finalizeMcpCredentials,
   finalizeMcpServer,
   headerFaceOf,
   partitionKvEntries,
@@ -112,6 +113,10 @@ export type McpServerFormProps = {
   onSaved: (finalized: McpServerConfig, probeResult: McpProbeResult) => void;
   /** Return to the list without saving. */
   onCancel: () => void;
+  /** Plugin-owned server edit (#1781): the config is plugin-managed and
+   *  read-only; only the declared credential rows can be edited. The save
+   *  skips the upsert and never touches the config entry. */
+  isCredentialsOnly?: boolean;
 };
 
 type FormMode = "form" | "json";
@@ -175,6 +180,7 @@ export function McpServerForm({
   isEdit,
   onSaved,
   onCancel,
+  isCredentialsOnly = false,
 }: McpServerFormProps) {
   const intl = useIntl();
 
@@ -266,6 +272,9 @@ export function McpServerForm({
   // (sse/http) is required based on transport type. Disables the Add/Save
   // button until the minimum required fields are filled.
   const isFormValid = useMemo(() => {
+    // A credentials-only edit changes no config field, so there is nothing
+    // to validate; the server already exists with its plugin-owned values.
+    if (isCredentialsOnly) return true;
     if (mode === "json") {
       try {
         const c = normalizeJsonToConfig(JSON.parse(jsonText), serverId);
@@ -281,7 +290,16 @@ export function McpServerForm({
       displayName.trim() !== "" &&
       (transportType === "stdio" ? command.trim() !== "" : url.trim() !== "")
     );
-  }, [mode, jsonText, displayName, transportType, command, url, serverId]);
+  }, [
+    isCredentialsOnly,
+    mode,
+    jsonText,
+    displayName,
+    transportType,
+    command,
+    url,
+    serverId,
+  ]);
 
   // Build a McpServerDraft from the current form fields (no `enabled` — the
   // save below is the single assembly point that stamps it; #659). The
@@ -459,7 +477,49 @@ export function McpServerForm({
     headerActions.remove(index);
   }
 
+  /** The save shell: the busy gate, the error reset, and a fatal step's
+   *  rejection landing on the form's error line. */
+  async function runSave(write: () => Promise<void>) {
+    setSaving(true);
+    setError(null);
+    try {
+      await write();
+    } catch (e) {
+      setError(fmtError(e, intl));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSave() {
+    // The secret faces every save carries: one value map per face (issue
+    // #901 — env secrets and header secrets go to distinct keychain
+    // accounts; JSON mode never writes keychain values) plus the recorded
+    // row deletions (issue #904 — only Form-mode row removals record
+    // names, so flips, pastes, and a pure JSON save clear nothing).
+    const faces: McpSecretFaces = {
+      envSecrets: mode === "form" ? collectSecretValues(envEntries) : {},
+      headerSecrets: mode === "form" ? collectSecretValues(headerEntries) : {},
+      deletedKeys: deletedSecretKeysRef.current,
+    };
+
+    // A plugin-owned server's save (#1781) builds no config at all: the
+    // plugin record owns the entry, so neither the draft nor the JSON checks
+    // below apply. Writing the credentials and probing is the whole save —
+    // an upsert would make the live config drift from the record and the
+    // repair path would pull it back.
+    if (isCredentialsOnly) {
+      await runSave(async () => {
+        const probeResult = await finalizeMcpCredentials(
+          initialServer,
+          faces,
+          { ipc: mcpIpc, formatError: (e) => fmtError(e, intl) },
+        );
+        onSaved(initialServer, probeResult);
+      });
+      return;
+    }
+
     // Build the draft from the active mode (no `enabled` — neither mode
     // edits it; the assembly below stamps the real value).
     let draft: McpServerDraft;
@@ -520,24 +580,11 @@ export function McpServerForm({
       return;
     }
 
-    // The secret faces the save carries: one value map per face (issue
-    // #901 — env secrets and header secrets go to distinct keychain
-    // accounts; JSON mode never writes keychain values) plus the recorded
-    // row deletions (issue #904 — only Form-mode row removals record
-    // names, so flips, pastes, and a pure JSON save clear nothing).
-    const faces: McpSecretFaces = {
-      envSecrets: mode === "form" ? collectSecretValues(envEntries) : {},
-      headerSecrets: mode === "form" ? collectSecretValues(headerEntries) : {},
-      deletedKeys: deletedSecretKeysRef.current,
-    };
-
-    setSaving(true);
-    setError(null);
-    try {
+    await runSave(async () => {
       // The five-step save orchestration — upsert → persist minted id →
       // secret writes → deleted-account clears → probe — lives in the
       // secret lifecycle species (issue #1115). A fatal step (upsert or a
-      // secret write) rejects into the catch below; clear and probe
+      // secret write) rejects into the shell's catch; clear and probe
       // failures ride the probe result's error channel so the row surfaces
       // them while the save still completes (C2).
       const { finalized, probeResult } = await finalizeMcpServer(
@@ -551,14 +598,15 @@ export function McpServerForm({
       );
       // Hand the finalized config + probe result back to the list.
       onSaved(finalized, probeResult);
-    } catch (e) {
-      setError(fmtError(e, intl));
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
-  const title = isEdit ? (
+  const title = isCredentialsOnly ? (
+    <FormattedMessage
+      id="settings.mcp.form.credentialsTitle"
+      defaultMessage="Edit stored credentials"
+    />
+  ) : isEdit ? (
     <FormattedMessage
       id="settings.mcp.form.editTitle"
       defaultMessage="Edit MCP server"
@@ -584,38 +632,47 @@ export function McpServerForm({
         size="form"
         title={title}
         description={(
-          <FormattedMessage
-            id="settings.mcp.form.description"
-            defaultMessage="Set how this server connects. Secrets are kept in your system credential store and never appear in the config file."
-          />
+          isCredentialsOnly ? (
+            <FormattedMessage
+              id="settings.mcp.form.credentialsDescription"
+              defaultMessage="This server is managed by its plugin, so its configuration is read-only. You can update the stored credentials here; re-consenting to a plugin update may overwrite them."
+            />
+          ) : (
+            <FormattedMessage
+              id="settings.mcp.form.description"
+              defaultMessage="Set how this server connects. Secrets are kept in your system credential store and never appear in the config file."
+            />
+          )
         )}
-        action={(
-          <div className="flex items-center gap-2">
-            {/* Form / JSON toggle */}
-            <div className="bg-muted rounded-md flex p-0.5">
-              <ModeButton
-                active={mode === "form"}
-                disabled={saving}
-                onClick={() => handleSwitchMode("form")}
-              >
-                <FormattedMessage
-                  id="settings.mcp.form.modeForm"
-                  defaultMessage="Form"
-                />
-              </ModeButton>
-              <ModeButton
-                active={mode === "json"}
-                disabled={saving}
-                onClick={() => handleSwitchMode("json")}
-              >
-                <FormattedMessage
-                  id="settings.mcp.form.modeJson"
-                  defaultMessage="JSON"
-                />
-              </ModeButton>
+        action={
+          isCredentialsOnly ? undefined : (
+            <div className="flex items-center gap-2">
+              {/* Form / JSON toggle */}
+              <div className="bg-muted rounded-md flex p-0.5">
+                <ModeButton
+                  active={mode === "form"}
+                  disabled={saving}
+                  onClick={() => handleSwitchMode("form")}
+                >
+                  <FormattedMessage
+                    id="settings.mcp.form.modeForm"
+                    defaultMessage="Form"
+                  />
+                </ModeButton>
+                <ModeButton
+                  active={mode === "json"}
+                  disabled={saving}
+                  onClick={() => handleSwitchMode("json")}
+                >
+                  <FormattedMessage
+                    id="settings.mcp.form.modeJson"
+                    defaultMessage="JSON"
+                  />
+                </ModeButton>
+              </div>
             </div>
-          </div>
-        )}
+          )
+        }
       />
 
       <SettingsCard data-testid="mcp-server-form-card" className="divide-y-0">
@@ -645,6 +702,7 @@ export function McpServerForm({
             }}
             timeoutMs={timeoutMs}
             onTimeoutMs={setTimeoutMs}
+            isCredentialsOnly={isCredentialsOnly}
           />
         ) : (
           <JsonView
@@ -754,6 +812,8 @@ type FormViewProps = {
   headerActions: KvEntryActions;
   timeoutMs: string;
   onTimeoutMs: (v: string) => void;
+  /** Plugin-owned server (#1781): every config control is read-only. */
+  isCredentialsOnly: boolean;
 };
 
 function FormView({
@@ -773,6 +833,7 @@ function FormView({
   headerActions,
   timeoutMs,
   onTimeoutMs,
+  isCredentialsOnly,
 }: FormViewProps) {
   return (
     <>
@@ -790,6 +851,7 @@ function FormView({
         <Input
           id="mcp-display-name"
           value={displayName}
+          disabled={isCredentialsOnly}
           onChange={(e) => onDisplayName(e.target.value)}
           placeholder="my-mcp-server"
         />
@@ -810,7 +872,7 @@ function FormView({
           value={transportType}
           onValueChange={(v) => onTransportType(v as "stdio" | "sse" | "http")}
         >
-          <SelectTrigger id="mcp-transport">
+          <SelectTrigger id="mcp-transport" disabled={isCredentialsOnly}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -836,6 +898,7 @@ function FormView({
           id="mcp-timeout"
           type="number"
           value={timeoutMs}
+          disabled={isCredentialsOnly}
           onChange={(e) => onTimeoutMs(e.target.value)}
           placeholder="30000"
         />
@@ -857,6 +920,7 @@ function FormView({
             <Input
               id="mcp-command"
               value={command}
+              disabled={isCredentialsOnly}
               onChange={(e) => onCommand(e.target.value)}
               placeholder="npx"
             />
@@ -875,6 +939,7 @@ function FormView({
             <Input
               id="mcp-args"
               value={argsText}
+              disabled={isCredentialsOnly}
               onChange={(e) => onArgsText(e.target.value)}
               placeholder="-y @modelcontextprotocol/server_memory"
             />
@@ -895,6 +960,7 @@ function FormView({
           <Input
             id="mcp-url"
             value={url}
+            disabled={isCredentialsOnly}
             onChange={(e) => onUrl(e.target.value)}
             placeholder="https://mcp.example.com/mcp"
           />
@@ -902,12 +968,18 @@ function FormView({
       )}
 
       {transportType === "stdio" ? (
-        <KvEditor entries={envEntries} isHeaders={false} actions={envActions} />
+        <KvEditor
+          entries={envEntries}
+          isHeaders={false}
+          actions={envActions}
+          isSecretsOnly={isCredentialsOnly}
+        />
       ) : (
         <KvEditor
           entries={headerEntries}
           isHeaders
           actions={headerActions}
+          isSecretsOnly={isCredentialsOnly}
         />
       )}
     </>
@@ -920,19 +992,30 @@ function KvEditor({
   entries,
   isHeaders,
   actions,
+  isSecretsOnly = false,
 }: {
   entries: KvEntry[];
   isHeaders: boolean;
   actions: KvEntryActions;
+  /** Plugin-owned credential edit (#1781): only the declared secret rows,
+   *  key names read-only, no add control. */
+  isSecretsOnly?: boolean;
 }) {
   const intl = useIntl();
-  const [expanded, setExpanded] = useState(entries.length > 0);
+  // The rows on screen, paired with their index in the full entry list so
+  // the remove action addresses the right entry. A credentials-only edit
+  // shows the declared secret rows alone.
+  const rows = entries
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => !isSecretsOnly || entry.isSecret);
+  const [expanded, setExpanded] = useState(rows.length > 0);
 
   function handleExpandChange(next: boolean) {
     setExpanded(next);
     // Auto-add a blank row when expanding with no entries so the user has
-    // an immediate input to fill in.
-    if (next && entries.length === 0) {
+    // an immediate input to fill in. A credentials-only edit adds nothing:
+    // the plugin declares the slots.
+    if (!isSecretsOnly && next && entries.length === 0) {
       actions.add();
     }
   }
@@ -945,6 +1028,10 @@ function KvEditor({
         section: intl.formatMessage({
           id: "settings.mcp.form.headers",
           defaultMessage: "Request headers (optional)",
+        }),
+        credentialsSection: intl.formatMessage({
+          id: "settings.mcp.form.credentialsHeaders",
+          defaultMessage: "Stored request-header credentials",
         }),
         add: intl.formatMessage({
           id: "settings.mcp.form.headersAdd",
@@ -984,6 +1071,10 @@ function KvEditor({
           id: "settings.mcp.form.envVars",
           defaultMessage: "Environment variables (optional)",
         }),
+        credentialsSection: intl.formatMessage({
+          id: "settings.mcp.form.credentialsEnv",
+          defaultMessage: "Stored environment credentials",
+        }),
         add: intl.formatMessage({
           id: "settings.form.envAdd",
           defaultMessage: "Add variable",
@@ -1021,73 +1112,92 @@ function KvEditor({
 
   return (
     <FoldHead
-      title={L.section}
+      title={isSecretsOnly ? L.credentialsSection : L.section}
       expanded={expanded}
       onExpandedChange={handleExpandChange}
-      action={(
-        <Button type="button" variant="ghost" size="sm" onClick={actions.add}>
-          <Plus className="size-4" aria-hidden />
-          {L.add}
-        </Button>
-      )}
+      action={
+        isSecretsOnly ? undefined : (
+          <Button type="button" variant="ghost" size="sm" onClick={actions.add}>
+            <Plus className="size-4" aria-hidden />
+            {L.add}
+          </Button>
+        )
+      }
     >
-      {entries.length === 0 ? (
-        <p className="text-muted-foreground text-xs">{L.empty}</p>
+      {rows.length === 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {isSecretsOnly ? (
+            <FormattedMessage
+              id="settings.mcp.form.credentialsEmpty"
+              defaultMessage="No stored credentials."
+            />
+          ) : (
+            L.empty
+          )}
+        </p>
       ) : (
         <div className="space-y-1.5">
-          {entries.map((entry, i) => (
-            <div key={entry.id} className="flex items-center gap-2">
-              <Input
-                className="w-40 font-mono text-xs"
-                value={entry.key}
-                onChange={(e) =>
-                  actions.update(i, { key: e.target.value })}
-                placeholder={isHeaders ? "Header" : "KEY"}
-                aria-label={L.keyLabel(i + 1)}
-              />
-              <Input
-                className="flex-1 font-mono text-xs"
-                value={entry.value}
-                onChange={(e) =>
-                  actions.update(i, { value: e.target.value })}
-                placeholder={
-                  entry.isSecret
-                    ? intl.formatMessage({
-                        id: "settings.mcp.form.secretValuePlaceholder",
-                        defaultMessage: "Stored in credential store",
-                      })
-                    : "value"
-                }
-                type={entry.isSecret ? "password" : "text"}
-                aria-label={L.valueLabel(i + 1)}
-              />
-              <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
-                <input
-                  type="checkbox"
-                  checked={entry.isSecret}
+          {rows.map(({ entry, index: i }, rowIndex) => {
+            // Label by the visible position: a credentials-only edit hides the
+            // plain rows, so the original index would read as a gap.
+            const row = rowIndex + 1;
+            return (
+              <div key={entry.id} className="flex items-center gap-2">
+                <Input
+                  className="w-40 font-mono text-xs"
+                  value={entry.key}
+                  readOnly={isSecretsOnly}
                   onChange={(e) =>
-                    actions.update(i, { isSecret: e.target.checked })}
-                  className="size-3.5 cursor-pointer accent-primary"
-                  aria-label={intl.formatMessage(
-                    {
-                      id: "settings.mcp.form.envSecretLabel",
-                      defaultMessage: "Secret (row {row})",
-                    },
-                    { row: i + 1 },
-                  )}
+                    actions.update(i, { key: e.target.value })}
+                  placeholder={isHeaders ? "Header" : "KEY"}
+                  aria-label={L.keyLabel(row)}
                 />
-                <FormattedMessage
-                  id="settings.mcp.form.envSecret"
-                  defaultMessage="Secret"
+                <Input
+                  className="flex-1 font-mono text-xs"
+                  value={entry.value}
+                  onChange={(e) =>
+                    actions.update(i, { value: e.target.value })}
+                  placeholder={
+                    entry.isSecret
+                      ? intl.formatMessage({
+                          id: "settings.mcp.form.secretValuePlaceholder",
+                          defaultMessage: "Stored in credential store",
+                        })
+                      : "value"
+                  }
+                  type={entry.isSecret ? "password" : "text"}
+                  aria-label={L.valueLabel(row)}
                 />
-              </label>
-              <RowRemoveButton
-                label={L.removeLabel(i + 1)}
-                icon={Trash2}
-                onClick={() => actions.remove(i)}
-              />
-            </div>
-          ))}
+                {!isSecretsOnly && (
+                  <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={entry.isSecret}
+                      onChange={(e) =>
+                        actions.update(i, { isSecret: e.target.checked })}
+                      className="size-3.5 cursor-pointer accent-primary"
+                      aria-label={intl.formatMessage(
+                        {
+                          id: "settings.mcp.form.envSecretLabel",
+                          defaultMessage: "Secret (row {row})",
+                        },
+                        { row },
+                      )}
+                    />
+                    <FormattedMessage
+                      id="settings.mcp.form.envSecret"
+                      defaultMessage="Secret"
+                    />
+                  </label>
+                )}
+                <RowRemoveButton
+                  label={L.removeLabel(row)}
+                  icon={Trash2}
+                  onClick={() => actions.remove(i)}
+                />
+              </div>
+            );
+          })}
           {entries.some((entry) => entry.isSecret) && (
             <p className="text-muted-foreground text-xs">
               <FormattedMessage

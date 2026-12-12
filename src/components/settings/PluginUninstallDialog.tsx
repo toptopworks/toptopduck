@@ -11,22 +11,23 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { fmtError } from "../../lib/error-presentation";
-import type { PluginUninstallImpact } from "../../types/plugins";
 
-// The uninstall confirmation face (ADR-0161 Decision 12, issue #1760): lists
-// exactly what the hard delete removes (skills, plugin-owned MCP servers, the
-// keychain account NAMES -- never values) and requires an explicit confirm.
-// It stays open on failure so a retry needs no reopen: the confirm control is
-// a plain Button, not AlertDialogAction, whose click auto-closes the dialog.
+// The uninstall confirmation face (ADR-0161 Decision 12, issue #1760; #1781
+// dropped the preview round-trip): a single confirmation. The plugin row now
+// carries the current version's component sizes and credential slots
+// (ADR-0161 Decision 12), and the MCP pane can edit a plugin-owned server's
+// credentials in place, so the delete needs no impact list of its own. It
+// stays open on failure so a retry needs no reopen: the confirm control is a
+// plain Button, not AlertDialogAction, whose click auto-closes the dialog.
 
 export function PluginUninstallDialog({
-  impact,
+  displayName,
   isPending,
   error,
   onConfirm,
   onCancel,
 }: {
-  impact: PluginUninstallImpact;
+  displayName: string;
   isPending: boolean;
   error: unknown;
   onConfirm: () => void;
@@ -40,13 +41,13 @@ export function PluginUninstallDialog({
         if (!next && !isPending) onCancel();
       }}
     >
-      <AlertDialogContent className="flex max-h-[85vh] flex-col gap-4">
-        <AlertDialogHeader className="shrink-0">
+      <AlertDialogContent>
+        <AlertDialogHeader>
           <AlertDialogTitle>
             <FormattedMessage
               id="settings.plugins.uninstallTitle"
               defaultMessage="Uninstall plugin {name}?"
-              values={{ name: impact.display_name }}
+              values={{ name: displayName }}
             />
           </AlertDialogTitle>
           <AlertDialogDescription>
@@ -57,78 +58,20 @@ export function PluginUninstallDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-          {impact.skills.length > 0 && (
-            <section>
-              <p className="text-muted-foreground mb-2 text-xs font-semibold uppercase tracking-[0.05em]">
-                <FormattedMessage
-                  id="settings.plugins.uninstallSkillsHeading"
-                  defaultMessage="Skills that will be removed"
-                />
-                <span className="ml-1">({impact.skills.length})</span>
-              </p>
-              <ul className="border-border divide-border divide-y overflow-hidden rounded-md border">
-                {impact.skills.map((skill) => (
-                  <li key={skill} className="px-3 py-2 text-sm">
-                    {skill}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {impact.mcp_servers.length > 0 && (
-            <section>
-              <p className="text-muted-foreground mb-2 text-xs font-semibold uppercase tracking-[0.05em]">
-                <FormattedMessage
-                  id="settings.plugins.uninstallServersHeading"
-                  defaultMessage="MCP servers and credentials that will be removed"
-                />
-                <span className="ml-1">({impact.mcp_servers.length})</span>
-              </p>
-              <ul className="border-border divide-border divide-y overflow-hidden rounded-md border">
-                {impact.mcp_servers.map((server) => (
-                  <li key={server.declared_name} className="px-3 py-2 text-sm">
-                    <span className="font-medium">{server.declared_name}</span>
-                    {server.env_keys.length > 0 && (
-                      <span className="text-muted-foreground mt-0.5 block text-xs">
-                        <FormattedMessage
-                          id="settings.plugins.uninstallEnvKeys"
-                          defaultMessage="Environment: {keys}"
-                          values={{ keys: server.env_keys.join(", ") }}
-                        />
-                      </span>
-                    )}
-                    {server.header_keys.length > 0 && (
-                      <span className="text-muted-foreground mt-0.5 block text-xs">
-                        <FormattedMessage
-                          id="settings.plugins.uninstallHeaderKeys"
-                          defaultMessage="Headers: {keys}"
-                          values={{ keys: server.header_keys.join(", ") }}
-                        />
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          <p className="text-muted-foreground text-[0.82rem]">
-            <FormattedMessage
-              id="settings.plugins.uninstallKeep"
-              defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
-            />
-          </p>
-        </div>
+        <p className="text-muted-foreground text-[0.82rem]">
+          <FormattedMessage
+            id="settings.plugins.uninstallKeep"
+            defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
+          />
+        </p>
 
         {error !== null && (
-          <p className="text-destructive shrink-0 text-sm" role="alert">
+          <p className="text-destructive text-sm" role="alert">
             {fmtError(error, intl)}
           </p>
         )}
 
-        <AlertDialogFooter className="shrink-0">
+        <AlertDialogFooter>
           <AlertDialogCancel disabled={isPending} onClick={onCancel}>
             <FormattedMessage
               id="settings.plugins.updateDialog.cancel"

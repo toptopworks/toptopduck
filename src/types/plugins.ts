@@ -173,24 +173,6 @@ export interface PluginListing {
   error: PluginRecordError | null;
 }
 
-// One MCP server row in the uninstall impact list (issue #1760): its declared
-// name plus the env / header keychain account names the uninstall clears.
-// Account names only -- keychain values never cross IPC.
-export interface PluginUninstallServerImpact {
-  declared_name: string;
-  env_keys: string[];
-  header_keys: string[];
-}
-
-// The uninstall confirmation face (issue #1760): what the hard delete removes.
-export interface PluginUninstallImpact {
-  plugin_id: string;
-  display_name: string;
-  // Qualified runtime ids (`slug:skill-name`) of the skills that disappear.
-  skills: string[];
-  mcp_servers: PluginUninstallServerImpact[];
-}
-
 // A component kind a source declares but this build does not import
 // (ADR-0161 Decision 9). The backend sends the kind; the frontend maps it to
 // the localized reason.

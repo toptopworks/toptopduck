@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   clearRemovedServerSecrets,
   collectSecretValues,
+  finalizeMcpCredentials,
   finalizeMcpServer,
   headerFaceOf,
   partitionKvEntries,
@@ -438,5 +439,53 @@ describe("value-level helpers", () => {
       keychain_env_keys: ["ONLY_SECRET"],
     });
     expect(withDormantEnv(allSecretDraft, dormant)).toBe(allSecretDraft);
+  });
+
+  it("writes and clears credentials without upserting (#1781)", async () => {
+    const server = makeConfig({
+      keychain_env_keys: ["API_KEY", "KEEP_ME", "REMOVED"],
+      keychain_header_keys: ["Authorization", "X-OLD-TOKEN"],
+    });
+    const ipc = makeIpc();
+    // The user entered a new value for API_KEY, left KEEP_ME untouched, and
+    // deleted the REMOVED / X-OLD-TOKEN rows (a deleted row carries no
+    // entered value).
+    const faces: McpSecretFaces = {
+      envSecrets: { API_KEY: "sk-new" },
+      headerSecrets: { Authorization: "Bearer new" },
+      deletedKeys: { env: ["REMOVED"], header: ["X-OLD-TOKEN"] },
+    };
+
+    const result = await finalizeMcpCredentials(server, faces, {
+      ipc,
+      formatError: String,
+    });
+
+    // No upsert: the plugin record owns the config entry.
+    expect(ipc.upsertMcpServer).not.toHaveBeenCalled();
+    // Only entered values are written; an empty row keeps its stored value.
+    expect(ipc.setMcpServerSecret).toHaveBeenCalledTimes(1);
+    expect(ipc.setMcpServerSecret).toHaveBeenCalledWith(
+      "srv-1",
+      "API_KEY",
+      "sk-new",
+    );
+    expect(ipc.setMcpServerHeaderSecret).toHaveBeenCalledWith(
+      "srv-1",
+      "Authorization",
+      "Bearer new",
+    );
+    // A deleted row clears although the plugin-owned config still declares
+    // its key on both faces: the retained set is empty on this path, unlike
+    // a full save's.
+    expect(ipc.clearMcpServerSecret).toHaveBeenCalledTimes(1);
+    expect(ipc.clearMcpServerSecret).toHaveBeenCalledWith("srv-1", "REMOVED");
+    expect(ipc.clearMcpServerHeaderSecret).toHaveBeenCalledTimes(1);
+    expect(ipc.clearMcpServerHeaderSecret).toHaveBeenCalledWith(
+      "srv-1",
+      "X-OLD-TOKEN",
+    );
+    expect(ipc.probeMcpServer).toHaveBeenCalledWith(server);
+    expect(result).toEqual({ connected: true, tools: [], error: null });
   });
 });

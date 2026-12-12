@@ -31,14 +31,13 @@ pub use model::{
     PluginMcpConfigFace, PluginMcpConfigRequest, PluginMcpHostRead, PluginMcpServer,
     PluginOwnershipDrift, PluginPreview, PluginPreviewMcpServer, PluginPreviewMcpTransport,
     PluginPreviewSkill, PluginRecord, PluginRecordError, PluginSkillComponent, PluginSource,
-    PluginUninstallImpact, PluginUninstallServerImpact, PluginUnsupportedComponent,
-    PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome, PluginVersionSnapshot,
-    PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
+    PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome,
+    PluginVersionSnapshot, PluginsRoot, SkippedPluginSkill, INITIAL_VERSION, INSTALLED_FILE_NAME,
     INSTALLED_FORMAT_VERSION, PLUGINS_DIR_NAME, PLUGIN_SLUG_MAX,
 };
 pub use repair::{reinstall_github, reinstall_local_dir, repair_plugin, reset_record};
 pub use store::{installed_path, read_installed, write_installed};
-pub use uninstall::{preview_uninstall, uninstall_plugin};
+pub use uninstall::uninstall_plugin;
 pub use update::{check_update, rollback_plugin, update_plugin};
 
 /// The plugin page's listing: every installed record plus the record-file and

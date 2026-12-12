@@ -785,7 +785,6 @@ pub fn run() {
             commands::check_plugin_update,
             commands::update_plugin,
             commands::rollback_plugin,
-            commands::preview_plugin_uninstall,
             commands::uninstall_plugin,
             commands::repair_plugin,
             commands::reset_plugin_record,
