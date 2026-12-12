@@ -1,11 +1,11 @@
 //! Hard-delete uninstall (ADR-0161 Decision 12, issue #1760).
 //!
-//! Two commands: a read-only impact preview and the delete itself. The record
-//! entry is removed LAST -- the commit point -- so an earlier failure leaves
-//! the plugin listed and a retry (even after a restart) re-runs the idempotent
-//! cleanup. Only the plugin's record-owned MCP servers and their keychain
-//! accounts are touched: user-added servers, account sessions, and forked /
-//! loose skills live outside the plugin root and never enter the deletion set.
+//! The record entry is removed LAST -- the commit point -- so an earlier
+//! failure leaves the plugin listed and a retry (even after a restart) re-runs
+//! the idempotent cleanup. Only the plugin's record-owned MCP servers and
+//! their keychain accounts are touched: user-added servers, account sessions,
+//! and forked / loose skills live outside the plugin root and never enter the
+//! deletion set.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,11 +14,9 @@ use std::path::Path;
 use crate::mcp::config::{McpServerConfig, McpServerId};
 use crate::provider::live_config::LiveProviderConfig;
 
-use super::model::{
-    PluginComponents, PluginError, PluginRecord, PluginUninstallImpact, PluginUninstallServerImpact,
-};
+use super::model::{PluginComponents, PluginError, PluginRecord};
 use super::store::{lock_install_record, read_installed, write_installed};
-use super::{list_plugins, qualified_skill_id, PluginListing};
+use super::{list_plugins, PluginListing};
 
 /// One keychain account to clear. A field placeholder never routes to the
 /// keychain at install, so it is not representable here.
@@ -34,12 +32,10 @@ enum AccountFace {
     Header,
 }
 
-/// The registry ids and keychain accounts one uninstall will clear, next to
-/// the confirmation face's projection of the same set.
+/// The registry ids and keychain accounts one uninstall will clear.
 struct Cleanup {
     server_ids: Vec<McpServerId>,
     secrets: Vec<SecretAccount>,
-    impact: PluginUninstallImpact,
 }
 
 /// Per-server accumulation across every snapshot and the live registry. A
@@ -47,7 +43,6 @@ struct Cleanup {
 /// (install time) and the live entry (the user edited it since), so both are
 /// unioned -- the uninstall must not strand an account either side names.
 struct ServerKeys {
-    declared_name: String,
     env: BTreeSet<String>,
     header: BTreeSet<String>,
 }
@@ -66,18 +61,14 @@ fn collect_server_keys(
         .collect();
 
     let mut servers: BTreeMap<String, ServerKeys> = BTreeMap::new();
-    let mut add = |components: &PluginComponents, active: bool| {
+    let mut add = |components: &PluginComponents| {
         for component in &components.mcp_servers {
             let entry = servers
                 .entry(component.server_id.as_str().to_string())
                 .or_insert_with(|| ServerKeys {
-                    declared_name: component.declared_name.clone(),
                     env: BTreeSet::new(),
                     header: BTreeSet::new(),
                 });
-            if active {
-                entry.declared_name = component.declared_name.clone();
-            }
             for config in [
                 component.resolved.as_ref(),
                 live_configs.get(component.server_id.as_str()),
@@ -92,53 +83,15 @@ fn collect_server_keys(
             }
         }
     };
-    add(&record.components, true);
+    add(&record.components);
     if let Some(previous) = &record.previous {
-        add(&previous.components, false);
+        add(&previous.components);
     }
     servers
 }
 
-/// One declared name's impact row while merging servers that share a name.
-#[derive(Default)]
-struct NameImpact {
-    env: BTreeSet<String>,
-    header: BTreeSet<String>,
-}
-
-/// Group the per-id keys by declared name. Every id in the deletion set is
-/// listed -- including a retained-snapshot server with no credentials -- so
-/// the confirmation face never shows fewer MCP entries than the delete removes.
-fn server_impact_rows(servers: &BTreeMap<String, ServerKeys>) -> Vec<PluginUninstallServerImpact> {
-    let mut by_name: BTreeMap<String, NameImpact> = BTreeMap::new();
-    for entry in servers.values() {
-        let slot = by_name.entry(entry.declared_name.clone()).or_default();
-        slot.env.extend(entry.env.iter().cloned());
-        slot.header.extend(entry.header.iter().cloned());
-    }
-    by_name
-        .into_iter()
-        .map(|(declared_name, slot)| PluginUninstallServerImpact {
-            declared_name,
-            env_keys: slot.env.into_iter().collect(),
-            header_keys: slot.header.into_iter().collect(),
-        })
-        .collect()
-}
-
-fn skill_runtime_ids(record: &PluginRecord) -> Vec<String> {
-    let mut skills: Vec<String> = record
-        .components
-        .skills
-        .iter()
-        .map(|skill| qualified_skill_id(&record.slug, &skill.name))
-        .collect();
-    skills.sort();
-    skills
-}
-
-/// The full deletion plan: what the dialog shows and what the delete acts on,
-/// derived once so the confirmation and the execution can never disagree.
+/// The full deletion plan: the registry ids and keychain accounts the delete
+/// acts on, derived once.
 fn plan_uninstall(record: &PluginRecord, live: &LiveProviderConfig) -> Cleanup {
     let servers = collect_server_keys(record, live);
     let mut secrets = Vec::new();
@@ -162,29 +115,7 @@ fn plan_uninstall(record: &PluginRecord, live: &LiveProviderConfig) -> Cleanup {
     Cleanup {
         server_ids: servers.keys().map(|id| McpServerId(id.clone())).collect(),
         secrets,
-        impact: PluginUninstallImpact {
-            plugin_id: record.id.clone(),
-            display_name: record.display_name.clone(),
-            skills: skill_runtime_ids(record),
-            mcp_servers: server_impact_rows(&servers),
-        },
     }
-}
-
-/// The confirm dialog's read-only impact list. Never writes; a stale listing
-/// (the record disappeared) is a typed `PluginNotFound`.
-pub fn preview_uninstall(
-    plugins_root: &Path,
-    id: &str,
-    live: &LiveProviderConfig,
-) -> Result<PluginUninstallImpact, PluginError> {
-    let installed = read_installed(plugins_root)?;
-    let record = installed
-        .plugins
-        .iter()
-        .find(|plugin| plugin.id == id)
-        .ok_or_else(|| PluginError::PluginNotFound(id.to_string()))?;
-    Ok(plan_uninstall(record, live).impact)
 }
 
 /// Remove the plugin's whole directory. A missing directory (a partial earlier
@@ -391,13 +322,6 @@ mod tests {
             ),
         );
 
-        let impact = preview_uninstall(root.path(), "opaque", &live).expect("preview");
-        assert_eq!(impact.skills, ["data-tools:sql-coach"]);
-        assert_eq!(impact.mcp_servers.len(), 1);
-        assert_eq!(impact.mcp_servers[0].declared_name, "github");
-        assert_eq!(impact.mcp_servers[0].env_keys, ["GITHUB_TOKEN"]);
-        assert_eq!(impact.mcp_servers[0].header_keys, ["X-TOKEN"]);
-
         let listing = uninstall_plugin(root.path(), "opaque", &live).expect("uninstall");
         assert!(listing.plugins.is_empty());
         assert!(!root.path().join("opaque").exists());
@@ -477,9 +401,6 @@ mod tests {
         live.set_mcp_secret(&McpServerId("srv-1".into()), "B", "secret")
             .unwrap();
 
-        let impact = preview_uninstall(root.path(), "opaque", &live).expect("preview");
-        assert_eq!(impact.mcp_servers[0].env_keys, ["A", "B"]);
-
         uninstall_plugin(root.path(), "opaque", &live).expect("uninstall");
         assert_eq!(
             get_mcp_secret(live.keychain(), &McpServerId("srv-1".into()), "B").unwrap(),
@@ -522,22 +443,11 @@ mod tests {
             ),
         );
 
-        let impact = preview_uninstall(root.path(), "opaque", &live).expect("preview");
-        assert_eq!(impact.mcp_servers[0].env_keys, ["OLD_KEY"]);
-
         uninstall_plugin(root.path(), "opaque", &live).expect("uninstall");
         assert_eq!(
             get_mcp_secret(live.keychain(), &previous_server.id, "OLD_KEY").unwrap(),
             None
         );
-    }
-
-    #[test]
-    fn preview_refuses_a_missing_record() {
-        let root = tempfile::tempdir().unwrap();
-        let live = live(root.path());
-        let err = preview_uninstall(root.path(), "missing", &live).unwrap_err();
-        assert!(matches!(err, PluginError::PluginNotFound(_)));
     }
 
     #[test]

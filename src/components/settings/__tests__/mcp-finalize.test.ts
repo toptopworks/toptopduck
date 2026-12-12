@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   clearRemovedServerSecrets,
   collectSecretValues,
+  finalizeMcpCredentials,
   finalizeMcpServer,
   headerFaceOf,
   partitionKvEntries,
@@ -438,5 +439,42 @@ describe("value-level helpers", () => {
       keychain_env_keys: ["ONLY_SECRET"],
     });
     expect(withDormantEnv(allSecretDraft, dormant)).toBe(allSecretDraft);
+  });
+
+  it("writes and clears credentials without upserting (#1781)", async () => {
+    const server = makeConfig({
+      keychain_env_keys: ["API_KEY", "KEEP_ME"],
+      keychain_header_keys: ["Authorization"],
+    });
+    const ipc = makeIpc();
+    const faces: McpSecretFaces = {
+      envSecrets: { API_KEY: "sk-new" },
+      headerSecrets: { Authorization: "Bearer new" },
+      deletedKeys: { env: ["REMOVED"], header: [] },
+    };
+
+    const result = await finalizeMcpCredentials(server, faces, {
+      ipc,
+      formatError: String,
+    });
+
+    // No upsert: the plugin record owns the config entry.
+    expect(ipc.upsertMcpServer).not.toHaveBeenCalled();
+    // Only entered values are written; an empty row keeps its stored value.
+    expect(ipc.setMcpServerSecret).toHaveBeenCalledTimes(1);
+    expect(ipc.setMcpServerSecret).toHaveBeenCalledWith(
+      "srv-1",
+      "API_KEY",
+      "sk-new",
+    );
+    expect(ipc.setMcpServerHeaderSecret).toHaveBeenCalledWith(
+      "srv-1",
+      "Authorization",
+      "Bearer new",
+    );
+    // A deleted key the config no longer declares still clears.
+    expect(ipc.clearMcpServerSecret).toHaveBeenCalledWith("srv-1", "REMOVED");
+    expect(ipc.probeMcpServer).toHaveBeenCalledWith(server);
+    expect(result).toEqual({ connected: true, tools: [], error: null });
   });
 });

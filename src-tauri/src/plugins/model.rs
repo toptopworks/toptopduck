@@ -363,28 +363,6 @@ pub struct PluginListing {
     pub error: Option<PluginRecordError>,
 }
 
-/// The uninstall confirmation face (ADR-0161 Decision 12, #1760): what the
-/// hard delete will remove. Names only -- keychain values never cross IPC.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PluginUninstallImpact {
-    pub plugin_id: String,
-    pub display_name: String,
-    /// Qualified runtime ids (`slug:skill-name`) of the skills that disappear.
-    pub skills: Vec<String>,
-    /// The plugin-owned MCP servers, each with the keychain credential names
-    /// the uninstall will clear.
-    pub mcp_servers: Vec<PluginUninstallServerImpact>,
-}
-
-/// One MCP server row in the uninstall impact list: its declared name plus the
-/// env / header account names its keychain entries are stored under.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PluginUninstallServerImpact {
-    pub declared_name: String,
-    pub env_keys: Vec<String>,
-    pub header_keys: Vec<String>,
-}
-
 /// The pre-install preview (ADR-0161 Decision 9, the consent face): the
 /// confirm dialog lists what will be installed before the user commits.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

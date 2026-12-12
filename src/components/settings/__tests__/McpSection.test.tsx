@@ -9,7 +9,7 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { McpSection } from "../McpSection";
 import { upsertMirror } from "../mcp-mirror";
 import { chooseOption, openSelect } from "./helpers";
-import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, upsertMcpServer } from "../../../api";
+import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, setMcpServerSecret, upsertMcpServer } from "../../../api";
 import type { AppConfig } from "../../../types/app-config";
 import type {
   DiscoveredServer,
@@ -216,6 +216,72 @@ describe("McpSection (issue #387)", () => {
     expect(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
     ).not.toBeDisabled();
+  });
+
+  it("edits a plugin-owned server's credentials without touching its config (#1781)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+            enabled: true,
+            content_digest: "",
+            previous: null,
+          },
+          anomaly: null,
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
+    const onCommit = vi.fn();
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([
+          makeServer({ id: "srv-1", keychain_env_keys: ["API_KEY"] }),
+        ])}
+        onCommit={onCommit}
+      />,
+    );
+
+    await screen.findByText("Plugin: Data Tools");
+    // A stored credential slot re-enables the edit path, in credentials mode.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    );
+    expect(await screen.findByText("Edit stored credentials")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Variable value (row 1)"), {
+      target: { value: "sk-new" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() =>
+      expect(setMcpServerSecret).toHaveBeenCalledWith(
+        "srv-1",
+        "API_KEY",
+        "sk-new",
+      ),
+    );
+    // The plugin record stays the config authority: no upsert, no commit.
+    expect(upsertMcpServer).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
   });
 
   it("shows a plugin-owned server as dormant while the owning plugin is off (#1758)", async () => {

@@ -19,7 +19,6 @@ import {
   listPlugins,
   previewPluginGithub,
   previewPluginLocalDir,
-  previewPluginUninstall,
   repairPlugin,
   reinstallPluginGithub,
   reinstallPluginLocalDir,
@@ -51,7 +50,6 @@ vi.mock("../../../api", () => ({
   checkPluginUpdate: vi.fn(),
   updatePlugin: vi.fn(),
   rollbackPlugin: vi.fn(),
-  previewPluginUninstall: vi.fn(),
   uninstallPlugin: vi.fn(),
   repairPlugin: vi.fn(),
   reinstallPluginGithub: vi.fn(),
@@ -137,7 +135,6 @@ describe("PluginsSection", () => {
     vi.mocked(checkPluginUpdate).mockReset();
     vi.mocked(updatePlugin).mockReset();
     vi.mocked(rollbackPlugin).mockReset();
-    vi.mocked(previewPluginUninstall).mockReset();
     vi.mocked(uninstallPlugin).mockReset();
     vi.mocked(repairPlugin).mockReset();
     vi.mocked(reinstallPluginGithub).mockReset();
@@ -248,7 +245,7 @@ describe("PluginsSection", () => {
     expect(screen.getByText("sql-coach")).toBeTruthy();
   });
 
-  it("shows the skill count badge ahead of the joined skill names (#1779)", async () => {
+  it("shows skills and MCP servers on separate lines (#1779, #1781)", async () => {
     vi.mocked(listPlugins).mockResolvedValue({
       plugins: [
         pluginEntry("multi", "Multi", {
@@ -275,10 +272,57 @@ describe("PluginsSection", () => {
     renderPane();
 
     const summary = await screen.findByTestId("plugin-summary");
-    expect(summary.textContent?.startsWith("2 skills")).toBe(true);
+    expect(summary).toHaveTextContent("2 skills");
     expect(screen.getByText("alpha-skill, beta-skill")).toBeTruthy();
-    // Skills win the single summary line; the MCP count stays hidden.
-    expect(summary).not.toHaveTextContent("MCP server");
+    // Both component kinds get their own line (#1781).
+    expect(summary).toHaveTextContent("1 MCP server");
+    expect(screen.getByText("web-search")).toBeTruthy();
+  });
+
+  it("sums the declared credential slots and names them in the tooltip (#1781)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("creds", "Creds", {
+          plugin: {
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "web-search",
+                  server_id: "server-a",
+                  declaration: null,
+                  resolved: {
+                    id: "server-a",
+                    display_name: "Creds / web-search",
+                    transport: { type: "stdio", command: "npx", args: [] },
+                    env: {},
+                    keychain_env_keys: ["API_KEY"],
+                    keychain_header_keys: ["X-TOKEN"],
+                    timeout_ms: null,
+                    enabled: true,
+                  },
+                },
+                {
+                  // No retained config: counts as zero slots.
+                  declared_name: "fetch",
+                  server_id: "server-b",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+          },
+        }),
+      ],
+      error: null,
+    });
+    renderPane();
+
+    const badge = await screen.findByText("2 credentials");
+    expect(badge.closest("[title]")).toHaveAttribute(
+      "title",
+      "web-search: API_KEY\nweb-search: X-TOKEN",
+    );
   });
 
   it("summarizes a pure MCP plugin by server count (#1779)", async () => {
@@ -312,6 +356,9 @@ describe("PluginsSection", () => {
 
     const summary = await screen.findByTestId("plugin-summary");
     expect(summary).toHaveTextContent("2 MCP servers");
+    // No credential slots (resolved = null) -> no credential badge.
+    expect(summary.querySelector("[title]")).toBeNull();
+    expect(screen.queryByText(/credential/)).toBeNull();
   });
 
   it("renders the singular MCP server count (#1779)", async () => {
@@ -1355,24 +1402,8 @@ describe("PluginsSection", () => {
     );
   });
 
-  function uninstallImpact() {
-    return {
-      plugin_id: "opaque",
-      display_name: "Data Tools",
-      skills: ["data-tools:sql-coach"],
-      mcp_servers: [
-        {
-          declared_name: "github",
-          env_keys: ["GITHUB_TOKEN"],
-          header_keys: ["X-TOKEN"],
-        },
-      ],
-    };
-  }
-
-  it("previews the uninstall impact and deletes only after confirmation (#1760)", async () => {
+  it("confirms uninstall directly and deletes only after confirmation (#1781)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
-    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
 
     const onAppConfigChanged = vi.fn();
@@ -1381,11 +1412,9 @@ describe("PluginsSection", () => {
       await screen.findByRole("button", { name: "Uninstall Data Tools" }),
     );
 
+    // The confirm opens immediately: no preview IPC precedes it.
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Uninstall plugin Data Tools?")).toBeTruthy();
-    expect(within(dialog).getByText("data-tools:sql-coach")).toBeTruthy();
-    expect(within(dialog).getByText("Environment: GITHUB_TOKEN")).toBeTruthy();
-    expect(within(dialog).getByText("Headers: X-TOKEN")).toBeTruthy();
     expect(uninstallPlugin).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Uninstall" }));
@@ -1400,7 +1429,6 @@ describe("PluginsSection", () => {
 
   it("writes nothing when the uninstall confirmation is canceled (#1760)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
-    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
 
     renderPane();
     fireEvent.click(
@@ -1416,7 +1444,6 @@ describe("PluginsSection", () => {
 
   it("keeps the uninstall dialog open when a credential clear fails (#1760)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
-    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
     vi.mocked(uninstallPlugin).mockRejectedValue({
       kind: "CredentialClear",
       data: "GITHUB_TOKEN",
@@ -1713,11 +1740,6 @@ describe("PluginsSection", () => {
     vi.mocked(checkPluginUpdate).mockResolvedValue(
       updateCheck({ available: false, new_version: "0.1.0" }),
     );
-    // The first uninstall preview fails, leaving a row error; the retry
-    // succeeds. Both marks must be gone once the id is reinstalled.
-    vi.mocked(previewPluginUninstall)
-      .mockRejectedValueOnce(new Error("preview failed"))
-      .mockResolvedValue(uninstallImpact());
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
     vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
     vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
@@ -1737,11 +1759,6 @@ describe("PluginsSection", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Uninstall Data Tools" }),
     );
-    expect(await screen.findByText("preview failed")).toBeTruthy();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Uninstall Data Tools" }),
-    );
     const confirm = await screen.findByRole("alertdialog");
     fireEvent.click(within(confirm).getByRole("button", { name: "Uninstall" }));
     expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
@@ -1756,7 +1773,6 @@ describe("PluginsSection", () => {
 
     expect(await screen.findByText("Data Tools")).toBeTruthy();
     expect(screen.queryByText("Up to date")).toBeNull();
-    expect(screen.queryByText("preview failed")).toBeNull();
   });
 
   it("surfaces a directory-picker failure on the pane error line (#1777)", async () => {
@@ -1837,7 +1853,6 @@ describe("PluginsSection", () => {
         rejectCheck = reject;
       }),
     );
-    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
     vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
     vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
@@ -1896,7 +1911,6 @@ describe("PluginsSection", () => {
         rejectRepair = reject;
       }),
     );
-    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
     vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
     vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);

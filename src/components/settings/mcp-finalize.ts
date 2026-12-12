@@ -191,14 +191,14 @@ async function clearAccounts(
   >,
   serverId: string,
   deleted: SecretKeyFaces,
-  finalized: SecretKeyFaces,
+  retained: SecretKeyFaces,
   formatError: (e: unknown) => string,
 ): Promise<string[]> {
   const envClears = [...new Set(deleted.env)].filter(
-    (key) => !finalized.env.includes(key),
+    (key) => !retained.env.includes(key),
   );
   const headerClears = [...new Set(deleted.header)].filter(
-    (name) => !finalized.header.includes(name),
+    (name) => !retained.header.includes(name),
   );
   // Each warning carries its key name — the raw keychain error names no
   // account, and the key is safe to show (the config file lists it).
@@ -239,22 +239,77 @@ export async function finalizeMcpServer(
   const finalized = await ipc.upsertMcpServer(config);
   onUpserted(finalized);
 
+  const probeResult = await settleSecrets(
+    finalized,
+    faces,
+    { env: finalized.keychain_env_keys, header: finalized.keychain_header_keys },
+    ipc,
+    formatError,
+  );
+  return { finalized, probeResult };
+}
+
+/** The credential-only save (#1781): a plugin-owned server's config is owned
+ *  by the plugin record, so the MCP pane must not upsert it (an upsert would
+ *  make the live config drift from the record and the repair path would pull
+ *  it back). Write the entered keychain values, clear the deleted rows, and
+ *  probe — the record and the config entry stay untouched. */
+export async function finalizeMcpCredentials(
+  server: McpServerConfig,
+  faces: McpSecretFaces,
+  deps: {
+    ipc: McpSecretIpc;
+    formatError: (e: unknown) => string;
+  },
+): Promise<McpProbeResult> {
+  // The config still declares every slot (the plugin owns it), so a deleted
+  // row's account must clear even though its key name remains in the config.
+  return settleSecrets(
+    server,
+    faces,
+    { env: [], header: [] },
+    deps.ipc,
+    deps.formatError,
+  );
+}
+
+/** The ipc slice both save paths need once the config is settled. */
+type McpSecretIpc = Pick<
+  McpFinalizeIpc,
+  | "setMcpServerSecret"
+  | "setMcpServerHeaderSecret"
+  | "clearMcpServerSecret"
+  | "clearMcpServerHeaderSecret"
+  | "probeMcpServer"
+>;
+
+/** Steps 2-4 shared by the full save and the credentials-only save. The
+ *  config entry is the write authority for the secret key names. */
+async function settleSecrets(
+  server: McpServerConfig,
+  faces: McpSecretFaces,
+  /** The key names that survived the save; a deleted name still in this set
+   *  keeps its (re-entered) value instead of being cleared. */
+  retained: SecretKeyFaces,
+  ipc: McpSecretIpc,
+  formatError: (e: unknown) => string,
+): Promise<McpProbeResult> {
   // 2. Write each secret to the OS keychain (ADR-0029 one-shot transfer):
   //    env secrets under `mcp-<id>-<env_key>`, header secrets under
-  //    `mcp-<id>-header-<name>` (issue #901). The finalized config's key
-  //    lists are the write authority — a face value whose key the backend
-  //    did not echo back never lands. A row with no entered value writes
-  //    nothing — its stored value is kept.
-  for (const key of finalized.keychain_env_keys) {
+  //    `mcp-<id>-header-<name>` (issue #901). The config's key lists are
+  //    the write authority — a face value whose key the backend did not
+  //    echo back never lands. A row with no entered value writes nothing —
+  //    its stored value is kept.
+  for (const key of server.keychain_env_keys) {
     const value = faces.envSecrets[key];
     if (value) {
-      await ipc.setMcpServerSecret(finalized.id, key, value);
+      await ipc.setMcpServerSecret(server.id, key, value);
     }
   }
-  for (const name of finalized.keychain_header_keys) {
+  for (const name of server.keychain_header_keys) {
     const value = faces.headerSecrets[name];
     if (value) {
-      await ipc.setMcpServerHeaderSecret(finalized.id, name, value);
+      await ipc.setMcpServerHeaderSecret(server.id, name, value);
     }
   }
 
@@ -264,12 +319,9 @@ export async function finalizeMcpServer(
   //    clear failure is collected, not thrown.
   const clearWarnings = await clearAccounts(
     ipc,
-    finalized.id,
+    server.id,
     faces.deletedKeys,
-    {
-      env: finalized.keychain_env_keys,
-      header: finalized.keychain_header_keys,
-    },
+    retained,
     formatError,
   );
 
@@ -279,7 +331,7 @@ export async function finalizeMcpServer(
   //    the list view (C2).
   let probeResult: McpProbeResult;
   try {
-    probeResult = await ipc.probeMcpServer(finalized);
+    probeResult = await ipc.probeMcpServer(server);
   } catch (probeErr) {
     probeResult = {
       connected: false,
@@ -296,7 +348,7 @@ export async function finalizeMcpServer(
       error: probeResult.error ? `${probeResult.error}; ${warning}` : warning,
     };
   }
-  return { finalized, probeResult };
+  return probeResult;
 }
 
 /** The delete path's entry into the same lifecycle species: after the config

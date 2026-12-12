@@ -93,6 +93,8 @@ type DeleteTarget = {
 type FormTarget = {
   server: McpServerConfig;
   isEdit: boolean;
+  /** Plugin-owned server (#1781): config read-only, credentials editable. */
+  isCredentialsOnly?: boolean;
 };
 
 export function McpSection({
@@ -191,8 +193,8 @@ export function McpSection({
     });
   }
 
-  function handleEdit(server: McpServerConfig) {
-    setFormTarget({ server, isEdit: true });
+  function handleEdit(server: McpServerConfig, isCredentialsOnly: boolean) {
+    setFormTarget({ server, isEdit: true, isCredentialsOnly });
   }
 
   /** ADR-0106: the row-level enable toggle. One field edit over the SAME
@@ -228,15 +230,20 @@ export function McpSection({
     if (probeResult.connected) {
       setExpandedRows((prev) => new Set(prev).add(finalized.id));
     }
-    // Sync the finalized config into React state so the list shows the
-    // new/updated entry immediately. Both rejection and resolve-to-error
-    // are surfaced so the user knows the commit failed (C3). The mirror
-    // upserts in place — an edited row keeps its position (#659).
-    await runCommit(() =>
-      onCommit((cfg) =>
-        withMcpServers(cfg, upsertMirror(cfg.mcp_servers.servers, finalized)),
-      ),
-    );
+    // A credentials-only save (#1781) changed nothing in the config entry:
+    // the keychain write and the probe are the whole write. Committing the
+    // config back would only add a no-op file write.
+    if (formTarget?.isCredentialsOnly !== true) {
+      // Sync the finalized config into React state so the list shows the
+      // new/updated entry immediately. Both rejection and resolve-to-error
+      // are surfaced so the user knows the commit failed (C3). The mirror
+      // upserts in place — an edited row keeps its position (#659).
+      await runCommit(() =>
+        onCommit((cfg) =>
+          withMcpServers(cfg, upsertMirror(cfg.mcp_servers.servers, finalized)),
+        ),
+      );
+    }
     setFormTarget(null);
   }
 
@@ -383,6 +390,7 @@ export function McpSection({
           key={formTarget.server.id || "new"}
           initialServer={formTarget.server}
           isEdit={formTarget.isEdit}
+          isCredentialsOnly={formTarget.isCredentialsOnly}
           onSaved={(finalized, probeResult) =>
             void handleFormSaved(finalized, probeResult)}
           onCancel={() => setFormTarget(null)}
@@ -486,7 +494,7 @@ export function McpSection({
                 onToggleRow={() => toggleRow(server.id)}
                 onToggleEnabled={(next) => void handleToggleEnabled(server, next)}
                 onProbe={() => void handleProbe(server)}
-                onEdit={() => handleEdit(server)}
+                onEdit={() => handleEdit(server, owner !== undefined)}
                 onDelete={() =>
                   setDeleteTarget({
                     id: server.id,
@@ -613,6 +621,15 @@ function McpServerRow({
   // The effective state: the plugin master switch is absolute, so a component
   // enabled on its own still reads dormant while its plugin is off.
   const effectiveEnabled = server.enabled && !ownerDisabled;
+  // A plugin-owned server's config is the plugin record's; only its declared
+  // credential rows can be edited (#1781), and only when it has any. The
+  // editable face follows the transport, matching the form's env / header
+  // editor split: a remote row's env face is dormant, not editable.
+  const hasCredentials =
+    server.transport.type === "stdio"
+      ? server.keychain_env_keys.length > 0
+      : server.keychain_header_keys.length > 0;
+  const canEdit = owner === undefined || hasCredentials;
   return (
     <div
       data-testid={`mcp-server-row-${server.id}`}
@@ -684,11 +701,19 @@ function McpServerRow({
           </div>
           {owner !== undefined && (
             <p className="text-muted-foreground mt-1 text-xs">
-              <FormattedMessage
-                id="settings.mcp.pluginManagedHint"
-                defaultMessage="Managed by the plugin {name}. To change it, uninstall or reinstall it from Settings › Plugins."
-                values={{ name: owner }}
-              />
+              {hasCredentials ? (
+                <FormattedMessage
+                  id="settings.mcp.pluginCredentialHint"
+                  defaultMessage="Configuration managed by the plugin {name}. You can update stored credentials here; a plugin update may overwrite them."
+                  values={{ name: owner }}
+                />
+              ) : (
+                <FormattedMessage
+                  id="settings.mcp.pluginManagedHint"
+                  defaultMessage="Managed by the plugin {name}. To change it, uninstall or reinstall it from Settings › Plugins."
+                  values={{ name: owner }}
+                />
+              )}
             </p>
           )}
         </div>
@@ -729,7 +754,7 @@ function McpServerRow({
           />
 
           <RowActionButton
-            disabled={toggling || owner !== undefined}
+            disabled={toggling || !canEdit}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.editLabel",
