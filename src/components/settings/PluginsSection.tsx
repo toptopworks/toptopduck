@@ -37,6 +37,7 @@ import { fmtError } from "../../lib/error-presentation";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { invalidateSkills } from "../../skills/registry";
 import type {
+  PluginListing,
   PluginRecord,
   PluginUninstallImpact,
   PluginUpdateCheck,
@@ -161,6 +162,11 @@ export function PluginsSection({
     },
     onError: (checkError, id) => {
       setCheckingIds((prev) => clearEntry(prev, id));
+      // The row may have been uninstalled while the check was in flight. A
+      // rejection must not write feedback onto an id that no longer exists,
+      // or a later install reusing the id would revive the stale error
+      // (issue #1777). Mirrors the missing-plugin guard on the success path.
+      if (findPlugin(id) === undefined) return;
       setRowErrors((prev) => ({ ...prev, [id]: fmtError(checkError, intl) }));
     },
   });
@@ -190,6 +196,10 @@ export function PluginsSection({
       onAppConfigChanged?.();
     },
     onError: (repairError, id) => {
+      // The plugin may have been uninstalled while the repair was in flight;
+      // a dead id must not collect an error a reinstall would revive
+      // (issue #1777). Mirrors the check mutation's onError guard.
+      if (findPlugin(id) === undefined) return;
       setRowErrors((prev) => ({ ...prev, [id]: fmtError(repairError, intl) }));
     },
     onSettled: (_data, _error, id) => {
@@ -216,18 +226,30 @@ export function PluginsSection({
     setReinstallChoice(null);
     setInstallFlow({ source: null, replacePlugin: target });
   }
+  // Guards in mutation callbacks must see the listing as of *now*: a pending
+  // mutation's options only refresh after the next commit, so a closure over
+  // the rendered `listing` can lag a same-tick setQueryData (issue #1777).
+  // The query cache is the synchronous source of truth.
   function findPlugin(id: string): PluginRecord | undefined {
-    return listing?.plugins
+    const cached = queryClient.getQueryData<PluginListing>(PLUGINS_QUERY_KEY);
+    return cached?.plugins
       .map((entry) => entry.plugin)
       .find((entry) => entry.id === id);
   }
   const uninstallMutation = useMutation({
     mutationFn: uninstallPlugin,
-    onSuccess: (fresh) => {
+    onSuccess: (fresh, id) => {
       queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
       invalidateSkills(queryClient);
       onAppConfigChanged?.();
       setUninstallTarget(null);
+      // Row feedback is keyed by plugin id, so an uninstall must drop every
+      // slot for this id: a later reinstall reuses the same id and would
+      // otherwise revive the old row's mark or error (issue #1777).
+      setCheckingIds((prev) => clearEntry(prev, id));
+      setUpToDateIds((prev) => clearEntry(prev, id));
+      setRepairingIds((prev) => clearEntry(prev, id));
+      setRowErrors((prev) => clearEntry(prev, id));
     },
     onError: () => {
       // The plugin directory may already be gone even though the record
@@ -268,14 +290,36 @@ export function PluginsSection({
   const displayError = paneError ?? error;
 
   async function pickFolder(replace?: PluginRecord) {
+    // A retry supersedes the previous failure, matching the mutations'
+    // onMutate convention (issues #1775/#1777).
+    if (replace) {
+      setRowErrors((prev) => clearEntry(prev, replace.id));
+    } else {
+      setPaneError(null);
+    }
     // Directory picker: `multiple: false` narrows the plugin's union return to
     // string | null in practice; the typeof guard is the defensive normalize
-    // (parallel to ComposerContextPanel.pickFiles).
-    const picked = await open({ directory: true, multiple: false });
-    const path = typeof picked === "string" ? picked : null;
-    if (path) {
+    // (parallel to pickDataDirectory). A picker failure lands on
+    // the surface that opened it -- the row for an in-row reinstall, the pane
+    // otherwise -- instead of escaping as an unhandled rejection (issue #1777).
+    let picked: string | null;
+    try {
+      const result = await open({ directory: true, multiple: false });
+      picked = typeof result === "string" ? result : null;
+    } catch (pickError) {
+      if (replace) {
+        setRowErrors((prev) => ({
+          ...prev,
+          [replace.id]: fmtError(pickError, intl),
+        }));
+      } else {
+        setPaneError(pickError);
+      }
+      return;
+    }
+    if (picked) {
       setInstallFlow({
-        source: { kind: "local", dir: path },
+        source: { kind: "local", dir: picked },
         replacePlugin: replace,
       });
     }
