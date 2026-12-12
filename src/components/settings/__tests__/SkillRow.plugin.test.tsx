@@ -7,8 +7,9 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { skillEntry } from "../../../test-fixtures";
 
 // ADR-0161 Decision 5 (issue #1754): a plugin component row carries the
-// plugin ref, and the settings row renders the plugin badge + the `plugin`
-// acquired label (the qualified id names the runtime identity).
+// plugin ref, and the settings row marks it with the `plugin` acquired
+// label alone (#1785 retired the display-name badge; the qualified id
+// names the runtime identity).
 describe("SkillRow plugin badge", () => {
   it("renders the plugin badge from the row's plugin ref", () => {
     render(
@@ -30,8 +31,10 @@ describe("SkillRow plugin badge", () => {
         </TooltipProvider>
       </IntlProvider>,
     );
-    expect(screen.getByText("Data Tools")).toBeTruthy();
+    // The acquired label is the sole plugin badge; the display name stays
+    // off the row (the qualified id already carries the plugin slug).
     expect(screen.getByText("plugin")).toBeTruthy();
+    expect(screen.queryByText("Data Tools")).toBeNull();
     expect(screen.getByText("data-tools:sql-coach")).toBeTruthy();
   });
 

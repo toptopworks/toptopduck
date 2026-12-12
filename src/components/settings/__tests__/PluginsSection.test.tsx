@@ -245,6 +245,18 @@ describe("PluginsSection", () => {
     expect(screen.getByText("sql-coach")).toBeTruthy();
   });
 
+  it("hides the slug chip when it repeats the display name (#1785)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [pluginEntry("github", "github")],
+      error: null,
+    });
+    renderPane();
+    expect(await screen.findByText("github")).toBeTruthy();
+    // A chip would duplicate the name verbatim; only the title span
+    // carries it.
+    expect(screen.getAllByText("github")).toHaveLength(1);
+  });
+
   it("shows skills and MCP servers on separate lines (#1779, #1781)", async () => {
     vi.mocked(listPlugins).mockResolvedValue({
       plugins: [
@@ -319,7 +331,9 @@ describe("PluginsSection", () => {
     renderPane();
 
     const badge = await screen.findByText("2 credentials");
-    expect(badge.closest("[title]")).toHaveAttribute(
+    expect(
+      badge.closest("[data-testid='plugin-credentials']"),
+    ).toHaveAttribute(
       "title",
       "web-search: API_KEY\nweb-search: X-TOKEN",
     );
@@ -357,7 +371,9 @@ describe("PluginsSection", () => {
     const summary = await screen.findByTestId("plugin-summary");
     expect(summary).toHaveTextContent("2 MCP servers");
     // No credential slots (resolved = null) -> no credential badge.
-    expect(summary.querySelector("[title]")).toBeNull();
+    expect(
+      summary.querySelector("[data-testid='plugin-credentials']"),
+    ).toBeNull();
     expect(screen.queryByText(/credential/)).toBeNull();
   });
 

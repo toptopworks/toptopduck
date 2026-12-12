@@ -455,7 +455,7 @@ export function PaneHeader({
         className,
       )}
     >
-      <div className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-2">
         <h3
           className={
             size === "form"

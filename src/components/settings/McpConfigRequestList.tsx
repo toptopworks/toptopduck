@@ -31,24 +31,29 @@ export function McpConfigRequestList({
                 onChange={(event) => onToggle(key, event.target.checked)}
               />
               <span>
-                <FormattedMessage
-                  id="settings.plugins.installDialog.configRequest"
-                  defaultMessage="Read ${var} from the host environment for {key} on {server}"
-                  values={{
-                    var: request.var,
-                    key: request.key,
-                    server: request.server,
-                  }}
-                />
-                {request.secret && (
-                  <span className="text-muted-foreground">
-                    {" · "}
-                    <FormattedMessage
-                      id="settings.plugins.installDialog.configSecret"
-                      defaultMessage="stored in the keychain"
-                    />
-                  </span>
-                )}
+                {/* The `${VAR}` is the row's subject and rides the mono code
+                    face; the server/key metadata trails muted -- the opt-in
+                    verb lives in the checkbox itself and the section hint. */}
+                <span className="font-mono text-[13px]">
+                  {`$${request.var}`}
+                </span>
+                <span className="text-muted-foreground">
+                  {" · "}
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.configRequest"
+                    defaultMessage="for {server}: {key}"
+                    values={{ key: request.key, server: request.server }}
+                  />
+                  {request.secret && (
+                    <>
+                      {" · "}
+                      <FormattedMessage
+                        id="settings.plugins.installDialog.configSecret"
+                        defaultMessage="stored in the system keychain"
+                      />
+                    </>
+                  )}
+                </span>
               </span>
             </label>
           </li>

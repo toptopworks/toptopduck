@@ -51,19 +51,18 @@ export function PluginUninstallDialog({
             />
           </AlertDialogTitle>
           <AlertDialogDescription>
+            {/* The inter-sentence space rides the en copy's trailing space;
+                zh joins directly after the period (no Latin gap). */}
             <FormattedMessage
               id="settings.plugins.uninstallDescription"
-              defaultMessage="Permanently deletes the plugin's files, MCP servers, and stored credentials. This cannot be undone."
+              defaultMessage="Permanently deletes the plugin's files, MCP servers, and stored credentials. This cannot be undone. "
+            />
+            <FormattedMessage
+              id="settings.plugins.uninstallKeep"
+              defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
             />
           </AlertDialogDescription>
         </AlertDialogHeader>
-
-        <p className="text-muted-foreground text-[0.82rem]">
-          <FormattedMessage
-            id="settings.plugins.uninstallKeep"
-            defaultMessage="MCP servers you added yourself, account sessions, and skills outside this plugin are not affected."
-          />
-        </p>
 
         {error !== null && (
           <p className="text-destructive text-sm" role="alert">

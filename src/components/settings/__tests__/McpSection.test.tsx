@@ -199,7 +199,7 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
   });
 
   it("locks edit and delete for a plugin-owned server (#1761)", async () => {
@@ -242,13 +242,15 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+    // The locked Edit / Delete ride the #1015 hoverable-inert posture: the
+    // guidance tooltip keeps them hoverable, so the lock reads aria-disabled.
     expect(
       screen.getByRole("button", { name: "Edit server My Server" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
     expect(
       screen.getByRole("button", { name: "Delete server My Server" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
     expect(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
     ).not.toBeDisabled();
@@ -296,7 +298,7 @@ describe("McpSection (issue #387)", () => {
       />,
     );
 
-    await screen.findByText("Plugin: Data Tools");
+    await screen.findByText("Plugin");
     // A stored credential slot re-enables the edit path, in credentials mode.
     fireEvent.click(
       screen.getByRole("button", { name: "Edit server My Server" }),
@@ -335,10 +337,12 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin: Data Tools")).toBeInTheDocument();
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+    // Locked = the #1015 hoverable-inert posture (aria-disabled), since the
+    // grey Edit explains itself on hover.
     expect(
       screen.getByRole("button", { name: "Edit server My Server" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
   });
 
   it("edits a plugin-owned remote server's header credentials without touching its config (#1781)", async () => {
@@ -357,7 +361,7 @@ describe("McpSection (issue #387)", () => {
         onCommit={onCommit}
       />,
     );
-    await screen.findByText("Plugin: Data Tools");
+    await screen.findByText("Plugin");
     fireEvent.click(
       screen.getByRole("button", { name: "Edit server My Server" }),
     );
