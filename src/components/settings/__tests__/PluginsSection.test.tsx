@@ -475,6 +475,8 @@ describe("PluginsSection", () => {
     // The success variant's green face is the state, not just any chip.
     expect(chip).toHaveClass("bg-green-500/10");
     expect(chip?.querySelector("svg")).toHaveClass("lucide-check");
+    // Keep the status slot's 16px line box aligned with the sibling checking/error lines.
+    expect(chip?.parentElement).toHaveClass("text-xs");
 
     // The next check retires the chip while it runs.
     fireEvent.click(

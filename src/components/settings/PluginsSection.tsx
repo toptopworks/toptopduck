@@ -486,7 +486,7 @@ export function PluginsSection({
                     </p>
                   )}
                   {upToDateIds[plugin.id] === true && (
-                    <p className="mt-1">
+                    <p className="mt-1 text-xs">
                       <NameBadge variant="success">
                         <span className="inline-flex items-center gap-1">
                           <Check className="size-3" aria-hidden />
