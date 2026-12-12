@@ -161,6 +161,11 @@ export function PluginsSection({
     },
     onError: (checkError, id) => {
       setCheckingIds((prev) => clearEntry(prev, id));
+      // The row may have been uninstalled while the check was in flight. A
+      // rejection must not write feedback onto an id that no longer exists,
+      // or a later install reusing the id would revive the stale error
+      // (issue #1777). Mirrors the missing-plugin guard on the success path.
+      if (findPlugin(id) === undefined) return;
       setRowErrors((prev) => ({ ...prev, [id]: fmtError(checkError, intl) }));
     },
   });
@@ -223,11 +228,18 @@ export function PluginsSection({
   }
   const uninstallMutation = useMutation({
     mutationFn: uninstallPlugin,
-    onSuccess: (fresh) => {
+    onSuccess: (fresh, id) => {
       queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
       invalidateSkills(queryClient);
       onAppConfigChanged?.();
       setUninstallTarget(null);
+      // Row feedback is keyed by plugin id, so an uninstall must drop every
+      // slot for this id: a later reinstall reuses the same id and would
+      // otherwise revive the old row's mark or error (issue #1777).
+      setCheckingIds((prev) => clearEntry(prev, id));
+      setUpToDateIds((prev) => clearEntry(prev, id));
+      setRepairingIds((prev) => clearEntry(prev, id));
+      setRowErrors((prev) => clearEntry(prev, id));
     },
     onError: () => {
       // The plugin directory may already be gone even though the record
@@ -268,14 +280,36 @@ export function PluginsSection({
   const displayError = paneError ?? error;
 
   async function pickFolder(replace?: PluginRecord) {
+    // A retry supersedes the previous failure, matching the mutations'
+    // onMutate convention (issues #1775/#1777).
+    if (replace) {
+      setRowErrors((prev) => clearEntry(prev, replace.id));
+    } else {
+      setPaneError(null);
+    }
     // Directory picker: `multiple: false` narrows the plugin's union return to
     // string | null in practice; the typeof guard is the defensive normalize
-    // (parallel to ComposerContextPanel.pickFiles).
-    const picked = await open({ directory: true, multiple: false });
-    const path = typeof picked === "string" ? picked : null;
-    if (path) {
+    // (parallel to ComposerContextPanel.pickFiles). A picker failure lands on
+    // the surface that opened it -- the row for an in-row reinstall, the pane
+    // otherwise -- instead of escaping as an unhandled rejection (issue #1777).
+    let picked: string | null;
+    try {
+      const result = await open({ directory: true, multiple: false });
+      picked = typeof result === "string" ? result : null;
+    } catch (pickError) {
+      if (replace) {
+        setRowErrors((prev) => ({
+          ...prev,
+          [replace.id]: fmtError(pickError, intl),
+        }));
+      } else {
+        setPaneError(pickError);
+      }
+      return;
+    }
+    if (picked) {
       setInstallFlow({
-        source: { kind: "local", dir: path },
+        source: { kind: "local", dir: picked },
         replacePlugin: replace,
       });
     }

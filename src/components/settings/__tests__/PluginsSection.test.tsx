@@ -208,6 +208,30 @@ describe("PluginsSection", () => {
     };
   }
 
+  // Attach a rejection listener around an interaction so a silent `void
+  // pickFolder(...)` regression fails here instead of escaping the suite.
+  // `process` is untyped here (no @types/node), hence the structural cast.
+  async function withoutUnhandledRejections(run: () => Promise<void>) {
+    const nodeProcess = (
+      globalThis as unknown as {
+        process: {
+          on(event: "unhandledRejection", fn: (reason: unknown) => void): void;
+          off(event: "unhandledRejection", fn: (reason: unknown) => void): void;
+        };
+      }
+    ).process;
+    const seen: unknown[] = [];
+    const onRejection = (reason: unknown) => seen.push(reason);
+    nodeProcess.on("unhandledRejection", onRejection);
+    try {
+      await run();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      nodeProcess.off("unhandledRejection", onRejection);
+    }
+    expect(seen).toEqual([]);
+  }
+
   it("renders the empty state when no plugin is installed", async () => {
     vi.mocked(listPlugins).mockResolvedValue(emptyListing);
     renderPane();
@@ -1566,5 +1590,174 @@ describe("PluginsSection", () => {
         "Server search's transport differs from the plugin record.",
       ),
     ).toBeTruthy();
+  });
+
+  it("clears row status when an uninstalled plugin returns under the same id (#1777)", async () => {
+    let current = installedListing;
+    vi.mocked(listPlugins).mockImplementation(async () => current);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({ available: false, new_version: "0.1.0" }),
+    );
+    // The first uninstall preview fails, leaving a row error; the retry
+    // succeeds. Both marks must be gone once the id is reinstalled.
+    vi.mocked(previewPluginUninstall)
+      .mockRejectedValueOnce(new Error("preview failed"))
+      .mockResolvedValue(uninstallImpact());
+    vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+    vi.mocked(installPluginLocalDir).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Check Data Tools for updates",
+      }),
+    );
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Uninstall Data Tools" }),
+    );
+    expect(await screen.findByText("preview failed")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Uninstall Data Tools" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Uninstall" }));
+    expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+
+    // Reinstall the same install id from a folder; the row must come back
+    // clean rather than reviving the previous row's marks.
+    current = installedListing;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Install from folder…" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Install" }));
+
+    expect(await screen.findByText("Data Tools")).toBeTruthy();
+    expect(screen.queryByText("Up to date")).toBeNull();
+    expect(screen.queryByText("preview failed")).toBeNull();
+  });
+
+  it("surfaces a directory-picker failure on the pane error line (#1777)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(installedListing);
+    vi.mocked(dialogPlugin.open).mockRejectedValueOnce(
+      new Error("picker failed"),
+    );
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+
+    await withoutUnhandledRejections(async () => {
+      renderPane();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Install from folder…" }),
+      );
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe("picker failed");
+
+      // A retry supersedes the failure instead of leaving it on the pane.
+      vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Install from folder…" }),
+      );
+      expect(await screen.findByText("Skills")).toBeTruthy();
+      expect(screen.queryByText("picker failed")).toBeNull();
+    });
+  });
+
+  it("surfaces a directory-picker failure on the reinstall row (#1777)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          ...installedListing.plugins[0],
+          anomaly: {
+            version_unreadable: "skills directory is unreadable",
+            ownership_drift: [],
+          },
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(dialogPlugin.open).mockRejectedValueOnce(
+      new Error("picker failed"),
+    );
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+
+    await withoutUnhandledRejections(async () => {
+      renderPane();
+      fireEvent.click(await screen.findByRole("button", { name: "Reinstall…" }));
+      fireEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "From folder…",
+        }),
+      );
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe("picker failed");
+
+      // Retrying the row picker clears its error and opens the dialog.
+      vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/replacement");
+      fireEvent.click(screen.getByRole("button", { name: "Reinstall…" }));
+      fireEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "From folder…",
+        }),
+      );
+      expect(await screen.findByText(/Replacing Data Tools/)).toBeTruthy();
+      expect(screen.queryByText("picker failed")).toBeNull();
+    });
+  });
+
+  it("drops an in-flight check failure once its plugin is uninstalled (#1777)", async () => {
+    let current = installedListing;
+    vi.mocked(listPlugins).mockImplementation(async () => current);
+    let rejectCheck!: (error: Error) => void;
+    vi.mocked(checkPluginUpdate).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectCheck = reject;
+      }),
+    );
+    vi.mocked(previewPluginUninstall).mockResolvedValue(uninstallImpact());
+    vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
+    vi.mocked(previewPluginLocalDir).mockResolvedValue(preview);
+    vi.mocked(installPluginLocalDir).mockResolvedValue({
+      plugin: installedListing.plugins[0].plugin,
+      skipped: [],
+    });
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Check Data Tools for updates",
+      }),
+    );
+
+    // Uninstall while the check is still in flight.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Uninstall Data Tools" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Uninstall" }));
+    expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
+
+    rejectCheck(new Error("source unreachable"));
+    await waitFor(() =>
+      expect(screen.queryByText("Checking for updates…")).toBeNull(),
+    );
+
+    current = installedListing;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Install from folder…" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Install" }));
+
+    expect(await screen.findByText("Data Tools")).toBeTruthy();
+    expect(screen.queryByText("source unreachable")).toBeNull();
   });
 });
