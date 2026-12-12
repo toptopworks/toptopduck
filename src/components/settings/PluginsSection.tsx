@@ -49,6 +49,7 @@ import {
 import { PluginUpdateDialog } from "./PluginUpdateDialog";
 import { PluginUninstallDialog } from "./PluginUninstallDialog";
 import { PluginAnomalyNotice } from "./PluginAnomalyNotice";
+import { PluginComponentSummary } from "./PluginComponentSummary";
 import {
   HeaderActionButton,
   NameBadge,
@@ -485,17 +486,7 @@ export function PluginsSection({
                       </NameBadge>
                     )}
                   </div>
-                  <p className="text-muted-foreground truncate text-xs">
-                    <FormattedMessage
-                      id="settings.plugins.components"
-                      defaultMessage="Skills: {names}"
-                      values={{
-                        names: plugin.components.skills
-                          .map((component) => component.name)
-                          .join(", "),
-                      }}
-                    />
-                  </p>
+                  <PluginComponentSummary components={plugin.components} />
                   {anomaly !== null && (
                     <PluginAnomalyNotice
                       anomaly={anomaly}
