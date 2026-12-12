@@ -244,7 +244,89 @@ describe("PluginsSection", () => {
     expect(await screen.findByText("Data Tools")).toBeTruthy();
     expect(screen.getByText("data-tools")).toBeTruthy();
     expect(screen.getByText("v0.1.0")).toBeTruthy();
-    expect(screen.getByText("Skills: sql-coach")).toBeTruthy();
+    expect(screen.getByText("1 skill")).toBeTruthy();
+    expect(screen.getByText("sql-coach")).toBeTruthy();
+  });
+
+  it("shows the skill count badge ahead of the joined skill names (#1779)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("multi", "Multi", {
+          plugin: {
+            components: {
+              skills: [
+                { name: "alpha-skill", description: "A.", digest: "digest-a" },
+                { name: "beta-skill", description: "B.", digest: "digest-b" },
+              ],
+              mcp_servers: [
+                {
+                  declared_name: "web-search",
+                  server_id: "server-a",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+          },
+        }),
+      ],
+      error: null,
+    });
+    renderPane();
+
+    const summary = await screen.findByTestId("plugin-summary");
+    expect(summary).toHaveTextContent("2 skills");
+    expect(screen.getByText("alpha-skill, beta-skill")).toBeTruthy();
+    // Skills win the single summary line; the MCP count stays hidden.
+    expect(summary).not.toHaveTextContent("MCP server");
+  });
+
+  it("summarizes a pure MCP plugin by server count (#1779)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("mcp-only", "MCP Only", {
+          plugin: {
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "web-search",
+                  server_id: "server-a",
+                  declaration: null,
+                  resolved: null,
+                },
+                {
+                  declared_name: "fetch",
+                  server_id: "server-b",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+          },
+        }),
+      ],
+      error: null,
+    });
+    renderPane();
+
+    const summary = await screen.findByTestId("plugin-summary");
+    expect(summary).toHaveTextContent("2 MCP servers");
+  });
+
+  it("renders no component summary when the plugin is empty (#1779)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        pluginEntry("bare", "Bare Plugin", {
+          plugin: { components: { skills: [], mcp_servers: [] } },
+        }),
+      ],
+      error: null,
+    });
+    renderPane();
+
+    expect(await screen.findByText("Bare Plugin")).toBeTruthy();
+    expect(screen.queryByTestId("plugin-summary")).toBeNull();
   });
 
   it("keeps the row tail to the switch and icon actions (#1773)", async () => {
@@ -1112,8 +1194,9 @@ describe("PluginsSection", () => {
       await screen.findByRole("button", { name: "Check Data Tools for updates" }),
     );
     expect(await screen.findByText("Update plugin")).toBeTruthy();
-    expect(screen.getByText("new-skill")).toBeTruthy();
-    expect(screen.getByText("sql-coach")).toBeTruthy();
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("new-skill")).toBeTruthy();
+    expect(within(dialog).getByText("sql-coach")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
 
