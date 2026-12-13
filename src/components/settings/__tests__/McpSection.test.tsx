@@ -447,7 +447,11 @@ describe("McpSection (issue #387)", () => {
         onCommit={vi.fn()}
       />,
     );
-    expect(await screen.findByText("Plugin disabled")).toBeInTheDocument();
+    // Plugin ownership reads first, then the dormant state it implies.
+    const pluginChip = await screen.findByText("Plugin");
+    const disabledChip = screen.getByText("Disabled");
+    const order = pluginChip.compareDocumentPosition(disabledChip);
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
     ).toBeDisabled();
@@ -476,6 +480,28 @@ describe("McpSection (issue #387)", () => {
     expect(screen.getByText("GitHub MCP")).toBeInTheDocument();
     // Transport type + command on the second line, separated by "·".
     expect(screen.getByText(/stdio.*\/bin\/mcp-server/)).toBeInTheDocument();
+  });
+
+  it("shows the stdio command's args on the row face", () => {
+    const server = makeServer({
+      id: "srv-1",
+      transport: {
+        type: "stdio",
+        command: "npx",
+        args: ["-y", "firebase-tools", "mcp"],
+      },
+    });
+    renderWithProviders(
+      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
+    );
+
+    // The bare command alone ("npx") doesn't identify the server.
+    const subline = screen.getByText("stdio · npx -y firebase-tools mcp");
+    // The native title recovers the full line once truncation clips it.
+    expect(subline).toHaveAttribute(
+      "title",
+      "stdio · npx -y firebase-tools mcp",
+    );
   });
 
   it("filters servers through the status select", () => {

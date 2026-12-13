@@ -638,6 +638,14 @@ function McpServerRow({
     id: "settings.mcp.pluginManagedHint",
     defaultMessage: "Installed by a plugin; manage it from the Plugins page.",
   });
+  // The row's second line: transport kind + endpoint. A stdio command carries
+  // its args (the bare `npx` alone doesn't identify the server), and the whole
+  // line rides the native title so a truncation still recovers on hover.
+  const transportLine =
+    "url" in server.transport
+      ? server.transport.url
+      : [server.transport.command, ...server.transport.args].join(" ");
+  const subline = `${server.transport.type} · ${transportLine}`;
   return (
     <div
       data-testid={`mcp-server-row-${server.id}`}
@@ -665,26 +673,17 @@ function McpServerRow({
             >
               {server.display_name}
             </span>
-            {ownerDisabled ? (
-              <NameBadge>
-                <FormattedMessage
-                  id="settings.mcp.pluginDisabled"
-                  defaultMessage="Plugin disabled"
-                />
-              </NameBadge>
-            ) : (
-              !server.enabled && (
-                <NameBadge>
-                  <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
-                </NameBadge>
-              )
-            )}
             {owner !== undefined && (
               <NameBadge>
                 <FormattedMessage
                   id="common.plugin"
                   defaultMessage="Plugin"
                 />
+              </NameBadge>
+            )}
+            {!effectiveEnabled && (
+              <NameBadge>
+                <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
               </NameBadge>
             )}
             {probeState.kind === "done" &&
@@ -699,12 +698,11 @@ function McpServerRow({
               </NameBadge>
             )}
           </div>
-          <div className="text-muted-foreground mt-1 truncate text-xs">
-            {server.transport.type}
-            {" · "}
-            {"url" in server.transport
-              ? server.transport.url
-              : server.transport.command}
+          <div
+            className="text-muted-foreground mt-1 truncate text-xs"
+            title={subline}
+          >
+            {subline}
           </div>
         </div>
 

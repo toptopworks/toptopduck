@@ -61,7 +61,7 @@ describe("SkillRow plugin badge", () => {
         </TooltipProvider>
       </IntlProvider>,
     );
-    expect(screen.getByText("Plugin disabled")).toBeTruthy();
+    expect(screen.getByText("Disabled")).toBeTruthy();
     expect(
       screen.getByRole("switch", { name: /Enable skill/ }),
     ).toBeDisabled();
