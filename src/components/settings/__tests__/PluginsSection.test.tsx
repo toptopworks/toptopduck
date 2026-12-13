@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -154,6 +155,14 @@ describe("PluginsSection", () => {
     mcp_removed: [],
     mcp_changed: [],
   };
+
+  // getByText matches an element's direct text nodes only, so a grouped diff
+  // line (label span + names) needs the full textContent of the row.
+  function diffLine(dialog: HTMLElement, text: string) {
+    return within(dialog).getByText(
+      (_content, node) => node?.tagName === "LI" && node.textContent === text,
+    );
+  }
 
   function updateCheck(
     overrides: Partial<PluginUpdateCheck> = {},
@@ -1145,6 +1154,8 @@ describe("PluginsSection", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Install from folder…" }),
     );
+    // The consent face echoes the picked folder (#1787).
+    expect(await screen.findByText("Folder: /tmp/plugin")).toBeTruthy();
     const nameInput = await screen.findByLabelText("Plugin name");
     fireEvent.change(nameInput, { target: { value: "Renamed Tools" } });
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
@@ -1188,9 +1199,15 @@ describe("PluginsSection", () => {
     fireEvent.change(screen.getByLabelText("Subdirectory (optional)"), {
       target: { value: "plugins/demo" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review install" }));
 
     expect(await screen.findByText("Skills")).toBeTruthy();
+    // The consent face echoes the repository plus the non-empty ref and subdir.
+    expect(
+      screen.getByText(
+        "Repository: https://github.com/octocat/Hello-World · main · plugins/demo",
+      ),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(vi.mocked(previewPluginGithub)).toHaveBeenCalledWith(
         "https://github.com/octocat/Hello-World",
@@ -1225,7 +1242,7 @@ describe("PluginsSection", () => {
     fireEvent.change(await screen.findByLabelText("Repository URL"), {
       target: { value: "octocat/Hello-World" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review install" }));
 
     expect(
       await screen.findByText(
@@ -1256,7 +1273,7 @@ describe("PluginsSection", () => {
     fireEvent.change(await screen.findByLabelText("Repository URL"), {
       target: { value: "https://github.com/octocat/Hello-World" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review install" }));
 
     expect(
       await screen.findByText(
@@ -1266,10 +1283,14 @@ describe("PluginsSection", () => {
 
     // Retrying identical inputs must refetch: the attempt counter in the
     // query key is what turns the resubmission into a new query entry.
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review install" }));
 
     expect(await screen.findByText("Skills")).toBeTruthy();
     expect(screen.getByText("Install plugin")).toBeTruthy();
+    // Empty ref and subdir segments are omitted, not rendered as separators.
+    expect(
+      screen.getByText("Repository: https://github.com/octocat/Hello-World"),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(vi.mocked(previewPluginGithub)).toHaveBeenCalledTimes(2),
     );
@@ -1279,6 +1300,55 @@ describe("PluginsSection", () => {
       "",
       "",
     );
+  });
+
+  it("keeps the GitHub source step visible while fetching the repository (#1787)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    let resolvePreview: (value: PluginPreview) => void = () => {};
+    vi.mocked(previewPluginGithub).mockReturnValue(
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from GitHub…" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Repository URL"), {
+      target: { value: "https://github.com/octocat/Hello-World" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review install" }));
+
+    // The source step stays mounted and names the in-flight action instead of
+    // flipping to the consent face before the first render.
+    expect(await screen.findByText("Fetching repository…")).toBeTruthy();
+    await act(async () => {
+      resolvePreview(preview);
+    });
+    expect(await screen.findByText("Skills")).toBeTruthy();
+  });
+
+  it("shows the preview reading state on the consent face (#1787)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(emptyListing);
+    vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/plugin");
+    let resolvePreview: (value: PluginPreview) => void = () => {};
+    vi.mocked(previewPluginLocalDir).mockReturnValue(
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
+    );
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install from folder…" }),
+    );
+
+    expect(await screen.findByText("Loading preview…")).toBeTruthy();
+    await act(async () => {
+      resolvePreview(preview);
+    });
+    expect(await screen.findByText("Skills")).toBeTruthy();
   });
 
   it("renders an install rejection inside the dialog without closing it", async () => {
@@ -1343,8 +1413,11 @@ describe("PluginsSection", () => {
     );
     expect(await screen.findByText("Update plugin")).toBeTruthy();
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("new-skill")).toBeTruthy();
-    expect(within(dialog).getByText("sql-coach")).toBeTruthy();
+    // One line per category: label, count, and comma-joined names (#1787).
+    expect(diffLine(dialog, "Added (1): new-skill")).toBeTruthy();
+    expect(diffLine(dialog, "Changed (1): sql-coach")).toBeTruthy();
+    // Empty categories stay off the list.
+    expect(within(dialog).queryByText(/^Removed/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
 
@@ -1443,7 +1516,9 @@ describe("PluginsSection", () => {
         "The source changed while this dialog was open. Review the refreshed changes.",
       ),
     ).toBeTruthy();
-    expect(screen.getByText("old-skill")).toBeTruthy();
+    expect(
+      diffLine(screen.getByRole("dialog"), "Removed (1): old-skill"),
+    ).toBeTruthy();
     expect(
       screen.getByText("Update plugin"),
       "the dialog stays open for the refreshed review",
@@ -1745,7 +1820,7 @@ describe("PluginsSection", () => {
     fireEvent.change(await screen.findByLabelText("Repository URL"), {
       target: { value: "https://github.com/octocat/Hello-World" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review install" }));
 
     expect(await screen.findByText(/Replacing Data Tools/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Reinstall" }));

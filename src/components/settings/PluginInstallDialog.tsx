@@ -221,9 +221,46 @@ export function PluginInstallDialog({
   }
 
   // The source step shows when this dialog owns an unresolved GitHub source,
-  // including the retry face after a rejected preview.
+  // including the retry face after a rejected preview. It also stays mounted
+  // while the repository is being fetched (#1787), so the step can say what it
+  // is doing instead of flipping to the consent face before the first render.
   const showSourceStep =
-    source === null && (effectiveSource === null || previewError !== null);
+    source === null &&
+    (effectiveSource === null || previewError !== null || isLoading);
+
+  // The consent face echoes the exact source (#1787): two same-name plugins
+  // from different folders or repositories were indistinguishable. The caption
+  // is one truncated line; `title` carries the full text on hover.
+  function formatSourceCaption(captionSource: PluginInstallSource): string {
+    if (captionSource.kind === "local") {
+      return intl.formatMessage(
+        {
+          id: "settings.plugins.installDialog.sourceFolder",
+          defaultMessage: "Folder: {dir}",
+        },
+        { dir: captionSource.dir },
+      );
+    }
+    const ref = captionSource.gitRef === "" ? "" : ` · ${captionSource.gitRef}`;
+    const subdir =
+      captionSource.subdir === "" ? "" : ` · ${captionSource.subdir}`;
+    return (
+      intl.formatMessage(
+        {
+          id: "settings.plugins.installDialog.sourceRepository",
+          defaultMessage: "Repository: {url}",
+        },
+        { url: captionSource.url },
+      ) +
+      ref +
+      subdir
+    );
+  }
+
+  const sourceCaption =
+    effectiveSource === null || showSourceStep
+      ? null
+      : formatSourceCaption(effectiveSource);
 
   function previewGithubSource() {
     const url = githubUrl.trim();
@@ -288,6 +325,14 @@ export function PluginInstallDialog({
               />
             )}
           </DialogDescription>
+          {sourceCaption !== null && (
+            <p
+              className="text-muted-foreground truncate font-mono text-xs"
+              title={sourceCaption}
+            >
+              {sourceCaption}
+            </p>
+          )}
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
@@ -351,13 +396,25 @@ export function PluginInstallDialog({
                 </div>
 
                 {isLoading && (
-                  <p className="text-muted-foreground text-sm">…</p>
+                  <p className="text-muted-foreground text-sm">
+                    <FormattedMessage
+                      id="settings.plugins.githubDialog.fetching"
+                      defaultMessage="Fetching repository…"
+                    />
+                  </p>
                 )}
               </div>
             </>
           ) : (
             <>
-              {isLoading && <p className="text-muted-foreground text-sm">…</p>}
+              {isLoading && (
+                <p className="text-muted-foreground text-sm">
+                  <FormattedMessage
+                    id="settings.plugins.installDialog.loadingPreview"
+                    defaultMessage="Loading preview…"
+                  />
+                </p>
+              )}
               {previewError !== null && (
                 <p className="text-destructive text-sm" role="alert">
                   {fmtError(previewError, intl)}
@@ -610,7 +667,7 @@ export function PluginInstallDialog({
             >
               <FormattedMessage
                 id="settings.plugins.githubDialog.preview"
-                defaultMessage="Preview"
+                defaultMessage="Review install"
               />
             </Button>
           ) : (

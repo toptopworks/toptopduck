@@ -32,48 +32,53 @@ function DiffRows({
   heading: ReactNode;
   diff: { added: string[]; changed: string[]; removed: string[] };
 }) {
-  const { added, changed, removed } = diff;
-  if (added.length === 0 && changed.length === 0 && removed.length === 0) {
+  // One line per non-empty category (#1787): the repeated per-name prefix
+  // buried the names once a package changed many components.
+  const groups = [
+    {
+      key: "added",
+      label: (
+        <FormattedMessage
+          id="settings.plugins.updateDialog.added"
+          defaultMessage="Added"
+        />
+      ),
+      names: diff.added,
+    },
+    {
+      key: "changed",
+      label: (
+        <FormattedMessage
+          id="settings.plugins.updateDialog.changed"
+          defaultMessage="Changed"
+        />
+      ),
+      names: diff.changed,
+    },
+    {
+      key: "removed",
+      label: (
+        <FormattedMessage
+          id="settings.plugins.updateDialog.removed"
+          defaultMessage="Removed"
+        />
+      ),
+      names: diff.removed,
+    },
+  ].filter((group) => group.names.length > 0);
+  if (groups.length === 0) {
     return null;
   }
   return (
     <div>
       <p className="mb-1 text-sm font-medium">{heading}</p>
       <ul className="space-y-1">
-        {added.map((name) => (
-          <li key={`added:${name}`} className="text-sm">
+        {groups.map((group) => (
+          <li key={group.key} className="break-words text-sm">
             <span className="text-muted-foreground">
-              <FormattedMessage
-                id="settings.plugins.updateDialog.added"
-                defaultMessage="Added"
-              />
-              {": "}
+              {group.label} ({group.names.length}):{" "}
             </span>
-            {name}
-          </li>
-        ))}
-        {changed.map((name) => (
-          <li key={`changed:${name}`} className="text-sm">
-            <span className="text-muted-foreground">
-              <FormattedMessage
-                id="settings.plugins.updateDialog.changed"
-                defaultMessage="Changed"
-              />
-              {": "}
-            </span>
-            {name}
-          </li>
-        ))}
-        {removed.map((name) => (
-          <li key={`removed:${name}`} className="text-sm">
-            <span className="text-muted-foreground">
-              <FormattedMessage
-                id="settings.plugins.updateDialog.removed"
-                defaultMessage="Removed"
-              />
-              {": "}
-            </span>
-            {name}
+            {group.names.join(", ")}
           </li>
         ))}
       </ul>

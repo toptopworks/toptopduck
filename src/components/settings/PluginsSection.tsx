@@ -315,7 +315,7 @@ export function PluginsSection({
         description={(
           <FormattedMessage
             id="settings.plugins.description"
-            defaultMessage="Install skill bundles from a local folder. Installed skills appear in the skill list as plugin:skill."
+            defaultMessage="Install plugins from a local folder or a public GitHub repository. Installed skills appear in the skill list as plugin:skill."
           />
         )}
         action={(
