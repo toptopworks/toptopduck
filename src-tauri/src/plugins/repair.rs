@@ -22,7 +22,9 @@ use super::model::{
     PluginSource, INSTALLED_FILE_NAME,
 };
 use super::store::{installed_path, lock_install_record, read_installed, write_installed};
-use super::update::{apply_candidate, load_candidate, refreshed_source, PreviousVersion};
+use super::update::{
+    apply_candidate, kept_version, load_candidate, refreshed_source, PreviousVersion,
+};
 
 /// Repair one plugin (issue #1761). Two failure modes share one entry:
 ///
@@ -93,14 +95,7 @@ pub fn repair_plugin(
             "plugin `{id}` changed while its repair source was being fetched; try again"
         )));
     }
-    // A versionless source keeps the record's version (mirroring the update
-    // check); only a fresh install lands at INITIAL_VERSION.
-    let new_version = candidate
-        .prepared
-        .detected
-        .version
-        .clone()
-        .unwrap_or_else(|| old.version.clone());
+    let new_version = kept_version(&candidate.prepared.detected.version, &old.version);
     let source = refreshed_source(&old.source, candidate.commit.as_deref());
     apply_candidate(
         plugins_root,
@@ -218,11 +213,10 @@ fn replace_plugin(
         .iter()
         .position(|plugin| plugin.id == id)
         .ok_or_else(|| PluginError::PluginNotFound(id.to_string()))?;
-    let version = prepared
-        .detected
-        .version
-        .clone()
-        .unwrap_or_else(|| installed.plugins[index].version.clone());
+    let version = kept_version(
+        &prepared.detected.version,
+        &installed.plugins[index].version,
+    );
     let record = apply_candidate(
         plugins_root,
         &mut installed,
@@ -515,6 +509,40 @@ mod tests {
             matches!(err, PluginError::SourceUnreadable(_)),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn repair_keeps_the_recorded_version_when_the_source_drops_it() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools","version":"1.0.0"}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+        assert_eq!(record.version, "1.0.0");
+
+        // The version directory goes missing (the repair trigger) while the
+        // source also drops its version field: the record's version must
+        // survive the rebuild instead of resetting to the placeholder.
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools"}"#,
+        );
+        std::fs::remove_dir_all(plugins.path().join(&record.id)).unwrap();
+        assert!(list_plugins(plugins.path(), &live).plugins[0]
+            .anomaly
+            .as_ref()
+            .unwrap()
+            .version_unreadable
+            .is_some());
+
+        let repaired = repair_plugin(plugins.path(), &record.id, &live).expect("repair");
+        assert_eq!(repaired.plugins[0].plugin.version, "1.0.0");
     }
 
     #[test]

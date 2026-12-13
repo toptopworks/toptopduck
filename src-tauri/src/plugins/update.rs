@@ -147,21 +147,22 @@ pub fn check_update(plugins_root: &Path, id: &str) -> Result<PluginUpdateCheck, 
     build_check(plugins_root, record, &candidate)
 }
 
+/// The version an update / repair / reinstall lands at: the source's
+/// declared version, or -- when the source declares none -- the record's
+/// current version (a dropped version field is not a downgrade; only a
+/// fresh install lands at the INITIAL_VERSION placeholder, at the sole
+/// fresh-install site in install.rs).
+pub(crate) fn kept_version(detected: &Option<String>, current: &str) -> String {
+    detected.clone().unwrap_or_else(|| current.to_string())
+}
+
 fn build_check(
     plugins_root: &Path,
     record: &PluginRecord,
     candidate: &Candidate,
 ) -> Result<PluginUpdateCheck, PluginError> {
     let prepared = &candidate.prepared;
-    // A versionless source carries no version signal: keep the record's
-    // current version and let the content digest decide. (A source that drops
-    // a previously declared version must not read as a `x.y.z -> 0.0.0`
-    // downgrade.)
-    let new_version = prepared
-        .detected
-        .version
-        .clone()
-        .unwrap_or_else(|| record.version.clone());
+    let new_version = kept_version(&prepared.detected.version, &record.version);
     let digest = prepared.content_digest.clone();
     let available = new_version != record.version || digest != record.content_digest;
     let diff = compute_diff(plugins_root, record, prepared);

@@ -566,7 +566,10 @@ fn validate_mcp_strings(
     env: &BTreeMap<String, String>,
     path: &Path,
 ) -> Result<(), PluginError> {
-    let check = |value: &str, field: &str| validate_no_builtin_escape(value, field, server, path);
+    let check = |value: &str, field: &str| {
+        validate_no_builtin_escape(value, field, server, path)?;
+        validate_placeholder_grammar(value, field, server, path)
+    };
     match transport {
         McpTransport::Stdio { command, args, cwd } => {
             check(command, "command")?;
@@ -621,6 +624,56 @@ pub(crate) struct UserPlaceholder<'a> {
     pub default: Option<&'a str>,
     /// The exact `${...}` text, for substitution.
     pub token: &'a str,
+}
+
+/// A `:-` default must be plain text. The install-time ladder substitutes
+/// the default verbatim and never rescans, so a form the tokenizer skips
+/// would land in the persisted config as a literal `${...}` token: a nested
+/// placeholder in the default, an empty variable name, or a built-in
+/// carrying a default. Refused at parse time, before any consent or
+/// install step.
+fn validate_placeholder_grammar(
+    value: &str,
+    field: &str,
+    server: &str,
+    path: &Path,
+) -> Result<(), PluginError> {
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let inner = &after[..end];
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        let why = match default {
+            Some(_) if name.is_empty() => Some("an empty variable name"),
+            Some(_) if default.is_some_and(|d| d.contains("${")) => {
+                Some("a nested placeholder in the default")
+            }
+            Some(_)
+                if matches!(
+                    name,
+                    "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
+                ) =>
+            {
+                Some("a default on a built-in variable")
+            }
+            _ => None,
+        };
+        if let Some(why) = why {
+            return Err(invalid_mcp(
+                path,
+                server,
+                format!("`{field}` carries `${{{inner}}}` with {why}; defaults must be plain text"),
+            ));
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(())
 }
 
 /// Every non-built-in `${NAME}` / `${NAME:-default}` occurrence in order.
@@ -1031,6 +1084,11 @@ mod tests {
             r#"{"srv":{"command":123,"url":"https://x.test/mcp"}}"#,
             r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
             r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
+            // A `:-` default must be plain text: these forms are skipped by
+            // the tokenizer and would persist as literal `${...}` tokens.
+            r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${FOO:-${BAR}}"]}}"#,
+            r#"{"srv":{"type":"stdio","command":"npx","args":["--root=${PLUGIN_ROOT:-/tmp}"]}}"#,
+            r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
         ] {
             let source = manifest_source(&[
                 (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),

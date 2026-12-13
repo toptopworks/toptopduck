@@ -602,6 +602,20 @@ mod tests {
             parse_source("https://github.com/octocat/Hello-World/tree/main", "", "").unwrap();
         assert_eq!(spec.git_ref.as_deref(), Some("main"));
         assert_eq!(spec.subdir, None);
+
+        // A trailing slash on either shape is trimmed before the tree split,
+        // never read as an empty subdirectory segment.
+        let spec =
+            parse_source("https://github.com/octocat/Hello-World/tree/main/", "", "").unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("main"));
+        assert_eq!(spec.subdir, None);
+        let spec = parse_source(
+            "https://github.com/obsidianmd/obsidian-skills/tree/main/plugins/obsidian/",
+            "",
+            "",
+        )
+        .unwrap();
+        assert_eq!(spec.subdir.as_deref(), Some("plugins/obsidian"));
     }
 
     #[test]
@@ -613,6 +627,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.git_ref.as_deref(), Some("dev"));
+        assert_eq!(spec.subdir.as_deref(), Some("skills/other"));
+
+        // One explicit input leaves the URL-derived other in place.
+        let spec = parse_source(
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo",
+            "dev",
+            "",
+        )
+        .unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("dev"));
+        assert_eq!(spec.subdir.as_deref(), Some("plugins/demo"));
+        let spec = parse_source(
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo",
+            "",
+            "skills/other",
+        )
+        .unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("main"));
         assert_eq!(spec.subdir.as_deref(), Some("skills/other"));
 
         // A URL-derived value is validated the same way as a typed one.

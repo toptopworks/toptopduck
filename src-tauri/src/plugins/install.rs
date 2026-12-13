@@ -842,27 +842,15 @@ fn process_values(
             } else {
                 placeholder.default
             };
-            if opted_in {
-                match std::env::var(var) {
-                    Ok(secret) => {
-                        resolved_value = resolved_value.replace(placeholder.token, &secret);
-                    }
-                    Err(_) => match fallback {
-                        Some(default) => {
-                            resolved_value = resolved_value.replace(placeholder.token, default);
-                        }
-                        None => {
-                            return Err(PluginError::McpConfigRequired(format!(
-                                "`{server_name}` {face} `{key}` reads `${{{var}}}`, but that \
-                                 environment variable is not set"
-                            )));
-                        }
-                    },
+            match placeholder_replacement(var, fallback, opted_in) {
+                Some(text) => resolved_value = resolved_value.replace(placeholder.token, &text),
+                None if opted_in => {
+                    return Err(PluginError::McpConfigRequired(format!(
+                        "`{server_name}` {face} `{key}` reads `${{{var}}}`, but that \
+                         environment variable is not set"
+                    )));
                 }
-            } else if let Some(default) = fallback {
-                resolved_value = resolved_value.replace(placeholder.token, default);
-            } else {
-                unresolved.push(var.to_string());
+                None => unresolved.push(var.to_string()),
             }
         }
         if !unresolved.is_empty() {
@@ -914,10 +902,25 @@ fn expand_builtins(value: &str, root: &Path, data: &Path) -> String {
         .replace("${CLAUDE_PLUGIN_DATA}", &data)
 }
 
+/// The replacement text for one placeholder occurrence: the host value when
+/// the user opted in and the variable is set, else the declared `:-`
+/// default. `None` leaves the token unresolved -- the caller refuses or
+/// queues the keychain fill.
+fn placeholder_replacement(var: &str, default: Option<&str>, opted_in: bool) -> Option<String> {
+    if opted_in {
+        std::env::var(var)
+            .ok()
+            .or_else(|| default.map(str::to_string))
+    } else {
+        default.map(str::to_string)
+    }
+}
+
 /// Resolve one persisted transport field (`command` / `args` / `cwd` / `url`):
 /// expand the built-ins, then substitute every user `${VAR}` the consent
-/// dialog opted into. A field cannot omit its placeholder (it would change the
-/// command), so an unselected one refuses with an actionable message.
+/// dialog opted into. A placeholder without a `:-` default cannot be omitted
+/// (it would change the command), so an unselected one refuses with an
+/// actionable message; a declared default fills it instead.
 fn resolve_field(
     server: &str,
     field: &str,
@@ -938,27 +941,20 @@ fn resolve_field(
         });
         // A `:-` default makes the variable optional: an unselected (or
         // unset) host value falls back to the declared default.
-        let default = placeholder.default;
-        if opted_in {
-            match std::env::var(var) {
-                Ok(secret) => resolved = resolved.replace(placeholder.token, &secret),
-                Err(_) => match default {
-                    Some(default) => resolved = resolved.replace(placeholder.token, default),
-                    None => {
-                        return Err(PluginError::McpConfigRequired(format!(
-                            "`{server}` field `{field}` reads `${{{var}}}`, but that \
-                             environment variable is not set"
-                        )))
-                    }
-                },
+        match placeholder_replacement(var, placeholder.default, opted_in) {
+            Some(text) => resolved = resolved.replace(placeholder.token, &text),
+            None if opted_in => {
+                return Err(PluginError::McpConfigRequired(format!(
+                    "`{server}` field `{field}` reads `${{{var}}}`, but that \
+                     environment variable is not set"
+                )));
             }
-        } else if let Some(default) = default {
-            resolved = resolved.replace(placeholder.token, default);
-        } else {
-            return Err(PluginError::McpConfigRequired(format!(
-                "`{server}` field `{field}` requires `${{{var}}}`; enable \
-                 \"read from the environment\" for it"
-            )));
+            None => {
+                return Err(PluginError::McpConfigRequired(format!(
+                    "`{server}` field `{field}` requires `${{{var}}}`; enable \
+                     \"read from the environment\" for it"
+                )));
+            }
         }
     }
     Ok(resolved)
@@ -2477,6 +2473,77 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn an_opted_in_unset_field_placeholder_falls_back_to_the_default() {
+        const VAR: &str = "TTD_PLUGIN_TEST_ARG_OPTIN_DEFAULT_1757";
+        std::env::remove_var(VAR);
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--port=${TTD_PLUGIN_TEST_ARG_OPTIN_DEFAULT_1757:-8080}"]}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let read = PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Field,
+            key: "args".into(),
+            var: VAR.into(),
+        };
+        // Opted in but unset: the declared default applies.
+        install_with(plugins.path(), source.path(), &live, &[read]).expect("install");
+        match &live.mcp_servers()[0].transport {
+            McpTransport::Stdio { args, .. } => {
+                assert_eq!(args, &vec!["--port=8080".to_string()])
+            }
+            other => panic!("expected stdio, got {other:?}"),
+        }
+
+        // The host value outranks the default when the variable is set.
+        std::env::set_var(VAR, "9999");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let read = PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Field,
+            key: "args".into(),
+            var: VAR.into(),
+        };
+        install_with(plugins.path(), source.path(), &live, &[read]).expect("install");
+        std::env::remove_var(VAR);
+        match &live.mcp_servers()[0].transport {
+            McpTransport::Stdio { args, .. } => {
+                assert_eq!(args, &vec!["--port=9999".to_string()])
+            }
+            other => panic!("expected stdio, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_opted_in_unset_env_placeholder_falls_back_to_the_default() {
+        const VAR: &str = "TTD_PLUGIN_TEST_ENV_OPTIN_DEFAULT_1757";
+        std::env::remove_var(VAR);
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"mode-${TTD_PLUGIN_TEST_ENV_OPTIN_DEFAULT_1757:-safe}"}}}"#,
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let read = PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "MODE".into(),
+            var: VAR.into(),
+        };
+        install_with(plugins.path(), source.path(), &live, &[read]).expect("install");
+        assert_eq!(live.mcp_servers()[0].env["MODE"], "mode-safe");
     }
 
     #[test]
