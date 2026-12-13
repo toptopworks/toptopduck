@@ -613,6 +613,10 @@ fn push_requests(
     // non-secret row is left unchecked (#1791; a secret key routes to the
     // keychain and ignores its default). The dedup key stays (face, key,
     // var): a re-declared same-name variable keeps the first-seen default.
+    // Install-time substitution is per occurrence, not per row: every token
+    // falls back to its own declared default, so this row's default is just
+    // the first occurrence's. The parse refuses a re-declaration whose
+    // defaults differ (#1793), so the two never disagree.
     for placeholder in user_placeholder_tokens(value) {
         let var = placeholder.name.to_string();
         let duplicate = requests
