@@ -511,6 +511,9 @@ fn parse_mcp_server(
             let args = mcp_string_list(server.get("args"), "args", name, path)?;
             let cwd = optional_mcp_string(server, "cwd", name, path)?;
             if let Some(cwd) = &cwd {
+                // Grammar before the cwd shape so a malformed placeholder
+                // (`${}`) names its real defect instead of only the pattern.
+                validate_placeholder_grammar(cwd, "cwd", name, path)?;
                 validate_cwd_pattern(cwd, name, path)?;
             }
             let env = mcp_string_map(server.get("env"), "env", name, path)?;
@@ -671,13 +674,15 @@ pub(crate) struct UserPlaceholder<'a> {
     pub token: &'a str,
 }
 
-/// A `:-` default must be plain text. The install-time ladder substitutes
-/// the default verbatim and never rescans, so each of the following would
-/// land in the persisted config as a literal `${...}` token: a nested
-/// placeholder in the default (the tokenizer cuts at the first `}` and the
-/// install would substitute the truncated fragment), an empty variable
-/// name, or a built-in carrying a default. Refused at parse time, before
-/// any consent or install step.
+/// Malformed placeholder grammar is refused at parse time, before any
+/// consent or install step. The install-time ladder substitutes `:-`
+/// defaults verbatim and never rescans, so a nested placeholder in the
+/// default (the tokenizer cuts at the first `}` and the install would
+/// substitute the truncated fragment) or a default on a built-in variable
+/// would land in the persisted config as a literal `${...}` token. An empty
+/// variable name is refused with or without a default: `${}` would slip past
+/// the tokenizer (which skips empty names) and persist verbatim, invisible on
+/// the consent face and in the installed result.
 fn validate_placeholder_grammar(
     value: &str,
     field: &str,
@@ -695,26 +700,29 @@ fn validate_placeholder_grammar(
             Some((name, default)) => (name, Some(default)),
             None => (inner, None),
         };
-        let why = match default {
-            Some(_) if name.is_empty() => Some("an empty variable name"),
-            Some(_) if default.is_some_and(|d| d.contains("${")) => {
-                Some("a nested placeholder in the default")
+        let why = if name.is_empty() {
+            Some("an empty variable name; the placeholder must name a variable")
+        } else {
+            match default {
+                Some(d) if d.contains("${") => {
+                    Some("a nested placeholder in the default; defaults must be plain text")
+                }
+                Some(_)
+                    if matches!(
+                        name,
+                        "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
+                    ) =>
+                {
+                    Some("a default on a built-in variable; defaults must be plain text")
+                }
+                _ => None,
             }
-            Some(_)
-                if matches!(
-                    name,
-                    "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
-                ) =>
-            {
-                Some("a default on a built-in variable")
-            }
-            _ => None,
         };
         if let Some(why) = why {
             return Err(invalid_mcp(
                 path,
                 server,
-                format!("`{field}` carries `${{{inner}}}` with {why}; defaults must be plain text"),
+                format!("`{field}` carries `${{{inner}}}` with {why}"),
             ));
         }
         rest = &after[end + 1..];
@@ -1135,6 +1143,9 @@ mod tests {
             r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${FOO:-${BAR}}"]}}"#,
             r#"{"srv":{"type":"stdio","command":"npx","args":["--root=${PLUGIN_ROOT:-/tmp}"]}}"#,
             r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
+            // #1795: an empty variable name is refused with or without a `:-`
+            // default; without one it previously escaped both faces.
+            r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${}"]}}"#,
             // #1793: one variable cannot carry two different `:-` defaults.
             // The consent face dedups by (face, key, var) and would show only
             // the first default while the install applies each occurrence's
@@ -1148,6 +1159,29 @@ mod tests {
             assert!(
                 matches!(detect(source.path()), Err(PluginError::InvalidManifest(_))),
                 "expected a hard error for {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_variable_name_is_refused_with_its_own_attribution() {
+        for body in [
+            r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${}"}}}"#,
+            r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
+            r#"{"srv":{"type":"stdio","command":"npx","cwd":"${}"}}"#,
+        ] {
+            let source = manifest_source(&[
+                (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+                (".mcp.json", body),
+            ]);
+            let detail = match detect(source.path()) {
+                Err(PluginError::InvalidManifest(detail)) => detail,
+                Err(other) => panic!("expected an invalid-manifest refusal, got {other:?}"),
+                Ok(_) => panic!("expected an invalid-manifest refusal, got a parsed source"),
+            };
+            assert!(
+                detail.contains("empty variable name"),
+                "missing the empty-name attribution for {body} in: {detail}"
             );
         }
     }
