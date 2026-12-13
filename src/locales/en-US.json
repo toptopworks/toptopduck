@@ -596,6 +596,7 @@
   "settings.plugins.installDialog.configHeading": "Needs configuration",
   "settings.plugins.installDialog.configHint": "Nothing is read by default; a checked variable is read only during install.",
   "settings.plugins.installDialog.configRequest": "for {server}: {key}",
+  "settings.plugins.installDialog.configDefault": "defaults to {value} if left unchecked",
   "settings.plugins.installDialog.configSecret": "stored in the system credential store",
   "settings.plugins.installDialog.confirm": "Install",
   "settings.plugins.installDialog.conflictsHeading": "Duplicate skill names",

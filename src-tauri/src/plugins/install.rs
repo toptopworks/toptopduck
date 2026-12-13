@@ -608,7 +608,13 @@ fn push_requests(
     value: &str,
     secret: bool,
 ) {
-    for var in user_placeholders(value) {
+    // Tokens (not the name-only list) so each row carries the declared `:-`
+    // default; the consent face shows it because it silently applies when a
+    // non-secret row is left unchecked (#1791; a secret key routes to the
+    // keychain and ignores its default). The dedup key stays (face, key,
+    // var): a re-declared same-name variable keeps the first-seen default.
+    for placeholder in user_placeholder_tokens(value) {
+        let var = placeholder.name.to_string();
         let duplicate = requests
             .iter()
             .any(|r| r.face == face && r.key == key && r.var == var);
@@ -617,6 +623,7 @@ fn push_requests(
                 server: server.to_string(),
                 face,
                 key: key.to_string(),
+                default: placeholder.default.map(str::to_string),
                 var,
                 secret,
             });
@@ -2386,6 +2393,38 @@ mod tests {
             McpTransport::Stdio { args, .. } => assert_eq!(args, &vec!["--port=8080".to_string()]),
             other => panic!("expected stdio, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn config_request_rows_carry_the_declared_default() {
+        // #1791: a `${VAR:-default}` row must show the default that silently
+        // applies when unchecked -- the structured consent face carries it.
+        let source = mcp_source(&[
+            (".claude-plugin/plugin.json", CLAUDE_MANIFEST),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--port=${PORT:-8080}","--token=${TOKEN}"]}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).expect("detect");
+        let requests = mcp_config_requests(&detected.mcp_servers[0]);
+        let port = requests.iter().find(|r| r.var == "PORT").expect("PORT row");
+        assert_eq!(port.default.as_deref(), Some("8080"));
+        let token = requests
+            .iter()
+            .find(|r| r.var == "TOKEN")
+            .expect("TOKEN row");
+        assert_eq!(token.default, None);
+    }
+
+    #[test]
+    fn a_config_request_payload_without_default_deserializes() {
+        // #1791: pre-`default` IPC payloads stay compatible (serde default path).
+        let request: PluginMcpConfigRequest = serde_json::from_str(
+            r#"{"server":"srv","face":"env","key":"MODE","var":"MODE","secret":false}"#,
+        )
+        .expect("legacy payload");
+        assert_eq!(request.default, None);
     }
 
     #[test]
