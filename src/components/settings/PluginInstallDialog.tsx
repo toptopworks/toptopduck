@@ -396,7 +396,7 @@ export function PluginInstallDialog({
                 </div>
 
                 {isLoading && (
-                  <p className="text-muted-foreground text-sm">
+                  <p className="text-muted-foreground text-sm" role="status">
                     <FormattedMessage
                       id="settings.plugins.githubDialog.fetching"
                       defaultMessage="Fetching repository…"
@@ -408,7 +408,7 @@ export function PluginInstallDialog({
           ) : (
             <>
               {isLoading && (
-                <p className="text-muted-foreground text-sm">
+                <p className="text-muted-foreground text-sm" role="status">
                   <FormattedMessage
                     id="settings.plugins.installDialog.loadingPreview"
                     defaultMessage="Loading preview…"
