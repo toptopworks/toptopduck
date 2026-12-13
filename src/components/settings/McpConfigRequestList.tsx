@@ -44,6 +44,24 @@ export function McpConfigRequestList({
                     defaultMessage="for {server}: {key}"
                     values={{ key: request.key, server: request.server }}
                   />
+                  {request.default != null && !request.secret && (
+                    <>
+                      {" · "}
+                      <FormattedMessage
+                        id="settings.plugins.installDialog.configDefault"
+                        defaultMessage="defaults to {value} if left unchecked"
+                        values={{
+                          // A package value like the `${VAR}` itself: mono
+                          // face, muted like the metadata trail it rides.
+                          value: (
+                            <span className="font-mono text-[13px]">
+                              {request.default}
+                            </span>
+                          ),
+                        }}
+                      />
+                    </>
+                  )}
                   {request.secret && (
                     <>
                       {" · "}

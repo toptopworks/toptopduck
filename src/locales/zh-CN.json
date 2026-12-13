@@ -596,6 +596,7 @@
   "settings.plugins.installDialog.configHeading": "需要配置",
   "settings.plugins.installDialog.configHint": "默认不读取；勾选后仅在安装时读取。",
   "settings.plugins.installDialog.configRequest": "供 {server} 的 {key} 使用",
+  "settings.plugins.installDialog.configDefault": "不勾选时默认使用 {value}",
   "settings.plugins.installDialog.configSecret": "存入系统安全存储",
   "settings.plugins.installDialog.confirm": "安装",
   "settings.plugins.installDialog.conflictsHeading": "重名技能",

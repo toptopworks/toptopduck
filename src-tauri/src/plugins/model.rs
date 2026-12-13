@@ -217,6 +217,11 @@ pub struct PluginMcpConfigRequest {
     pub key: String,
     /// The placeholder variable name (without `${` / `}`).
     pub var: String,
+    /// The declared `:-` default, when the placeholder carries one. It
+    /// silently applies when the row is left unchecked, so the consent face
+    /// must show it (#1791). Absent on pre-`default` payloads (serde default).
+    #[serde(default)]
+    pub default: Option<String>,
     /// Whether the target key name looks like a credential (its resolved
     /// value then goes to the keychain, never the config).
     pub secret: bool,

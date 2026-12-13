@@ -1022,6 +1022,10 @@ describe("PluginsSection", () => {
               key: "GITHUB_TOKEN",
               var: "TOKEN",
               secret: true,
+              // A secret key ignores its `:-` default at install (the key is
+              // declared empty in the keychain), so the row must not promise
+              // one (#1791) -- the assertion below pins the bare form.
+              default: "literal-default",
             },
             {
               server: "github",
@@ -1029,6 +1033,14 @@ describe("PluginsSection", () => {
               key: "X-Trace",
               var: "TRACE",
               secret: false,
+            },
+            {
+              server: "github",
+              face: "field",
+              key: "args",
+              var: "PORT",
+              secret: false,
+              default: "8080",
             },
           ],
         },
@@ -1060,6 +1072,11 @@ describe("PluginsSection", () => {
     );
     expect(screen.getByLabelText(/X-Trace/).closest("label")?.textContent).toBe(
       "$TRACE · for github: X-Trace",
+    );
+    // #1791: a `:-` default row states the value that silently applies when
+    // unchecked; a row without one keeps the bare form above.
+    expect(screen.getByLabelText(/\$PORT/).closest("label")?.textContent).toBe(
+      "$PORT · for github: args · defaults to 8080 if left unchecked",
     );
 
     // The install button is enabled on an MCP-only package, and only the

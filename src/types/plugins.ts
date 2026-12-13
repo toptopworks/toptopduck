@@ -57,6 +57,10 @@ export interface PluginMcpConfigRequest {
   key: string;
   // The placeholder variable name (without `${` / `}`).
   var: string;
+  // The declared `:-` default, when the placeholder carries one. It silently
+  // applies when the row is left unchecked, so the row states it (#1791).
+  // Absent on payloads from before the field existed.
+  default?: string | null;
   // Whether the target key name looks like a credential (its value then goes
   // to the keychain, never the config).
   secret: boolean;
