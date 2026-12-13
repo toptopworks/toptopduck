@@ -609,9 +609,10 @@ fn push_requests(
     secret: bool,
 ) {
     // Tokens (not the name-only list) so each row carries the declared `:-`
-    // default; the consent face shows it because it silently applies when
-    // unchecked (#1791). The dedup key stays (face, key, var): a re-declared
-    // same-name variable keeps the first-seen default.
+    // default; the consent face shows it because it silently applies when a
+    // non-secret row is left unchecked (#1791; a secret key routes to the
+    // keychain and ignores its default). The dedup key stays (face, key,
+    // var): a re-declared same-name variable keeps the first-seen default.
     for placeholder in user_placeholder_tokens(value) {
         let var = placeholder.name.to_string();
         let duplicate = requests

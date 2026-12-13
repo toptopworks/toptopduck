@@ -700,6 +700,7 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
                     face: PluginMcpConfigFace::Env,
                     key: "GITHUB_TOKEN".into(),
                     var: "GITHUB_TOKEN".into(),
+                    default: None,
                     secret: true,
                 }],
             }],
@@ -709,7 +710,7 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
             }],
             conflicts: vec![],
         },
-        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"mcp_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":"./work"},"config":[{"server":"github","face":"env","key":"GITHUB_TOKEN","var":"GITHUB_TOKEN","secret":true}]}],"unsupported":[{"kind":"command","name":"review"}],"conflicts":[]}"#,
+        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"mcp_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":"./work"},"config":[{"server":"github","face":"env","key":"GITHUB_TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}],"unsupported":[{"kind":"command","name":"review"}],"conflicts":[]}"#,
     );
     assert_wire(
         &InstallReport {
@@ -753,25 +754,26 @@ fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
                 face: PluginMcpConfigFace::Env,
                 key: "TOKEN".into(),
                 var: "GITHUB_TOKEN".into(),
+                default: None,
                 secret: true,
             }],
         }],
     };
     assert_wire(
         &update_check,
-        r#"{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","secret":true}]}]}"#,
+        r#"{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}]}"#,
     );
     assert_wire(
         &PluginUpdateOutcome::SourceChanged {
             check: update_check.clone(),
         },
-        r#"{"outcome":"source_changed","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","secret":true}]}]}}"#,
+        r#"{"outcome":"source_changed","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}]}}"#,
     );
     assert_wire(
         &PluginUpdateOutcome::ConsentRequired {
             check: update_check.clone(),
         },
-        r#"{"outcome":"consent_required","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","secret":true}]}]}}"#,
+        r#"{"outcome":"consent_required","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}]}}"#,
     );
     // A record carrying a retained previous snapshot pins the snapshot's four
     // fields in place (rollback reads them without re-fetching the source).
