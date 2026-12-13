@@ -59,57 +59,90 @@ pub struct GithubSpec {
 
 /// Parse the user's install input into a validated spec. The URL must be
 /// `https://github.com/<owner>/<repo>` (an optional trailing slash / `.git`
-/// and the `www.` host are accepted); the ref and subdirectory are separate
-/// inputs on purpose -- a `/tree/<ref>/<subdir>` URL is ambiguous once the
-/// ref contains slashes.
+/// and the `www.` host are accepted). A copied `/tree/<ref>/<subdir>` URL is
+/// accepted too and supplies the ref / subdirectory when those inputs are
+/// empty. The split is the first segment after `tree/` for the ref; a ref
+/// that itself contains slashes must use the separate inputs.
 pub fn parse_source(url: &str, git_ref: &str, subdir: &str) -> Result<GithubSpec, PluginError> {
-    let (owner, repo) = parse_repo_url(url)?;
+    let parsed = parse_repo_url(url)?;
     let git_ref = {
         let trimmed = git_ref.trim();
         if trimmed.is_empty() {
-            None
+            parsed.git_ref
         } else {
-            validate_ref(trimmed)?;
             Some(trimmed.to_string())
         }
     };
     let subdir = {
         let trimmed = subdir.trim().trim_matches('/');
         if trimmed.is_empty() {
-            None
+            parsed.subdir
         } else {
-            validate_subdir(trimmed)?;
             Some(trimmed.to_string())
         }
     };
+    if let Some(ref git_ref) = git_ref {
+        validate_ref(git_ref)?;
+    }
+    if let Some(ref subdir) = subdir {
+        validate_subdir(subdir)?;
+    }
     Ok(GithubSpec {
-        owner,
-        repo,
+        owner: parsed.owner,
+        repo: parsed.repo,
         git_ref,
         subdir,
     })
 }
 
-fn parse_repo_url(raw: &str) -> Result<(String, String), PluginError> {
+struct ParsedRepoUrl {
+    owner: String,
+    repo: String,
+    git_ref: Option<String>,
+    subdir: Option<String>,
+}
+
+fn parse_repo_url(raw: &str) -> Result<ParsedRepoUrl, PluginError> {
     let raw = raw.trim();
     let rest = raw
         .strip_prefix("https://github.com/")
         .or_else(|| raw.strip_prefix("https://www.github.com/"))
         .ok_or_else(|| invalid_url(raw, "expected https://github.com/<owner>/<repo>"))?;
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let rest = rest.trim_end_matches('/');
     let mut parts = rest.split('/');
     let owner = parts.next().unwrap_or_default();
     let repo = parts.next().unwrap_or_default();
-    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
-        return Err(invalid_url(
-            raw,
-            "expected exactly <owner>/<repo> with no extra path",
-        ));
+    let mut path = parts.collect::<Vec<_>>();
+    let mut git_ref = None;
+    let mut subdir = None;
+    if !path.is_empty() {
+        if path[0] != "tree" || path.len() < 2 {
+            return Err(invalid_url(
+                raw,
+                "expected <owner>/<repo> or <owner>/<repo>/tree/<ref>/<subdir>",
+            ));
+        }
+        git_ref = Some(path[1].to_string());
+        path.drain(..2);
+        if !path.is_empty() {
+            subdir = Some(path.join("/"));
+        }
     }
     let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if owner.is_empty() || repo.is_empty() {
+        return Err(invalid_url(
+            raw,
+            "expected <owner>/<repo> (or <owner>/<repo>/tree/<ref>/<subdir>)",
+        ));
+    }
     validate_name(owner, raw, "owner")?;
     validate_name(repo, raw, "repository")?;
-    Ok((owner.to_string(), repo.to_string()))
+    Ok(ParsedRepoUrl {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        git_ref,
+        subdir,
+    })
 }
 
 fn validate_name(name: &str, raw: &str, label: &str) -> Result<(), PluginError> {
@@ -151,7 +184,7 @@ fn validate_subdir(subdir: &str) -> Result<(), PluginError> {
         .any(|segment| segment.is_empty() || segment == "." || segment == "..")
         || subdir
             .chars()
-            .any(|c| c.is_control() || matches!(c, '\\' | ':'))
+            .any(|c| c.is_control() || matches!(c, '\\' | ':' | '?' | '#'))
     {
         return Err(PluginError::InvalidGithubSource(format!(
             "`{subdir}` is not a usable subdirectory"
@@ -395,10 +428,16 @@ fn extract_archive(bytes: &[u8], dest: &Path) -> Result<PathBuf, PluginError> {
         for entry in entries {
             let mut entry = entry.map_err(archive_invalid)?;
             let entry_type = entry.header().entry_type();
+            // `git archive` (what codeload serves) prefixes the tarball with a
+            // pax global header carrying the commit id; the tar crate consumes
+            // pax *local* / GNU long-name metadata entries but not this one,
+            // and it names no filesystem path -- skip it.
+            if entry_type.is_pax_global_extensions() {
+                continue;
+            }
             // Symlinks / hard links would let an entry resolve outside the
-            // extraction root; the tar crate consumes pax / GNU long-name
-            // metadata entries itself, so anything but a plain file or
-            // directory here is a refusal.
+            // extraction root, so anything but a plain file or directory here
+            // is a refusal.
             if !(entry_type.is_file() || entry_type.is_dir()) {
                 return Err(PluginError::ArchiveInvalid(format!(
                     "archive entry has an unsupported type: {entry_type:?}"
@@ -546,6 +585,77 @@ mod tests {
 
         let spec = parse_source("https://www.github.com/octocat/Hello-World.git", "", "").unwrap();
         assert_eq!(spec.repo, "Hello-World");
+
+        // A copied browser address carries the ref and subdirectory.
+        let spec = parse_source(
+            "https://github.com/obsidianmd/obsidian-skills/tree/main/plugins/obsidian",
+            "",
+            "",
+        )
+        .unwrap();
+        assert_eq!(spec.owner, "obsidianmd");
+        assert_eq!(spec.repo, "obsidian-skills");
+        assert_eq!(spec.git_ref.as_deref(), Some("main"));
+        assert_eq!(spec.subdir.as_deref(), Some("plugins/obsidian"));
+
+        let spec =
+            parse_source("https://github.com/octocat/Hello-World/tree/main", "", "").unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("main"));
+        assert_eq!(spec.subdir, None);
+
+        // A trailing slash on either shape is trimmed before the tree split,
+        // never read as an empty subdirectory segment.
+        let spec =
+            parse_source("https://github.com/octocat/Hello-World/tree/main/", "", "").unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("main"));
+        assert_eq!(spec.subdir, None);
+        let spec = parse_source(
+            "https://github.com/obsidianmd/obsidian-skills/tree/main/plugins/obsidian/",
+            "",
+            "",
+        )
+        .unwrap();
+        assert_eq!(spec.subdir.as_deref(), Some("plugins/obsidian"));
+    }
+
+    #[test]
+    fn explicit_ref_and_subdir_override_the_tree_url() {
+        let spec = parse_source(
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo",
+            "dev",
+            "skills/other",
+        )
+        .unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("dev"));
+        assert_eq!(spec.subdir.as_deref(), Some("skills/other"));
+
+        // One explicit input leaves the URL-derived other in place.
+        let spec = parse_source(
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo",
+            "dev",
+            "",
+        )
+        .unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("dev"));
+        assert_eq!(spec.subdir.as_deref(), Some("plugins/demo"));
+        let spec = parse_source(
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo",
+            "",
+            "skills/other",
+        )
+        .unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("main"));
+        assert_eq!(spec.subdir.as_deref(), Some("skills/other"));
+
+        // A URL-derived value is validated the same way as a typed one.
+        assert!(matches!(
+            parse_source(
+                "https://github.com/octocat/Hello-World/tree/a//b/plugins/demo",
+                "",
+                ""
+            ),
+            Err(PluginError::InvalidGithubSource(_))
+        ));
     }
 
     #[test]
@@ -554,7 +664,10 @@ mod tests {
             "http://github.com/octocat/Hello-World",
             "https://gitlab.com/octocat/Hello-World",
             "https://github.com/octocat",
-            "https://github.com/octocat/Hello-World/tree/main",
+            "https://github.com/octocat/Hello-World/tree",
+            "https://github.com/octocat/Hello-World/blob/main/README.md",
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo?tab=readme",
+            "https://github.com/octocat/Hello-World/tree/main/plugins/demo#readme",
             "https://github.com/octocat/Hello-World?x=1",
             "https://github.com//Hello-World",
             "octocat/Hello-World",
@@ -615,6 +728,37 @@ mod tests {
             extract_archive(&bytes, dest.path()),
             Err(PluginError::ArchiveInvalid(_))
         ));
+    }
+
+    #[test]
+    fn skips_the_git_archive_pax_global_header() {
+        // `git archive` (codeload) prefixes every tarball with a pax global
+        // header; it carries metadata, not a file, and must not refuse the
+        // archive.
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let body = b"52:comment=deadbeef\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::XGlobalHeader);
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "pax_global_header", &body[..])
+            .unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "repo-sha/SKILL.md", &b""[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap().finish().unwrap();
+
+        let dest = tempfile::tempdir().unwrap();
+        let root = extract_archive(&bytes, dest.path()).unwrap();
+        assert_eq!(root.file_name().unwrap(), "repo-sha");
+        assert!(root.join("SKILL.md").is_file());
     }
 
     #[test]

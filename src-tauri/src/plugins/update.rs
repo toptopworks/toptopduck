@@ -3,9 +3,10 @@
 //!
 //! The update check re-fetches the recorded source and digests what an install
 //! would materialize. Version strings are compared for EQUALITY only (semver
-//! never orders); the content digest is the real change detector -- a
-//! pure-skills source always lands at [`INITIAL_VERSION`], so its content can
-//! only be told apart by the digest. The apply command pins the previewed
+//! never orders); the content digest is the real change detector -- a source
+//! that declares no version keeps the record's current version (only a fresh
+//! install lands at [`INITIAL_VERSION`]), so its content can only be told
+//! apart by the digest. The apply command pins the previewed
 //! digest so a source that moved between check and apply is surfaced as
 //! `SourceChanged` instead of applied unseen.
 //!
@@ -34,7 +35,7 @@ use super::model::{
     InstalledPlugins, PluginComponents, PluginDiff, PluginError, PluginGithubSource,
     PluginMcpComponent, PluginMcpConfigFace, PluginMcpHostRead, PluginMcpServer, PluginRecord,
     PluginSkillComponent, PluginSource, PluginUpdateCheck, PluginUpdateOutcome,
-    PluginVersionSnapshot, INITIAL_VERSION,
+    PluginVersionSnapshot,
 };
 use super::store::{lock_install_record, read_installed, write_installed};
 use super::{list_plugins, PluginListing};
@@ -146,17 +147,22 @@ pub fn check_update(plugins_root: &Path, id: &str) -> Result<PluginUpdateCheck, 
     build_check(plugins_root, record, &candidate)
 }
 
+/// The version an update / repair / reinstall lands at: the source's
+/// declared version, or -- when the source declares none -- the record's
+/// current version (a dropped version field is not a downgrade; only a
+/// fresh install lands at the INITIAL_VERSION placeholder, at the sole
+/// fresh-install site in install.rs).
+pub(crate) fn kept_version(detected: &Option<String>, current: &str) -> String {
+    detected.clone().unwrap_or_else(|| current.to_string())
+}
+
 fn build_check(
     plugins_root: &Path,
     record: &PluginRecord,
     candidate: &Candidate,
 ) -> Result<PluginUpdateCheck, PluginError> {
     let prepared = &candidate.prepared;
-    let new_version = prepared
-        .detected
-        .version
-        .clone()
-        .unwrap_or_else(|| INITIAL_VERSION.to_string());
+    let new_version = kept_version(&prepared.detected.version, &record.version);
     let digest = prepared.content_digest.clone();
     let available = new_version != record.version || digest != record.content_digest;
     let diff = compute_diff(plugins_root, record, prepared);
@@ -949,6 +955,7 @@ mod tests {
     use super::*;
     use crate::mcp::config::McpTransport;
     use crate::plugins::install::install_local_dir;
+    use crate::plugins::model::INITIAL_VERSION;
     use crate::plugins::read_installed;
 
     fn test_live(root: &Path) -> LiveProviderConfig {
@@ -1032,6 +1039,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_manifest_version_keeps_the_recorded_version() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+        assert_eq!(record.version, "1.0.0");
+
+        // The upstream drops its version field. That is not a downgrade to
+        // the placeholder: the version stays put and the digest decides.
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools"}"#,
+        );
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert_eq!(check.new_version, "1.0.0");
+        assert!(
+            !check.available,
+            "the digest decides, not a phantom version"
+        );
+    }
+
+    #[test]
     fn a_same_version_content_change_gets_a_distinct_version_directory() {
         // Pure-skills sources carry no version metadata, so the digest is the
         // only change detector and the version directory must be renamed.
@@ -1049,9 +1085,14 @@ mod tests {
         let PluginUpdateOutcome::Applied { plugin } = outcome else {
             panic!("expected an applied update");
         };
-        assert_eq!(plugin.version, "0.1.0", "the display version is unchanged");
-        assert!(plugin.active_version.starts_with("0.1.0+"));
-        assert_eq!(plugin.previous.as_ref().unwrap().dir, "0.1.0");
+        assert_eq!(
+            plugin.version, INITIAL_VERSION,
+            "the display version is unchanged"
+        );
+        assert!(plugin
+            .active_version
+            .starts_with(&format!("{INITIAL_VERSION}+")));
+        assert_eq!(plugin.previous.as_ref().unwrap().dir, INITIAL_VERSION);
     }
 
     #[test]
@@ -1396,7 +1437,7 @@ mod tests {
         fs::remove_dir_all(source.path()).unwrap();
         let err = check_update(plugins.path(), &record.id).unwrap_err();
         assert!(matches!(err, PluginError::SourceUnreadable(_)));
-        assert_eq!(only_record(plugins.path()).active_version, "0.1.0");
+        assert_eq!(only_record(plugins.path()).active_version, INITIAL_VERSION);
     }
 
     #[test]
