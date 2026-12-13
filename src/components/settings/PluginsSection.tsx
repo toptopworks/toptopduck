@@ -175,11 +175,13 @@ export function PluginsSection({
   const rollbackMutation = useMutation({
     mutationFn: rollbackPlugin,
     onMutate: () => setPaneError(null),
-    onSuccess: (fresh) => {
+    onSuccess: (fresh, id) => {
       queryClient.setQueryData(PLUGINS_QUERY_KEY, fresh);
       invalidateSkills(queryClient);
       onAppConfigChanged?.();
       setRollbackTarget(null);
+      // The version changed: a previous check's "up to date" mark is stale.
+      setUpToDateIds((prev) => clearEntry(prev, id));
     },
     onError: (rollbackError) => setPaneError(rollbackError),
   });

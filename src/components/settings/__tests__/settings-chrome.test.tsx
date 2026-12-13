@@ -7,6 +7,7 @@ import {
   FieldHint,
   FoldHead,
   HeaderActionButton,
+  NameBadge,
   PaneBackLink,
   PaneHeader,
   RowActionButton,
@@ -393,5 +394,19 @@ describe("PaneBackLink", () => {
   it("passes the disabled state through", () => {
     renderSettings(<PaneBackLink onClick={() => {}} disabled>Back</PaneBackLink>);
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+  });
+});
+
+describe("NameBadge", () => {
+  it("pins the success variant's AA-contrast light face (#1797)", () => {
+    renderSettings(<NameBadge variant="success">Up to date</NameBadge>);
+    const badge = screen
+      .getByText("Up to date")
+      .closest("[data-slot='name-badge']");
+    expect(badge).toHaveClass(
+      "bg-green-500/10",
+      "text-green-700",
+      "dark:text-green-400",
+    );
   });
 });

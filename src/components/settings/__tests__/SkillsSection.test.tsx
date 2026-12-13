@@ -118,7 +118,7 @@ describe("SkillsSection (issue #362)", () => {
     });
     renderPane();
 
-    expect(await screen.findByText("Plugin disabled")).toBeTruthy();
+    expect(await screen.findByText("Disabled")).toBeTruthy();
     expect(
       screen.getByRole("switch", { name: /Enable skill/ }),
     ).toBeDisabled();

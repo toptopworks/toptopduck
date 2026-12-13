@@ -103,10 +103,7 @@ export function SkillRow({
           </NameBadge>
           {pluginDisabled && (
             <NameBadge>
-              <FormattedMessage
-                id="settings.skills.pluginDisabled"
-                defaultMessage="Plugin disabled"
-              />
+              <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
             </NameBadge>
           )}
           {skill.covers_builtin && (

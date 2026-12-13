@@ -327,8 +327,9 @@ export function NameBadge({
 }: {
   children: ReactNode;
   /** default: the muted annotation; destructive: failure-grade (the badge
-   *  token's destructive surface); success: the probe-positive green (the
-   *  StatusDot's connected hue). */
+   *  token's destructive surface); success: the probe-positive green --
+   *  green-700 on the tinted chip clears AA in light mode, green-400
+   *  clears AA on the dark card. */
   variant?: "default" | "destructive" | "success";
 }) {
   return (
@@ -337,7 +338,7 @@ export function NameBadge({
       className={cn(
         "shrink-0 rounded-md px-2 py-0.5 text-xs font-medium leading-none",
         variant === "destructive" && "bg-destructive text-white",
-        variant === "success" && "bg-green-500/10 text-green-600 dark:text-green-400",
+        variant === "success" && "bg-green-500/10 text-green-700 dark:text-green-400",
         // Same dark lift as badge-variants secondary: bg-muted (#232723) is
         // invisible on the dark card floor; 8% white restores the chip at
         // a quiet, clearly-visible step.

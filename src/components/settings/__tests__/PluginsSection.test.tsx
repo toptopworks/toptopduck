@@ -216,6 +216,18 @@ describe("PluginsSection", () => {
     };
   }
 
+  // The single installed row carrying a rollback target (#1759).
+  function listingWithPrevious(): PluginListing {
+    const listing: PluginListing = structuredClone(installedListing);
+    listing.plugins[0].plugin.previous = {
+      version: "0.0.9",
+      dir: "0.0.9",
+      content_digest: "old-digest",
+      components: { skills: [], mcp_servers: [] },
+    };
+    return listing;
+  }
+
   // Attach a rejection listener around an interaction so a silent `void
   // pickFolder(...)` regression fails here instead of escaping the suite.
   // `process` is untyped here (no @types/node), hence the structural cast.
@@ -703,13 +715,7 @@ describe("PluginsSection", () => {
   });
 
   it("shows the latest failure instead of a stale toggle error (#1775)", async () => {
-    const withPrevious: PluginListing = structuredClone(installedListing);
-    withPrevious.plugins[0].plugin.previous = {
-      version: "0.0.9",
-      dir: "0.0.9",
-      content_digest: "old-digest",
-      components: { skills: [], mcp_servers: [] },
-    };
+    const withPrevious = listingWithPrevious();
     vi.mocked(listPlugins).mockResolvedValue(withPrevious);
     vi.mocked(setPluginEnabled).mockRejectedValue(new Error("toggle failed"));
     vi.mocked(rollbackPlugin).mockRejectedValue(new Error("rollback failed"));
@@ -1564,13 +1570,7 @@ describe("PluginsSection", () => {
   });
 
   it("confirms a rollback before switching versions (#1759)", async () => {
-    const withPrevious: PluginListing = structuredClone(installedListing);
-    withPrevious.plugins[0].plugin.previous = {
-      version: "0.0.9",
-      dir: "0.0.9",
-      content_digest: "old-digest",
-      components: { skills: [], mcp_servers: [] },
-    };
+    const withPrevious = listingWithPrevious();
     vi.mocked(listPlugins).mockResolvedValue(withPrevious);
     vi.mocked(rollbackPlugin).mockResolvedValue(installedListing);
 
@@ -1586,6 +1586,61 @@ describe("PluginsSection", () => {
     await waitFor(() =>
       expect(rollbackPlugin).toHaveBeenCalledWith("opaque", expect.anything()),
     );
+  });
+
+  it("clears the up-to-date chip after a successful rollback (#1797)", async () => {
+    const withPrevious = listingWithPrevious();
+    vi.mocked(listPlugins).mockResolvedValue(withPrevious);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({ available: false, new_version: "0.1.0" }),
+    );
+    vi.mocked(rollbackPlugin).mockResolvedValue(withPrevious);
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+
+    // The clear is unconditional by design: the mock resolves with the same
+    // listing, so a version-comparison clear would leave this test red.
+    await waitFor(() => expect(screen.queryByText("Up to date")).toBeNull());
+    // Pin the row's survival: an empty-listing regression unloading the row
+    // would clear the chip vacuously.
+    expect(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the up-to-date chip when a rollback fails (#1797)", async () => {
+    const withPrevious = listingWithPrevious();
+    vi.mocked(listPlugins).mockResolvedValue(withPrevious);
+    vi.mocked(checkPluginUpdate).mockResolvedValue(
+      updateCheck({ available: false, new_version: "0.1.0" }),
+    );
+    vi.mocked(rollbackPlugin).mockRejectedValue(new Error("rollback failed"));
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+
+    expect(await screen.findByText("rollback failed")).toBeTruthy();
+    // The version did not change, so the mark still tells the truth.
+    expect(screen.getByText("Up to date")).toBeTruthy();
   });
 
   it("confirms uninstall directly and deletes only after confirmation (#1781)", async () => {
