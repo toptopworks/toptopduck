@@ -573,7 +573,9 @@ fn validate_mcp_strings(
     // first) from the install (which resolves each occurrence with its own
     // default), silently persisting a value the consent face never showed
     // (#1793). An occurrence without a default is skipped: it has no value to
-    // apply silently, and the install already refuses it when unselected.
+    // apply silently, and the install refuses it when unselected -- an
+    // env/header value that is exactly the placeholder is omitted instead,
+    // which also persists nothing.
     let mut seen_defaults: Vec<(PluginMcpConfigFace, String, String, String)> = Vec::new();
     let mut check = |face: PluginMcpConfigFace,
                      key: &str,
@@ -670,11 +672,12 @@ pub(crate) struct UserPlaceholder<'a> {
 }
 
 /// A `:-` default must be plain text. The install-time ladder substitutes
-/// the default verbatim and never rescans, so a form the tokenizer skips
-/// would land in the persisted config as a literal `${...}` token: a nested
-/// placeholder in the default, an empty variable name, or a built-in
-/// carrying a default. Refused at parse time, before any consent or
-/// install step.
+/// the default verbatim and never rescans, so each of the following would
+/// land in the persisted config as a literal `${...}` token: a nested
+/// placeholder in the default (the tokenizer cuts at the first `}` and the
+/// install would substitute the truncated fragment), an empty variable
+/// name, or a built-in carrying a default. Refused at parse time, before
+/// any consent or install step.
 fn validate_placeholder_grammar(
     value: &str,
     field: &str,
@@ -1127,8 +1130,8 @@ mod tests {
             r#"{"srv":{"command":123,"url":"https://x.test/mcp"}}"#,
             r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
             r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
-            // A `:-` default must be plain text: these forms are skipped by
-            // the tokenizer and would persist as literal `${...}` tokens.
+            // A `:-` default must be plain text: each form would persist a
+            // literal `${...}` token -- the nested one via substitution.
             r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${FOO:-${BAR}}"]}}"#,
             r#"{"srv":{"type":"stdio","command":"npx","args":["--root=${PLUGIN_ROOT:-/tmp}"]}}"#,
             r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
@@ -1185,6 +1188,23 @@ mod tests {
         ]);
         let detected = detect(source.path()).unwrap();
         assert_eq!(detected.mcp_servers.len(), 1);
+    }
+
+    #[test]
+    fn differing_defaults_across_keys_stay_legal() {
+        // The refusal scope is one consent row -- (face, key, var) -- not the
+        // variable: the same variable may carry different defaults across
+        // keys, faces, or header names (each row shows its own), and two
+        // variables under one key never conflict (#1793).
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"stdio":{"type":"stdio","command":"${V:-1}","args":["--v=${V:-2}","--m=${X:-3}"]},"remote":{"type":"http","url":"https://x.test/mcp","headers":{"a":"${V:-4}","b":"${V:-5}-${Z:-6}"}}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 2);
     }
 
     #[test]
