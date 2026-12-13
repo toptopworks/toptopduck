@@ -504,6 +504,26 @@ describe("McpSection (issue #387)", () => {
     );
   });
 
+  it("keeps the url row's joined subline with its truncation title (#1797)", () => {
+    const server = makeServer({
+      id: "srv-1",
+      transport: {
+        type: "http",
+        url: "https://example.com/mcp",
+        headers: {},
+      },
+    });
+    renderWithProviders(
+      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
+    );
+
+    const subline = screen.getByText("http · https://example.com/mcp");
+    expect(subline).toHaveAttribute(
+      "title",
+      "http · https://example.com/mcp",
+    );
+  });
+
   it("filters servers through the status select", () => {
     renderWithProviders(
       <McpSection

@@ -328,8 +328,8 @@ export function NameBadge({
   children: ReactNode;
   /** default: the muted annotation; destructive: failure-grade (the badge
    *  token's destructive surface); success: the probe-positive green --
-   *  green-700 on the tinted chip clears AA in light mode, green-400 in
-   *  dark mode keeps the StatusDot's connected hue. */
+   *  green-700 on the tinted chip clears AA in light mode, green-400
+   *  clears AA on the dark card. */
   variant?: "default" | "destructive" | "success";
 }) {
   return (

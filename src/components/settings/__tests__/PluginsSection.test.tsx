@@ -1608,8 +1608,14 @@ describe("PluginsSection", () => {
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
 
-    // The rollback changes the version, so the earlier check's mark is stale.
+    // The clear is unconditional by design: the mock resolves with the same
+    // listing, so a version-comparison clear would leave this test red.
     await waitFor(() => expect(screen.queryByText("Up to date")).toBeNull());
+    // Pin the row's survival: an empty-listing regression unloading the row
+    // would clear the chip vacuously.
+    expect(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps the up-to-date chip when a rollback fails (#1797)", async () => {
