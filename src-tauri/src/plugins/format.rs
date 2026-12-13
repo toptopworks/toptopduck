@@ -417,20 +417,30 @@ fn collect_component_entries(
 // MCP declarations (#1757)
 // ---------------------------------------------------------------------------
 
-/// Read Claude's root `.mcp.json`: the document IS the server map. A missing
-/// file declares no servers.
+/// Read Claude's root `.mcp.json`: the server map is either the document
+/// itself or the `mcpServers` wrapper Claude Code itself writes -- the
+/// official plugins use both shapes. A missing file declares no servers.
 fn read_claude_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
     let path = root.join(CLAUDE_MCP_FILE);
     if !marker_exists(&path)? {
         return Ok(Vec::new());
     }
     let doc = read_manifest(root, &path)?;
-    let map = doc.as_object().ok_or_else(|| {
-        invalid_manifest(format!(
-            "`{}` must be a top-level MCP server map",
-            path.display()
-        ))
-    })?;
+    let map = match doc.get("mcpServers") {
+        Some(serde_json::Value::Object(inner)) => inner,
+        Some(other) => {
+            return Err(invalid_manifest(format!(
+                "`{}` field `mcpServers` must be an object, got {other}",
+                path.display()
+            )))
+        }
+        None => doc.as_object().ok_or_else(|| {
+            invalid_manifest(format!(
+                "`{}` must be a top-level MCP server map",
+                path.display()
+            ))
+        })?,
+    };
     parse_mcp_map(map, &path)
 }
 
@@ -471,7 +481,9 @@ fn parse_mcp_map(
 
 /// Normalize one declared server into the internal transport model. Only the
 /// transport fields the runtime consumes are read; unknown keys are ignored
-/// (forward compatibility with the package formats).
+/// (forward compatibility with the package formats). `type` is optional the
+/// way Claude Code treats it -- a missing type is inferred from the shape
+/// (`command` -> stdio, `url` -> http), which most official plugins rely on.
 fn parse_mcp_server(
     name: &str,
     value: &serde_json::Value,
@@ -480,8 +492,19 @@ fn parse_mcp_server(
     let server = value
         .as_object()
         .ok_or_else(|| invalid_mcp(path, name, "must be an object".to_string()))?;
-    let kind = required_mcp_string(server, "type", name, path)?;
-    let (transport, env) = match kind.as_str() {
+    let declared = optional_mcp_string(server, "type", name, path)?;
+    let kind = match declared.as_deref() {
+        Some(kind) => kind,
+        None => infer_transport(server).ok_or_else(|| {
+            invalid_mcp(
+                path,
+                name,
+                "is missing a non-empty `type` and has neither `command` nor `url` to infer it"
+                    .to_string(),
+            )
+        })?,
+    };
+    let (transport, env) = match kind {
         "stdio" => {
             let command = required_mcp_string(server, "command", name, path)?;
             let args = mcp_string_list(server.get("args"), "args", name, path)?;
@@ -516,6 +539,21 @@ fn parse_mcp_server(
         transport,
         env,
     })
+}
+
+/// The transport a `type`-less declaration implies: `command` -> stdio,
+/// `url` -> http (streamable HTTP is the current default for remote servers;
+/// the legacy SSE transport must still name itself). Key presence decides, so
+/// a malformed `command` still routes to the stdio arm and is refused there
+/// with a precise message instead of being silently ignored.
+fn infer_transport(server: &serde_json::Map<String, serde_json::Value>) -> Option<&'static str> {
+    if server.contains_key("command") {
+        Some("stdio")
+    } else if server.contains_key("url") {
+        Some("http")
+    } else {
+        None
+    }
 }
 
 /// A `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` expansion must not traverse out of
@@ -575,28 +613,55 @@ fn validate_no_builtin_escape(
     Ok(())
 }
 
-/// Every non-built-in `${NAME}` occurrence, deduplicated in first-seen order.
-/// Shared by the parse-time placeholder refusal and the install-time config
-/// requests.
-pub(crate) fn user_placeholders(value: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// One non-built-in `${NAME}` / `${NAME:-default}` occurrence.
+pub(crate) struct UserPlaceholder<'a> {
+    /// The variable name (never the default).
+    pub name: &'a str,
+    /// The `:-` fallback, when the declaration carries one.
+    pub default: Option<&'a str>,
+    /// The exact `${...}` text, for substitution.
+    pub token: &'a str,
+}
+
+/// Every non-built-in `${NAME}` / `${NAME:-default}` occurrence in order.
+pub(crate) fn user_placeholder_tokens(value: &str) -> Vec<UserPlaceholder<'_>> {
+    let mut out = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find("${") {
         let after = &rest[start + 2..];
         let Some(end) = after.find('}') else {
             break;
         };
-        let name = &after[..end];
+        let inner = &after[..end];
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
         if !name.is_empty()
             && !matches!(
                 name,
                 "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
             )
-            && !out.iter().any(|known| known == name)
         {
-            out.push(name.to_string());
+            out.push(UserPlaceholder {
+                name,
+                default,
+                token: &rest[start..start + 2 + end + 1],
+            });
         }
         rest = &after[end + 1..];
+    }
+    out
+}
+
+/// Every distinct non-built-in variable name, in first-seen order. Shared by
+/// the parse-time placeholder refusal and the install-time config requests.
+pub(crate) fn user_placeholders(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for placeholder in user_placeholder_tokens(value) {
+        if !out.iter().any(|known| known == placeholder.name) {
+            out.push(placeholder.name.to_string());
+        }
     }
     out
 }
@@ -886,6 +951,52 @@ mod tests {
     }
 
     #[test]
+    fn claude_mcp_accepts_the_mcp_servers_wrapper() {
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"mcpServers":{"loc":{"command":"bun","args":["start"]}}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 1);
+        assert!(matches!(
+            detected.mcp_servers[0].transport,
+            McpTransport::Stdio { .. }
+        ));
+    }
+
+    #[test]
+    fn claude_mcp_infers_a_missing_type_from_the_shape() {
+        // The official plugins ship `type`-less stdio entries (firebase,
+        // playwright, serena, ...); a bare `url` implies streamable HTTP.
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"firebase":{"command":"npx","args":["-y","firebase-tools@latest","mcp"]},"remote":{"url":"https://x.test/mcp","headers":{"Authorization":"Bearer ${TOKEN}"}}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 2);
+        match &detected.mcp_servers[0].transport {
+            McpTransport::Stdio { command, args, .. } => {
+                assert_eq!(command, "npx");
+                assert_eq!(args[2], "mcp");
+            }
+            other => panic!("expected stdio, got {other:?}"),
+        }
+        match &detected.mcp_servers[1].transport {
+            McpTransport::Http { url, headers } => {
+                assert_eq!(url, "https://x.test/mcp");
+                assert_eq!(headers["Authorization"], "Bearer ${TOKEN}");
+            }
+            other => panic!("expected http, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn agent_mcp_wraps_servers_and_maps_streamable_http() {
         let source = manifest_source(&[
             (
@@ -914,6 +1025,10 @@ mod tests {
         for body in [
             r#"{"srv":{"type":"websockets","url":"wss://x"}}"#,
             r#"{"srv":{"type":"stdio"}}"#,
+            r#"{"srv":{"args":["x"]}}"#,
+            // A malformed `command` implies stdio and is refused there,
+            // never silently routed to the `url` arm.
+            r#"{"srv":{"command":123,"url":"https://x.test/mcp"}}"#,
             r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
             r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
         ] {

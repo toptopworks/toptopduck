@@ -23,10 +23,13 @@ pub const INSTALLED_FILE_NAME: &str = "installed.json";
 pub const PLUGINS_DIR_NAME: &str = "plugins";
 /// The record format version this build writes / accepts.
 pub const INSTALLED_FORMAT_VERSION: u32 = 1;
-/// The version string a fresh local-directory install lands at. The pure
-/// skills directory format carries no version metadata; explicit updates
-/// (#1759) compare this string plus a content digest.
-pub const INITIAL_VERSION: &str = "0.1.0";
+/// The version string a fresh install of a versionless source lands at. The
+/// pure skills directory format carries no version metadata; `0.0.0` marks
+/// "no declared version" so it never collides with a source that really
+/// declares `0.1.0`. Updates (#1759) compare a new source's declared version
+/// (or, when it declares none, the record's current one) plus the content
+/// digest.
+pub const INITIAL_VERSION: &str = "0.0.0";
 /// Ceiling for a plugin slug (the spec-name ceiling, so the qualified runtime
 /// id stays within the skill-name bounds).
 pub const PLUGIN_SLUG_MAX: usize = 64;
@@ -83,9 +86,10 @@ pub struct PluginRecord {
     /// seed. The full two-level toggle UI lands in #1758.
     pub enabled: bool,
     /// SHA-256 of the materialized package content (ADR-0161 Decision 11,
-    /// #1759). Version strings alone cannot detect a change -- a pure-skills
-    /// source always lands at [`INITIAL_VERSION`] -- so the update check
-    /// compares this digest too. Empty for records written before the field.
+    /// #1759). Version strings alone cannot detect a change -- a source that
+    /// declares no version keeps the record's current version -- so the
+    /// update check compares this digest too. Empty for records written
+    /// before the field.
     #[serde(default)]
     pub content_digest: String,
     /// The retained previous version (`None` until the first update). The

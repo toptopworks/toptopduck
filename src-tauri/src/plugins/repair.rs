@@ -19,7 +19,7 @@ use super::install::{plugin_load_error, prepare_source, PreparedSource};
 use super::list_plugins;
 use super::model::{
     InstallReport, InstalledPlugins, PluginError, PluginGithubSource, PluginListing, PluginRecord,
-    PluginSource, INITIAL_VERSION, INSTALLED_FILE_NAME,
+    PluginSource, INSTALLED_FILE_NAME,
 };
 use super::store::{installed_path, lock_install_record, read_installed, write_installed};
 use super::update::{apply_candidate, load_candidate, refreshed_source, PreviousVersion};
@@ -93,12 +93,14 @@ pub fn repair_plugin(
             "plugin `{id}` changed while its repair source was being fetched; try again"
         )));
     }
+    // A versionless source keeps the record's version (mirroring the update
+    // check); only a fresh install lands at INITIAL_VERSION.
     let new_version = candidate
         .prepared
         .detected
         .version
         .clone()
-        .unwrap_or_else(|| INITIAL_VERSION.to_string());
+        .unwrap_or_else(|| old.version.clone());
     let source = refreshed_source(&old.source, candidate.commit.as_deref());
     apply_candidate(
         plugins_root,
@@ -220,7 +222,7 @@ fn replace_plugin(
         .detected
         .version
         .clone()
-        .unwrap_or_else(|| INITIAL_VERSION.to_string());
+        .unwrap_or_else(|| installed.plugins[index].version.clone());
     let record = apply_candidate(
         plugins_root,
         &mut installed,
@@ -513,6 +515,44 @@ mod tests {
             matches!(err, PluginError::SourceUnreadable(_)),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn reinstall_keeps_the_recorded_version_when_the_source_drops_it() {
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools","version":"1.0.0"}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+        assert_eq!(record.version, "1.0.0");
+
+        // The replacement source carries no version field: the record's
+        // version must survive instead of resetting to the placeholder.
+        let replacement = tempfile::tempdir().unwrap();
+        put_file(
+            replacement.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"name":"Data Tools"}"#,
+        );
+        put_skill(
+            replacement.path(),
+            "skills/sql",
+            "sql-coach",
+            "Coach SQL v2.\n",
+        );
+
+        let report =
+            reinstall_local_dir(plugins.path(), &record.id, replacement.path(), &live, &[])
+                .expect("reinstall");
+        assert_eq!(report.plugin.version, "1.0.0");
+        // Same version with different content: the directory keeps the
+        // version and gains a digest suffix (the placeholder is not used).
+        assert!(report.plugin.active_version.starts_with("1.0.0"));
     }
 
     #[test]
