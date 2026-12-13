@@ -34,7 +34,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::model::{
-    PluginError, PluginMcpServer, PluginUnsupportedComponent, PluginUnsupportedKind,
+    PluginError, PluginMcpConfigFace, PluginMcpServer, PluginUnsupportedComponent,
+    PluginUnsupportedKind,
 };
 use crate::mcp::config::McpTransport;
 use crate::skills::registry::is_linked;
@@ -566,29 +567,73 @@ fn validate_mcp_strings(
     env: &BTreeMap<String, String>,
     path: &Path,
 ) -> Result<(), PluginError> {
-    let check = |value: &str, field: &str| {
+    // One variable may repeat under the same (face, key) as long as every
+    // occurrence carries the same `:-` default. Two different defaults would
+    // split the consent face (which dedups by (face, key, var), keeping the
+    // first) from the install (which resolves each occurrence with its own
+    // default), silently persisting a value the consent face never showed
+    // (#1793). An occurrence without a default is skipped: it has no value to
+    // apply silently, and the install refuses it when unselected -- an
+    // env/header value that is exactly the placeholder is omitted instead,
+    // which also persists nothing.
+    let mut seen_defaults: Vec<(PluginMcpConfigFace, String, String, String)> = Vec::new();
+    let mut check = |face: PluginMcpConfigFace,
+                     key: &str,
+                     value: &str,
+                     field: &str|
+     -> Result<(), PluginError> {
         validate_no_builtin_escape(value, field, server, path)?;
-        validate_placeholder_grammar(value, field, server, path)
+        validate_placeholder_grammar(value, field, server, path)?;
+        for token in user_placeholder_tokens(value) {
+            let Some(default) = token.default else {
+                continue;
+            };
+            match seen_defaults
+                .iter()
+                .find(|(f, k, v, _)| *f == face && *k == key && *v == token.name)
+            {
+                Some((_, _, _, first)) if first != default => {
+                    return Err(invalid_mcp(
+                        path,
+                        server,
+                        format!(
+                            "`{key}` declares `${{{}}}` with conflicting `:-` defaults \
+                             `{first}` and `{default}`; every occurrence of one variable must \
+                             share one default",
+                            token.name
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => seen_defaults.push((
+                    face,
+                    key.to_string(),
+                    token.name.to_string(),
+                    default.to_string(),
+                )),
+            }
+        }
+        Ok(())
     };
     match transport {
         McpTransport::Stdio { command, args, cwd } => {
-            check(command, "command")?;
+            check(PluginMcpConfigFace::Field, "command", command, "command")?;
             for arg in args {
-                check(arg, "args")?;
+                check(PluginMcpConfigFace::Field, "args", arg, "args")?;
             }
             if let Some(cwd) = cwd {
-                check(cwd, "cwd")?;
+                check(PluginMcpConfigFace::Field, "cwd", cwd, "cwd")?;
             }
         }
         McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
-            check(url, "url")?;
-            for value in headers.values() {
-                check(value, "headers")?;
+            check(PluginMcpConfigFace::Field, "url", url, "url")?;
+            for (key, value) in headers {
+                check(PluginMcpConfigFace::Header, key, value, "headers")?;
             }
         }
     }
-    for value in env.values() {
-        check(value, "env")?;
+    for (key, value) in env {
+        check(PluginMcpConfigFace::Env, key, value, "env")?;
     }
     Ok(())
 }
@@ -627,11 +672,12 @@ pub(crate) struct UserPlaceholder<'a> {
 }
 
 /// A `:-` default must be plain text. The install-time ladder substitutes
-/// the default verbatim and never rescans, so a form the tokenizer skips
-/// would land in the persisted config as a literal `${...}` token: a nested
-/// placeholder in the default, an empty variable name, or a built-in
-/// carrying a default. Refused at parse time, before any consent or
-/// install step.
+/// the default verbatim and never rescans, so each of the following would
+/// land in the persisted config as a literal `${...}` token: a nested
+/// placeholder in the default (the tokenizer cuts at the first `}` and the
+/// install would substitute the truncated fragment), an empty variable
+/// name, or a built-in carrying a default. Refused at parse time, before
+/// any consent or install step.
 fn validate_placeholder_grammar(
     value: &str,
     field: &str,
@@ -1084,11 +1130,16 @@ mod tests {
             r#"{"srv":{"command":123,"url":"https://x.test/mcp"}}"#,
             r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
             r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
-            // A `:-` default must be plain text: these forms are skipped by
-            // the tokenizer and would persist as literal `${...}` tokens.
+            // A `:-` default must be plain text: each form would persist a
+            // literal `${...}` token -- the nested one via substitution.
             r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${FOO:-${BAR}}"]}}"#,
             r#"{"srv":{"type":"stdio","command":"npx","args":["--root=${PLUGIN_ROOT:-/tmp}"]}}"#,
             r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
+            // #1793: one variable cannot carry two different `:-` defaults.
+            // The consent face dedups by (face, key, var) and would show only
+            // the first default while the install applies each occurrence's
+            // own default.
+            r#"{"srv":{"type":"stdio","command":"npx","args":["--p=${V:-1}-${V:-2}"]}}"#,
         ] {
             let source = manifest_source(&[
                 (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
@@ -1099,6 +1150,61 @@ mod tests {
                 "expected a hard error for {body}"
             );
         }
+    }
+
+    #[test]
+    fn conflicting_defaults_for_one_variable_are_refused() {
+        // Two declarations under the same (face, key, var) carry different
+        // defaults. The consent face shows only the first; the install would
+        // apply the second silently, so the parse refuses the declaration and
+        // names both defaults.
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--a=${PORT:-8080}","--b=${PORT:-9090}"]}}"#,
+            ),
+        ]);
+        let detail = match detect(source.path()) {
+            Err(PluginError::InvalidManifest(detail)) => detail,
+            Err(other) => panic!("expected an invalid-manifest refusal, got {other:?}"),
+            Ok(_) => panic!("expected an invalid-manifest refusal, got a parsed source"),
+        };
+        for needle in ["args", "PORT", "8080", "9090"] {
+            assert!(detail.contains(needle), "missing `{needle}` in: {detail}");
+        }
+    }
+
+    #[test]
+    fn duplicate_placeholder_with_the_same_default_is_accepted() {
+        // Same default on every occurrence: the single consent row and the
+        // install-time substitution agree, so the declaration stays valid.
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--a=${PORT:-8080}","--b=${PORT:-8080}"]}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 1);
+    }
+
+    #[test]
+    fn differing_defaults_across_keys_stay_legal() {
+        // The refusal scope is one consent row -- (face, key, var) -- not the
+        // variable: the same variable may carry different defaults across
+        // keys, faces, or header names (each row shows its own), and two
+        // variables under one key never conflict (#1793).
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"stdio":{"type":"stdio","command":"${V:-1}","args":["--v=${V:-2}","--m=${X:-3}"]},"remote":{"type":"http","url":"https://x.test/mcp","headers":{"a":"${V:-4}","b":"${V:-5}-${Z:-6}"}}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 2);
     }
 
     #[test]
