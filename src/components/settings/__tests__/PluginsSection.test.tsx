@@ -1681,7 +1681,7 @@ describe("PluginsSection", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
 
     expect(await screen.findByText("rollback failed")).toBeTruthy();
-    // The version did not change, so the mark still tells the truth.
+    // Nothing changed, so the mark still tells the truth.
     expect(screen.getByText("Up to date")).toBeTruthy();
   });
 
