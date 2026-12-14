@@ -8,6 +8,8 @@
 //!   Agent Plugins 1.0, pure-skills directory).
 //! - [`install`]: scan / preview / install over a detected source, and the
 //!   record-driven skill scan with qualified runtime ids.
+//! - [`placeholder`]: the `${VAR}` vocabulary + grammar -- the builtin
+//!   roster and the one scan loop every value walks (#1805).
 //! - [`github`]: the public-repository source (#1756) -- URL parsing, archive
 //!   fetch, and extraction into a temporary directory before the shared
 //!   install path runs.
@@ -16,6 +18,7 @@ pub mod format;
 pub mod github;
 pub mod install;
 pub mod model;
+pub mod placeholder;
 pub mod repair;
 pub mod store;
 pub mod uninstall;
