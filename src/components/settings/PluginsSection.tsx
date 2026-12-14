@@ -118,7 +118,10 @@ export function PluginsSection({
   // clears every row's up-to-date mark, because those marks are transient
   // check feedback and the pane re-reads the listing right after.
   const [checkingIds, setCheckingIds] = useState<Record<string, true>>({});
-  const [upToDateIds, setUpToDateIds] = useState<Record<string, true>>({});
+  // Each mark carries the content digest the check matched (issue #1799): a
+  // response that lands after a rollback writes the pre-rollback digest, which
+  // no longer matches the row, so the mark stays hidden.
+  const [upToDateIds, setUpToDateIds] = useState<Record<string, string>>({});
   const [repairingIds, setRepairingIds] = useState<Record<string, true>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   // The single pane-level error line reflects the most recent failed action
@@ -160,7 +163,12 @@ export function PluginsSection({
         return;
       }
       if (check.available) setUpdateTarget({ plugin, check });
-      else setUpToDateIds((prev) => ({ ...prev, [id]: true }));
+      else {
+        // The content digest the check matched, not the row's digest now: a
+        // rollback that landed mid-check leaves the two different, and the
+        // stale mark must not hide the fact that an update is still available.
+        setUpToDateIds((prev) => ({ ...prev, [id]: check.digest }));
+      }
     },
     onError: (checkError, id) => {
       setCheckingIds((prev) => clearEntry(prev, id));
@@ -180,7 +188,9 @@ export function PluginsSection({
       invalidateSkills(queryClient);
       onAppConfigChanged?.();
       setRollbackTarget(null);
-      // The version changed: a previous check's "up to date" mark is stale.
+      // A rollback can keep the same version string while changing content
+      // (a source that declares no version keeps the recorded one), so the
+      // mark is cleared unconditionally rather than version-compared.
       setUpToDateIds((prev) => clearEntry(prev, id));
     },
     onError: (rollbackError) => setPaneError(rollbackError),
@@ -489,7 +499,7 @@ export function PluginsSection({
                       />
                     </p>
                   )}
-                  {upToDateIds[plugin.id] === true && (
+                  {upToDateIds[plugin.id] === plugin.content_digest && (
                     <p className="mt-1 text-xs">
                       <NameBadge variant="success">
                         <span className="inline-flex items-center gap-1">
