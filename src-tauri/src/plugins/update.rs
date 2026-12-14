@@ -22,14 +22,12 @@ use std::fs;
 use std::path::Path;
 
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
-use crate::mcp::secrets::{get_mcp_header_secret, get_mcp_secret};
 use crate::provider::live_config::LiveProviderConfig;
 
-use super::format::SourceFormat;
 use super::github::{fetch_to, GithubSpec};
 use super::install::{
-    copy_dir_rejecting_links, copy_package_content, hash_skill_dir, prepare_source,
-    preview_mcp_server, resolve_mcp_servers, skills_dir, uses_plugin_data, PreparedSource,
+    hash_skill_dir, prepare_source, preview_mcp_server, resolve_mcp_servers, skills_dir,
+    PreparedSource,
 };
 use super::model::{
     InstalledPlugins, PluginComponents, PluginDiff, PluginError, PluginGithubSource,
@@ -37,6 +35,7 @@ use super::model::{
     PluginSkillComponent, PluginSource, PluginUpdateCheck, PluginUpdateOutcome,
     PluginVersionSnapshot,
 };
+use super::secrets::{clear_secret, read_secret, write_secret};
 use super::store::{lock_install_record, read_installed, write_installed};
 use super::{list_plugins, PluginListing};
 
@@ -50,51 +49,6 @@ struct SecretWrite {
     face: PluginMcpConfigFace,
     key: String,
     previous: Option<String>,
-}
-
-/// `Err` is a real keychain failure (ADR-0029 trust root): aborting the write
-/// beats recording "no previous value", which a later undo would act on by
-/// clearing a secret it never owned.
-fn read_secret(
-    live: &LiveProviderConfig,
-    id: &McpServerId,
-    face: PluginMcpConfigFace,
-    key: &str,
-) -> Result<Option<String>, String> {
-    match face {
-        PluginMcpConfigFace::Env => get_mcp_secret(live.keychain(), id, key),
-        PluginMcpConfigFace::Header => get_mcp_header_secret(live.keychain(), id, key),
-        PluginMcpConfigFace::Field => Ok(None),
-    }
-}
-
-fn write_secret(
-    live: &LiveProviderConfig,
-    id: &McpServerId,
-    face: PluginMcpConfigFace,
-    key: &str,
-    value: &str,
-) -> Result<(), String> {
-    match face {
-        PluginMcpConfigFace::Env => live.set_mcp_secret(id, key, value),
-        PluginMcpConfigFace::Header => live.set_mcp_header_secret(id, key, value),
-        // Field placeholders never route to the keychain (refused earlier by
-        // shape when credential-like).
-        PluginMcpConfigFace::Field => Ok(()),
-    }
-}
-
-fn clear_secret(
-    live: &LiveProviderConfig,
-    id: &McpServerId,
-    face: PluginMcpConfigFace,
-    key: &str,
-) -> Result<(), String> {
-    match face {
-        PluginMcpConfigFace::Env => live.clear_mcp_secret(id, key),
-        PluginMcpConfigFace::Header => live.clear_mcp_header_secret(id, key),
-        PluginMcpConfigFace::Field => Ok(()),
-    }
 }
 
 /// One fetched candidate source. The temporary extraction directory (GitHub)
@@ -489,58 +443,19 @@ pub(crate) fn apply_candidate(
         .map(|id| McpServerId(id.clone()))
         .collect();
 
-    // Materialize the candidate into a staging sibling, then rename into the
-    // version slot (the same shape the install uses).
+    // Materialize the candidate through the one staging dance the install
+    // runs ([`super::install::stage_plugin_version`]); the plugin dir
+    // already houses the active version, so a failure cleans only the
+    // staged copy.
     let staging = plugins_root.join(format!(".staging-{}-update", old.id));
-    let staging_skills = staging.join("skills");
-    if let Err(e) = fs::create_dir_all(&staging_skills) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(PluginError::FileFailure(format!(
-            "create plugin staging dir `{}` failed: {e}",
-            staging.display()
-        )));
-    }
-    if prepared.detected.format != SourceFormat::PureSkills {
-        if let Err(e) = copy_package_content(&prepared.root, &staging) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "copy plugin package content failed: {e}"
-            )));
-        }
-    }
-    for skill in &prepared.installable {
-        let target = staging_skills.join(&skill.name);
-        if let Err(e) = copy_dir_rejecting_links(&skill.path, &target, 0) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "copy skill `{}` failed: {e}",
-                skill.name
-            )));
-        }
-    }
-    if let Err(e) = fs::create_dir_all(&versions_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(PluginError::FileFailure(format!(
-            "create plugin versions dir failed: {e}"
-        )));
-    }
-    if uses_plugin_data(&prepared.detected.mcp_servers) {
-        // The install posture: a new version referencing `${PLUGIN_DATA}`
-        // must not land pointing at a missing directory.
-        if let Err(e) = fs::create_dir_all(&data_dir) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "create plugin data dir failed for `{}`: {e}",
-                data_dir.display()
-            )));
-        }
-    }
-    if let Err(e) = fs::rename(&staging, &final_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(PluginError::FileFailure(format!(
-            "move plugin staging into its version slot failed: {e}"
-        )));
-    }
+    super::install::stage_plugin_version(
+        prepared,
+        &staging,
+        &versions_dir,
+        &final_dir,
+        &data_dir,
+        None,
+    )?;
 
     // Persist the new MCP configs, then the newly opted-in secrets. Every
     // write here is undone if a later step fails.
@@ -757,6 +672,33 @@ fn repoint_version_dir(
     config
 }
 
+/// Best-effort undo of a config swap that must not stand: restore a batch
+/// of pre-swap configs and drop the ids the failed operation re-added
+/// (`restore` and `readded` are the caller's own derivation -- only the
+/// source of the batches and the log tag differ between the three undo
+/// sites). Failures only warn; the operation's own error is the
+/// operator-facing one.
+fn undo_config_swap(
+    live: &LiveProviderConfig,
+    restore: &[McpServerConfig],
+    readded: &[McpServerId],
+    log_tag: &str,
+) {
+    if !restore.is_empty() {
+        if let Err(e) = live.upsert_mcp_servers(restore.to_vec()) {
+            log::warn!(target: "plugins", "{log_tag}: restoring MCP configs failed: {e}");
+        }
+    }
+    if !readded.is_empty() {
+        if let Err(e) = live.remove_mcp_servers(readded) {
+            log::warn!(
+                target: "plugins",
+                "{log_tag}: removing re-added MCP servers failed: {e}"
+            );
+        }
+    }
+}
+
 /// Undo every write the update made before its record landed: restore the
 /// overwritten secrets, re-upsert the pre-update configs, and remove the
 /// servers the update newly added.
@@ -786,20 +728,11 @@ fn undo_update_writes(
         .iter()
         .filter_map(|component| old_configs.get(component.server_id.as_str()).cloned())
         .collect();
-    if !restored.is_empty() {
-        if let Err(e) = live.upsert_mcp_servers(restored) {
-            log::warn!(target: "plugins", "plugin update rollback: restoring MCP configs failed: {e}");
-        }
-    }
-    let added: Vec<McpServerId> = new_ids
+    let readded: Vec<McpServerId> = new_ids
         .difference(old_ids)
         .map(|id| McpServerId(id.clone()))
         .collect();
-    if !added.is_empty() {
-        if let Err(e) = live.remove_mcp_servers(&added) {
-            log::warn!(target: "plugins", "plugin update rollback: removing new MCP servers failed: {e}");
-        }
-    }
+    undo_config_swap(live, &restored, &readded, "plugin update rollback");
 }
 
 /// Drop version directories other than the active version and the retained
@@ -895,24 +828,11 @@ pub fn rollback_plugin(
             // pre-rollback configs back and drop any server the rollback
             // re-added.
             let restore: Vec<McpServerConfig> = current_configs.values().cloned().collect();
-            if let Err(err) = live.upsert_mcp_servers(restore) {
-                log::warn!(
-                    target: "plugins",
-                    "plugin rollback undo: restoring MCP configs failed: {err}"
-                );
-            }
             let readded: Vec<McpServerId> = target_ids
                 .difference(&current_ids)
                 .map(|id| McpServerId(id.clone()))
                 .collect();
-            if !readded.is_empty() {
-                if let Err(err) = live.remove_mcp_servers(&readded) {
-                    log::warn!(
-                        target: "plugins",
-                        "plugin rollback undo: removing re-added MCP servers failed: {err}"
-                    );
-                }
-            }
+            undo_config_swap(live, &restore, &readded, "plugin rollback undo");
             return Err(PluginError::FileFailure(format!(
                 "removing newer MCP servers failed: {e}"
             )));
@@ -940,18 +860,11 @@ pub fn rollback_plugin(
             .iter()
             .filter_map(|component| component.resolved.clone())
             .collect();
-        if let Err(err) = live.upsert_mcp_servers(restore) {
-            log::warn!(target: "plugins", "plugin rollback undo: restoring MCP configs failed: {err}");
-        }
         let readded: Vec<McpServerId> = target_ids
             .difference(&current_ids)
             .map(|id| McpServerId(id.clone()))
             .collect();
-        if !readded.is_empty() {
-            if let Err(err) = live.remove_mcp_servers(&readded) {
-                log::warn!(target: "plugins", "plugin rollback undo: removing re-added MCP servers failed: {err}");
-            }
-        }
+        undo_config_swap(live, &restore, &readded, "plugin rollback undo");
         return Err(e);
     }
 
