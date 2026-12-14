@@ -39,7 +39,7 @@ pub(crate) const BUILTIN_SPELLINGS: [(&str, BuiltinBase); 4] = [
 ];
 
 /// Whether `name` (bare, no sigils) is a built-in variable spelling.
-pub(crate) fn is_builtin_name(name: &str) -> bool {
+fn is_builtin_name(name: &str) -> bool {
     BUILTIN_SPELLINGS.iter().any(|(known, _)| *known == name)
 }
 
@@ -92,7 +92,7 @@ pub(crate) struct Occurrence<'a> {
 /// included. The one scan loop in the codebase: unterminated `${` stops the
 /// walk (see the module red line), and each occurrence is cut at its first
 /// `}`.
-pub(crate) fn scan(value: &str) -> Vec<Occurrence<'_>> {
+fn scan(value: &str) -> Vec<Occurrence<'_>> {
     let mut out = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find("${") {
@@ -196,7 +196,9 @@ pub(crate) fn replacement(var: &str, default: Option<&str>, opted_in: bool) -> O
     }
 }
 
-/// The variable name when the WHOLE value is one non-built-in `${NAME}`.
+/// The token's inner text when the whole value is exactly one
+/// non-built-in `${...}` — the variable name alone for a bare
+/// `${NAME}`, the `NAME:-default` text for a default-carrying one.
 pub(crate) fn exact_placeholder(value: &str) -> Option<&str> {
     let inner = value.strip_prefix("${")?.strip_suffix('}')?;
     if inner.is_empty() || inner.contains(['{', '}', '$']) || is_builtin_name(inner) {
@@ -319,6 +321,20 @@ mod tests {
         assert_eq!(exact_placeholder("${PLUGIN_ROOT}"), None);
         assert_eq!(exact_placeholder("${}"), None);
         assert_eq!(exact_placeholder("${F}O"), None);
+    }
+
+    #[test]
+    fn each_roster_name_pins_exactly_one_base() {
+        for (name, _) in BUILTIN_SPELLINGS {
+            let count = BUILTIN_SPELLINGS
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .count();
+            assert_eq!(
+                count, 1,
+                "{name} appears {count} times; each name must pin exactly one base"
+            );
+        }
     }
 
     #[test]
