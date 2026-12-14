@@ -525,7 +525,15 @@ pub(crate) fn apply_candidate(
         )));
     }
     if uses_plugin_data(&prepared.detected.mcp_servers) {
-        let _ = fs::create_dir_all(&data_dir);
+        // The install posture: a new version referencing `${PLUGIN_DATA}`
+        // must not land pointing at a missing directory.
+        if let Err(e) = fs::create_dir_all(&data_dir) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(PluginError::FileFailure(format!(
+                "create plugin data dir failed for `{}`: {e}",
+                data_dir.display()
+            )));
+        }
     }
     if let Err(e) = fs::rename(&staging, &final_dir) {
         let _ = fs::remove_dir_all(&staging);
@@ -1241,6 +1249,69 @@ mod tests {
             stdio_command(&live).contains("1.0.0"),
             "rollback re-points the server at the previous directory"
         );
+    }
+
+    #[test]
+    fn a_failed_data_dir_creation_aborts_the_update_cleanly() {
+        // The install posture: a new version referencing `${PLUGIN_DATA}`
+        // must not land pointing at a directory that could not be created.
+        // The failure aborts before any write -- staging gone, record
+        // untouched, no version-slot residue.
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"srv","env":{"DATA_DIR":"${PLUGIN_DATA}"}}}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V2,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL v2.\n");
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert!(check.available);
+
+        // Occupy the data dir path with a regular file so the update's
+        // `create_dir_all` fails.
+        let data_dir = plugins.path().join(&record.id).join("data");
+        fs::remove_dir_all(&data_dir).unwrap();
+        fs::write(&data_dir, "blocked").unwrap();
+
+        let err = update_plugin(plugins.path(), &record.id, &check.digest, true, &[], &live)
+            .expect_err("data dir creation fails");
+        assert!(
+            err.to_string().contains("create plugin data dir"),
+            "got: {err}"
+        );
+        assert_eq!(
+            only_record(plugins.path()).version,
+            "1.0.0",
+            "the record is untouched"
+        );
+        let staging: Vec<String> = fs::read_dir(plugins.path())
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name().into_string().ok()?;
+                name.starts_with(".staging-").then_some(name)
+            })
+            .collect();
+        assert!(staging.is_empty(), "no staging residue: {staging:?}");
+        let versions: Vec<String> = fs::read_dir(plugins.path().join(&record.id).join("versions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(versions, ["1.0.0"], "no new version slot landed");
     }
 
     #[test]
