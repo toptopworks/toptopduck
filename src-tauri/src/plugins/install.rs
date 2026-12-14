@@ -19,15 +19,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::format::{
-    detect, user_placeholder_tokens, user_placeholders, DetectedSource, SourceFormat,
-};
+use super::format::{detect, DetectedSource, SourceFormat};
 use super::model::{
     normalize_slug, validate_slug, InstallReport, PluginComponents, PluginError,
     PluginMcpComponent, PluginMcpConfigFace, PluginMcpConfigRequest, PluginMcpHostRead,
     PluginMcpServer, PluginPreview, PluginPreviewMcpServer, PluginPreviewMcpTransport,
     PluginPreviewSkill, PluginRecord, PluginSkillComponent, PluginSource, SkippedPluginSkill,
     INITIAL_VERSION,
+};
+use super::placeholder::{
+    exact_placeholder, expand_builtins, replacement, user_names, user_tokens,
 };
 use super::store::{lock_install_record, read_installed, write_installed};
 use crate::app_config::io::is_secret_header_name;
@@ -617,7 +618,7 @@ fn push_requests(
     // falls back to its own declared default, so this row's default is just
     // the first occurrence's. The parse refuses a re-declaration whose
     // defaults differ (#1793), so the two never disagree.
-    for placeholder in user_placeholder_tokens(value) {
+    for placeholder in user_tokens(value) {
         let var = placeholder.name.to_string();
         let duplicate = requests
             .iter()
@@ -641,7 +642,7 @@ fn push_requests(
 /// to app-config in plaintext. Refuse both shapes up front.
 fn refuse_secret_placeholders(declaration: &PluginMcpServer) -> Result<(), PluginError> {
     let check = |face: PluginMcpConfigFace, key: &str, value: &str| -> Result<(), PluginError> {
-        for var in user_placeholders(value) {
+        for var in user_names(value) {
             if is_secret_env_key(&var) {
                 return Err(PluginError::SecretLiteral(format!(
                     "`{}` {face} `{key}` reads `${{{var}}}`, a credential-shaped \
@@ -684,7 +685,7 @@ fn refuse_secret_placeholders(declaration: &PluginMcpServer) -> Result<(), Plugi
 /// in the keychain and are supplied after install, never persisted plaintext.
 fn refuse_secret_literals(declaration: &PluginMcpServer) -> Result<(), PluginError> {
     for (key, value) in &declaration.env {
-        if is_secret_env_key(key) && user_placeholders(value).is_empty() {
+        if is_secret_env_key(key) && user_names(value).is_empty() {
             return Err(secret_literal_error(
                 &declaration.name,
                 PluginMcpConfigFace::Env,
@@ -694,7 +695,7 @@ fn refuse_secret_literals(declaration: &PluginMcpServer) -> Result<(), PluginErr
     }
     if let Some(headers) = header_map(&declaration.transport) {
         for (key, value) in headers {
-            if is_secret_header_name(key) && user_placeholders(value).is_empty() {
+            if is_secret_header_name(key) && user_names(value).is_empty() {
                 return Err(secret_literal_error(
                     &declaration.name,
                     PluginMcpConfigFace::Header,
@@ -830,7 +831,7 @@ fn process_values(
     let mut out = ProcessedValues::default();
     for (key, raw) in values {
         let value = expand_builtins(raw, root, data);
-        let placeholders = user_placeholder_tokens(&value);
+        let placeholders = user_tokens(&value);
         if placeholders.is_empty() {
             if secret_named(key) {
                 return Err(secret_literal_error(server_name, face, key));
@@ -853,7 +854,7 @@ fn process_values(
             } else {
                 placeholder.default
             };
-            match placeholder_replacement(var, fallback, opted_in) {
+            match replacement(var, fallback, opted_in) {
                 Some(text) => resolved_value = resolved_value.replace(placeholder.token, &text),
                 None if opted_in => {
                     return Err(PluginError::McpConfigRequired(format!(
@@ -899,34 +900,6 @@ fn process_values(
     Ok(out)
 }
 
-/// Expand the install-time built-ins (ADR-0161 Decision 10). Paths are
-/// absolute by construction (the plugins root resolves through app-data). The
-/// Claude spellings are accepted as aliases so Claude-format packages resolve
-/// their own root/data the same way.
-fn expand_builtins(value: &str, root: &Path, data: &Path) -> String {
-    let root = root.to_string_lossy();
-    let data = data.to_string_lossy();
-    value
-        .replace("${PLUGIN_ROOT}", &root)
-        .replace("${CLAUDE_PLUGIN_ROOT}", &root)
-        .replace("${PLUGIN_DATA}", &data)
-        .replace("${CLAUDE_PLUGIN_DATA}", &data)
-}
-
-/// The replacement text for one placeholder occurrence: the host value when
-/// the user opted in and the variable is set, else the declared `:-`
-/// default. `None` leaves the token unresolved -- the caller refuses or
-/// queues the keychain fill.
-fn placeholder_replacement(var: &str, default: Option<&str>, opted_in: bool) -> Option<String> {
-    if opted_in {
-        std::env::var(var)
-            .ok()
-            .or_else(|| default.map(str::to_string))
-    } else {
-        default.map(str::to_string)
-    }
-}
-
 /// Resolve one persisted transport field (`command` / `args` / `cwd` / `url`):
 /// expand the built-ins, then substitute every user `${VAR}` the consent
 /// dialog opted into. A placeholder without a `:-` default cannot be omitted
@@ -942,7 +915,7 @@ fn resolve_field(
 ) -> Result<String, PluginError> {
     let value = expand_builtins(raw, root, data);
     let mut resolved = value.clone();
-    for placeholder in user_placeholder_tokens(&value) {
+    for placeholder in user_tokens(&value) {
         let var = placeholder.name;
         let opted_in = env_reads.iter().any(|read| {
             read.server == server
@@ -952,7 +925,7 @@ fn resolve_field(
         });
         // A `:-` default makes the variable optional: an unselected (or
         // unset) host value falls back to the declared default.
-        match placeholder_replacement(var, placeholder.default, opted_in) {
+        match replacement(var, placeholder.default, opted_in) {
             Some(text) => resolved = resolved.replace(placeholder.token, &text),
             None if opted_in => {
                 return Err(PluginError::McpConfigRequired(format!(
@@ -969,21 +942,6 @@ fn resolve_field(
         }
     }
     Ok(resolved)
-}
-
-/// The variable name when the WHOLE value is one non-built-in `${NAME}`.
-fn exact_placeholder(value: &str) -> Option<&str> {
-    let inner = value.strip_prefix("${")?.strip_suffix('}')?;
-    if inner.is_empty()
-        || inner.contains(['{', '}', '$'])
-        || matches!(
-            inner,
-            "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
-        )
-    {
-        return None;
-    }
-    Some(inner)
 }
 
 /// Resolve a stdio `cwd` to an absolute path inside the installed package or

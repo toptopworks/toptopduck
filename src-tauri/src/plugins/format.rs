@@ -20,8 +20,9 @@
 //! `.mcp.json` is a top-level server map; Agent Plugins' root `mcp.json`
 //! wraps the map in `mcpServers`. Both normalize into [`PluginMcpServer`]
 //! with the internal [`McpTransport`] (Agent Plugins' `streamable-http` maps
-//! to `http`), keeping every `${VAR}` / `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`
-//! placeholder intact for the install-time decision.
+//! to `http`), keeping every `${VAR}` placeholder intact for the
+//! install-time decision (the placeholder syntax itself lives in
+//! [`super::placeholder`]).
 //!
 //! Every resolved component path must stay inside the package: a symlink /
 //! junction at a marker, manifest, or component directory (including an
@@ -37,6 +38,7 @@ use super::model::{
     PluginError, PluginMcpConfigFace, PluginMcpServer, PluginUnsupportedComponent,
     PluginUnsupportedKind,
 };
+use super::placeholder::{builtin_token, user_tokens, validate_grammar, BUILTIN_SPELLINGS};
 use crate::mcp::config::McpTransport;
 use crate::skills::registry::is_linked;
 
@@ -513,7 +515,7 @@ fn parse_mcp_server(
             if let Some(cwd) = &cwd {
                 // Grammar before the cwd shape so a malformed placeholder
                 // (`${}`) names its real defect instead of only the pattern.
-                validate_placeholder_grammar(cwd, "cwd", name, path)?;
+                refuse_grammar(cwd, "cwd", name, path)?;
                 validate_cwd_pattern(cwd, name, path)?;
             }
             let env = mcp_string_map(server.get("env"), "env", name, path)?;
@@ -586,8 +588,8 @@ fn validate_mcp_strings(
                      field: &str|
      -> Result<(), PluginError> {
         validate_no_builtin_escape(value, field, server, path)?;
-        validate_placeholder_grammar(value, field, server, path)?;
-        for token in user_placeholder_tokens(value) {
+        refuse_grammar(value, field, server, path)?;
+        for token in user_tokens(value) {
             let Some(default) = token.default else {
                 continue;
             };
@@ -647,13 +649,9 @@ fn validate_no_builtin_escape(
     server: &str,
     path: &Path,
 ) -> Result<(), PluginError> {
-    const BUILTINS: [&str; 4] = [
-        "${PLUGIN_ROOT}",
-        "${PLUGIN_DATA}",
-        "${CLAUDE_PLUGIN_ROOT}",
-        "${CLAUDE_PLUGIN_DATA}",
-    ];
-    let references_builtin = BUILTINS.iter().any(|builtin| value.contains(builtin));
+    let references_builtin = BUILTIN_SPELLINGS
+        .iter()
+        .any(|(name, _)| value.contains(&builtin_token(name)));
     if references_builtin && value.split(['/', '\\']).any(|segment| segment == "..") {
         return Err(invalid_mcp(
             path,
@@ -664,113 +662,23 @@ fn validate_no_builtin_escape(
     Ok(())
 }
 
-/// One non-built-in `${NAME}` / `${NAME:-default}` occurrence.
-pub(crate) struct UserPlaceholder<'a> {
-    /// The variable name (never the default).
-    pub name: &'a str,
-    /// The `:-` fallback, when the declaration carries one.
-    pub default: Option<&'a str>,
-    /// The exact `${...}` text, for substitution.
-    pub token: &'a str,
-}
-
 /// Malformed placeholder grammar is refused at parse time, before any
-/// consent or install step. The install-time ladder substitutes `:-`
-/// defaults verbatim and never rescans, so a nested placeholder in the
-/// default (the tokenizer cuts at the first `}` and the install would
-/// substitute the truncated fragment) or a default on a built-in variable
-/// would land in the persisted config as a literal `${...}` token. An empty
-/// variable name is refused with or without a default: `${}` would slip past
-/// the tokenizer (which skips empty names) and persist verbatim, invisible on
-/// the consent face and in the installed result.
-fn validate_placeholder_grammar(
-    value: &str,
-    field: &str,
-    server: &str,
-    path: &Path,
-) -> Result<(), PluginError> {
-    let mut rest = value;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            break;
-        };
-        let inner = &after[..end];
-        let (name, default) = match inner.split_once(":-") {
-            Some((name, default)) => (name, Some(default)),
-            None => (inner, None),
-        };
-        let why = if name.is_empty() {
-            Some("an empty variable name; the placeholder must name a variable")
-        } else {
-            match default {
-                Some(d) if d.contains("${") => {
-                    Some("a nested placeholder in the default; defaults must be plain text")
-                }
-                Some(_)
-                    if matches!(
-                        name,
-                        "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
-                    ) =>
-                {
-                    Some("a default on a built-in variable; defaults must be plain text")
-                }
-                _ => None,
-            }
-        };
-        if let Some(why) = why {
-            return Err(invalid_mcp(
-                path,
-                server,
-                format!("`{field}` carries `${{{inner}}}` with {why}"),
-            ));
-        }
-        rest = &after[end + 1..];
+/// consent or install step. The grammar itself lives in
+/// [`super::placeholder`]; this wrapper only stamps the typed verdict into
+/// the `invalid_mcp` refusal with its field / server / path attribution.
+fn refuse_grammar(value: &str, field: &str, server: &str, path: &Path) -> Result<(), PluginError> {
+    match validate_grammar(value) {
+        Some(verdict) => Err(invalid_mcp(
+            path,
+            server,
+            format!(
+                "`{field}` carries `{}` with {}",
+                verdict.token,
+                verdict.violation.why()
+            ),
+        )),
+        None => Ok(()),
     }
-    Ok(())
-}
-
-/// Every non-built-in `${NAME}` / `${NAME:-default}` occurrence in order.
-pub(crate) fn user_placeholder_tokens(value: &str) -> Vec<UserPlaceholder<'_>> {
-    let mut out = Vec::new();
-    let mut rest = value;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            break;
-        };
-        let inner = &after[..end];
-        let (name, default) = match inner.split_once(":-") {
-            Some((name, default)) => (name, Some(default)),
-            None => (inner, None),
-        };
-        if !name.is_empty()
-            && !matches!(
-                name,
-                "PLUGIN_ROOT" | "PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PLUGIN_DATA"
-            )
-        {
-            out.push(UserPlaceholder {
-                name,
-                default,
-                token: &rest[start..start + 2 + end + 1],
-            });
-        }
-        rest = &after[end + 1..];
-    }
-    out
-}
-
-/// Every distinct non-built-in variable name, in first-seen order. Shared by
-/// the parse-time placeholder refusal and the install-time config requests.
-pub(crate) fn user_placeholders(value: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for placeholder in user_placeholder_tokens(value) {
-        if !out.iter().any(|known| known == placeholder.name) {
-            out.push(placeholder.name.to_string());
-        }
-    }
-    out
 }
 
 /// The Agent Plugins `cwd` grammar: plugin-relative (`./…`) or rooted at
@@ -1129,46 +1037,59 @@ mod tests {
 
     #[test]
     fn a_malformed_mcp_declaration_is_a_hard_error() {
-        for body in [
-            r#"{"srv":{"type":"websockets","url":"wss://x"}}"#,
-            r#"{"srv":{"type":"stdio"}}"#,
-            r#"{"srv":{"args":["x"]}}"#,
+        // Bodies without an attribution needle only need the refusal; the
+        // grammar bodies also pin their refusal phrase (the classification
+        // itself is table-driven in placeholder.rs).
+        for (body, needle) in [
+            (r#"{"srv":{"type":"websockets","url":"wss://x"}}"#, None),
+            (r#"{"srv":{"type":"stdio"}}"#, None),
+            (r#"{"srv":{"args":["x"]}}"#, None),
             // A malformed `command` implies stdio and is refused there,
             // never silently routed to the `url` arm.
-            r#"{"srv":{"command":123,"url":"https://x.test/mcp"}}"#,
-            r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
-            r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
+            (
+                r#"{"srv":{"command":123,"url":"https://x.test/mcp"}}"#,
+                None,
+            ),
+            (
+                r#"{"srv":{"type":"stdio","command":"${PLUGIN_ROOT}/../escape"}}"#,
+                None,
+            ),
+            (
+                r#"{"srv":{"type":"stdio","command":"srv","cwd":"../escape"}}"#,
+                None,
+            ),
             // A `:-` default must be plain text: each form would persist a
             // literal `${...}` token -- the nested one via substitution.
-            r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${FOO:-${BAR}}"]}}"#,
-            r#"{"srv":{"type":"stdio","command":"npx","args":["--root=${PLUGIN_ROOT:-/tmp}"]}}"#,
-            r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
+            (
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${FOO:-${BAR}}"]}}"#,
+                Some("nested placeholder in the default"),
+            ),
+            (
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--root=${PLUGIN_ROOT:-/tmp}"]}}"#,
+                Some("default on a built-in variable"),
+            ),
             // #1795: an empty variable name is refused with or without a `:-`
             // default; without one it previously escaped both faces.
-            r#"{"srv":{"type":"stdio","command":"npx","args":["--opt=${}"]}}"#,
+            (
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${}"}}}"#,
+                Some("empty variable name"),
+            ),
+            (
+                r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
+                Some("empty variable name"),
+            ),
+            (
+                r#"{"srv":{"type":"stdio","command":"npx","cwd":"${}"}}"#,
+                Some("empty variable name"),
+            ),
             // #1793: one variable cannot carry two different `:-` defaults.
             // The consent face dedups by (face, key, var) and would show only
             // the first default while the install applies each occurrence's
             // own default.
-            r#"{"srv":{"type":"stdio","command":"npx","args":["--p=${V:-1}-${V:-2}"]}}"#,
-        ] {
-            let source = manifest_source(&[
-                (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
-                (".mcp.json", body),
-            ]);
-            assert!(
-                matches!(detect(source.path()), Err(PluginError::InvalidManifest(_))),
-                "expected a hard error for {body}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_empty_variable_name_is_refused_with_its_own_attribution() {
-        for body in [
-            r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${}"}}}"#,
-            r#"{"srv":{"type":"stdio","command":"npx","env":{"MODE":"${:-safe}"}}}"#,
-            r#"{"srv":{"type":"stdio","command":"npx","cwd":"${}"}}"#,
+            (
+                r#"{"srv":{"type":"stdio","command":"npx","args":["--p=${V:-1}-${V:-2}"]}}"#,
+                Some("conflicting `:-` defaults"),
+            ),
         ] {
             let source = manifest_source(&[
                 (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
@@ -1177,12 +1098,16 @@ mod tests {
             let detail = match detect(source.path()) {
                 Err(PluginError::InvalidManifest(detail)) => detail,
                 Err(other) => panic!("expected an invalid-manifest refusal, got {other:?}"),
-                Ok(_) => panic!("expected an invalid-manifest refusal, got a parsed source"),
+                Ok(_) => {
+                    panic!("expected an invalid-manifest refusal for {body}, got a parsed source")
+                }
             };
-            assert!(
-                detail.contains("empty variable name"),
-                "missing the empty-name attribution for {body} in: {detail}"
-            );
+            if let Some(needle) = needle {
+                assert!(
+                    detail.contains(needle),
+                    "missing `{needle}` for {body} in: {detail}"
+                );
+            }
         }
     }
 
