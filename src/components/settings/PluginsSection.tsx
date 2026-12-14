@@ -150,9 +150,10 @@ export function PluginsSection({
       setCheckingIds((prev) => ({ ...prev, [id]: true }));
       setUpToDateIds((prev) => clearEntry(prev, id));
       setRowErrors((prev) => clearEntry(prev, id));
-      // The row's content digest at click time (issue #1801). A rollback that
-      // lands mid-check swaps the row's content while the response still
-      // describes the content the check started on.
+      // The row's content digest at click time (issue #1801). Whatever swaps
+      // the row's content mid-check -- a rollback (the issue's case), a
+      // repair, a reinstall -- leaves the response describing the content
+      // the check started on.
       return { rowDigestAtClick: findPlugin(id)?.content_digest };
     },
     onSuccess: (check, id, context) => {
@@ -166,11 +167,12 @@ export function PluginsSection({
         return;
       }
       if (check.available) {
-        // A rollback that lands mid-check leaves the row's digest different
-        // from the one the check started on: the response's diff and versions
-        // describe content the row no longer holds, so opening the review face
-        // would understate the real change (issue #1801). Discard silently --
-        // the user re-runs the check to get a fresh one.
+        // Any mid-check change to the row's content -- a rollback (the
+        // issue's case), a repair, a reinstall -- leaves the row's digest
+        // different from the one the check started on: the response's diff
+        // and versions describe content the row no longer holds, so opening
+        // the review face would understate the real change (issue #1801).
+        // Discard silently -- the user re-runs the check to get a fresh one.
         if (context.rowDigestAtClick !== plugin.content_digest) return;
         setUpdateTarget({ plugin, check });
       } else {

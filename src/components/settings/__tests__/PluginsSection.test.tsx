@@ -228,6 +228,23 @@ describe("PluginsSection", () => {
     return listing;
   }
 
+  // The listing a rollback of that row returns (#1799/#1801): the row now
+  // holds the previous snapshot's content and the previous slot points at
+  // what was current. A rollback can keep the version string when the source
+  // declares none (kept_version); only the content digest tells the snapshots
+  // apart.
+  function afterRollbackListing(): PluginListing {
+    const listing = listingWithPrevious();
+    listing.plugins[0].plugin.content_digest = "previous-package-digest";
+    listing.plugins[0].plugin.previous = {
+      version: "0.1.0",
+      dir: "0.1.0",
+      content_digest: "package-digest",
+      components: { skills: [], mcp_servers: [] },
+    };
+    return listing;
+  }
+
   // Attach a rejection listener around an interaction so a silent `void
   // pickFolder(...)` regression fails here instead of escaping the suite.
   // `process` is untyped here (no @types/node), hence the structural cast.
@@ -1687,16 +1704,7 @@ describe("PluginsSection", () => {
 
   it("ignores a late up-to-date check that lands after a rollback (#1799)", async () => {
     const withPrevious = listingWithPrevious();
-    // A rollback can keep the version string when the source declares none
-    // (kept_version); only the content digest tells the snapshots apart.
-    const afterRollback = listingWithPrevious();
-    afterRollback.plugins[0].plugin.content_digest = "previous-package-digest";
-    afterRollback.plugins[0].plugin.previous = {
-      version: "0.1.0",
-      dir: "0.1.0",
-      content_digest: "package-digest",
-      components: { skills: [], mcp_servers: [] },
-    };
+    const afterRollback = afterRollbackListing();
     vi.mocked(listPlugins).mockResolvedValue(withPrevious);
     let resolveCheck!: (check: PluginUpdateCheck) => void;
     vi.mocked(checkPluginUpdate).mockReturnValue(
@@ -1745,14 +1753,7 @@ describe("PluginsSection", () => {
 
   it("ignores a late available check that lands after a rollback (#1801)", async () => {
     const withPrevious = listingWithPrevious();
-    const afterRollback = listingWithPrevious();
-    afterRollback.plugins[0].plugin.content_digest = "previous-package-digest";
-    afterRollback.plugins[0].plugin.previous = {
-      version: "0.1.0",
-      dir: "0.1.0",
-      content_digest: "package-digest",
-      components: { skills: [], mcp_servers: [] },
-    };
+    const afterRollback = afterRollbackListing();
     vi.mocked(listPlugins).mockResolvedValue(withPrevious);
     let resolveCheck!: (check: PluginUpdateCheck) => void;
     vi.mocked(checkPluginUpdate).mockReturnValue(
@@ -1778,10 +1779,7 @@ describe("PluginsSection", () => {
     // content, while the row now holds different content.
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     resolveCheck(
-      updateCheck({
-        digest: "candidate-digest",
-        diff: { ...emptyDiff, skills_changed: ["sql-coach"] },
-      }),
+      updateCheck({ diff: { ...emptyDiff, skills_changed: ["sql-coach"] } }),
     );
 
     await waitFor(() =>
