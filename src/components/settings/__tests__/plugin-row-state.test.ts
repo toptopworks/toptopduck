@@ -159,12 +159,12 @@ describe("pluginRowReducer", () => {
   });
 
   it("keys repair indicators per row and clears the row error on start", () => {
-    const before = pluginRowReducer(initialPluginRowState, {
-      type: "checkFailed",
-      id: "a",
-      present: true,
-      message: "old failure",
-    });
+    // Seed the row's in-flight check alongside its error: a repair on the
+    // same row must lift neither (#1775).
+    const before = reduce([
+      { type: "checkStarted", id: "a" },
+      { type: "rowErrorShown", id: "a", message: "old failure" },
+    ]);
 
     const both = reduce(
       [
@@ -175,6 +175,7 @@ describe("pluginRowReducer", () => {
     );
     expect(both.repairing).toEqual({ a: true, b: true });
     expect(both.rowErrors).toEqual({});
+    expect(both.checking).toEqual({ a: true });
 
     const settled = pluginRowReducer(both, { type: "repairSettled", id: "a" });
     expect(settled.repairing).toEqual({ b: true });
@@ -256,7 +257,7 @@ describe("pluginRowReducer", () => {
     });
     expect(second.paneError).toBe("rollback failed");
     // A pane-line failure must not touch the row's mark: only a successful
-    // rollback write clears it (write ledger).
+    // write clears it (ledger: rollback / uninstall / update).
     expect(second.upToDate).toEqual({ a: "digest-a" });
 
     expect(
