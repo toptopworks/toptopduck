@@ -486,7 +486,13 @@ describe("PluginsSection", () => {
       screen.getByRole("button", { name: "Check Data Tools for updates" }),
     ).toBeDisabled();
 
-    resolveCheck(updateCheck({ available: false, new_version: "0.1.0" }));
+    resolveCheck(
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
+    );
     expect(await screen.findByText("Up to date")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Check Data Tools for updates" }),
@@ -513,7 +519,13 @@ describe("PluginsSection", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Check Data Tools for updates" }),
     );
-    resolveFirst(updateCheck({ available: false, new_version: "0.1.0" }));
+    resolveFirst(
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
+    );
 
     const upToDate = await screen.findByText("Up to date");
     const chip = upToDate.closest("[data-slot='name-badge']");
@@ -530,7 +542,13 @@ describe("PluginsSection", () => {
     );
     await waitFor(() => expect(screen.queryByText("Up to date")).toBeNull());
     expect(screen.getByText("Checking for updates…")).toBeTruthy();
-    resolveSecond(updateCheck({ available: false, new_version: "0.1.0" }));
+    resolveSecond(
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
+    );
     expect(await screen.findByText("Up to date")).toBeTruthy();
   });
 
@@ -586,7 +604,12 @@ describe("PluginsSection", () => {
     ).toBeDisabled();
 
     pending.get("alpha")?.(
-      updateCheck({ plugin_id: "alpha", available: false, new_version: "0.1.0" }),
+      updateCheck({
+        plugin_id: "alpha",
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-alpha",
+      }),
     );
     await waitFor(() =>
       expect(screen.getAllByText("Checking for updates…")).toHaveLength(1),
@@ -705,7 +728,13 @@ describe("PluginsSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(screen.queryByText("Data Tools")).toBeNull());
 
-    resolveCheck(updateCheck({ plugin_id: "opaque", available: false }));
+    resolveCheck(
+      updateCheck({
+        plugin_id: "opaque",
+        available: false,
+        digest: "package-digest",
+      }),
+    );
 
     // The give-up re-reads the record: the row comes back without its
     // in-flight line stuck on it and without a stray alert.
@@ -840,6 +869,7 @@ describe("PluginsSection", () => {
               plugin_id: "alpha",
               available: false,
               new_version: "0.1.0",
+              digest: "package-alpha",
             }),
           )
         : Promise.resolve(updateCheck()),
@@ -1418,7 +1448,11 @@ describe("PluginsSection", () => {
   it("reports an unchanged source as up to date (#1759)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
     vi.mocked(checkPluginUpdate).mockResolvedValue(
-      updateCheck({ available: false, new_version: "0.1.0" }),
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
     );
 
     renderPane();
@@ -1592,7 +1626,11 @@ describe("PluginsSection", () => {
     const withPrevious = listingWithPrevious();
     vi.mocked(listPlugins).mockResolvedValue(withPrevious);
     vi.mocked(checkPluginUpdate).mockResolvedValue(
-      updateCheck({ available: false, new_version: "0.1.0" }),
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
     );
     vi.mocked(rollbackPlugin).mockResolvedValue(withPrevious);
 
@@ -1622,7 +1660,11 @@ describe("PluginsSection", () => {
     const withPrevious = listingWithPrevious();
     vi.mocked(listPlugins).mockResolvedValue(withPrevious);
     vi.mocked(checkPluginUpdate).mockResolvedValue(
-      updateCheck({ available: false, new_version: "0.1.0" }),
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
     );
     vi.mocked(rollbackPlugin).mockRejectedValue(new Error("rollback failed"));
 
@@ -1641,6 +1683,64 @@ describe("PluginsSection", () => {
     expect(await screen.findByText("rollback failed")).toBeTruthy();
     // The version did not change, so the mark still tells the truth.
     expect(screen.getByText("Up to date")).toBeTruthy();
+  });
+
+  it("ignores a late up-to-date check that lands after a rollback (#1799)", async () => {
+    const withPrevious = listingWithPrevious();
+    // A rollback can keep the version string when the source declares none
+    // (kept_version); only the content digest tells the snapshots apart.
+    const afterRollback = listingWithPrevious();
+    afterRollback.plugins[0].plugin.content_digest = "previous-package-digest";
+    afterRollback.plugins[0].plugin.previous = {
+      version: "0.1.0",
+      dir: "0.1.0",
+      content_digest: "package-digest",
+      components: { skills: [], mcp_servers: [] },
+    };
+    vi.mocked(listPlugins).mockResolvedValue(withPrevious);
+    let resolveCheck!: (check: PluginUpdateCheck) => void;
+    vi.mocked(checkPluginUpdate).mockReturnValue(
+      new Promise((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+    vi.mocked(rollbackPlugin).mockResolvedValue(afterRollback);
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+
+    // The rollback lands first (its success closes the confirm); the check
+    // then resolves with the content digest it saw before the switch.
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    resolveCheck(
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
+    );
+
+    // Wait for the check's success commit before asserting: the first waitFor
+    // callback runs synchronously, before the mutation's microtask, and would
+    // pass vacuously.
+    await waitFor(() =>
+      expect(screen.queryByText("Checking for updates…")).toBeNull(),
+    );
+    // The mark is keyed to the checked content digest while the rollback row
+    // carries a different one, so the late response must not revive the chip.
+    expect(screen.queryByText("Up to date")).toBeNull();
+    // Pin the row's survival: an empty listing would make the absence vacuous.
+    expect(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    ).toBeInTheDocument();
   });
 
   it("confirms uninstall directly and deletes only after confirmation (#1781)", async () => {
@@ -2001,7 +2101,11 @@ describe("PluginsSection", () => {
     let current = installedListing;
     vi.mocked(listPlugins).mockImplementation(async () => current);
     vi.mocked(checkPluginUpdate).mockResolvedValue(
-      updateCheck({ available: false, new_version: "0.1.0" }),
+      updateCheck({
+        available: false,
+        new_version: "0.1.0",
+        digest: "package-digest",
+      }),
     );
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
     vi.mocked(dialogPlugin.open).mockResolvedValue("/tmp/data-tools");
