@@ -30,6 +30,7 @@ use super::model::{
 use super::placeholder::{
     exact_placeholder, expand_builtins, replacement, user_names, user_tokens,
 };
+use super::secrets::{clear_secret, write_secret};
 use super::store::{lock_install_record, read_installed, write_installed};
 use crate::app_config::io::is_secret_header_name;
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
@@ -972,29 +973,95 @@ fn resolve_cwd(raw: &str, root: &Path, data: &Path) -> Result<String, PluginErro
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// Undo the MCP side of a failed install: clear the secrets already written,
-/// then remove the registry entries. Best-effort -- an orphaned keychain
-/// entry keyed by a minted uuid id is inert (the settings delete path's
-/// existing precedent).
+/// Undo the MCP side of a failed install: clear the secrets already written
+/// (the shared face dispatch in [`super::secrets`]), then remove the registry
+/// entries. Best-effort -- an orphaned keychain entry keyed by a minted uuid
+/// id is inert (the settings delete path's existing precedent).
 fn rollback_mcp(
     live: &LiveProviderConfig,
     ids: &[McpServerId],
     written: &[(McpServerId, PluginMcpConfigFace, String)],
 ) {
     for (id, face, key) in written {
-        let _ = match face {
-            PluginMcpConfigFace::Env => live.clear_mcp_secret(id, key),
-            PluginMcpConfigFace::Header => live.clear_mcp_header_secret(id, key),
-            // Field placeholders never route to the keychain: a credential-
-            // shaped variable there is refused before the install starts.
-            PluginMcpConfigFace::Field => continue,
-        };
+        let _ = clear_secret(live, id, *face, key);
     }
     if !ids.is_empty() {
         if let Err(e) = live.remove_mcp_servers(ids) {
             log::warn!(target: "plugins", "plugin MCP rollback failed: {e}");
         }
     }
+}
+
+/// Stage `prepared`'s package into a sibling directory and rename it into
+/// the version slot -- the one staging dance install, update, and repair
+/// share. The rename is the only "switch": any failure removes the staged
+/// copy plus `extra_cleanup` (an install passes its freshly created plugin
+/// dir, an update passes `None` because that dir houses the active
+/// version). The data directory is minted only when the package references
+/// `${PLUGIN_DATA}`, and a creation failure aborts -- the expansion must
+/// land on a real directory (ADR-0161 Decision 10).
+pub(crate) fn stage_plugin_version(
+    prepared: &PreparedSource,
+    staging: &Path,
+    versions_dir: &Path,
+    final_dir: &Path,
+    data_dir: &Path,
+    extra_cleanup: Option<&Path>,
+) -> Result<(), PluginError> {
+    let staging_skills = staging.join("skills");
+    if let Err(e) = fs::create_dir_all(&staging_skills) {
+        let _ = fs::remove_dir_all(staging);
+        return Err(fs_failure("create plugin staging dir", staging, e));
+    }
+    // A manifest layout's non-skill package content (a `bin/` server, a
+    // `./work` directory, assets) is materialized too: `${PLUGIN_ROOT}` and a
+    // relative `cwd` must resolve to real files (ADR-0161 Decision 3). The
+    // skills / manifest / unsupported-component directories are excluded --
+    // skills are materialized under their spec names below.
+    if prepared.detected.format != SourceFormat::PureSkills {
+        if let Err(e) = copy_package_content(&prepared.root, staging) {
+            let _ = fs::remove_dir_all(staging);
+            return Err(PluginError::FileFailure(format!(
+                "copy plugin package content failed: {e}"
+            )));
+        }
+    }
+    for skill in &prepared.installable {
+        let target = staging_skills.join(&skill.name);
+        if let Err(e) = copy_dir_rejecting_links(&skill.path, &target, 0) {
+            let _ = fs::remove_dir_all(staging);
+            return Err(PluginError::FileFailure(format!(
+                "copy skill `{}` failed: {e}",
+                skill.name
+            )));
+        }
+    }
+    if let Err(e) = fs::create_dir_all(versions_dir) {
+        let _ = fs::remove_dir_all(staging);
+        return Err(fs_failure("create plugin versions dir", versions_dir, e));
+    }
+    // Only mint the data directory when the package actually references it.
+    if uses_plugin_data(&prepared.detected.mcp_servers) {
+        if let Err(e) = fs::create_dir_all(data_dir) {
+            let _ = fs::remove_dir_all(staging);
+            if let Some(extra) = extra_cleanup {
+                let _ = fs::remove_dir_all(extra);
+            }
+            return Err(fs_failure("create plugin data dir", data_dir, e));
+        }
+    }
+    if let Err(e) = fs::rename(staging, final_dir) {
+        let _ = fs::remove_dir_all(staging);
+        if let Some(extra) = extra_cleanup {
+            let _ = fs::remove_dir_all(extra);
+        }
+        return Err(fs_failure(
+            "move plugin staging into its version slot",
+            final_dir,
+            e,
+        ));
+    }
+    Ok(())
 }
 
 /// Install a detected source as one plugin (pure-skills directory or either
@@ -1033,15 +1100,16 @@ pub fn install_materialized(
     env_reads: &[PluginMcpHostRead],
 ) -> Result<InstallReport, PluginError> {
     let _install_guard = lock_install_record();
+    let prepared = prepare_source(source)?;
     let PreparedSource {
         detected,
         installable,
         skipped,
         content_digest,
         ..
-    } = prepare_source(source)?;
+    } = &prepared;
 
-    let fallback = fallback_display_name(source, &detected, fallback_name);
+    let fallback = fallback_display_name(source, detected, fallback_name);
     let display_name = name
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -1082,61 +1150,18 @@ pub fn install_materialized(
         .iter()
         .map(|resolved| resolved.config.id.clone())
         .collect();
-    // Only mint the data directory when the package actually references it.
-    let uses_data = uses_plugin_data(&detected.mcp_servers);
-
-    // Stage a sibling directory, then rename it into the version slot. The
-    // rename is the only "switch"; a failure removes the staged copy.
+    // Stage a sibling directory, then rename it into the version slot --
+    // [`stage_plugin_version`] owns the dance; the freshly created plugin
+    // dir is removed with the staged copy on a failure.
     let staging = plugins_root.join(format!(".staging-{id}"));
-    let staging_skills = staging.join("skills");
-    if let Err(e) = fs::create_dir_all(&staging_skills) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(fs_failure("create plugin staging dir", &staging, e));
-    }
-    // A manifest layout's non-skill package content (a `bin/` server, a
-    // `./work` directory, assets) is materialized too: `${PLUGIN_ROOT}` and a
-    // relative `cwd` must resolve to real files (ADR-0161 Decision 3). The
-    // skills / manifest / unsupported-component directories are excluded --
-    // skills are materialized under their spec names below.
-    if detected.format != SourceFormat::PureSkills {
-        if let Err(e) = copy_package_content(source, &staging) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "copy plugin package content failed: {e}"
-            )));
-        }
-    }
-    for skill in &installable {
-        let target = staging_skills.join(&skill.name);
-        if let Err(e) = copy_dir_rejecting_links(&skill.path, &target, 0) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "copy skill `{}` failed: {e}",
-                skill.name
-            )));
-        }
-    }
-
-    if let Err(e) = fs::create_dir_all(&versions_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(fs_failure("create plugin versions dir", &versions_dir, e));
-    }
-    if uses_data {
-        if let Err(e) = fs::create_dir_all(&data_dir) {
-            let _ = fs::remove_dir_all(&staging);
-            let _ = fs::remove_dir_all(&plugin_dir);
-            return Err(fs_failure("create plugin data dir", &data_dir, e));
-        }
-    }
-    if let Err(e) = fs::rename(&staging, &final_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        let _ = fs::remove_dir_all(&plugin_dir);
-        return Err(fs_failure(
-            "move plugin staging into its version slot",
-            &final_dir,
-            e,
-        ));
-    }
+    stage_plugin_version(
+        &prepared,
+        &staging,
+        &versions_dir,
+        &final_dir,
+        &data_dir,
+        Some(&plugin_dir),
+    )?;
 
     // Persist the MCP servers BEFORE the record (the commit point): a config
     // write failure leaves no plugin row. A later failure (keychain or
@@ -1156,19 +1181,13 @@ pub fn install_materialized(
     let mut written_secrets: Vec<(McpServerId, PluginMcpConfigFace, String)> = Vec::new();
     for resolved in &resolved_mcp {
         for secret in &resolved.secrets {
-            let result = match secret.face {
-                PluginMcpConfigFace::Env => {
-                    live.set_mcp_secret(&resolved.config.id, &secret.key, &secret.value)
-                }
-                PluginMcpConfigFace::Header => {
-                    live.set_mcp_header_secret(&resolved.config.id, &secret.key, &secret.value)
-                }
-                // Unreachable by construction (`refuse_secret_placeholders`
-                // refuses credential-shaped field variables); keep the arm
-                // rather than a wildcard so a future face must decide.
-                PluginMcpConfigFace::Field => continue,
-            };
-            if let Err(e) = result {
+            if let Err(e) = write_secret(
+                live,
+                &resolved.config.id,
+                secret.face,
+                &secret.key,
+                &secret.value,
+            ) {
                 rollback_mcp(live, &mcp_ids, &written_secrets);
                 let _ = fs::remove_dir_all(&plugin_dir);
                 return Err(PluginError::FileFailure(format!(
@@ -1210,7 +1229,7 @@ pub fn install_materialized(
                 .collect(),
         },
         enabled: true,
-        content_digest,
+        content_digest: content_digest.clone(),
         previous: None,
     };
     installed.plugins.push(record.clone());
@@ -1224,7 +1243,7 @@ pub fn install_materialized(
 
     Ok(InstallReport {
         plugin: record,
-        skipped,
+        skipped: skipped.clone(),
     })
 }
 
@@ -1331,7 +1350,7 @@ pub fn plugin_load_error(plugins_root: &Path, record: &PluginRecord) -> Option<S
 
 /// Whether any declaration references `${PLUGIN_DATA}` (including the Claude
 /// alias) anywhere -- the only case that needs a minted data directory.
-pub(crate) fn uses_plugin_data(declarations: &[PluginMcpServer]) -> bool {
+fn uses_plugin_data(declarations: &[PluginMcpServer]) -> bool {
     fn references(value: &str) -> bool {
         value.contains("${PLUGIN_DATA}") || value.contains("${CLAUDE_PLUGIN_DATA}")
     }
@@ -1366,7 +1385,7 @@ const PACKAGE_COPY_EXCLUDED: &[&str] = &[
 /// directory, preserving relative paths so `${PLUGIN_ROOT}` / a relative
 /// `cwd` resolve inside the materialized package. Hidden entries carry the
 /// manifests (`.claude-plugin`, `.mcp.json`, `.claude`) and are skipped.
-pub(crate) fn copy_package_content(source: &Path, staging: &Path) -> Result<(), String> {
+fn copy_package_content(source: &Path, staging: &Path) -> Result<(), String> {
     let entries =
         fs::read_dir(source).map_err(|e| format!("read `{}` failed: {e}", source.display()))?;
     for entry in entries {
@@ -1401,7 +1420,7 @@ pub(crate) fn copy_package_content(source: &Path, staging: &Path) -> Result<(), 
 /// inside the plugin root). Unlike the loose-import copy, which follows links
 /// by design, a package source must be self-contained -- following a link
 /// would pull content from outside the picked folder into app data.
-pub(crate) fn copy_dir_rejecting_links(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+fn copy_dir_rejecting_links(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
     if depth >= COPY_DEPTH_CAP {
         return Err(format!(
             "copy recursion depth cap ({COPY_DEPTH_CAP}) exceeded at `{}`",

@@ -14,7 +14,8 @@ use std::path::Path;
 use crate::mcp::config::{McpServerConfig, McpServerId};
 use crate::provider::live_config::LiveProviderConfig;
 
-use super::model::{PluginComponents, PluginError, PluginRecord};
+use super::model::{PluginComponents, PluginError, PluginMcpConfigFace, PluginRecord};
+use super::secrets::clear_secret;
 use super::store::{lock_install_record, read_installed, write_installed};
 use super::{list_plugins, PluginListing};
 
@@ -139,11 +140,14 @@ fn clear_credentials(
     secrets: &[SecretAccount],
 ) -> Result<(), PluginError> {
     for secret in secrets {
-        let result = match secret.face {
-            AccountFace::Env => live.clear_mcp_secret(&secret.server_id, &secret.key),
-            AccountFace::Header => live.clear_mcp_header_secret(&secret.server_id, &secret.key),
+        // `AccountFace` is the uninstall's own enumeration (a field
+        // placeholder is not representable here); map it onto the shared
+        // dispatch's config face.
+        let face = match secret.face {
+            AccountFace::Env => PluginMcpConfigFace::Env,
+            AccountFace::Header => PluginMcpConfigFace::Header,
         };
-        result.map_err(|e| {
+        clear_secret(live, &secret.server_id, face, &secret.key).map_err(|e| {
             PluginError::CredentialClear(format!(
                 "`{}` on server `{}`: {e}",
                 secret.key, secret.server_id

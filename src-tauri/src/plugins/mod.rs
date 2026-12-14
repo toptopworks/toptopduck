@@ -13,6 +13,8 @@
 //! - [`github`]: the public-repository source (#1756) -- URL parsing, archive
 //!   fetch, and extraction into a temporary directory before the shared
 //!   install path runs.
+//! - [`secrets`]: the one face-to-keychain dispatch (env / header / field)
+//!   every secret read, write, and clear routes through (#1807).
 
 pub mod format;
 pub mod github;
@@ -20,6 +22,7 @@ pub mod install;
 pub mod model;
 pub mod placeholder;
 pub mod repair;
+pub mod secrets;
 pub mod store;
 pub mod uninstall;
 pub mod update;

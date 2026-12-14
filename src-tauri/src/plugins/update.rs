@@ -22,14 +22,12 @@ use std::fs;
 use std::path::Path;
 
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
-use crate::mcp::secrets::{get_mcp_header_secret, get_mcp_secret};
 use crate::provider::live_config::LiveProviderConfig;
 
-use super::format::SourceFormat;
 use super::github::{fetch_to, GithubSpec};
 use super::install::{
-    copy_dir_rejecting_links, copy_package_content, hash_skill_dir, prepare_source,
-    preview_mcp_server, resolve_mcp_servers, skills_dir, uses_plugin_data, PreparedSource,
+    hash_skill_dir, prepare_source, preview_mcp_server, resolve_mcp_servers, skills_dir,
+    PreparedSource,
 };
 use super::model::{
     InstalledPlugins, PluginComponents, PluginDiff, PluginError, PluginGithubSource,
@@ -37,6 +35,7 @@ use super::model::{
     PluginSkillComponent, PluginSource, PluginUpdateCheck, PluginUpdateOutcome,
     PluginVersionSnapshot,
 };
+use super::secrets::{clear_secret, read_secret, write_secret};
 use super::store::{lock_install_record, read_installed, write_installed};
 use super::{list_plugins, PluginListing};
 
@@ -50,51 +49,6 @@ struct SecretWrite {
     face: PluginMcpConfigFace,
     key: String,
     previous: Option<String>,
-}
-
-/// `Err` is a real keychain failure (ADR-0029 trust root): aborting the write
-/// beats recording "no previous value", which a later undo would act on by
-/// clearing a secret it never owned.
-fn read_secret(
-    live: &LiveProviderConfig,
-    id: &McpServerId,
-    face: PluginMcpConfigFace,
-    key: &str,
-) -> Result<Option<String>, String> {
-    match face {
-        PluginMcpConfigFace::Env => get_mcp_secret(live.keychain(), id, key),
-        PluginMcpConfigFace::Header => get_mcp_header_secret(live.keychain(), id, key),
-        PluginMcpConfigFace::Field => Ok(None),
-    }
-}
-
-fn write_secret(
-    live: &LiveProviderConfig,
-    id: &McpServerId,
-    face: PluginMcpConfigFace,
-    key: &str,
-    value: &str,
-) -> Result<(), String> {
-    match face {
-        PluginMcpConfigFace::Env => live.set_mcp_secret(id, key, value),
-        PluginMcpConfigFace::Header => live.set_mcp_header_secret(id, key, value),
-        // Field placeholders never route to the keychain (refused earlier by
-        // shape when credential-like).
-        PluginMcpConfigFace::Field => Ok(()),
-    }
-}
-
-fn clear_secret(
-    live: &LiveProviderConfig,
-    id: &McpServerId,
-    face: PluginMcpConfigFace,
-    key: &str,
-) -> Result<(), String> {
-    match face {
-        PluginMcpConfigFace::Env => live.clear_mcp_secret(id, key),
-        PluginMcpConfigFace::Header => live.clear_mcp_header_secret(id, key),
-        PluginMcpConfigFace::Field => Ok(()),
-    }
 }
 
 /// One fetched candidate source. The temporary extraction directory (GitHub)
@@ -489,50 +443,19 @@ pub(crate) fn apply_candidate(
         .map(|id| McpServerId(id.clone()))
         .collect();
 
-    // Materialize the candidate into a staging sibling, then rename into the
-    // version slot (the same shape the install uses).
+    // Materialize the candidate through the one staging dance the install
+    // runs ([`super::install::stage_plugin_version`]); the plugin dir
+    // already houses the active version, so a failure cleans only the
+    // staged copy.
     let staging = plugins_root.join(format!(".staging-{}-update", old.id));
-    let staging_skills = staging.join("skills");
-    if let Err(e) = fs::create_dir_all(&staging_skills) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(PluginError::FileFailure(format!(
-            "create plugin staging dir `{}` failed: {e}",
-            staging.display()
-        )));
-    }
-    if prepared.detected.format != SourceFormat::PureSkills {
-        if let Err(e) = copy_package_content(&prepared.root, &staging) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "copy plugin package content failed: {e}"
-            )));
-        }
-    }
-    for skill in &prepared.installable {
-        let target = staging_skills.join(&skill.name);
-        if let Err(e) = copy_dir_rejecting_links(&skill.path, &target, 0) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(PluginError::FileFailure(format!(
-                "copy skill `{}` failed: {e}",
-                skill.name
-            )));
-        }
-    }
-    if let Err(e) = fs::create_dir_all(&versions_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(PluginError::FileFailure(format!(
-            "create plugin versions dir failed: {e}"
-        )));
-    }
-    if uses_plugin_data(&prepared.detected.mcp_servers) {
-        let _ = fs::create_dir_all(&data_dir);
-    }
-    if let Err(e) = fs::rename(&staging, &final_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(PluginError::FileFailure(format!(
-            "move plugin staging into its version slot failed: {e}"
-        )));
-    }
+    super::install::stage_plugin_version(
+        prepared,
+        &staging,
+        &versions_dir,
+        &final_dir,
+        &data_dir,
+        None,
+    )?;
 
     // Persist the new MCP configs, then the newly opted-in secrets. Every
     // write here is undone if a later step fails.
@@ -544,42 +467,33 @@ pub(crate) fn apply_candidate(
             )));
         }
     }
-    let mut written_secrets: Vec<SecretWrite> = Vec::new();
+    let mut undo = UpdateUndo {
+        old: &old,
+        old_configs: &old_configs,
+        old_ids: &old_ids,
+        new_ids: &new_ids,
+        written: Vec::new(),
+        final_dir: &final_dir,
+    };
     for resolved in &resolved_mcp {
         for secret in &resolved.secrets {
             let id = &resolved.config.id;
             let previous = match read_secret(live, id, secret.face, &secret.key) {
                 Ok(previous) => previous,
                 Err(e) => {
-                    undo_update_writes(
-                        live,
-                        &old,
-                        &old_configs,
-                        &old_ids,
-                        &new_ids,
-                        &written_secrets,
-                    );
-                    let _ = fs::remove_dir_all(&final_dir);
+                    undo.run(live);
                     return Err(PluginError::FileFailure(format!(
                         "read plugin MCP secret failed: {e}"
                     )));
                 }
             };
             if let Err(e) = write_secret(live, id, secret.face, &secret.key, &secret.value) {
-                undo_update_writes(
-                    live,
-                    &old,
-                    &old_configs,
-                    &old_ids,
-                    &new_ids,
-                    &written_secrets,
-                );
-                let _ = fs::remove_dir_all(&final_dir);
+                undo.run(live);
                 return Err(PluginError::FileFailure(format!(
                     "write plugin MCP secret failed: {e}"
                 )));
             }
-            written_secrets.push(SecretWrite {
+            undo.written.push(SecretWrite {
                 id: id.clone(),
                 face: secret.face,
                 key: secret.key.clone(),
@@ -593,15 +507,7 @@ pub(crate) fn apply_candidate(
     // update rather than leave a live server the record no longer lists.
     if !removed_ids.is_empty() {
         if let Err(e) = live.remove_mcp_servers(&removed_ids) {
-            undo_update_writes(
-                live,
-                &old,
-                &old_configs,
-                &old_ids,
-                &new_ids,
-                &written_secrets,
-            );
-            let _ = fs::remove_dir_all(&final_dir);
+            undo.run(live);
             return Err(PluginError::FileFailure(format!(
                 "remove dropped plugin MCP servers failed: {e}"
             )));
@@ -673,15 +579,7 @@ pub(crate) fn apply_candidate(
     };
     installed.plugins[index] = record.clone();
     if let Err(e) = write_installed(plugins_root, installed) {
-        undo_update_writes(
-            live,
-            &old,
-            &old_configs,
-            &old_ids,
-            &new_ids,
-            &written_secrets,
-        );
-        let _ = fs::remove_dir_all(&final_dir);
+        undo.run(live);
         return Err(e);
     }
 
@@ -749,48 +647,79 @@ fn repoint_version_dir(
     config
 }
 
-/// Undo every write the update made before its record landed: restore the
-/// overwritten secrets, re-upsert the pre-update configs, and remove the
-/// servers the update newly added.
-fn undo_update_writes(
+/// Best-effort undo of a config swap that must not stand: restore a batch
+/// of pre-swap configs and drop the ids the failed operation re-added
+/// (`restore` and `readded` are the caller's own derivation -- only the
+/// source of the batches and the log tag differ between the three undo
+/// sites). Failures only warn; the operation's own error is the
+/// operator-facing one.
+fn undo_config_swap(
     live: &LiveProviderConfig,
-    old: &PluginRecord,
-    old_configs: &BTreeMap<String, McpServerConfig>,
-    old_ids: &BTreeSet<String>,
-    new_ids: &BTreeSet<String>,
-    written: &[SecretWrite],
+    restore: &[McpServerConfig],
+    readded: &[McpServerId],
+    log_tag: &str,
 ) {
-    for write in written {
-        let result = match &write.previous {
-            Some(value) => write_secret(live, &write.id, write.face, &write.key, value),
-            None => clear_secret(live, &write.id, write.face, &write.key),
-        };
-        if let Err(e) = result {
+    if !restore.is_empty() {
+        if let Err(e) = live.upsert_mcp_servers(restore.to_vec()) {
+            log::warn!(target: "plugins", "{log_tag}: restoring MCP configs failed: {e}");
+        }
+    }
+    if !readded.is_empty() {
+        if let Err(e) = live.remove_mcp_servers(readded) {
             log::warn!(
                 target: "plugins",
-                "plugin update rollback: restoring a keychain entry failed: {e}"
+                "{log_tag}: removing re-added MCP servers failed: {e}"
             );
         }
     }
-    let restored: Vec<McpServerConfig> = old
-        .components
-        .mcp_servers
-        .iter()
-        .filter_map(|component| old_configs.get(component.server_id.as_str()).cloned())
-        .collect();
-    if !restored.is_empty() {
-        if let Err(e) = live.upsert_mcp_servers(restored) {
-            log::warn!(target: "plugins", "plugin update rollback: restoring MCP configs failed: {e}");
+}
+
+/// Everything a post-staging failure in `apply_candidate` must restore,
+/// collected once: the pre-update record and configs (the restore targets),
+/// the old and new id sets (the re-add derivation), the ledger of secrets
+/// the apply already wrote, and the staged version dir to drop. A failure
+/// path `run`s the undo and surfaces its own error -- restore failures only
+/// warn (the operation's error is the operator-facing one).
+struct UpdateUndo<'a> {
+    old: &'a PluginRecord,
+    old_configs: &'a BTreeMap<String, McpServerConfig>,
+    old_ids: &'a BTreeSet<String>,
+    new_ids: &'a BTreeSet<String>,
+    written: Vec<SecretWrite>,
+    final_dir: &'a Path,
+}
+
+impl UpdateUndo<'_> {
+    /// Undo every write the update made before its record landed: restore
+    /// the overwritten secrets, re-upsert the pre-update configs, remove
+    /// the servers the update newly added, and drop the staged version.
+    fn run(&self, live: &LiveProviderConfig) {
+        for write in &self.written {
+            let result = match &write.previous {
+                Some(value) => write_secret(live, &write.id, write.face, &write.key, value),
+                None => clear_secret(live, &write.id, write.face, &write.key),
+            };
+            if let Err(e) = result {
+                log::warn!(
+                    target: "plugins",
+                    "plugin update rollback: restoring a keychain entry failed: {e}"
+                );
+            }
         }
-    }
-    let added: Vec<McpServerId> = new_ids
-        .difference(old_ids)
-        .map(|id| McpServerId(id.clone()))
-        .collect();
-    if !added.is_empty() {
-        if let Err(e) = live.remove_mcp_servers(&added) {
-            log::warn!(target: "plugins", "plugin update rollback: removing new MCP servers failed: {e}");
-        }
+        let restored: Vec<McpServerConfig> = self
+            .old
+            .components
+            .mcp_servers
+            .iter()
+            .filter_map(|component| self.old_configs.get(component.server_id.as_str()).cloned())
+            .collect();
+        let readded: Vec<McpServerId> = self
+            .new_ids
+            .difference(self.old_ids)
+            .map(|id| McpServerId(id.clone()))
+            .collect();
+        undo_config_swap(live, &restored, &readded, "plugin update rollback");
+        let _ = fs::remove_dir_all(self.final_dir);
     }
 }
 
@@ -887,24 +816,11 @@ pub fn rollback_plugin(
             // pre-rollback configs back and drop any server the rollback
             // re-added.
             let restore: Vec<McpServerConfig> = current_configs.values().cloned().collect();
-            if let Err(err) = live.upsert_mcp_servers(restore) {
-                log::warn!(
-                    target: "plugins",
-                    "plugin rollback undo: restoring MCP configs failed: {err}"
-                );
-            }
             let readded: Vec<McpServerId> = target_ids
                 .difference(&current_ids)
                 .map(|id| McpServerId(id.clone()))
                 .collect();
-            if !readded.is_empty() {
-                if let Err(err) = live.remove_mcp_servers(&readded) {
-                    log::warn!(
-                        target: "plugins",
-                        "plugin rollback undo: removing re-added MCP servers failed: {err}"
-                    );
-                }
-            }
+            undo_config_swap(live, &restore, &readded, "plugin rollback undo");
             return Err(PluginError::FileFailure(format!(
                 "removing newer MCP servers failed: {e}"
             )));
@@ -932,18 +848,11 @@ pub fn rollback_plugin(
             .iter()
             .filter_map(|component| component.resolved.clone())
             .collect();
-        if let Err(err) = live.upsert_mcp_servers(restore) {
-            log::warn!(target: "plugins", "plugin rollback undo: restoring MCP configs failed: {err}");
-        }
         let readded: Vec<McpServerId> = target_ids
             .difference(&current_ids)
             .map(|id| McpServerId(id.clone()))
             .collect();
-        if !readded.is_empty() {
-            if let Err(err) = live.remove_mcp_servers(&readded) {
-                log::warn!(target: "plugins", "plugin rollback undo: removing re-added MCP servers failed: {err}");
-            }
-        }
+        undo_config_swap(live, &restore, &readded, "plugin rollback undo");
         return Err(e);
     }
 
@@ -1240,6 +1149,235 @@ mod tests {
         assert!(
             stdio_command(&live).contains("1.0.0"),
             "rollback re-points the server at the previous directory"
+        );
+    }
+
+    #[test]
+    fn a_failed_data_dir_creation_aborts_the_update_cleanly() {
+        // The install posture: a new version referencing `${PLUGIN_DATA}`
+        // must not land pointing at a directory that could not be created.
+        // The failure aborts before any write -- staging gone, record
+        // untouched, no version-slot residue.
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"srv","env":{"DATA_DIR":"${PLUGIN_DATA}"}}}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V2,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL v2.\n");
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert!(check.available);
+
+        // Occupy the data dir path with a regular file so the update's
+        // `create_dir_all` fails.
+        let data_dir = plugins.path().join(&record.id).join("data");
+        fs::remove_dir_all(&data_dir).unwrap();
+        fs::write(&data_dir, "blocked").unwrap();
+
+        let err = update_plugin(plugins.path(), &record.id, &check.digest, true, &[], &live)
+            .expect_err("data dir creation fails");
+        assert!(
+            err.to_string().contains("create plugin data dir"),
+            "got: {err}"
+        );
+        assert_eq!(
+            only_record(plugins.path()).version,
+            "1.0.0",
+            "the record is untouched"
+        );
+        let staging: Vec<String> = fs::read_dir(plugins.path())
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name().into_string().ok()?;
+                name.starts_with(".staging-").then_some(name)
+            })
+            .collect();
+        assert!(staging.is_empty(), "no staging residue: {staging:?}");
+        let versions: Vec<String> = fs::read_dir(plugins.path().join(&record.id).join("versions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(versions, ["1.0.0"], "no new version slot landed");
+    }
+
+    #[test]
+    fn an_update_reroutes_a_changed_declaration_s_secret_through_the_dispatch() {
+        // An unchanged declaration keeps its recorded config (no second host
+        // read); a changed one re-resolves, and its opted-in secret walks the
+        // update-side dispatch: the previous value is read back first, then
+        // the new one replaces it in the keychain.
+        const VAR: &str = "TTD_PLUGIN_TEST_TOKEN_1808";
+        std::env::set_var(VAR, "first");
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"srv","env":{"GITHUB_TOKEN":"${TTD_PLUGIN_TEST_TOKEN_1808}"}}}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let reads = vec![PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "GITHUB_TOKEN".into(),
+            var: VAR.into(),
+        }];
+        let record = install_local_dir(
+            plugins.path(),
+            source.path(),
+            Some("Data Tools"),
+            &live,
+            &reads,
+        )
+        .expect("install")
+        .plugin;
+        let server = &live.mcp_servers()[0];
+        assert_eq!(server.keychain_env_keys, vec!["GITHUB_TOKEN"]);
+
+        // The added static env key changes the declaration, forcing the
+        // re-resolve the secret dispatch rides on: the update reads the
+        // previous value (the mock keyring reports none -- keyring's mock
+        // persists only inside one entry, and the store mints an entry per
+        // call), then writes the new one.
+        std::env::set_var(VAR, "second");
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V2,
+        );
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"srv","env":{"GITHUB_TOKEN":"${TTD_PLUGIN_TEST_TOKEN_1808}","EXTRA":"static"}}}"#,
+        );
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert!(check.available);
+        let outcome = update_plugin(
+            plugins.path(),
+            &record.id,
+            &check.digest,
+            true,
+            &reads,
+            &live,
+        )
+        .unwrap();
+        std::env::remove_var(VAR);
+        assert!(matches!(outcome, PluginUpdateOutcome::Applied { .. }));
+        let server = &live.mcp_servers()[0];
+        assert_eq!(
+            server.env,
+            BTreeMap::from([("EXTRA".to_string(), "static".to_string())]),
+            "the secret value stays out of the config"
+        );
+        assert_eq!(
+            server.keychain_env_keys,
+            vec!["GITHUB_TOKEN"],
+            "the opted-in key stays declared for the keychain"
+        );
+        assert_eq!(only_record(plugins.path()).version, "1.1.0");
+    }
+
+    #[test]
+    fn a_failed_record_write_clears_a_freshly_written_secret() {
+        // A secret the update itself introduced has no previous value to
+        // restore -- the undo must clear it, or a leftover keychain entry
+        // would outlive the update that wrote it.
+        use crate::plugins::INSTALLED_FILE_NAME;
+        const VAR: &str = "TTD_PLUGIN_TEST_FRESH_1808";
+        std::env::set_var(VAR, "fresh");
+        let source = tempfile::tempdir().unwrap();
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V1,
+        );
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"srv","env":{"STATIC":"x"}}}"#,
+        );
+        put_skill(source.path(), "skills/sql", "sql-coach", "Coach SQL.\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let live = test_live(plugins.path());
+        let record = install(source.path(), plugins.path(), &live);
+
+        put_file(
+            source.path(),
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST_V2,
+        );
+        put_file(
+            source.path(),
+            ".mcp.json",
+            r#"{"srv":{"type":"stdio","command":"srv","env":{"STATIC":"x","GITHUB_TOKEN":"${TTD_PLUGIN_TEST_FRESH_1808}"}}}"#,
+        );
+        let reads = vec![PluginMcpHostRead {
+            server: "srv".into(),
+            face: PluginMcpConfigFace::Env,
+            key: "GITHUB_TOKEN".into(),
+            var: VAR.into(),
+        }];
+        let check = check_update(plugins.path(), &record.id).unwrap();
+        assert!(check.available);
+        fs::create_dir_all(plugins.path().join(format!("{INSTALLED_FILE_NAME}.tmp"))).unwrap();
+        let err = update_plugin(
+            plugins.path(),
+            &record.id,
+            &check.digest,
+            true,
+            &reads,
+            &live,
+        )
+        .expect_err("the record write must fail");
+        std::env::remove_var(VAR);
+        assert!(
+            err.to_string().contains("write plugin record failed"),
+            "got: {err}"
+        );
+        // The mock keyring cannot surface the cleared entry (it persists
+        // only inside one entry; the store mints one per call), so the undo
+        // pins through the config it restores alongside the clear.
+        let servers = live.mcp_servers();
+        assert_eq!(servers.len(), 1, "the server is not re-added");
+        assert_eq!(
+            servers[0].env,
+            BTreeMap::from([("STATIC".to_string(), "x".to_string())]),
+            "the pre-update config is restored"
+        );
+        assert!(
+            servers[0].keychain_env_keys.is_empty(),
+            "the keychain declaration the update added is gone"
+        );
+        let versions: Vec<String> = fs::read_dir(plugins.path().join(&record.id).join("versions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(versions, ["1.0.0"], "the staged version is dropped");
+        assert_eq!(
+            only_record(plugins.path()).version,
+            "1.0.0",
+            "the record is untouched"
         );
     }
 
