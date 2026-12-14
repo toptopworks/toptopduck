@@ -150,9 +150,12 @@ export function PluginsSection({
       setCheckingIds((prev) => ({ ...prev, [id]: true }));
       setUpToDateIds((prev) => clearEntry(prev, id));
       setRowErrors((prev) => clearEntry(prev, id));
+      // The row's content digest at click time (issue #1801). A rollback that
+      // lands mid-check swaps the row's content while the response still
+      // describes the content the check started on.
+      return { rowDigestAtClick: findPlugin(id)?.content_digest };
     },
-    onSuccess: (check) => {
-      const id = check.plugin_id;
+    onSuccess: (check, id, context) => {
       setCheckingIds((prev) => clearEntry(prev, id));
       const plugin = findPlugin(id);
       if (plugin === undefined) {
@@ -162,8 +165,15 @@ export function PluginsSection({
         void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
         return;
       }
-      if (check.available) setUpdateTarget({ plugin, check });
-      else {
+      if (check.available) {
+        // A rollback that lands mid-check leaves the row's digest different
+        // from the one the check started on: the response's diff and versions
+        // describe content the row no longer holds, so opening the review face
+        // would understate the real change (issue #1801). Discard silently --
+        // the user re-runs the check to get a fresh one.
+        if (context.rowDigestAtClick !== plugin.content_digest) return;
+        setUpdateTarget({ plugin, check });
+      } else {
         // The content digest the check matched, not the row's digest now: a
         // rollback that landed mid-check leaves the two different, and the
         // stale mark must not hide the fact that an update is still available.

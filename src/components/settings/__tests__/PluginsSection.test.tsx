@@ -1743,6 +1743,60 @@ describe("PluginsSection", () => {
     ).toBeInTheDocument();
   });
 
+  it("ignores a late available check that lands after a rollback (#1801)", async () => {
+    const withPrevious = listingWithPrevious();
+    const afterRollback = listingWithPrevious();
+    afterRollback.plugins[0].plugin.content_digest = "previous-package-digest";
+    afterRollback.plugins[0].plugin.previous = {
+      version: "0.1.0",
+      dir: "0.1.0",
+      content_digest: "package-digest",
+      components: { skills: [], mcp_servers: [] },
+    };
+    vi.mocked(listPlugins).mockResolvedValue(withPrevious);
+    let resolveCheck!: (check: PluginUpdateCheck) => void;
+    vi.mocked(checkPluginUpdate).mockReturnValue(
+      new Promise((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+    vi.mocked(rollbackPlugin).mockResolvedValue(afterRollback);
+
+    renderPane();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check Data Tools for updates" }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Roll back" }));
+
+    // The rollback lands first (its success closes the confirm); the check
+    // then resolves with the diff it computed against the pre-rollback
+    // content, while the row now holds different content.
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    resolveCheck(
+      updateCheck({
+        digest: "candidate-digest",
+        diff: { ...emptyDiff, skills_changed: ["sql-coach"] },
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("Checking for updates…")).toBeNull(),
+    );
+    // The response describes content the row no longer holds, so the review
+    // face must not open.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Update plugin")).toBeNull();
+    // Pin the row's survival: an empty listing would make the absence vacuous.
+    expect(
+      screen.getByRole("button", { name: "Roll back Data Tools" }),
+    ).toBeInTheDocument();
+  });
+
   it("confirms uninstall directly and deletes only after confirmation (#1781)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
