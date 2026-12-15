@@ -116,7 +116,7 @@ impl SessionHandle {
         // handle (lock-light reads for the selector). An ACP turn reports
         // the handshake catalog and a ClaudeStreamJson turn reports the
         // `system{init}` current model (ADR-0097 Decision 5 honest
-        // rendering); the built-in / CodexEventStream `None` means "no
+        // rendering); the built-in / CodexAppServer `None` means "no
         // discovery", so the mirror is skipped and the previous cache
         // survives (issue #530 made the None arm unrepresentable at the
         // setter).

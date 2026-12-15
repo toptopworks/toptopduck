@@ -4,7 +4,7 @@
 //! the loop runtime, [`crate::session::loop_runtime`]). The app spawns a third-party CLI
 //! agent process and drives it over stdio: the ACP adapters (gemini-cli,
 //! qwen-code, opencode) speak ACP v1 JSON-RPC; codex speaks its native
-//! `exec --json` event stream (ADR-0094). The engine here is the **generic,
+//! `codex app-server` protocol (ADR-0162). The engine here is the **generic,
 //! data-driven**
 //! half of ADR-0081 Decision: every CLI is a pure data definition
 //! ([`acp::adapter::AdapterSpec`]); the engine does detection / launch / parse

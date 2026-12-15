@@ -3674,7 +3674,7 @@ pub struct AdapterEntry {
     /// The adapter's stream format (ADR-0095): the composer's model /
     /// thought-level selectors render per format -- ACP adapters get
     /// dropdowns fed by handshake discovery; the non-ACP formats
-    /// (CodexEventStream / ClaudeStreamJson) get probe-cache-fed per-model
+    /// (CodexAppServer / ClaudeStreamJson) get probe-cache-fed per-model
     /// dropdowns once tested, read-only CLI-default labels before.
     /// `#[serde(default)]` so an older payload omitting the field degrades
     /// to the ACP surface.
@@ -3970,7 +3970,7 @@ pub fn list_user_adapters(
 /// Run the adapter diagnostic probe (ADR-0096, issues #534/#535): a session-
 /// agnostic, one-shot spawn of the detected CLI in its probe mode -> a
 /// per-format catalog query -> terminate. ACP adapters run the initialize +
-/// `session/new` handshake; CodexEventStream adapters (codex) run the
+/// `session/new` handshake; CodexAppServer adapters (codex) run the
 /// `app-server` `model/list` query; ClaudeStreamJson adapters (claude-code)
 /// run the stream-json control-plane `initialize` read (ADR-0097 Decision
 /// 5). The catalog result caches to the app-data sidecar (ADR-0096 D5).
@@ -3987,7 +3987,7 @@ pub fn list_user_adapters(
 /// every other typed IPC error): unknown id / not currently detected reject
 /// before any spawn; spawn + query failures carry the English technical
 /// detail for the fold. A codex `model/list` RPC error is NOT a refusal -- it
-/// degrades to a [`ProbeOk::CodexEventStream`] carrying `Unavailable`
+/// degrades to a [`ProbeOk::CodexAppServer`] carrying `Unavailable`
 /// (ADR-0096 D2); a claude-code control-plane error response degrades to a
 /// [`ProbeOk::ClaudeStreamJson`] carrying `Unavailable`, and a silent /
 /// EOF-ing claude child degrades to an EMPTY catalog (ADR-0097 Decision 5).
@@ -4027,13 +4027,13 @@ pub async fn probe_adapter(
             probe::handshake_with(stdin, stdout, stderr_tail, &spec, PROBE_TIMEOUT)
                 .map(|discovered| probe::ProbeOk::Acp { discovered })
         }
-        StreamFormat::CodexEventStream => crate::runtime::acp::app_server::query_catalog(
+        StreamFormat::CodexAppServer => crate::runtime::acp::app_server::query_catalog(
             stdin,
             stdout,
             stderr_tail,
             PROBE_TIMEOUT,
         )
-        .map(|outcome| probe::ProbeOk::CodexEventStream { outcome }),
+        .map(|outcome| probe::ProbeOk::CodexAppServer { outcome }),
         StreamFormat::ClaudeStreamJson => crate::runtime::acp::claude_control::query_catalog(
             stdin,
             stdout,
@@ -5750,8 +5750,8 @@ mod tests {
         })
         .expect("seed row");
         let entry = AdapterCatalogEntry {
-            probe_kind: crate::runtime::acp::catalog_store::ProbeKind::CodexEventStream,
-            outcome: CachedOutcome::CodexEventStream { models: Vec::new() },
+            probe_kind: crate::runtime::acp::catalog_store::ProbeKind::CodexAppServer,
+            outcome: CachedOutcome::CodexAppServer { models: Vec::new() },
             probed_at_millis: now_millis(),
         };
         catalog.store_entry("user:deadbeef", entry.clone());

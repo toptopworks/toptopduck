@@ -3,22 +3,21 @@
 //! Two spawn shapes live here: [`spawn_piped`] serves [`super::engine`] (the
 //! ACP turn path), [`super::probe`], and [`super::app_server`];
 //! [`spawn_turn`] serves the cwd-aware non-ACP TURN drivers
-//! ([`super::codex_event_stream`] + [`super::claude_stream_json`], the
+//! ([`super::codex_app_server`] + [`super::claude_stream_json`], the
 //! ADR-0097 Decision 1 aligned-feed surface). Both families then kill +
 //! reap the child under the same bounded deadline: extracting the spawn
 //! shapes, the constants, and the kill-reap logic here prevents drift -- a
 //! change to either lands in one place, not several.
 //!
-//! The stdin writers are shared here too (issues #808/#813): the native
-//! stream drivers feed the flattened prompt through the one-shot cancel-aware
-//! write (EOF on completion), and the ACP channel's NDJSON lines ride the
-//! same doctrine with the stdin handle handed back (the channel lives for
-//! the whole turn) -- so a CLI that stalls before draining stdin cannot
-//! wedge the turn before the pump loop's cancel check becomes reachable.
+//! The stdin writer is shared here too (issues #808/#813): the NDJSON
+//! channels feed request lines through the cancel-aware bounded write with
+//! the stdin handle handed back (the channel lives for the whole turn) -- so
+//! a CLI that stalls before draining stdin cannot wedge the turn before the
+//! pump loop's cancel check becomes reachable.
 //!
 //! The stdout reader thread is shared here too (issues #629/#639/#640): every
-//! adapter surface's reader -- the NDJSON channel and both native stream
-//! drivers -- is the same line-capped, bounded-channel loop, so it lives once.
+//! adapter surface's reader -- the NDJSON channels and the ACP channel -- is
+//! the same line-capped, bounded-channel loop, so it lives once.
 //! The bounded line reader itself lives in [`crate::bounded_line`] (issue
 //! #643): the MCP framing and the bridge handshake read untrusted peer
 //! output through the same cap, so the primitive is cross-domain.
@@ -180,65 +179,11 @@ fn join_writer_bounded_or_detach<T>(writer: std::thread::JoinHandle<T>) {
     }
 }
 
-/// Write `prompt` + a trailing newline to the child's stdin on a dedicated
-/// writer thread while polling cancel at the pump's cadence.
-///
-/// The prompt is the schema + skills + history flattening and can exceed the
-/// OS pipe buffer (~64 KiB on Windows); a CLI that stalls before draining
-/// stdin (e.g. wedged in its own MCP init) then blocks the unbounded
-/// `write_all` forever -- and both stream drivers used to run that write
-/// BEFORE the pump loop's cancel check was reachable, so a cancel could not
-/// settle the turn. Killing the child closes the pipe's read end, the
-/// blocked write returns, and the writer joins: the turn settles as
-/// Cancelled instead of hanging. The write itself keeps the drivers'
-/// original shape (`write_all` + newline + explicit EOF drop), so a CLI that
-/// does drain stdin sees no change on the wire (the cost of the watch is up
-/// to one poll interval of added latency before `Done` is detected).
-pub(super) fn write_prompt_with_cancel(
-    stdin: ChildStdin,
-    prompt: String,
-    cancel: &crate::cancel::CancelToken,
-    child: &mut Child,
-) -> StdinWriteOutcome {
-    let writer = std::thread::spawn(move || {
-        let mut stdin = stdin;
-        let result = stdin
-            .write_all(prompt.as_bytes())
-            .and_then(|()| stdin.write_all(b"\n"));
-        drop(stdin); // EOF signal (the drivers' original explicit drop)
-        result
-    });
-    loop {
-        if cancel.is_requested() {
-            kill_and_reap(child);
-            join_writer_bounded_or_detach(writer);
-            return StdinWriteOutcome::Cancelled;
-        }
-        if writer.is_finished() {
-            return match writer.join() {
-                Ok(Ok(())) => StdinWriteOutcome::Done,
-                // The CLI died mid-write: the drivers' original
-                // reap-then-Runtime shape.
-                Ok(Err(e)) => {
-                    log::warn!(target: "toptopduck::acp", "stdin prompt write failed: {e}");
-                    kill_and_reap(child);
-                    StdinWriteOutcome::Failed(e)
-                }
-                Err(_) => {
-                    kill_and_reap(child);
-                    StdinWriteOutcome::Failed(std::io::Error::other("stdin writer thread panicked"))
-                }
-            };
-        }
-        std::thread::sleep(PUMP_POLL_INTERVAL);
-    }
-}
-
 /// Write one pre-serialized NDJSON line to the child's stdin on a dedicated
 /// writer thread while polling cancel at the pump's cadence (issue #813).
 ///
-/// The ACP-channel sibling of [`write_prompt_with_cancel`] for the
-/// long-lived stdin the NDJSON round-trips keep using after this write: on
+/// The shared NDJSON-channel writer for the long-lived stdin the round-trips
+/// keep using after this write: on
 /// `Done`/`Failed` the stdin handle is handed back to the caller (the
 /// handshake, `session/prompt`, and the pump's mid-turn writes all ride the
 /// same pipe), where the one-shot writers close it for EOF. Only a settle

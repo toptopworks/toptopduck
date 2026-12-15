@@ -101,7 +101,7 @@ mod tests {
             display_name: "stub".into(),
             binary_names: vec!["nonexistent".into()],
             argv: vec!["--json".into()],
-            stream_format: crate::runtime::acp::adapter::StreamFormat::CodexEventStream,
+            stream_format: crate::runtime::acp::adapter::StreamFormat::CodexAppServer,
             probe_argv: None,
             model_arg,
             effort,

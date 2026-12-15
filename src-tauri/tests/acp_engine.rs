@@ -780,7 +780,7 @@ fn no_progress_watchdog_fires_on_a_stuck_agent() {
 /// `session/prompt` (past the ~64-KiB OS pipe buffer) wedges the unbounded
 /// `write_all` before the pump loop's cancel check is reachable. The
 /// cancel-aware NDJSON write must settle the turn as Cancelled instead of
-/// hanging forever (the codex_event_stream.rs #808 peer's rationale, on the
+/// hanging forever (the codex_app_server.rs #808 peer's rationale, on the
 /// long-lived ACP stdin the fix must keep alive for later writes).
 #[test]
 fn cancel_during_blocked_stdin_write_settles_the_turn() {
@@ -1289,8 +1289,8 @@ fn engine_runs_against_the_gemini_cli_spec() {
 /// outcome + phase stream per scenario across all ACP specs, so a future
 /// per-CLI branch that changes outcomes or phases would trip it.
 ///
-/// Codex is excluded: ADR-0094 migrated it to `CodexEventStream` (native
-/// `exec --json`), and claude-code never spoke ACP (ADR-0097's
+/// Codex is excluded: ADR-0162 migrated it to `CodexAppServer`
+/// (app-server), and claude-code never spoke ACP (ADR-0097's
 /// `ClaudeStreamJson` headless format), so the ACP fake-CLI fixture does
 /// not apply to either.
 ///
@@ -1333,7 +1333,7 @@ fn engine_outcome_is_identical_across_all_v1_specs() {
 }
 
 /// ADR-0094: the three ACP-format adapters carry `StreamFormat::Acp`. Codex
-/// migrated to `CodexEventStream` (native `exec --json`) and claude-code is
+/// migrated to `CodexAppServer` (app-server) and claude-code is
 /// `ClaudeStreamJson` (ADR-0097); both are asserted at the spec level in
 /// adapter.rs.
 #[test]
@@ -1350,29 +1350,18 @@ fn acp_adapters_are_acp_format() {
     }
 }
 
-/// ADR-0094: the codex adapter uses native `exec --json` direct-connect. Pin
-/// the detection binary (`codex`, not the retired `codex-acp`), the exec argv
-/// shape, and the `CodexEventStream` format so a regression is caught at the
-/// spec level. No `--ephemeral` since ADR-0128: `exec resume` reads the
-/// rollout file the first window's process must leave on disk.
+/// ADR-0162: the codex adapter uses the native `app-server` surface. Pin the
+/// detection binary (`codex`, not the retired `codex-acp`), the argv prefix,
+/// and the `CodexAppServer` format so a regression is caught at the spec
+/// level.
 #[test]
-fn codex_adapter_is_native_exec_codex_event_stream() {
+fn codex_adapter_is_native_app_server() {
     use toptopduck_lib::runtime::acp::adapter::StreamFormat;
     let spec = codex();
-    assert_eq!(spec.stream_format, StreamFormat::CodexEventStream);
+    assert_eq!(spec.stream_format, StreamFormat::CodexAppServer);
     assert_eq!(spec.binary_names, &["codex"]);
-    assert_eq!(
-        spec.argv,
-        &[
-            "exec",
-            "--json",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-c",
-            "model_reasoning_summary=detailed",
-        ]
-    );
+    assert_eq!(spec.argv, &["app-server"]);
+    assert_eq!(spec.probe_argv, None);
 }
 
 // --- ADR-0095: discovery + injection -----------------------------------------
