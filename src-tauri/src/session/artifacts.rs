@@ -217,9 +217,10 @@ fn is_file_reference(candidate: &str) -> bool {
 }
 
 /// Scan one turn's reply text for deliverable paths (ADR-0124 Decision 1)
-/// and return the raw candidates in first-seen order, deduplicated by
-/// string. Resolution (relative -> absolute) is the caller's settle
-/// concern -- the scan is pure text extraction.
+/// and return the candidates in first-seen order, deduplicated by string
+/// -- markdown link targets percent-decoded to the on-disk spelling, the
+/// other two families' hits verbatim. Resolution (relative -> absolute)
+/// is the caller's settle concern -- the scan is pure text extraction.
 pub(crate) fn scan_reply_text(text: &str) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     let mut push = |hit: &str| {
@@ -244,10 +245,10 @@ pub(crate) fn scan_reply_text(text: &str) -> Vec<String> {
     let mut wrapped: Vec<std::ops::Range<usize>> = Vec::new();
     for caps in MD_LINK.captures_iter(text) {
         wrapped.push(caps.get(0).expect("md-link match").range());
-        // Markdown link targets are URIs: external CLIs percent-encode
-        // non-ASCII file names (`Android%E6%B8%B8...html`), so decode
-        // before the whitelist and settle existence checks -- the raw
-        // target names no file on disk.
+        // External CLIs percent-encode non-ASCII file names in markdown
+        // link targets (`Android%E6%B8%B8...html`), so decode before
+        // the whitelist and settle existence checks -- the raw target
+        // names no file on disk.
         let target = caps.get(1).expect("md-link capture").as_str();
         let decoded = percent_decode_str(target).decode_utf8_lossy();
         push(&decoded);
@@ -444,6 +445,9 @@ mod tests {
         assert_eq!(hits, vec!["C:/ws/Android游戏榜单分析报告.html"]);
     }
 
+    /// Settle end-to-end: the existence filter resolves the decoded
+    /// target to the real on-disk CJK file, and the manifest entry
+    /// carries that decoded file name.
     #[test]
     fn settle_manifest_decodes_percent_encoded_markdown_link_hits() {
         let dir = tempfile::tempdir().expect("tempdir");
