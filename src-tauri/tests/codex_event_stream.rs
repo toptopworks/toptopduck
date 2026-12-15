@@ -488,12 +488,10 @@ fn turn_failed_maps_to_runtime() {
     }
 }
 
-/// A runaway trajectory (more command_execution events than the step cap) trips
-/// the engine's step cap -> StepCap termination.
-/// ADR-0128: the CLI's own `model_max_turns` self-stop (a turn-limit
-/// `turn.failed`) tops out EVERY window -- the engine spends the whole
-/// resume budget (1 + 3 spawns) and lands the DERIVED ceiling, the same
-/// product the built-in loop renders (96 = 24 x 4), never the single cap.
+/// ADR-0128: a turn-limit `turn.failed` tops out EVERY window -- the engine
+/// spends the whole resume budget (1 + 3 spawns) and lands the DERIVED
+/// ceiling, the same product the built-in loop renders (96 = 24 x 4), never
+/// the single cap.
 #[test]
 fn turn_limit_exhaustion_lands_the_derived_ceiling() {
     let (outcome, _, _) = run("turn_limit_exhausted", 24);
@@ -505,8 +503,7 @@ fn turn_limit_exhaustion_lands_the_derived_ceiling() {
 
 /// ADR-0128 continuation: the engine resumes the SAME conversation via
 /// `codex exec resume <thread_id>` (the nudge as the resumed window's
-/// prompt). The two processes' rounds settle as ONE trajectory, and the
-/// resume spawn carries the same injected window budget.
+/// prompt). The two processes' rounds settle as ONE trajectory.
 #[test]
 fn turn_limit_resumes_via_exec_resume() {
     // Direct `eng.run` under this test's own ENV_LOCK hold (the `run`
@@ -536,17 +533,13 @@ fn turn_limit_resumes_via_exec_resume() {
     assert_eq!(outcome.trace[0].calls.len(), 1);
     assert_eq!(outcome.trace[1].calls.len(), 1);
     // Two spawns: the window-one exec and the resume. The resume addresses
-    // the thread the `thread.started` capture latched and carries the same
-    // window budget; the nudge rides as the PROMPT positional.
+    // the thread the `thread.started` capture latched; the nudge rides as
+    // the PROMPT positional.
     let lines: Vec<&str> = argv
         .lines()
         .filter(|l| l.starts_with("CODEX_FAKE_ARGV="))
         .collect();
     assert_eq!(lines.len(), 2, "one exec spawn + one resume spawn: {argv}");
-    assert!(
-        lines.iter().all(|l| l.contains("-c model_max_turns=24")),
-        "every window's spawn carries the budget; got: {argv}"
-    );
     assert!(
         lines[1].contains(" resume 01aa-fixture-thread-id "),
         "the resume spawn addresses the captured thread id; got: {}",
@@ -834,12 +827,12 @@ fn selected_model_and_effort_ride_the_spawn_argv() {
         argv.contains("CODEX_FAKE_ARGV=exec --json --skip-git-repo-check --sandbox read-only -c model_reasoning_summary=detailed --model gpt-5.1 -c model_reasoning_effort=high"),
         "model + effort must ride the spawn argv in the documented order; got: {argv}"
     );
-    // ADR-0128: the CLI's own turn budget rides the config surface (the
-    // app-side count-and-kill is retired; the window boundary is the
-    // CLI's `model_max_turns` self-stop).
+    // Issue #1809 (review follow-up): no window budget may ride the spawn —
+    // the key never existed upstream (openai/codex#12336), and
+    // strict-config-validation builds reject it before any event frame.
     assert!(
-        argv.contains("-c model_max_turns=24"),
-        "the window budget must ride the spawn argv; got: {argv}"
+        !argv.contains("model_max_turns"),
+        "no window budget rides the spawn argv (openai/codex#12336); got: {argv}"
     );
     // Issue #800 (review follow-up): the gateway approval exemption rides
     // the REAL spawn argv — the pure-builder pin alone would miss a

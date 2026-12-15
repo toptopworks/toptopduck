@@ -497,13 +497,8 @@ pub(super) fn run_codex_event_stream(
     // the ADR-0095 model / thought-level selections: the model rides
     // `[model_arg, id]` right after the argv prefix, the thought level rides
     // a `-c {key}={value}` override (the same `-c` mechanism as the bridge).
-    let mut config_flags = build_config_overrides(&input.mcp_servers);
-    // Windowed auto-continuation (ADR-0128): the window boundary is the
-    // CLI's OWN budget -- `model_max_turns` self-stops the window (the
-    // app-side count-and-kill retires), and `codex exec resume <thread_id>`
-    // continues the same session into the next window.
-    config_flags.push("-c".to_string());
-    config_flags.push(format!("model_max_turns={step_cap}"));
+    // No window budget rides the spawn (openai/codex#12336).
+    let config_flags = build_config_overrides(&input.mcp_servers);
     let model_flags = build_model_flags(
         adapter,
         input.model.as_deref(),
@@ -571,13 +566,12 @@ pub(super) fn run_codex_event_stream(
     let mut pump = JsonPump::new(step_cap, clock.clone(), input.model.clone());
 
     let mut termination: Option<Termination>;
-    // Windowed auto-continuation (ADR-0128): the CLI's own `model_max_turns`
-    // self-stop is the window boundary -- under the resume budget the
-    // engine spawns `exec resume <thread_id>` (the convergence nudge is the
-    // resumed window's prompt alone, so nothing of it persists), keeping
-    // the pump's rounds, the cancel token, and the watchdog clock on the
-    // turn's one trajectory. The whole budget spent lands the derived
-    // ceiling below.
+    // Windowed auto-continuation (ADR-0128): a turn-limit `turn.failed` is
+    // the window boundary -- under the resume budget the engine spawns
+    // `exec resume <thread_id>` (the convergence nudge is the resumed
+    // window's prompt alone, so nothing of it persists), keeping the pump's
+    // rounds, the cancel token, and the watchdog clock on the turn's one
+    // trajectory. The whole budget spent lands the derived ceiling below.
     let mut window_resumes = 0u32;
     let mut discards = super::process::DiscardLog::new();
 
@@ -604,9 +598,10 @@ pub(super) fn run_codex_event_stream(
                     }
                 };
                 if let Some(term) = pump.fold(parse_event(&value), &mut on_phase) {
-                    // A window boundary (the CLI's turn-limit self-stop):
-                    // resume the same session when the budget allows and the
-                    // thread id is in hand.
+                    // A window boundary (the modelled turn-limit signal,
+                    // ADR-0128 -- compat-reserved with no live event
+                    // source): resume the same session when the budget
+                    // allows and the thread id is in hand.
                     let window_trip = matches!(term, Termination::StepCap(_))
                         && window_resumes < MAX_WINDOW_RESUMES
                         && pump.thread_id.is_some();
@@ -880,12 +875,11 @@ impl JsonPump {
                 Some(Termination::Text(self.tracker.terminal_text()))
             }
             CodexEvent::TurnFailed { error } => {
-                // The CLI's own turn budget (ADR-0128): the `model_max_turns`
-                // self-stop reads as a turn-limit failure -- the WINDOW-TRIP
-                // signal the driver resumes off; any other failure stays the
-                // turn's own Runtime. Both classifications log the full
-                // error text: the wording is not yet live-pinned, so drift
-                // must stay answerable from the log.
+                // A turn-limit failure is the WINDOW-TRIP signal the driver
+                // resumes off (ADR-0128); any other failure stays the turn's
+                // own Runtime. Both classifications log the full error text:
+                // the wording is not live-pinned, so drift must stay
+                // answerable from the log.
                 if error.to_ascii_lowercase().contains("turn limit") {
                     log::warn!("codex turn.failed read as the step window boundary: {error}");
                     Some(Termination::StepCap(self.step_cap))

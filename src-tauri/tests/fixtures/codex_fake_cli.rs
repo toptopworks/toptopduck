@@ -13,9 +13,10 @@
 //! serde_json — no lib import — so the fixture stays self-contained.
 //!
 //! The emitted shapes are the measured codex 0.147.0 wire format (issue
-//! #804) — the `mcp_tool_call` item shape is protocol-pinned instead (codex
-//! 0.153.1, issue #816) — dot-typed turn events plus `item.started` /
-//! `item.completed` envelopes.
+//! #804); the `mcp_tool_call` item shape is protocol-pinned instead (codex
+//! 0.153.1, issue #816), and the turn-limit `turn.failed` is a modelled
+//! compat shape with no live event source (openai/codex#12336) — dot-typed
+//! turn events plus `item.started` / `item.completed` envelopes.
 
 use std::io::{Read, Write};
 
@@ -129,9 +130,9 @@ fn main() {
     let mut out = std::io::stdout();
     match scenario.as_str() {
         // The faithful measured sequence (issue #804's capture, minus the
-        // command): thread.started stays an ignored shape, the reasoning
-        // item folds into the round's thinking (issue #807), the
-        // agent_message text rides the terminal.
+        // command): thread.started parses into the resume-handle capture
+        // (ADR-0128), the reasoning item folds into the round's thinking
+        // (issue #807), the agent_message text rides the terminal.
         "text_reply" => {
             emit(
                 &mut out,
@@ -222,12 +223,12 @@ fn main() {
                 &serde_json::json!({"type": "turn.failed", "error": "rate limited"}),
             );
         }
-        // ADR-0128 window boundary: the CLI's own `model_max_turns` budget
-        // self-stops (the turn-limit failure, the measured object-shaped
-        // error). Window one carries a tool batch before the limit; the
-        // RESUME spawn (argv carries `resume`) -- the engine's continuation
-        // window -- finishes the thread. Rounds must carry across the two
-        // processes (the same tracker, one settle).
+        // ADR-0128 window boundary (openai/codex#12336): the modelled
+        // turn-limit failure, the object-shaped error. Window one carries a
+        // tool batch before the limit; the RESUME spawn (argv carries
+        // `resume`) -- the engine's continuation window -- finishes the
+        // thread. Rounds must carry across the two processes (the same
+        // tracker, one settle).
         "turn_limit_continue" => {
             if is_resume {
                 emit(&mut out, &thread_started());
@@ -462,9 +463,9 @@ fn thread_started() -> serde_json::Value {
     serde_json::json!({"type": "thread.started", "thread_id": "01aa-fixture-thread-id"})
 }
 
-/// The `model_max_turns` self-stop (the ADR-0128 window boundary): a
-/// `turn.failed` whose error names the turn limit, the object-shaped wire
-/// the real CLI emits (live-measured on 0.154).
+/// The modelled turn-limit failure (the ADR-0128 window boundary,
+/// openai/codex#12336): a `turn.failed` whose error names the turn limit --
+/// a compat shape with no live event source.
 fn turn_limit_failed() -> serde_json::Value {
     serde_json::json!({"type": "turn.failed", "error": {"message": "Turn limit reached"}})
 }
