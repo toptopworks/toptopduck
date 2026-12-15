@@ -39,9 +39,18 @@ use crate::contracts::loop_contract::{
 };
 use crate::contracts::progress::ProgressClock;
 use crate::model::{CumulativeUsageDelta, TokenUsage, TraceEntryView, TurnPhase, TurnUsage};
+use crate::persistence::recipe::{summary_detail_for, truncate_trace_summary};
 use crate::runtime::acp::adapter::AdapterSpec;
 use crate::runtime::acp::turn_io::{build_model_flags, flatten_prompt};
 use crate::runtime::acp::wire::McpServer;
+
+/// The trace-row tool identity for a native codex `command_execution` item.
+/// The wire carries the full command but no tool name; the fold head counts
+/// calls by tool, so the name stays this fixed identity (the claude path
+/// surfaces its own wire tool name, e.g. `Bash`) and the command itself rides
+/// the row's summary. Using the command as the name put the whole script into
+/// the fold head.
+const COMMAND_TOOL_NAME: &str = "shell";
 
 // ---------------------------------------------------------------------------
 // Event parser (pure)
@@ -92,7 +101,8 @@ pub(crate) enum CodexEvent {
     CommandExecution {
         /// Call id or command identifier (for trace row pairing).
         call_id: String,
-        /// Human-readable command / tool name.
+        /// The wire's command string (the trace row's summary; the row's
+        /// tool name is [`COMMAND_TOOL_NAME`]).
         command: String,
         /// The item's `exit_code`, when the wire carried one.
         exit_code: Option<i64>,
@@ -318,18 +328,21 @@ fn extract_mcp_tool_call(item: &Value) -> Option<CodexEvent> {
 /// classification ladder (shared with the ACP fold layer since issue #1222;
 /// a bare unknown name approximates the gateway's CLI arm as `Execute`
 /// because the registration table is not reachable from the stream layer).
-/// The digest is the wire's compact argument JSON under the trace-excerpt
-/// truncation (the `command_execution` discipline); an empty digest (no
-/// arguments, or an empty argument object) degrades to the tool name so the
-/// row never renders bare.
-fn mcp_tool_call_display(name: &str, arguments: &str) -> (OperationKind, String) {
+/// The digest is the wire's compact argument JSON under the shared trace
+/// summary discipline (512-char head + 4KB summary_detail when cut); an
+/// empty digest (no arguments, or an empty argument object) degrades to the
+/// tool name so the row never renders bare.
+fn mcp_tool_call_display(name: &str, arguments: &str) -> (OperationKind, String, Option<String>) {
     let kind = super::engine::gateway_tool_badge(name);
-    let digest = if arguments.is_empty() || arguments == "{}" {
-        name.to_string()
+    let (digest, detail) = if arguments.is_empty() || arguments == "{}" {
+        (name.to_string(), None)
     } else {
-        truncate_trace_excerpt(arguments, TRACE_EXCERPT_MAX)
+        (
+            truncate_trace_summary(arguments),
+            summary_detail_for(arguments),
+        )
     };
-    (kind, digest)
+    (kind, digest, detail)
 }
 
 /// Extract the error detail from a terminal-turn event, falling back
@@ -909,33 +922,40 @@ impl JsonPump {
                 // exit_code maps the row's success (issue #804): zero (or
                 // absent -- an unknown outcome) succeeds, non-zero fails
                 // with the code as the failure anchor.
-                let summary = truncate_trace_excerpt(&command, TRACE_EXCERPT_MAX);
+                // The same summary discipline as every other trace row
+                // (ADR-0078, issue #1636): the head cuts at the trace-summary
+                // budget and a cut command carries its bounded full text as
+                // the expand detail (a native command is the one trace row
+                // with no gateway/classification producer to run it).
+                let summary = truncate_trace_summary(&command);
+                let summary_detail = summary_detail_for(&command);
                 let entry = match exit_code {
                     Some(code) if code != 0 => TraceEntry::failed(
                         call_id,
-                        command.clone(),
+                        COMMAND_TOOL_NAME,
                         OperationKind::Execute,
                         summary.clone(),
                         format!("command exited with code {code}"),
                     ),
                     _ => TraceEntry::succeeded(
                         call_id,
-                        command.clone(),
+                        COMMAND_TOOL_NAME,
                         OperationKind::Execute,
                         summary.clone(),
                         String::new(),
                     ),
-                };
+                }
+                .with_summary_detail(summary_detail.clone());
                 // The round's first call freezes its thinking BEFORE the
                 // batch's ToolCallStarted (the live order the frontend's
                 // round grouping relies on).
                 let round = self.tracker.call_round(on_phase);
                 on_phase(TurnPhase::ToolCallStarted {
                     id: None,
-                    name: command,
+                    name: COMMAND_TOOL_NAME.to_string(),
                     operation_kind: OperationKind::Execute,
                     summary,
-                    summary_detail: None,
+                    summary_detail,
                     task: None,
                 });
                 on_phase(TurnPhase::ToolCallCompleted(TraceEntryView::from(&entry)));
@@ -972,7 +992,8 @@ impl JsonPump {
                 // the gateway's authoritative row whenever the gateway can
                 // account for the call: per-name quota (built-ins included)
                 // or the `mcp_invoke` pool (issues #820 + #817).
-                let (operation_kind, summary) = mcp_tool_call_display(&name, &arguments);
+                let (operation_kind, summary, summary_detail) =
+                    mcp_tool_call_display(&name, &arguments);
                 let entry = if failed {
                     // An empty message degrades to the constructor's
                     // failure-anchor fallback — the anchor is never empty;
@@ -990,6 +1011,7 @@ impl JsonPump {
                         truncate_trace_excerpt(message, TRACE_EXCERPT_MAX),
                     )
                     .with_failure_detail(message)
+                    .with_summary_detail(summary_detail.clone())
                 } else {
                     TraceEntry::succeeded(
                         call_id,
@@ -998,6 +1020,7 @@ impl JsonPump {
                         summary.clone(),
                         String::new(),
                     )
+                    .with_summary_detail(summary_detail.clone())
                 };
                 // Same-point phase pair + round landing as the
                 // command_execution shape (issue #816): the round's first
@@ -1011,7 +1034,7 @@ impl JsonPump {
                         name,
                         operation_kind,
                         summary,
-                        summary_detail: None,
+                        summary_detail,
                         task: None,
                     });
                     on_phase(TurnPhase::ToolCallCompleted(TraceEntryView::from(&entry)));
@@ -1347,19 +1370,26 @@ mod tests {
     /// Execute. An empty argument digest degrades to the tool name.
     #[test]
     fn mcp_tool_call_badge_and_summary_replay_gateway_classification() {
-        let (kind, summary) = mcp_tool_call_display("explore", r#"{"sql":"SELECT 1"}"#);
+        let (kind, summary, detail) = mcp_tool_call_display("explore", r#"{"sql":"SELECT 1"}"#);
         assert_eq!(kind, OperationKind::Read);
         assert_eq!(summary, r#"{"sql":"SELECT 1"}"#);
+        assert_eq!(detail, None, "an uncut argument digest carries no detail");
 
-        let (kind, _) = mcp_tool_call_display("mcp__duckdb__query_snapshot", "{}");
+        let (kind, _, _) = mcp_tool_call_display("mcp__duckdb__query_snapshot", "{}");
         assert_eq!(kind, OperationKind::Network);
 
-        let (kind, summary) = mcp_tool_call_display("convert", "{}");
+        let (kind, summary, _) = mcp_tool_call_display("convert", "{}");
         assert_eq!(kind, OperationKind::Execute);
         assert_eq!(summary, "convert", "an empty digest degrades to the name");
 
-        let (_, summary) = mcp_tool_call_display("convert", "");
+        let long_args = format!(r#"{{"sql":"{}"}}"#, "x".repeat(600));
+        let (_, summary, detail) = mcp_tool_call_display("explore", &long_args);
+        assert_eq!(summary.chars().count(), 512);
+        assert_eq!(detail.as_deref(), Some(long_args.as_str()));
+
+        let (_, summary, detail) = mcp_tool_call_display("convert", "");
         assert_eq!(summary, "convert");
+        assert_eq!(detail, None);
     }
 
     /// The measured wire carries `id`; a `call_id` spelling is tolerated
@@ -1712,8 +1742,63 @@ mod tests {
         assert_eq!(rounds.len(), 1, "the trailing prose-only round drops");
         assert_eq!(rounds[0].text.as_deref(), Some("let me query"));
         assert_eq!(rounds[0].calls.len(), 1);
-        assert_eq!(rounds[0].calls[0].name, "explore SELECT 1");
+        assert_eq!(rounds[0].calls[0].name, COMMAND_TOOL_NAME);
+        assert_eq!(rounds[0].calls[0].summary, "explore SELECT 1");
         assert!(rounds[0].thinking.is_none(), "no thinking data source");
+    }
+
+    /// A native command uses the shared trace-summary discipline (ADR-0078,
+    /// issue #1636): the head cuts at the 512-char summary budget (not the
+    /// 240-char excerpt cap) and a cut command carries its full text as
+    /// summary_detail on both the live phase and the settled row, so the
+    /// expand block can show the whole command.
+    #[test]
+    fn long_command_carries_full_summary_detail() {
+        let command = "x".repeat(600);
+        let mut pump = JsonPump::new(24, None, None);
+        let mut phases = Vec::new();
+        pump.fold(
+            CodexEvent::CommandExecution {
+                call_id: "call_1".into(),
+                command: command.clone(),
+                exit_code: None,
+            },
+            &mut |p| phases.push(p),
+        );
+        let rounds = settle(pump, &mut phases, &Termination::Text(String::new()));
+        let call = &rounds[0].calls[0];
+        assert_eq!(call.summary.chars().count(), 512);
+        assert!(
+            call.summary.ends_with('…'),
+            "the cut head carries the marker"
+        );
+        assert_eq!(call.summary_detail.as_deref(), Some(command.as_str()));
+        assert!(matches!(
+            &phases[0],
+            TurnPhase::ToolCallStarted { summary_detail: Some(detail), .. }
+                if detail == &command
+        ));
+    }
+
+    /// A command that clears the 240-char excerpt cap but fits the 512-char
+    /// summary budget stays whole on the row head with no duplicate detail.
+    #[test]
+    fn command_between_excerpt_and_summary_budgets_stays_whole() {
+        let command = "c".repeat(300);
+        let mut pump = JsonPump::new(24, None, None);
+        let mut phases = Vec::new();
+        pump.fold(
+            CodexEvent::CommandExecution {
+                call_id: "call_1".into(),
+                command: command.clone(),
+                exit_code: Some(0),
+            },
+            &mut |p| phases.push(p),
+        );
+        let rounds = settle(pump, &mut phases, &Termination::Text(String::new()));
+        let call = &rounds[0].calls[0];
+        assert_eq!(call.summary, command);
+        assert_eq!(call.summary_detail, None);
     }
 
     /// Same-round agent_message fragments merge into one round prose at
@@ -1866,7 +1951,8 @@ mod tests {
         }
         assert!(matches!(
             &phases[1],
-            TurnPhase::ToolCallStarted { name, .. } if name == "explore SELECT 1"
+            TurnPhase::ToolCallStarted { name, summary, .. }
+                if name == COMMAND_TOOL_NAME && summary == "explore SELECT 1"
         ));
         assert!(matches!(phases[2], TurnPhase::ToolCallCompleted(_)));
         pump.fold(
@@ -2516,7 +2602,8 @@ mod tests {
         );
         let call = &rounds[0].calls[0];
         assert_eq!(call.tool_use_id, "item_1");
-        assert_eq!(call.name, "<command>");
+        assert_eq!(call.name, COMMAND_TOOL_NAME);
+        assert_eq!(call.summary, "<command>");
         assert!(call.success, "exit_code 0 lands a succeeded row");
         let thinking = rounds[0]
             .thinking

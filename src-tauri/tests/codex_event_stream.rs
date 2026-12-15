@@ -202,10 +202,13 @@ fn tool_call_yields_trace_with_one_successful_entry() {
     );
     let entry = &outcome.trace[0].calls[0];
     assert!(entry.success, "the call completed");
-    assert_eq!(entry.name, "explore SELECT 1");
-    assert!(phases.iter().any(
-        |p| matches!(p, TurnPhase::ToolCallStarted { name, .. } if name == "explore SELECT 1")
-    ));
+    assert_eq!(entry.name, "shell");
+    assert_eq!(entry.summary, "explore SELECT 1");
+    assert!(phases.iter().any(|p| matches!(
+        p,
+        TurnPhase::ToolCallStarted { name, summary, .. }
+            if name == "shell" && summary == "explore SELECT 1"
+    )));
     assert!(phases
         .iter()
         .any(|p| matches!(p, TurnPhase::ToolCallCompleted(e) if e.success)));
@@ -438,9 +441,13 @@ fn round_prose_settles_per_round_with_live_variants() {
         .expect("round-1 TextDelta fired");
     let round1_call = phases
         .iter()
-        .position(
-            |p| matches!(p, TurnPhase::ToolCallStarted { name, .. } if name == "explore SELECT 1"),
-        )
+        .position(|p| {
+            matches!(
+                p,
+                TurnPhase::ToolCallStarted { name, summary, .. }
+                    if name == "shell" && summary == "explore SELECT 1"
+            )
+        })
         .expect("round-1 ToolCallStarted fired");
     assert!(round1_text < round1_call);
     let round2_text = phases
@@ -449,9 +456,13 @@ fn round_prose_settles_per_round_with_live_variants() {
         .expect("round-2 TextDelta fired");
     let round2_call = phases
         .iter()
-        .position(
-            |p| matches!(p, TurnPhase::ToolCallStarted { name, .. } if name == "explore SELECT COUNT(*)"),
-        )
+        .position(|p| {
+            matches!(
+                p,
+                TurnPhase::ToolCallStarted { name, summary, .. }
+                    if name == "shell" && summary == "explore SELECT COUNT(*)"
+            )
+        })
         .expect("round-2 ToolCallStarted fired");
     assert!(round2_text < round2_call);
     let round2_pointer = phases

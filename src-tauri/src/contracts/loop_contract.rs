@@ -65,10 +65,9 @@ pub(crate) fn derived_step_ceiling(cap: u32) -> u32 {
 /// the loop needs to keep for the collapsible trace. Shared across runtimes --
 /// the ACP gateway reuses it so a trace row renders identically regardless of
 /// which runtime produced it (ADR-0085 cross-runtime trace contract).
-/// Deliberately NOT aligned with the 512 recovery caps (issue #826): the ACP
-/// stream arms also cap their live summaries here, so an external-runtime
-/// trace row's fold recovers a 240-char head while a built-in row recovers
-/// 512 -- an arm asymmetry, recorded rather than converged.
+/// Argument summaries use the wider 512-char trace-summary budget with
+/// `summary_detail` (issue #1636); this cap bounds result excerpts and
+/// failure anchors.
 pub(crate) const TRACE_EXCERPT_MAX: usize = 240;
 
 /// Maximum length of a failed call's persisted failure detail (issue #1610):

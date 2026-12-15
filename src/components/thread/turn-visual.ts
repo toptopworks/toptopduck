@@ -544,10 +544,13 @@ export function runtimeMarkerName(runtime: TurnRuntime | undefined): RuntimeMark
 // string, so the settle swap moves nothing.
 export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }>): string {
   // A Map keeps its insertion order, which over an append-only trace is
-  // the first-appearance order above.
+  // the first-appearance order above. The key is the rendered (clipped)
+  // label so distinct legacy command names sharing a prefix read as one
+  // counted entry instead of a run of identical-looking labels.
   const counts = new Map<string, number>();
   for (const call of calls) {
-    counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+    const label = foldToolName(call.name);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return [
     intl.formatMessage({
@@ -561,4 +564,17 @@ export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }
       ),
     ),
   ].join(" · ");
+}
+
+// A step-fold head is a one-glance summary line; an adapter that reports a
+// long title (or a legacy codex command row whose name is the whole script)
+// must not turn it into a wall of wrapped text. Collapse whitespace and cap
+// oversized names with an ellipsis.
+const FOLD_TOOL_NAME_MAX = 32;
+
+function foldToolName(name: string): string {
+  const compact = name.replace(/\s+/g, " ").trim();
+  const chars = Array.from(compact);
+  if (chars.length <= FOLD_TOOL_NAME_MAX) return compact;
+  return `${chars.slice(0, FOLD_TOOL_NAME_MAX - 1).join("")}…`;
 }

@@ -254,8 +254,7 @@ export type TurnPhase =
       summary: string;
       // The full text behind a cut summary (issue #1636), carried at the
       // started event so a live row expands to the same text its
-      // completion persists. Absent for an uncut argument and on every
-      // external-runtime face.
+      // completion persists. Absent for an uncut argument.
       summary_detail?: string;
       // The delegation task's full text (ADR-0135 Decision 3), present
       // only on a delegation row -- live-only, never persisted.
