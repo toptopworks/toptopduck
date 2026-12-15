@@ -14,8 +14,10 @@
 //! [`crate::session::gateway`]: it borrows the session's live resources, so it
 //! belongs to the session domain rather than the adapter layer.
 //!
-//! Statelessness (ADR-0076): each turn is `session/new` + `session/prompt` with
-//! the full windowed context. `session/load` (upstream-persistent sessions) is
-//! deliberately NOT used -- the app owns all authoritative state.
+//! Statelessness (ADR-0076): each turn starts a fresh CLI conversation with
+//! the full windowed context -- ACP: `session/new` + `session/prompt`; codex:
+//! an ephemeral `thread/start` + `turn/start` (ADR-0162). `session/load`
+//! (upstream-persistent sessions) is deliberately NOT used -- the app owns
+//! all authoritative state.
 
 pub mod acp;

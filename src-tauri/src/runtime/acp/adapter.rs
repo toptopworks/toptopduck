@@ -78,7 +78,9 @@ pub enum StreamFormat {
 pub enum EffortSurface {
     /// The `-c` runtime-config override: the engine appends
     /// `["-c", "{key}={value}"]` to argv when a thought level is selected
-    /// (codex's `model_reasoning_effort`).
+    /// (the retired codex exec surface's `model_reasoning_effort`; no
+    /// built-in adapter selects it since ADR-0162 moved codex to
+    /// `turn/start` params).
     ConfigKey(String),
     /// The argv flag at spawn: the engine appends `[flag, value]` parallel
     /// to [`AdapterSpec::model_arg`] (claude-code's `--effort`).
@@ -139,14 +141,14 @@ pub struct AdapterSpec {
     pub argv: Vec<String>,
     /// The argv prefix the diagnostic probe uses to spawn this CLI (ADR-0096).
     /// `None` on ACP adapters -- the probe reuses [`Self::argv`] (the same
-    /// protocol mode the turn drives). A non-ACP adapter whose probe surface
-    /// differs from the turn's protocol mode carries a dedicated probe argv:
-    /// codex probes via the `app-server` subcommand, a different surface from
-    /// the app-server mode (since ADR-0162 codex shares the turn argv);
-    /// claude-code probes via the turn argv
-    /// itself (both surfaces speak the stream-json control plane since
-    /// ADR-0128 folded the input face into the turn argv, ADR-0097 Decision
-    /// 5). Like [`Self::argv`], pure CLI-specific data: the probe kernel
+    /// protocol mode the turn drives). Since ADR-0162 every built-in
+    /// adapter's probe shares its turn protocol surface (codex probes and
+    /// drives over the same `app-server` wire), and claude-code has done so
+    /// since ADR-0128 folded the stream-json input face into the turn argv
+    /// (ADR-0097 Decision 5). The field stays as a forward reservation for
+    /// a future adapter whose diagnostic surface differs from its turn argv;
+    /// when present it takes precedence over [`Self::argv`] at the spawn.
+    /// Like [`Self::argv`], pure CLI-specific data: the probe kernel
     /// reads it and
     /// names no CLI.
     pub probe_argv: Option<Vec<String>>,
@@ -161,8 +163,9 @@ pub struct AdapterSpec {
     /// model field).
     pub model_arg: Option<String>,
     /// The ONE surface the reasoning-effort selection rides (ADR-0095 /
-    /// ADR-0097 Decision 6): a `-c` config override key (codex) or an argv
-    /// flag (claude-code's `--effort`). `None` on ACP adapters -- the ACP
+    /// ADR-0097 Decision 6): a `-c` config override key (no built-in
+    /// adapter selects it since ADR-0162; the retired codex surface) or an
+    /// argv flag (claude-code's `--effort`). `None` on ACP adapters -- the ACP
     /// path sends one `session/set_config_option` request after the
     /// handshake instead. The enum makes "at most one surface per adapter"
     /// a type invariant: a dual-surface spec cannot be constructed, so the
@@ -840,8 +843,9 @@ mod tests {
     }
 
     /// ADR-0095 injection fields: ACP adapters carry `None` (protocol
-    /// injection), the CodexAppServer adapter (codex) carries `--model` +
-    /// the reasoning-effort config key, the ClaudeStreamJson adapter carries
+    /// injection), the CodexAppServer adapter (codex) has carried `None`
+    /// since ADR-0162 (selections ride `thread/start` / `turn/start`
+    /// params), the ClaudeStreamJson adapter carries
     /// `--model` + the argv-shaped `--effort` (ADR-0097 Decision 6). The
     /// single-enum field makes the at-most-one-surface invariant structural;
     /// this test pins WHICH surface each adapter picked.

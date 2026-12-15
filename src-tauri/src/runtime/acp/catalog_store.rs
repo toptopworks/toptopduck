@@ -32,9 +32,10 @@ pub const CATALOGS_FILE_NAME: &str = "adapter-catalogs.json";
 /// Which probe channel produced the cached catalog (ADR-0096 D2 -- the
 /// per-format dispatch dimension, not the CLI identity). Serialized as the
 /// bare lowercase name; an unknown value at parse time drops the entry
-/// (a newer app's shape, honest-degrade). The ADR-0097 rename
-/// (`json_event_stream` -> `codex_app_server`) rides this same path:
-/// pre-rename entries carry a tag this enum no longer knows, so they drop
+/// (a newer app's shape, honest-degrade). The renames ride this same path
+/// (ADR-0097: `json_event_stream` -> `codex_event_stream`; ADR-0162:
+/// `codex_event_stream` -> `codex_app_server`): pre-rename entries carry a
+/// tag this enum no longer knows, so they drop
 /// and the next probe rebuilds the slot -- no migration code (the cache is
 /// a discardable snapshot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

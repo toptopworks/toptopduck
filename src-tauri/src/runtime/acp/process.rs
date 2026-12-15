@@ -79,9 +79,9 @@ pub(super) fn spawn_piped(
     cmd.spawn()
 }
 
-/// The cwd-aware spawn shape the non-ACP TURN drivers share (codex native
-/// exec + claude-code headless -- ADR-0097 Decision 1's aligned feed made
-/// this a two-caller surface): the spec argv first, then the selection
+/// The cwd-aware spawn shape the non-ACP TURN drivers share (codex
+/// app-server + claude-code headless -- ADR-0097 Decision 1's aligned feed
+/// made this a two-caller surface): the spec argv first, then the selection
 /// flags (the ADR-0095/0097 model/effort argv injection), then the format's
 /// injection flags (codex `-c` config overrides / claude `--mcp-config` +
 /// `--strict-mcp-config`), piped stdin/stdout, inherited stderr (the CLI's

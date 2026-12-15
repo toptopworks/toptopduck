@@ -85,14 +85,14 @@ export function derivePostureCatalog(
 
   // The active adapter's stream format decides the posture catalog surface
   // (ADR-0095/0097): ACP adapters get the flat handshake catalog; the
-  // per-model catalog formats (codex_event_stream / claude_stream_json) get
+  // per-model catalog formats (codex_app_server / claude_stream_json) get
   // the probe-cache-fed per-model catalog. The dispatch enumerates the
   // per-model kinds explicitly (not `!== "acp"`): a future fourth format
   // must be classified here deliberately, never default into a surface.
   const isPerModelCatalogAdapter =
     isExternal &&
     activeAdapter != null &&
-    (activeAdapter.stream_format === "codex_event_stream" ||
+    (activeAdapter.stream_format === "codex_app_server" ||
       activeAdapter.stream_format === "claude_stream_json");
 
   // Discovery-cache provenance (issue #529): the cached catalog records the
@@ -161,8 +161,8 @@ export function derivePostureCatalog(
 
   const perModelCatalog =
     isPerModelCatalogAdapter && probeEntry
-      ? probeEntry.probe_kind === "codex_event_stream"
-        ? probeEntry.outcome.codex_event_stream.models
+      ? probeEntry.probe_kind === "codex_app_server"
+        ? probeEntry.outcome.codex_app_server.models
         : probeEntry.probe_kind === "claude_stream_json"
           ? probeEntry.outcome.claude_stream_json.models
           : null

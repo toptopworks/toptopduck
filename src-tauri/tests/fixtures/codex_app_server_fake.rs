@@ -130,6 +130,7 @@ const SCENARIOS: &[&str] = &[
     "turn_round_prose",
     "turn_mcp_rounds",
     "turn_failed",
+    "turn_interrupted",
     "turn_thread_start_error",
     "turn_turn_start_error",
     "turn_server_request",
@@ -643,6 +644,18 @@ fn turn_completed(out: &mut std::io::Stdout, status: &str, error: Option<&str>) 
 }
 
 fn emit_turn_script<R: BufRead>(scenario: &str, out: &mut std::io::Stdout, reader: &mut R) {
+    // The interrupted status lands with partial artifacts already folded:
+    // one completed command call plus trailing prose, so the driver's
+    // Cancelled landing can be asserted against a surviving trace.
+    if scenario == "turn_interrupted" {
+        item_completed(
+            out,
+            &command_item("item_1", "explore SELECT 1", "completed", Some(0)),
+        );
+        item_completed(out, &agent_message("item_2", "partial answer"));
+        turn_completed(out, "interrupted", None);
+        return;
+    }
     match scenario {
         "turn_text_reply" => {
             item_completed(out, &reasoning_item("item_0", &["thinking..."]));
@@ -714,7 +727,7 @@ fn emit_turn_script<R: BufRead>(scenario: &str, out: &mut std::io::Stdout, reade
                 out,
                 &command_item("item_1", "explore SELECT 1", "inProgress", None),
             );
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(std::time::Duration::from_millis(4000));
             item_completed(
                 out,
                 &command_item("item_1", "explore SELECT 1", "completed", Some(0)),

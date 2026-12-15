@@ -134,16 +134,20 @@ fn reject_server_request(
 }
 
 /// One pump tick, shared by the request round-trips and the turn pump:
-/// touch the progress clock, read a line, and drop unparseable lines with
-/// a warning (they carry no protocol meaning). `TimedOut` also covers a
-/// dropped line, so both callers just loop on it.
+/// touch the progress clock, read a line, and drop unparseable lines
+/// through the shared discard stride (they carry no protocol meaning).
+/// `TimedOut` also covers a dropped line, so both callers just loop on it.
 enum Inbound {
     TimedOut,
     Line(Value),
     Closed,
 }
 
-fn recv_value(io: &mut NdjsonIo, clock: Option<&Arc<ProgressClock>>) -> Inbound {
+fn recv_value(
+    io: &mut NdjsonIo,
+    clock: Option<&Arc<ProgressClock>>,
+    discards: &mut super::process::DiscardLog,
+) -> Inbound {
     match io.recv_timeout(super::process::PUMP_POLL_INTERVAL) {
         Ok(line) => {
             if let Some(clock) = clock {
@@ -152,7 +156,7 @@ fn recv_value(io: &mut NdjsonIo, clock: Option<&Arc<ProgressClock>>) -> Inbound 
             match serde_json::from_str(&line) {
                 Ok(value) => Inbound::Line(value),
                 Err(_) => {
-                    log::warn!(target: "toptopduck::acp", "discarding unparseable {PROTOCOL_NAME} line");
+                    super::process::note_discard(discards, PROTOCOL_NAME, &line);
                     Inbound::TimedOut
                 }
             }
@@ -164,11 +168,13 @@ fn recv_value(io: &mut NdjsonIo, clock: Option<&Arc<ProgressClock>>) -> Inbound 
 
 /// Send a request and wait for its response, rejecting unmodelled server
 /// requests and ignoring notifications.
+#[allow(clippy::too_many_arguments)]
 fn request_open(
     io: &mut NdjsonIo,
     child: &mut std::process::Child,
     cancel: &CancelToken,
     clock: Option<&Arc<ProgressClock>>,
+    discards: &mut super::process::DiscardLog,
     id: u64,
     method: &'static str,
     params: Value,
@@ -183,7 +189,7 @@ fn request_open(
         if cancel.is_requested() {
             return Err(Termination::Cancelled);
         }
-        match recv_value(io, clock) {
+        match recv_value(io, clock, discards) {
             Inbound::TimedOut => continue,
             Inbound::Closed => {
                 return Err(Termination::Runtime(format!(
@@ -218,17 +224,27 @@ fn request_open(
 /// Parse + normalize one `TokenUsageBreakdown` (camelCase) at the collection
 /// point into ADR-0129's five-field shape. The wire's `inputTokens` already
 /// contains cached read/write (subsets, taken verbatim); an all-zero main
-/// pair is the fail-closed sentinel.
+/// pair is the fail-closed sentinel, and so are the two malformed shapes a
+/// drifted wire can produce -- a present-but-non-integer field (no
+/// fabricated zeros) and cache buckets exceeding the input total (the
+/// subset invariant the rest of the codebase constructs by hand).
 fn parse_breakdown(value: &Value) -> Option<TokenUsage> {
-    let field = |name: &str| value.get(name).and_then(Value::as_u64).unwrap_or(0);
-    let input = field("inputTokens");
-    let output = field("outputTokens");
+    // Absent reads as zero (the reference shape serializes every field, so
+    // absence is already drift -- but a lenient zero keeps the all-zero
+    // sentinel the sole gate); a present field that fails the integer read
+    // fails the whole breakdown closed instead of inventing a zero.
+    let field = |name: &str| value.get(name).map_or(Some(0), Value::as_u64);
+    let input = field("inputTokens")?;
+    let output = field("outputTokens")?;
     if input == 0 && output == 0 {
         return None;
     }
-    let cached = field("cachedInputTokens");
-    let cache_write = field("cacheWriteInputTokens");
-    let reasoning = field("reasoningOutputTokens");
+    let cached = field("cachedInputTokens")?;
+    let cache_write = field("cacheWriteInputTokens")?;
+    let reasoning = field("reasoningOutputTokens")?;
+    if cached.saturating_add(cache_write) > input {
+        return None;
+    }
     Some(TokenUsage {
         input_tokens: input,
         cache_read_tokens: cached,
@@ -373,15 +389,25 @@ impl AppServerPump {
             }
         }
         let Some(token_usage) = params.get("tokenUsage") else {
+            log::warn!(
+                target: "toptopduck::acp",
+                "{PROTOCOL_NAME} tokenUsage update carried no tokenUsage object -- usage and occupancy stay fail-closed"
+            );
             return;
         };
+        let mut latched_any = false;
         if let Some(total) = token_usage.get("total").and_then(parse_breakdown) {
             if let Some(previous) = self.latest_total {
                 if total_regressed(&previous, &total) {
+                    log::warn!(
+                        target: "toptopduck::acp",
+                        "{PROTOCOL_NAME} cumulative total regressed (broken baseline): billing fails closed, occupancy keeps its readings"
+                    );
                     self.usage_broken = true;
                 }
             }
             self.latest_total = Some(total);
+            latched_any = true;
         }
         if let Some(last) = token_usage.get("last").and_then(parse_breakdown) {
             let mut snapshot =
@@ -396,6 +422,13 @@ impl AppServerPump {
                 crate::provider::context_window::stamp(&mut snapshot, self.model.as_deref());
             }
             self.occupancy = Some(snapshot);
+            latched_any = true;
+        }
+        if !latched_any {
+            log::warn!(
+                target: "toptopduck::acp",
+                "{PROTOCOL_NAME} tokenUsage update latched neither total nor last -- usage and occupancy stay fail-closed"
+            );
         }
     }
 
@@ -559,6 +592,13 @@ impl AppServerPump {
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        // Codex surfaces the gateway echo as a BARE tool name (the bridge's
+        // advertised native face) while a namespaced `mcp__<slug>__<tool>`
+        // handle is a foreign server's own tool -- the INVERSE of the
+        // prefix convention the ACP engine documents (engine.rs matches the
+        // namespaced gateway prefix). The bare name lands silently (the
+        // gateway already showed the call live); the namespaced one emits
+        // its phase pair.
         let gateway_routed = !crate::contracts::naming::is_namespaced(name);
         let (operation_kind, summary, summary_detail) = mcp_tool_call_display(name, &arguments);
         let entry = if failed {
@@ -655,7 +695,7 @@ pub(super) fn run_codex_app_server(
         Err(e) => {
             return outcome(
                 Termination::Runtime(format!(
-                    "failed to spawn codex app-server `{}`: {e}",
+                    "failed to spawn {PROTOCOL_NAME} `{}`: {e}",
                     adapter.id
                 )),
                 Vec::new(),
@@ -698,12 +738,14 @@ fn drive(
     input: &super::engine::AcpTurnInput,
     on_phase: &mut impl FnMut(TurnPhase),
 ) -> Result<DriveOutcome, Termination> {
+    let mut discards = super::process::DiscardLog::new();
     let init_params = json!({ "clientInfo": super::wire::Implementation::client() });
     request_open(
         io,
         child,
         cancel,
         clock.as_ref(),
+        &mut discards,
         1,
         "initialize",
         init_params,
@@ -724,6 +766,7 @@ fn drive(
         child,
         cancel,
         clock.as_ref(),
+        &mut discards,
         2,
         "thread/start",
         thread_params,
@@ -764,7 +807,7 @@ fn drive(
         if cancel.is_requested() {
             break Termination::Cancelled;
         }
-        match recv_value(io, clock.as_ref()) {
+        match recv_value(io, clock.as_ref(), &mut discards) {
             Inbound::TimedOut => continue,
             Inbound::Closed => {
                 break pump.tracker.text_or_runtime(&format!(
@@ -863,6 +906,37 @@ mod tests {
                 .unwrap()
                 .reasoning_tokens,
             None
+        );
+        // A present-but-non-integer field fails the whole breakdown closed
+        // (no fabricated zeros), and cache buckets exceeding the input
+        // total violate the subset invariant the same way.
+        assert!(parse_breakdown(&json!({"inputTokens": 100, "outputTokens": "22"})).is_none());
+        assert!(parse_breakdown(&json!({
+            "inputTokens": 100, "outputTokens": 1,
+            "cachedInputTokens": 90, "cacheWriteInputTokens": 20
+        }))
+        .is_none());
+    }
+
+    /// A server-reported window of zero is no window at all: the catalog
+    /// stamp fills the snapshot (the degenerate Some(0) ring never forms).
+    #[test]
+    fn zero_reported_window_falls_back_to_catalog_stamp() {
+        let mut pump = AppServerPump::new("t".into(), None, Some("gpt-5".into()));
+        pump.fold_token_usage(&json!({
+            "threadId": "t",
+            "tokenUsage": {
+                "total": {"inputTokens": 10, "outputTokens": 1},
+                "last": {"inputTokens": 6, "outputTokens": 1},
+                "modelContextWindow": 0
+            }
+        }));
+        assert_eq!(
+            pump.occupancy(),
+            Some(OccupancySnapshot {
+                tokens: 7,
+                limit: Some(400_000),
+            })
         );
     }
 

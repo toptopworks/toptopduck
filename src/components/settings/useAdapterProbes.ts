@@ -59,10 +59,10 @@ function mirrorEntryFromProbe(result: ProbeOk): AdapterCatalogEntry | null {
   }
   const { models } = result.data.outcome;
   switch (result.kind) {
-    case "codex_event_stream":
+    case "codex_app_server":
       return {
-        probe_kind: "codex_event_stream",
-        outcome: { codex_event_stream: { models } },
+        probe_kind: "codex_app_server",
+        outcome: { codex_app_server: { models } },
         probed_at_millis: Date.now(),
       };
     case "claude_stream_json":

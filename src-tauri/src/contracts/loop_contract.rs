@@ -674,7 +674,8 @@ pub struct LoopOutcome {
     pub discovered_runtime: Option<DiscoveredRuntime>,
     /// The turn's context-occupancy reading (ADR-0130): the last
     /// round-trip's context size, plus the window when the channel reported
-    /// one (ACP `usage_update`) or the stream's catalog stamp off the
+    /// one (ACP `usage_update`; codex `modelContextWindow`, ADR-0162) or
+    /// the stream's catalog stamp off the
     /// serving model found one (#1290, Decision 4 as calibrated) --
     /// `None` only on a catalog miss or an absent model.
     /// Occupancy channel, not

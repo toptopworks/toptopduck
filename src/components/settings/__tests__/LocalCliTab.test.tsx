@@ -50,7 +50,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 const mockAdapters: AdapterEntry[] = [
   { id: "qwen-code", display_name: "qwen-code", detected: true, binary_path: "/usr/local/bin/qwen", stream_format: "acp" },
-  { id: "codex", display_name: "codex", detected: true, binary_path: "/usr/local/bin/codex", stream_format: "codex_event_stream" },
+  { id: "codex", display_name: "codex", detected: true, binary_path: "/usr/local/bin/codex", stream_format: "codex_app_server" },
   { id: "gemini-cli", display_name: "gemini-cli", detected: false, binary_path: null, stream_format: "acp" },
 ];
 
@@ -66,7 +66,7 @@ const okCatalog: DiscoveredRuntime = {
 const acpOk: ProbeOk = { kind: "acp", data: { discovered: okCatalog } };
 
 const codexAvailable: ProbeOk = {
-  kind: "codex_event_stream",
+  kind: "codex_app_server",
   data: {
     outcome: {
       status: "available",
@@ -79,12 +79,12 @@ const codexAvailable: ProbeOk = {
 };
 
 const codexUnavailable: ProbeOk = {
-  kind: "codex_event_stream",
+  kind: "codex_app_server",
   data: { outcome: { status: "unavailable", detail: "method not found" } },
 };
 
 const codexEmpty: ProbeOk = {
-  kind: "codex_event_stream",
+  kind: "codex_app_server",
   data: { outcome: { status: "available", models: [] } },
 };
 
@@ -184,7 +184,7 @@ describe("LocalCliTab probe (issue #534/#535, ADR-0096)", () => {
 
   it("renders the Test button for detected adapters of either format", async () => {
     renderTab();
-    // qwen-code (acp) + codex (codex_event_stream) each get one button; the
+    // qwen-code (acp) + codex (codex_app_server) each get one button; the
     // undetected gemini-cli gets none.
     const buttons = await screen.findAllByRole("button", { name: /^Test adapter/ });
     expect(buttons).toHaveLength(2);
@@ -380,7 +380,7 @@ describe("LocalCliTab probe (issue #534/#535, ADR-0096)", () => {
 
   it("renders a model line without badges when the model supports no efforts", async () => {
     vi.mocked(probeAdapter).mockResolvedValue({
-      kind: "codex_event_stream",
+      kind: "codex_app_server",
       data: {
         outcome: {
           status: "available",
@@ -607,8 +607,8 @@ describe("LocalCliTab catalog cache (issue #536)", () => {
     if (outcome.status !== "available") throw new Error("fixture shape");
     vi.mocked(getAdapterCatalogs).mockResolvedValue({
       codex: {
-        probe_kind: "codex_event_stream",
-        outcome: { codex_event_stream: { models: outcome.models } },
+        probe_kind: "codex_app_server",
+        outcome: { codex_app_server: { models: outcome.models } },
         probed_at_millis: 0,
       },
     });
@@ -964,8 +964,8 @@ describe("LocalCliTab fold (issue #552)", () => {
   it("shows an N models badge on a collapsed ok row, replacing the stale cache count", async () => {
     vi.mocked(getAdapterCatalogs).mockResolvedValue({
       codex: {
-        probe_kind: "codex_event_stream",
-        outcome: { codex_event_stream: { models: [] } },
+        probe_kind: "codex_app_server",
+        outcome: { codex_app_server: { models: [] } },
         probed_at_millis: 0,
       },
     });

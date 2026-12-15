@@ -92,10 +92,6 @@ impl ApprovalSink for NoopSink {
     }
 }
 
-fn trace_contains(argv: &str, needle: &str) -> bool {
-    argv.contains(needle)
-}
-
 fn request_lines(trace: &str) -> Vec<Value> {
     trace
         .lines()
@@ -212,8 +208,28 @@ fn tool_call_yields_trace_with_one_successful_entry() {
 }
 
 #[test]
+fn interrupted_turn_lands_cancelled_with_partial_trace() {
+    let (outcome, _, _) = run("turn_interrupted", 24);
+    assert!(
+        matches!(outcome.termination, Termination::Cancelled),
+        "interrupted -> Cancelled (the watchdog never fired): {:?}",
+        outcome.termination
+    );
+    assert_eq!(outcome.trace.len(), 2, "{:?}", outcome.trace);
+    assert_eq!(outcome.trace[0].calls.len(), 1, "{:?}", outcome.trace);
+    assert_eq!(outcome.trace[1].text.as_deref(), Some("partial answer"));
+    // No token-usage notification in the scenario -> fail-closed on both
+    // channels, not zeros.
+    assert!(outcome.usage.is_none() && outcome.occupancy.is_none());
+}
+
+#[test]
 fn slow_exec_survives_past_the_cap() {
-    let (outcome, _, _) = run_with_cap("turn_slow_exec", 24, std::time::Duration::from_millis(700));
+    // The cap must cover spawn + the full handshake before the freeze
+    // engages (thin margins flaked under parallel load, PR #1816 review);
+    // the fixture's frozen exec sleeps 4000ms, far past this cap.
+    let (outcome, _, _) =
+        run_with_cap("turn_slow_exec", 24, std::time::Duration::from_millis(1500));
     match &outcome.termination {
         Termination::Text(t) => assert_eq!(t, "found 3 rows"),
         other => panic!("the frozen execution must survive past the cap, got {other:?}"),
@@ -644,15 +660,12 @@ fn selections_and_config_ride_protocol_params_not_argv() {
         .collect();
     assert_eq!(argv_lines.len(), 1);
     let argv = argv_lines[0];
+    assert!(argv.contains("CODEX_FAKE_ARGV=app-server"), "got: {argv}");
     assert!(
-        trace_contains(argv, "CODEX_FAKE_ARGV=app-server"),
-        "got: {argv}"
-    );
-    assert!(
-        trace_contains(argv, "-c projects={"),
+        argv.contains("-c projects={"),
         "trust override rides argv: {argv}"
     );
-    assert!(trace_contains(argv, "trust_level"), "got: {argv}");
+    assert!(argv.contains("trust_level"), "got: {argv}");
     assert!(
         !argv.contains("--model"),
         "model is not an argv flag: {argv}"
