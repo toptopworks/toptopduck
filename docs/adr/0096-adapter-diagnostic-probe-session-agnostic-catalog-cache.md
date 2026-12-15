@@ -57,3 +57,4 @@ codex CLI 官方提供 `codex app-server` 进程接口（JSON-RPC over stdio，�
 - **CONTEXT.md 不变**：「探测」「目录缓存」是实现概念非领域概念；「运行时」「适配器」词汇表已足。
 - **未决（实施期）**：探测墙钟超时具体值（数十秒量级，实测校准）；ACP 握手目录与探测缓存的 UI 展示形态（同面板并列 vs 折叠）；codex 未登录时 `model/list` 的实际失败形态实测。
 - **被 ADR-0097 延伸**：探测语义 per-format 分派新增 `ClaudeStreamJson` 形态——spawn + `control_request{initialize}` 收目录即退（无握手 RPC 链、无 API 调用）。
+- **被 ADR-0162 修订**：Decision 2 的 codex 探测专用面退役——codex 轮次驱动与目录探测共用 `codex app-server` 协议面；探测独立于 turn 路径、只读、缓存语义不变。

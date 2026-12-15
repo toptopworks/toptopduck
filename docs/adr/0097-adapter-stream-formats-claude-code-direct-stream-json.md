@@ -47,3 +47,4 @@ claude-code 无原生 ACP 模式（实测 2.1.222：`--acp` 选项不存在，sp
 - **cancel 为进程信号路径**：无协议级轮中止（同 codex）；cwd 与窗口装配对齐 codex 路径。
 - **CONTEXT.md 不变**：流格式、控制平面、探测目录均为实现概念非领域概念；运行时 / 适配器 / 网关词汇表已足。
 - **未决（实施期）**：事件帧到 TurnPhase / TraceEntry / Termination 的完整映射；`--disallowedTools` deny 清单与 headless 自动拒的覆盖面实测；`initialize` 响应在未登录 / 异常环境下的形态；claude-code 适配器的 real-CLI 端到端验证。
+- **被 ADR-0162 取代**：Decision 2 的 `CodexEventStream` 枚举值更名为 `CodexAppServer`——codex 通道的事件面由 app-server 通知承载；`ClaudeStreamJson` 直连与其余条款不变。

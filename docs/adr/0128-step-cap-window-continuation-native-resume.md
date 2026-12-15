@@ -48,3 +48,4 @@
 - 外部三族的 app 侧计数即杀全面退役：窗边界是各族原生自报（ACP `MaxTurnRequests` / claude `error_max_turns`），codex 无自停事件源，turn-limit 判别子串仅为兼容预留。
 - 取消、看门狗、审批门在续窗路径的既有语义不变，测试面随续窗用例扩展。
 - **部分取代 ADR-0081**：执行级兜底的步数触顶语义从「触顶即 failed」重写为「触顶自动续窗 + 限续 3 窗，第 4 次触顶仍 failed」；单窗 24 作为窗粒度预算保留，看门狗与整轮取消保留。
+- **被 ADR-0162 修订**：codex `exec resume` 续跑预留与去掉 `--ephemeral` 的 rollout 落盘代价随 exec 通道退役一并回收——codex 自报 turn-limit 按 Runtime 失败暴露，不再续窗；claude 触顶续窗与其余条款不变。
