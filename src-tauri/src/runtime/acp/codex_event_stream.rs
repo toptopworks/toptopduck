@@ -598,9 +598,10 @@ pub(super) fn run_codex_event_stream(
                     }
                 };
                 if let Some(term) = pump.fold(parse_event(&value), &mut on_phase) {
-                    // A window boundary (the CLI's turn-limit self-stop):
-                    // resume the same session when the budget allows and the
-                    // thread id is in hand.
+                    // A window boundary (the modelled turn-limit signal,
+                    // ADR-0128 -- compat-reserved with no live event
+                    // source): resume the same session when the budget
+                    // allows and the thread id is in hand.
                     let window_trip = matches!(term, Termination::StepCap(_))
                         && window_resumes < MAX_WINDOW_RESUMES
                         && pump.thread_id.is_some();

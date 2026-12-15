@@ -13,9 +13,10 @@
 //! serde_json — no lib import — so the fixture stays self-contained.
 //!
 //! The emitted shapes are the measured codex 0.147.0 wire format (issue
-//! #804) — the `mcp_tool_call` item shape is protocol-pinned instead (codex
-//! 0.153.1, issue #816) — dot-typed turn events plus `item.started` /
-//! `item.completed` envelopes.
+//! #804); the `mcp_tool_call` item shape is protocol-pinned instead (codex
+//! 0.153.1, issue #816), and the turn-limit `turn.failed` is a modelled
+//! compat shape with no live event source (openai/codex#12336) — dot-typed
+//! turn events plus `item.started` / `item.completed` envelopes.
 
 use std::io::{Read, Write};
 
@@ -129,9 +130,9 @@ fn main() {
     let mut out = std::io::stdout();
     match scenario.as_str() {
         // The faithful measured sequence (issue #804's capture, minus the
-        // command): thread.started stays an ignored shape, the reasoning
-        // item folds into the round's thinking (issue #807), the
-        // agent_message text rides the terminal.
+        // command): thread.started parses into the resume-handle capture
+        // (ADR-0128), the reasoning item folds into the round's thinking
+        // (issue #807), the agent_message text rides the terminal.
         "text_reply" => {
             emit(
                 &mut out,

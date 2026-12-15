@@ -827,6 +827,13 @@ fn selected_model_and_effort_ride_the_spawn_argv() {
         argv.contains("CODEX_FAKE_ARGV=exec --json --skip-git-repo-check --sandbox read-only -c model_reasoning_summary=detailed --model gpt-5.1 -c model_reasoning_effort=high"),
         "model + effort must ride the spawn argv in the documented order; got: {argv}"
     );
+    // Issue #1809 (review follow-up): no window budget may ride the spawn —
+    // the key never existed upstream (openai/codex#12336), and
+    // strict-config-validation builds reject it before any event frame.
+    assert!(
+        !argv.contains("model_max_turns"),
+        "no window budget rides the spawn argv (openai/codex#12336); got: {argv}"
+    );
     // Issue #800 (review follow-up): the gateway approval exemption rides
     // the REAL spawn argv — the pure-builder pin alone would miss a
     // config_flags wiring regression.
