@@ -222,12 +222,12 @@ fn main() {
                 &serde_json::json!({"type": "turn.failed", "error": "rate limited"}),
             );
         }
-        // ADR-0128 window boundary: the CLI's own `model_max_turns` budget
-        // self-stops (the turn-limit failure, the measured object-shaped
-        // error). Window one carries a tool batch before the limit; the
-        // RESUME spawn (argv carries `resume`) -- the engine's continuation
-        // window -- finishes the thread. Rounds must carry across the two
-        // processes (the same tracker, one settle).
+        // ADR-0128 window boundary (openai/codex#12336): the modelled
+        // turn-limit failure, the object-shaped error. Window one carries a
+        // tool batch before the limit; the RESUME spawn (argv carries
+        // `resume`) -- the engine's continuation window -- finishes the
+        // thread. Rounds must carry across the two processes (the same
+        // tracker, one settle).
         "turn_limit_continue" => {
             if is_resume {
                 emit(&mut out, &thread_started());
@@ -462,9 +462,9 @@ fn thread_started() -> serde_json::Value {
     serde_json::json!({"type": "thread.started", "thread_id": "01aa-fixture-thread-id"})
 }
 
-/// The `model_max_turns` self-stop (the ADR-0128 window boundary): a
-/// `turn.failed` whose error names the turn limit, the object-shaped wire
-/// the real CLI emits (live-measured on 0.154).
+/// The modelled turn-limit failure (the ADR-0128 window boundary,
+/// openai/codex#12336): a `turn.failed` whose error names the turn limit --
+/// a compat shape with no live event source.
 fn turn_limit_failed() -> serde_json::Value {
     serde_json::json!({"type": "turn.failed", "error": {"message": "Turn limit reached"}})
 }
