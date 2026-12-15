@@ -66,8 +66,9 @@ pub(crate) fn derived_step_ceiling(cap: u32) -> u32 {
 /// the ACP gateway reuses it so a trace row renders identically regardless of
 /// which runtime produced it (ADR-0085 cross-runtime trace contract).
 /// Argument summaries use the wider 512-char trace-summary budget with
-/// `summary_detail` (issue #1636); this cap bounds result excerpts and
-/// failure anchors.
+/// `summary_detail` (issue #1636); this cap bounds result excerpts,
+/// failure anchors, the tool-name identity (issue #629), and the
+/// delegation row's task head (ADR-0135).
 pub(crate) const TRACE_EXCERPT_MAX: usize = 240;
 
 /// Maximum length of a failed call's persisted failure detail (issue #1610):

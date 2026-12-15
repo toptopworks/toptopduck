@@ -1673,11 +1673,10 @@ fn a_length_capped_reply_in_the_resumed_window_keeps_the_marker() {
 fn loop_detection_refuses_identical_arguments_then_aborts() {
     let mut h = Harness::new();
     h.seed_result_1();
-    let call = (
-        "tu_1",
-        "materialize",
-        json!({"sql": "SELECT count(*) AS n FROM result_1"}),
-    );
+    // A SQL past the summary budget (issue #1636): the refused rows' detail
+    // wiring is observable only when the classification actually cuts.
+    let long_sql = format!("SELECT '{}' AS n FROM result_1", "x".repeat(600));
+    let call = ("tu_1", "materialize", json!({ "sql": long_sql.clone() }));
     let model = MockCompletionModel::from_stream_turns([
         batch_turn("t1", None, std::slice::from_ref(&call)),
         batch_turn("t2", None, std::slice::from_ref(&call)),
@@ -1736,6 +1735,12 @@ fn loop_detection_refuses_identical_arguments_then_aborts() {
         .failure_detail
         .as_deref()
         .is_some_and(|d| d.contains("identical arguments"))));
+    // The refused rows keep the classification's cut-summary detail beside
+    // the refusal anchor (issue #1636): the long SQL's full text survives
+    // the fallback row's wiring.
+    assert!(refused
+        .iter()
+        .all(|c| c.summary_detail.as_deref() == Some(long_sql.as_str())));
 }
 
 /// The detector counts arrivals per (tool name, argument signature)

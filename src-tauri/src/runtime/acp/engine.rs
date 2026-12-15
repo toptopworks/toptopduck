@@ -1595,7 +1595,7 @@ pub(super) fn gateway_tool_badge(name: &str) -> OperationKind {
     }
 }
 
-/// Derive a tool-call row's identity (name, summary, badge) from the wire's
+/// Derive a tool-call row's identity (name, summary, badge, cut detail) from the wire's
 /// title + id + kind. A gateway-routed call the CLI renamed (issue #1222)
 /// normalizes to the authoritative bare name: the name the gateway's own
 /// trace rows carry, so the settle merge's by-name pairing replaces this row

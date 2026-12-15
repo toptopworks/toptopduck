@@ -1801,6 +1801,35 @@ mod tests {
         assert_eq!(call.summary_detail, None);
     }
 
+    /// A native MCP call with arguments past the summary budget carries the
+    /// cut digest's full text on both the live phase and the settled row --
+    /// the fold-level wiring behind `mcp_tool_call_display`'s summary pair.
+    #[test]
+    fn long_mcp_arguments_carry_full_summary_detail() {
+        let arguments = format!(r#"{{"sql":"{}"}}"#, "x".repeat(600));
+        let mut pump = JsonPump::new(24, None, None);
+        let mut phases = Vec::new();
+        pump.fold(
+            CodexEvent::McpToolCall {
+                call_id: "call_1".into(),
+                name: "mcp__duckdb__query_snapshot".into(),
+                arguments: arguments.clone(),
+                failed: false,
+                error_message: None,
+            },
+            &mut |p| phases.push(p),
+        );
+        let rounds = settle(pump, &mut phases, &Termination::Text(String::new()));
+        let call = &rounds[0].calls[0];
+        assert_eq!(call.summary.chars().count(), 512);
+        assert_eq!(call.summary_detail.as_deref(), Some(arguments.as_str()));
+        assert!(matches!(
+            &phases[0],
+            TurnPhase::ToolCallStarted { summary, summary_detail: Some(detail), .. }
+                if summary.chars().count() == 512 && detail == &arguments
+        ));
+    }
+
     /// Same-round agent_message fragments merge into one round prose at
     /// settle; each fragment streams live as its own TextDelta (ADR-0126).
     #[test]
