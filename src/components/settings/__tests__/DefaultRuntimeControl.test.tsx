@@ -25,7 +25,7 @@ vi.mock("../../../api", async (importOriginal) => {
 
 const mockAdapters: AdapterEntry[] = [
   { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/bin/gemini", stream_format: "acp" },
-  { id: "codex", display_name: "codex", detected: false, binary_path: null, stream_format: "codex_event_stream" },
+  { id: "codex", display_name: "codex", detected: false, binary_path: null, stream_format: "codex_app_server" },
   { id: "opencode", display_name: "opencode", detected: true, binary_path: "/opt/homebrew/bin/opencode", stream_format: "acp" },
 ];
 
@@ -84,7 +84,7 @@ describe("DefaultRuntimeControl (issue #571, ADR-0098)", () => {
 
   it("renders only the Built-in option when no adapter is detected", async () => {
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "codex", display_name: "codex", detected: false, binary_path: null, stream_format: "codex_event_stream" },
+      { id: "codex", display_name: "codex", detected: false, binary_path: null, stream_format: "codex_app_server" },
     ]);
     renderControl();
     const combobox = await screen.findByRole("combobox", { name: "Default runtime" });

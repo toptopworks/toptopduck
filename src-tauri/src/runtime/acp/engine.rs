@@ -149,13 +149,14 @@ pub struct AcpTurnInput {
     /// = the CLI's own default. ACP path: one `session/set_config_option`
     /// after the handshake, keyed by the catalog entry's config id (the
     /// category constant is only a fallback) -- `NewSessionRequest` carries
-    /// no model field; the non-ACP paths ride argv behind
-    /// `AdapterSpec.model_arg`.
+    /// no model field; the ClaudeStreamJson path rides argv behind
+    /// `AdapterSpec.model_arg`; the CodexAppServer path rides the
+    /// `thread/start` params (ADR-0162).
     pub model: Option<String>,
     /// The session-level thought-level choice to inject this turn (ADR-0095).
     /// `None` = the CLI's own default. ACP path: one
     /// `session/set_config_option` after the handshake, keyed like `model`;
-    /// CodexEventStream path: argv via the `-c` config surface;
+    /// CodexAppServer path: protocol params (ADR-0162);
     /// ClaudeStreamJson path: argv via the flag surface
     /// (`AdapterSpec.effort`, ADR-0097 Decision 6).
     pub thought_level: Option<String>,
@@ -198,9 +199,9 @@ impl AcpEngine {
 
     /// Drive one turn against the adapter's CLI. Dispatches on
     /// [`StreamFormat`] (ADR-0094/0097): the ACP path drives the full
-    /// JSON-RPC turn; the codex event stream path delegates to
-    /// `codex_event_stream::run_codex_event_stream` (codex native
-    /// `exec --json`); the claude stream-json path delegates to
+    /// JSON-RPC turn; the codex app-server path delegates to
+    /// `codex_app_server::run_codex_app_server` (codex app-server, ADR-0162);
+    /// the claude stream-json path delegates to
     /// `claude_stream_json::run_claude_stream_json` (claude-code native
     /// headless). `binary` is the resolved CLI path (`detect_adapter` in
     /// production, the fake-fixture path in tests). Returns the SAME
@@ -215,7 +216,7 @@ impl AcpEngine {
     ) -> LoopOutcome {
         match self.adapter.stream_format {
             StreamFormat::Acp => self.run_acp(input, binary, approval, sink, on_phase),
-            StreamFormat::CodexEventStream => super::codex_event_stream::run_codex_event_stream(
+            StreamFormat::CodexAppServer => super::codex_app_server::run_codex_app_server(
                 &self.adapter,
                 Arc::clone(&self.cancel),
                 self.step_cap,
@@ -642,8 +643,9 @@ fn handshake(
 // ---------------------------------------------------------------------------
 
 /// The spawned CLI child + its stdio. [`Self::kill_and_wait`] delegates to
-/// [`super::process::kill_and_reap`] — the shared kill-reap logic used by both
-/// the ACP and JSON event stream engines (prevents drift, ADR-0094 review I-3).
+/// [`super::process::kill_and_reap`] — the shared kill-reap logic used by the
+/// ACP engine, the codex app-server and claude stream-json drivers, and the
+/// probe (prevents drift, ADR-0094 review I-3).
 struct ChildHandle {
     inner: Child,
 }
@@ -3160,17 +3162,17 @@ mod tests {
     }
 
     /// ADR-0094 dispatch seam: an adapter whose `stream_format` is
-    /// `CodexEventStream` routes to the codex event stream driver (not the
+    /// `CodexAppServer` routes to the codex app-server driver (not the
     /// ACP path). A nonexistent binary produces a Runtime spawn failure
     /// naming the adapter, proving the dispatch fires through the module.
     #[test]
-    fn codex_event_stream_dispatches_to_driver() {
+    fn codex_app_server_dispatches_to_driver() {
         let spec = AdapterSpec {
             id: crate::runtime::acp::adapter::AdapterId::new("stub-test"),
             display_name: "stub-test".into(),
             binary_names: vec!["nonexistent".into()],
-            argv: vec!["--json".into()],
-            stream_format: StreamFormat::CodexEventStream,
+            argv: vec!["app-server".into()],
+            stream_format: StreamFormat::CodexAppServer,
             probe_argv: Some(vec!["probe".into()]),
             model_arg: None,
             effort: None,

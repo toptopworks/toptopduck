@@ -32,16 +32,17 @@ pub const CATALOGS_FILE_NAME: &str = "adapter-catalogs.json";
 /// Which probe channel produced the cached catalog (ADR-0096 D2 -- the
 /// per-format dispatch dimension, not the CLI identity). Serialized as the
 /// bare lowercase name; an unknown value at parse time drops the entry
-/// (a newer app's shape, honest-degrade). The ADR-0097 rename
-/// (`json_event_stream` -> `codex_event_stream`) rides this same path:
-/// pre-rename entries carry a tag this enum no longer knows, so they drop
+/// (a newer app's shape, honest-degrade). The renames ride this same path
+/// (ADR-0097: `json_event_stream` -> `codex_event_stream`; ADR-0162:
+/// `codex_event_stream` -> `codex_app_server`): pre-rename entries carry a
+/// tag this enum no longer knows, so they drop
 /// and the next probe rebuilds the slot -- no migration code (the cache is
 /// a discardable snapshot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeKind {
     Acp,
-    CodexEventStream,
+    CodexAppServer,
     ClaudeStreamJson,
 }
 
@@ -54,7 +55,7 @@ pub enum ProbeKind {
 #[serde(rename_all = "snake_case")]
 pub enum CachedOutcome {
     Acp { discovered: DiscoveredRuntime },
-    CodexEventStream { models: Vec<CatalogModel> },
+    CodexAppServer { models: Vec<CatalogModel> },
     ClaudeStreamJson { models: Vec<CatalogModel> },
 }
 
@@ -69,8 +70,8 @@ impl AdapterCatalogEntry {
             (self.probe_kind, &self.outcome),
             (ProbeKind::Acp, CachedOutcome::Acp { .. })
                 | (
-                    ProbeKind::CodexEventStream,
-                    CachedOutcome::CodexEventStream { .. }
+                    ProbeKind::CodexAppServer,
+                    CachedOutcome::CodexAppServer { .. }
                 )
                 | (
                     ProbeKind::ClaudeStreamJson,
@@ -95,11 +96,11 @@ impl CachedOutcome {
                     discovered: discovered.clone(),
                 },
             )),
-            ProbeOk::CodexEventStream {
+            ProbeOk::CodexAppServer {
                 outcome: ModelCatalogOutcome::Available { models },
             } => Some((
-                ProbeKind::CodexEventStream,
-                Self::CodexEventStream {
+                ProbeKind::CodexAppServer,
+                Self::CodexAppServer {
                     models: models.clone(),
                 },
             )),
@@ -111,7 +112,7 @@ impl CachedOutcome {
                     models: models.clone(),
                 },
             )),
-            ProbeOk::CodexEventStream {
+            ProbeOk::CodexAppServer {
                 outcome: ModelCatalogOutcome::Unavailable { .. },
             }
             | ProbeOk::ClaudeStreamJson {
@@ -325,8 +326,8 @@ mod tests {
 
     fn codex_entry(at: i64) -> AdapterCatalogEntry {
         AdapterCatalogEntry {
-            probe_kind: ProbeKind::CodexEventStream,
-            outcome: CachedOutcome::CodexEventStream {
+            probe_kind: ProbeKind::CodexAppServer,
+            outcome: CachedOutcome::CodexAppServer {
                 models: vec![CatalogModel {
                     id: "gpt-5.2-codex".to_string(),
                     display_name: "GPT-5.2 Codex".to_string(),
@@ -505,7 +506,7 @@ mod tests {
     #[test]
     fn unavailable_codex_outcome_is_not_cacheable() {
         use crate::runtime::acp::probe::{ModelCatalogOutcome, ProbeOk};
-        let degraded = ProbeOk::CodexEventStream {
+        let degraded = ProbeOk::CodexAppServer {
             outcome: ModelCatalogOutcome::Unavailable {
                 detail: "not logged in".to_string(),
             },
@@ -539,20 +540,20 @@ mod tests {
     }
 
     // The branch a real successful codex probe takes: an available catalog
-    // caches as the CodexEventStream-tagged outcome (the integration fixtures hand-build
+    // caches as the CodexAppServer-tagged outcome (the integration fixtures hand-build
     // entries, so this is the only pin on the clone + tag).
     #[test]
     fn from_probe_caches_an_available_codex_catalog() {
         use crate::runtime::acp::probe::{ModelCatalogOutcome, ProbeOk};
         let models = match codex_entry(0).outcome {
-            CachedOutcome::CodexEventStream { models } => models,
-            other => panic!("fixture is not a CodexEventStream outcome: {other:?}"),
+            CachedOutcome::CodexAppServer { models } => models,
+            other => panic!("fixture is not a CodexAppServer outcome: {other:?}"),
         };
-        let probe = ProbeOk::CodexEventStream {
+        let probe = ProbeOk::CodexAppServer {
             outcome: ModelCatalogOutcome::Available { models },
         };
         let (kind, outcome) = CachedOutcome::from_probe(&probe).expect("available catalog caches");
-        assert_eq!(kind, ProbeKind::CodexEventStream);
+        assert_eq!(kind, ProbeKind::CodexAppServer);
         assert_eq!(outcome, codex_entry(0).outcome);
     }
 
@@ -584,7 +585,7 @@ mod tests {
         let mut doc: serde_json::Value = serde_json::from_str(&raw).expect("valid json doc");
         doc["codex"] = serde_json::json!({
             "probe_kind": "acp",
-            "outcome": { "codex_event_stream": { "models": [] } },
+            "outcome": { "codex_app_server": { "models": [] } },
             "probed_at_millis": 2_000
         });
         std::fs::write(store.path(), serde_json::to_string(&doc).unwrap()).expect("write");

@@ -31,11 +31,12 @@ export interface AdapterEntry {
   binary_path: string | null;
   /** The adapter's stream format (ADR-0095, ADR-0097). "acp" renders the
    * model / thought-level dropdowns fed by handshake discovery; the two
-   * per-model catalog formats ("codex_event_stream", "claude_stream_json")
+   * per-model catalog formats ("codex_app_server", "claude_stream_json")
    * render probe-cache-fed per-model dropdowns once tested, read-only
    * CLI-default labels before. Mirrors the Rust StreamFormat (snake_case
-   * serde); the "json_event_stream" tag was retired by the ADR-0097 rename. */
-  stream_format: "acp" | "codex_event_stream" | "claude_stream_json";
+   * serde); the "json_event_stream" and "codex_event_stream" tags were
+   * retired by the ADR-0097 and ADR-0162 renames. */
+  stream_format: "acp" | "codex_app_server" | "claude_stream_json";
 }
 
 // The honest default while the read settles (a fresh session, or the window
@@ -117,7 +118,7 @@ export interface SessionModelConfig {
 // current model does not support (ADR-0096 D3).
 export type ProbeOk =
   | { kind: "acp"; data: { discovered: DiscoveredRuntime } }
-  | { kind: "codex_event_stream"; data: { outcome: ModelCatalogOutcome } }
+  | { kind: "codex_app_server"; data: { outcome: ModelCatalogOutcome } }
   | { kind: "claude_stream_json"; data: { outcome: ModelCatalogOutcome } };
 
 // The per-model catalog outcome of a non-ACP probe (ADR-0096 D2/D3: the
@@ -178,14 +179,14 @@ export type BuiltinPostureCatalog = BuiltinCatalogModel[];
 
 // The channel that produced the catalog -- the per-format dispatch
 // dimension (ADR-0096 D2, ADR-0097), selecting the consumer's rendering.
-export type ProbeKind = "acp" | "codex_event_stream" | "claude_stream_json";
+export type ProbeKind = "acp" | "codex_app_server" | "claude_stream_json";
 
 // The cached outcome, tagged by channel. The per-model degraded state is
 // never cached (only a usable catalog is a cache point, ADR-0096 D5) -- the
 // `models` variants are the only per-model shape that appears here.
 export type CachedOutcome =
   | { acp: { discovered: DiscoveredRuntime } }
-  | { codex_event_stream: { models: CatalogModel[] } }
+  | { codex_app_server: { models: CatalogModel[] } }
   | { claude_stream_json: { models: CatalogModel[] } };
 
 // One adapter's cache entry: the catalog + the probe timestamp
@@ -198,8 +199,8 @@ export type CachedOutcome =
 export type AdapterCatalogEntry =
   | { probe_kind: "acp"; outcome: Extract<CachedOutcome, { acp: unknown }>; probed_at_millis: number }
   | {
-    probe_kind: "codex_event_stream";
-    outcome: Extract<CachedOutcome, { codex_event_stream: unknown }>;
+    probe_kind: "codex_app_server";
+    outcome: Extract<CachedOutcome, { codex_app_server: unknown }>;
     probed_at_millis: number;
   }
   | {

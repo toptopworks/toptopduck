@@ -150,11 +150,13 @@ pub struct OccupancySnapshot {
     /// The numerator: the context size measured at the last round-trip.
     /// Built-in: protocol-split off the last round-trip's usage (Decision 2
     /// -- the two wire families' totals read oppositely, so the split
-    /// happens once at the collection point). ACP: the occupancy snapshot's
-    /// `used`.
+    /// happens once at the collection point). CodexAppServer: the same
+    /// protocol split off `tokenUsage.last` (ADR-0162). ACP: the occupancy
+    /// snapshot's `used`.
     pub tokens: u64,
     /// The denominator: the context window, when one is known -- a window
-    /// the channel itself reported (ACP occupancy `size`) outranks the
+    /// the channel itself reported (ACP occupancy `size`; codex
+    /// `modelContextWindow`) outranks the
     /// catalog stamp the built-in / CLI collection points apply off the
     /// serving model (#1290, Decision 4 as calibrated); unknown stays
     /// `None`, the hollow ring.

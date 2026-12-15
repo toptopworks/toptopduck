@@ -21,7 +21,7 @@
 //!
 //! Every stream format is probeable (ADR-0096 D2, ADR-0097 Decision 5): ACP
 //! adapters run the initialize + `session/new` handshake here;
-//! `CodexEventStream` adapters (codex) dispatch to [`super::app_server`]'s
+//! `CodexAppServer` adapters (codex) dispatch to [`super::app_server`]'s
 //! `model/list` query; `ClaudeStreamJson` adapters (claude-code) dispatch to
 //! [`super::claude_control`]'s `control_request{initialize}` catalog read --
 //! the same spawn -> query -> kill lifecycle each, a different wire surface.
@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::contracts::loop_contract::DiscoveredRuntime;
-use crate::runtime::acp::adapter::{AdapterSpec, StreamFormat};
+use crate::runtime::acp::adapter::AdapterSpec;
 use crate::runtime::acp::wire::{
     self, InitializeParams, NewSessionParams, NewSessionResult, Request, RequestId, Response,
 };
@@ -57,14 +57,14 @@ pub enum ProbeOk {
     /// The ACP handshake catalog, stamped with the producing adapter (issue
     /// #529 semantics -- the config_options wire carries no adapter identity).
     Acp { discovered: DiscoveredRuntime },
-    /// The CodexEventStream per-model catalog, or the honest degraded
+    /// The CodexAppServer per-model catalog, or the honest degraded
     /// "started but catalog unavailable" state (ADR-0096 D2 -- an old CLI /
     /// not logged in / RPC error degrades; only a spawn failure, a timeout,
     /// or the process dying mid-query fails outright). The catalog's supplier
     /// is the codex app-server wire ([`super::app_server`]) -- a PRIVATE
     /// protocol, not a reusable stream-format surface: every format brings
     /// its own wire definition, never inherits another's (issue #544).
-    CodexEventStream { outcome: ModelCatalogOutcome },
+    CodexAppServer { outcome: ModelCatalogOutcome },
     /// The ClaudeStreamJson per-model catalog, read off the stream-json
     /// control plane's `initialize` response (ADR-0097 Decision 5). Same
     /// degrade footing as the codex variant: an error control response
@@ -151,20 +151,11 @@ pub enum ProbeError {
 /// full OS pipe buffer and wedge until killed.
 pub fn spawn_child(spec: &AdapterSpec, binary: Option<&Path>) -> Result<ChildHandle, ProbeError> {
     let binary = binary.ok_or_else(|| ProbeError::NotDetected(spec.id.to_string()))?;
-    // probe_argv/stream_format invariant (issue #544, extended by ADR-0097,
-    // re-extended by ADR-0128): an adapter whose probe surface DIFFERS from
-    // the turn's argv must carry a dedicated probe argv -- today that is
-    // only codex (the `app-server` subcommand, a different channel than the
-    // turn's `exec --json`). ACP adapters reuse the turn argv, and since
-    // ADR-0128 folded the stream-json input face into the turn argv,
-    // claude-code does too (both surfaces speak the same control plane).
-    // Enforced at this single consumption point so a future spec that
-    // breaks the pairing fails fast under test instead of spawning the
-    // turn's argv and speaking the wrong protocol.
-    debug_assert_eq!(
-        spec.probe_argv.is_some(),
-        spec.stream_format == StreamFormat::CodexEventStream
-    );
+    // ADR-0162: every built-in adapter's probe shares its turn protocol
+    // surface (codex's app-server turn driver and probe both speak
+    // `app-server`). The optional `probe_argv` remains a forward reservation
+    // for a future adapter whose diagnostic surface differs from its turn
+    // argv; when present it takes precedence here.
     // Piped stderr (issue #542): the CLI's diagnostics (auth failure, startup
     // panic, version skew) land in the probe's failure detail instead of
     // vanishing into the packaged app's absent console. The turn engine's

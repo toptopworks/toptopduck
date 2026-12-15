@@ -46,7 +46,7 @@ pub(crate) const DEFAULT_NO_PROGRESS_CAP: Duration = Duration::from_secs(120);
 /// user-role, English, in-flight only -- every runtime injects it into the
 /// reopened request's prompt (the built-in loop as the reopened rig prompt,
 /// ACP as the same-session `session/prompt`, claude as the same-process
-/// stream-json user frame, codex as the `exec resume` prompt) and it lands
+/// stream-json user frame) and it lands
 /// nowhere else (no trace entry, no `recipe.json` record, no next-turn window
 /// assembly).
 pub(crate) const WINDOW_CONVERGENCE_NUDGE: &str = "You have reached the step budget for this window of the turn. Continue the task, but start consolidating: finish the current step and work toward your final answer.";
@@ -572,7 +572,7 @@ pub(crate) fn truncate_trace_excerpt(s: &str, max: usize) -> String {
 
 /// The model + thought-level catalog extracted from an ACP handshake's
 /// `config_options` (ADR-0095 Discovery Decision). Produced by the engine at
-/// the handshake boundary (per format: ACP extracts, CodexEventStream has
+/// the handshake boundary (per format: ACP extracts, CodexAppServer has
 /// none, ClaudeStreamJson reports the `system{init}` current model),
 /// returned to the frontend via `LoopOutcome.discovered_runtime`, and cached
 /// on the session for resume cold-start rendering. Pure serde data with its
@@ -666,7 +666,7 @@ pub struct LoopOutcome {
     pub trace: Vec<LoopRound>,
     /// The external runtime's discovered model / thought-level catalog
     /// (ADR-0095). `Some` only on the ACP path (handshake config_options
-    /// extraction); the built-in loop and the CodexEventStream path have no
+    /// extraction); the built-in loop and the CodexAppServer path have no
     /// discovery and carry `None` (the ClaudeStreamJson path reports the
     /// `system{init}` current model, ADR-0097) -- the Option distinguishes
     /// "this runtime does not support discovery" from "discovery found
@@ -674,7 +674,8 @@ pub struct LoopOutcome {
     pub discovered_runtime: Option<DiscoveredRuntime>,
     /// The turn's context-occupancy reading (ADR-0130): the last
     /// round-trip's context size, plus the window when the channel reported
-    /// one (ACP `usage_update`) or the stream's catalog stamp off the
+    /// one (ACP `usage_update`; codex `modelContextWindow`, ADR-0162) or
+    /// the stream's catalog stamp off the
     /// serving model found one (#1290, Decision 4 as calibrated) --
     /// `None` only on a catalog miss or an absent model.
     /// Occupancy channel, not

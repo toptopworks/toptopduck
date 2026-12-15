@@ -2140,9 +2140,9 @@ fn adapter_entry_wire_shape() {
             display_name: "codex".into(),
             detected: false,
             binary_path: None,
-            stream_format: StreamFormat::CodexEventStream,
+            stream_format: StreamFormat::CodexAppServer,
         },
-        r#"{"id":"codex","display_name":"codex","detected":false,"binary_path":null,"stream_format":"codex_event_stream"}"#,
+        r#"{"id":"codex","display_name":"codex","detected":false,"binary_path":null,"stream_format":"codex_app_server"}"#,
     );
     // ADR-0097: the third format tag the frontend's per-format dispatch
     // narrows on (the rename retired the `json_event_stream` tag -- old
@@ -2320,7 +2320,7 @@ fn probe_ok_wire_shape() {
         r#"{"kind":"acp","data":{"discovered":{"models":["fake-opus"],"current_model":"fake-opus","thought_levels":["low","high"],"current_thought_level":null,"model_config_id":"model","adapter_id":"gemini-cli"}}}"#,
     );
     assert_wire_out(
-        &ProbeOk::CodexEventStream {
+        &ProbeOk::CodexAppServer {
             outcome: ModelCatalogOutcome::Available {
                 models: vec![CatalogModel {
                     id: "gpt-5.2-codex".into(),
@@ -2331,15 +2331,15 @@ fn probe_ok_wire_shape() {
                 }],
             },
         },
-        r#"{"kind":"codex_event_stream","data":{"outcome":{"status":"available","models":[{"id":"gpt-5.2-codex","display_name":"GPT-5.2 Codex","is_default":true,"default_reasoning_effort":"medium","supported_reasoning_efforts":["low","medium"]}]}}}"#,
+        r#"{"kind":"codex_app_server","data":{"outcome":{"status":"available","models":[{"id":"gpt-5.2-codex","display_name":"GPT-5.2 Codex","is_default":true,"default_reasoning_effort":"medium","supported_reasoning_efforts":["low","medium"]}]}}}"#,
     );
     assert_wire_out(
-        &ProbeOk::CodexEventStream {
+        &ProbeOk::CodexAppServer {
             outcome: ModelCatalogOutcome::Unavailable {
                 detail: "model/list error: not logged in".into(),
             },
         },
-        r#"{"kind":"codex_event_stream","data":{"outcome":{"status":"unavailable","detail":"model/list error: not logged in"}}}"#,
+        r#"{"kind":"codex_app_server","data":{"outcome":{"status":"unavailable","detail":"model/list error: not logged in"}}}"#,
     );
     // ADR-0097: the claude-code control-plane catalog rides the SAME
     // per-model outcome shape under its own kind tag.

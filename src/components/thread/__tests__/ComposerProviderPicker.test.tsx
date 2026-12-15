@@ -171,7 +171,7 @@ function adapter(
 }
 
 function codexAdapter(id: string): AdapterEntry {
-  return { ...adapter(id), stream_format: "codex_event_stream" };
+  return { ...adapter(id), stream_format: "codex_app_server" };
 }
 
 // The probe-cache entry fixture for an ACP adapter (issue #537).
@@ -209,8 +209,8 @@ const CODEX_MODELS: CatalogModel[] = [
 function codexProbeEntry(models: CatalogModel[]): AdapterCatalogs {
   return {
     codex: {
-      probe_kind: "codex_event_stream",
-      outcome: { codex_event_stream: { models } },
+      probe_kind: "codex_app_server",
+      outcome: { codex_app_server: { models } },
       probed_at_millis: 0,
     },
   };
@@ -1316,7 +1316,7 @@ describe("ComposerProviderPicker posture menu writes (ADR-0095 in-session)", () 
 
   it("renders the per-model catalog from a claude_stream_json probe entry (issue #561 parity)", async () => {
     // The per-model dispatch enumerates claude_stream_json explicitly next
-    // to codex_event_stream; a field typo here would collapse claude-code
+    // to codex_app_server; a field typo here would collapse claude-code
     // users' posture menu into the static label with no test failing.
     vi.mocked(getSessionRuntime).mockResolvedValue({
       kind: "external",

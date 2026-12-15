@@ -69,8 +69,8 @@ const CODEX_MODELS: CatalogModel[] = [
 ];
 
 const CODEX_PROBE_ENTRY: AdapterCatalogEntry = {
-  probe_kind: "codex_event_stream",
-  outcome: { codex_event_stream: { models: CODEX_MODELS } },
+  probe_kind: "codex_app_server",
+  outcome: { codex_app_server: { models: CODEX_MODELS } },
   probed_at_millis: 0,
 };
 
@@ -129,7 +129,7 @@ describe("posture catalog priority chain (ADR-0096 D6)", () => {
   it("renders the per-model catalog from a per-model probe entry", () => {
     const out = derivePostureCatalog(
       reads({
-        activeAdapter: adapter("codex", "codex_event_stream"),
+        activeAdapter: adapter("codex", "codex_app_server"),
         activeAdapterId: "codex",
         discovered: null,
         probeEntry: CODEX_PROBE_ENTRY,
@@ -144,7 +144,7 @@ describe("posture catalog priority chain (ADR-0096 D6)", () => {
     // entry (probed before a format change) never feeds the per-model menu.
     const out = derivePostureCatalog(
       reads({
-        activeAdapter: adapter("codex", "codex_event_stream"),
+        activeAdapter: adapter("codex", "codex_app_server"),
         activeAdapterId: "codex",
         discovered: null,
         probeEntry: ACP_PROBE_ENTRY,
@@ -179,7 +179,7 @@ describe("posture catalog provenance note (issue #529)", () => {
   it("never flags a per-model adapter (its turns never replace the discovery cache)", () => {
     const out = derivePostureCatalog(
       reads({
-        activeAdapter: adapter("codex", "codex_event_stream"),
+        activeAdapter: adapter("codex", "codex_app_server"),
         activeAdapterId: "codex",
         discovered: { ...STAMPED_CATALOG, adapter_id: "qwen-code" },
         probeEntry: CODEX_PROBE_ENTRY,
