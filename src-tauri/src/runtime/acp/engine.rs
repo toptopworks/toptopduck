@@ -1545,13 +1545,14 @@ fn failed_row_faces(content: &[ToolCallContent]) -> (String, String) {
     }
 }
 
-/// Derive a (name, summary, summary_detail) triple from a tool call's title
-/// + id. The title is the human-readable description; the name keeps the
-/// 240-char excerpt cap while the summary uses the 512-char summary budget
-/// and its cut detail (the bridge's real tool name arrives MCP-side in
-/// slice 9b). Without a title the id stands in for both, bounded the same
-/// way (issue #629): the id rides the same IPC event + persisted recipe.
-/// This is the native-title arm of [`row_identity`] (issue #1222).
+/// Derive a (name, summary, summary_detail) triple from a tool call's
+/// title and id. The title is the human-readable description; the name
+/// keeps the 240-char excerpt cap while the summary uses the 512-char
+/// summary budget and its cut detail (the bridge's real tool name arrives
+/// MCP-side in slice 9b). Without a title the id stands in for both,
+/// bounded the same way (issue #629): the id rides the same IPC event and
+/// persisted recipe. This is the native-title arm of [`row_identity`]
+/// (issue #1222).
 fn name_summary(title: Option<&str>, id: &str) -> (String, String, Option<String>) {
     match title.filter(|t| !t.is_empty()) {
         Some(t) => bounded_name_summary(t),
