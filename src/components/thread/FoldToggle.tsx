@@ -91,7 +91,7 @@ export function FoldToggle({
       type="button"
       className={cn(
         hookClass,
-        "mt-0.5 flex flex-col items-stretch gap-0.5 text-sm text-muted-foreground hover:text-foreground",
+        "mt-0.5 flex flex-col items-stretch gap-0.5 text-left text-sm text-muted-foreground hover:text-foreground",
         className,
       )}
       aria-expanded={expanded}

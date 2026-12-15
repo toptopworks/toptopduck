@@ -377,7 +377,7 @@ impl LoopRuntime {
                     if let Some(termination) = abort {
                         *state.aborted.lock().expect("aborted lock poisoned") = Some(termination);
                     }
-                    let (_, operation_kind, summary, _, _) = classify_call(&call);
+                    let (_, operation_kind, summary, summary_detail, _) = classify_call(&call);
                     channel
                         .completed
                         .lock()
@@ -390,7 +390,8 @@ impl LoopRuntime {
                                 summary,
                                 truncate_trace_excerpt(&refusal, TRACE_EXCERPT_MAX),
                             )
-                            .with_failure_detail(&refusal),
+                            .with_failure_detail(&refusal)
+                            .with_summary_detail(summary_detail),
                         );
                     channel.recorded_calls.fetch_add(1, Ordering::SeqCst);
                     let result = crate::provider::tool_calling::ToolResult {

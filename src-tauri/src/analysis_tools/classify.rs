@@ -107,17 +107,20 @@ pub(crate) fn classify_call(
             let framed = format!("external tool `{other}` with {args_preview}");
             let summary =
                 crate::approval::truncate_summary(&framed, crate::approval::SUMMARY_MAX_CHARS);
-            // When either cap cut into the arguments (ADR-0146, issue
-            // #1370), the tail
-            // is invisible everywhere -- the trace keeps this same capped
-            // summary. The full JSON rides the gate as an expandable
-            // "arguments" param value (the "argv" param value's channel, issue
-            // #1195): the broadcast caps it at PARAM_VALUE_MAX_CHARS
-            // while the pending slot keeps the uncut original for the
-            // pending window's on-demand pull. Mounted only when a cap
-            // actually cut -- the predicate mirrors both cut decisions, so a
-            // long tool name that eats the frame budget mounts even when the
-            // args alone fit the preview cap.
+            // The trace expand block recovers the cut tail under the shared
+            // summary-detail discipline (ADR-0078, issue #1636): the full
+            // framed text bounded at the 4KB detail cap, on the same cut
+            // predicate as the 512-char summary.
+            let full_framed = format!("external tool `{other}` with {full_args}");
+            let summary_detail = summary_detail_for(&full_framed);
+            // The full JSON also rides the gate as an expandable "arguments"
+            // param value (the "argv" param value's channel, issue #1195):
+            // the broadcast caps it at PARAM_VALUE_MAX_CHARS while the
+            // pending slot keeps the uncut original for the pending window's
+            // on-demand pull. Mounted only when a cap actually cut -- the
+            // predicate mirrors both cut decisions, so a long tool name that
+            // eats the frame budget mounts even when the args alone fit the
+            // preview cap.
             let mut param_values = Vec::new();
             if args_preview.chars().count() < full_args.chars().count()
                 || summary.chars().count() < framed.chars().count()
@@ -127,7 +130,13 @@ pub(crate) fn classify_call(
                     content: full_args,
                 });
             }
-            (key, OperationKind::Network, summary, None, param_values)
+            (
+                key,
+                OperationKind::Network,
+                summary,
+                summary_detail,
+                param_values,
+            )
         }
     }
 }
@@ -205,13 +214,13 @@ mod tests {
         assert!(summary.ends_with("..."), "cut with the approval ellipsis");
     }
 
-    /// Issue #1636: a builtin call whose SQL exceeds the summary cap carries
-    /// the full model-emitted text as the classification's summary detail;
-    /// an uncut SQL and a field-absent (fallback) call carry none. The
-    /// external arm never carries one (its on-cut channel is the approval
-    /// param value, not the trace).
+    /// Issue #1636: a call whose argument summary is cut carries the full
+    /// model-emitted text as the classification's summary detail; an uncut
+    /// argument and a field-absent (fallback) call carry none. The external
+    /// arm's detail is the full framed argument text (the approval card
+    /// additionally receives the raw JSON param value).
     #[test]
-    fn classify_call_carries_summary_detail_only_for_a_cut_builtin_argument() {
+    fn classify_call_carries_summary_detail_for_cut_arguments() {
         let long_sql = format!("SELECT {} AS n", "x".repeat(600));
         let (_, _, summary, detail, _) = classify_call(&ToolUse {
             id: "tu_1".into(),
@@ -239,14 +248,18 @@ mod tests {
         });
         assert_eq!(detail, None, "the fallback arm carries no detail");
 
-        let (_, _, _, detail, _) = classify_call(&ToolUse {
+        let long_q = "z".repeat(600);
+        let (_, _, summary, detail, _) = classify_call(&ToolUse {
             id: "tu_4".into(),
             name: "mcp__github__search".into(),
-            input: json!({ "q": "z".repeat(600) }),
+            input: json!({ "q": long_q }),
         });
-        assert_eq!(
-            detail, None,
-            "the external arm's full args ride the approval param value, not the trace"
+        assert_eq!(summary.chars().count(), 512);
+        let detail = detail.expect("a cut external summary carries its detail");
+        assert!(detail.starts_with("external tool `mcp__github__search` with "));
+        assert!(
+            detail.contains(&long_q),
+            "the external detail carries the uncut argument JSON"
         );
     }
 

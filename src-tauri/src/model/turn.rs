@@ -669,8 +669,7 @@ pub enum TurnPhase {
         /// The FULL text behind a cut summary (issue #1636): carried at the
         /// started event too (the classification ran before dispatch), so a
         /// live row expands to the same text its completion will persist.
-        /// Absent on an ordinary call whose summary was not cut and on every
-        /// external-runtime face (their summaries are their own).
+        /// Absent on an ordinary call whose summary was not cut.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary_detail: Option<String>,
         /// The delegation task's full text (ADR-0135 Decision 3), present

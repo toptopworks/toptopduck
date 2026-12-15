@@ -1195,10 +1195,10 @@ pub(crate) struct ResolvedClassification<'a> {
     pub key: ToolKey,
     pub operation_kind: OperationKind,
     pub summary: String,
-    /// The full text behind a cut summary (issue #1636): `Some` only on the
-    /// builtin arm (an over-cap SQL / reference_name), `None` on the CLI and
-    /// external arms (their summaries are argv digests / framed previews
-    /// with their own on-cut channels).
+    /// The full text behind a cut summary (issue #1636): `Some` on the
+    /// builtin and external arms (an over-cap SQL / reference_name / framed
+    /// argument text), `None` on the CLI arm (its summary is an argv
+    /// digest whose on-cut channel is the approval param value).
     pub summary_detail: Option<String>,
     pub param_values: Vec<crate::approval::ParamValue>,
     /// The registration the call's name matched, for the dispatch arm;

@@ -54,6 +54,7 @@ use crate::contracts::loop_contract::{
 };
 use crate::contracts::progress::ProgressClock;
 use crate::model::{ThinkingTrace, TraceEntryView, TurnPhase};
+use crate::persistence::recipe::{summary_detail_for, truncate_trace_summary};
 use crate::runtime::acp::adapter::{
     extract_discovered_runtime, AdapterSpec, StreamFormat, MODEL_CATEGORY, THOUGHT_LEVEL_CATEGORY,
 };
@@ -1240,6 +1241,7 @@ struct PendingToolCall {
     name: String,
     operation_kind: OperationKind,
     summary: String,
+    summary_detail: Option<String>,
     content: Vec<ToolCallContent>,
     gateway: bool,
 }
@@ -1281,7 +1283,7 @@ impl Pump {
                 let gateway = title
                     .as_deref()
                     .is_some_and(|t| strip_gateway_rename(t).is_some());
-                let (name, summary, operation_kind) =
+                let (name, summary, operation_kind, summary_detail) =
                     row_identity(title.as_deref(), tool_call_id, *kind);
                 if !gateway {
                     on_phase(TurnPhase::ToolCallStarted {
@@ -1289,7 +1291,7 @@ impl Pump {
                         name: name.clone(),
                         operation_kind,
                         summary: summary.clone(),
-                        summary_detail: None,
+                        summary_detail: summary_detail.clone(),
                         task: None,
                     });
                 }
@@ -1300,6 +1302,7 @@ impl Pump {
                         &name,
                         operation_kind,
                         &summary,
+                        summary_detail.as_deref(),
                         content,
                         end,
                         gateway,
@@ -1312,6 +1315,7 @@ impl Pump {
                         name,
                         operation_kind,
                         summary,
+                        summary_detail,
                         content: content.clone(),
                         gateway,
                     });
@@ -1351,15 +1355,18 @@ impl Pump {
                             // plus the gateway ladder's badge.
                             match strip_gateway_rename(t) {
                                 Some(bare) => {
-                                    let (name, summary) = bounded_name_summary(bare);
+                                    let (name, summary, summary_detail) =
+                                        bounded_name_summary(bare);
                                     row.name = name;
                                     row.summary = summary;
+                                    row.summary_detail = summary_detail;
                                     row.operation_kind = gateway_tool_badge(bare);
                                 }
                                 None => {
-                                    let (name, summary) = bounded_name_summary(t);
+                                    let (name, summary, summary_detail) = bounded_name_summary(t);
                                     row.name = name;
                                     row.summary = summary;
+                                    row.summary_detail = summary_detail;
                                 }
                             }
                         }
@@ -1375,6 +1382,7 @@ impl Pump {
                                 &row.name,
                                 row.operation_kind,
                                 &row.summary,
+                                row.summary_detail.as_deref(),
                                 &row.content,
                                 end,
                                 row.gateway,
@@ -1441,6 +1449,7 @@ impl Pump {
                 &row.name,
                 row.operation_kind,
                 &row.summary,
+                row.summary_detail.as_deref(),
                 &row.content,
                 RowEnd::Unobserved,
                 row.gateway,
@@ -1457,6 +1466,7 @@ impl Pump {
         name: &str,
         operation_kind: OperationKind,
         summary: &str,
+        summary_detail: Option<&str>,
         content: &[ToolCallContent],
         end: RowEnd,
         gateway: bool,
@@ -1473,7 +1483,7 @@ impl Pump {
             // keeps it distinguishable from a real completion in the trace.
             RowEnd::Unobserved => (false, UNOBSERVED_EXCERPT.to_string(), String::new()),
         };
-        let entry = if success {
+        let base = if success {
             TraceEntry::succeeded(
                 tool_use_id.to_string(),
                 name.to_string(),
@@ -1491,6 +1501,7 @@ impl Pump {
             )
             .with_failure_detail(&failure_detail)
         };
+        let entry = base.with_summary_detail(summary_detail.map(str::to_string));
         // The gateway echo's completion is silent too (issue #1242): the
         // gateway serve emits the row's authoritative completed phase.
         if !gateway {
@@ -1500,12 +1511,22 @@ impl Pump {
     }
 }
 
-/// The bounded (name, summary) pair for a tool title: both ride the IPC
-/// event + the persisted recipe, so both carry the trace-excerpt cap (the
-/// name joins the summary's bounding in issue #629).
-fn bounded_name_summary(title: &str) -> (String, String) {
-    let bounded = truncate_trace_excerpt(title, TRACE_EXCERPT_MAX);
-    (bounded.clone(), bounded)
+/// The bounded tool name for a tool title: the name rides the IPC event +
+/// persisted recipe, so it keeps the trace-excerpt cap (issue #629).
+fn bounded_tool_name(title: &str) -> String {
+    truncate_trace_excerpt(title, TRACE_EXCERPT_MAX)
+}
+
+/// The bounded (name, summary, summary_detail) triple for a tool title: the
+/// name keeps the 240-char excerpt cap (issue #629), the summary uses the
+/// shared 512-char trace-summary budget, and a cut title carries its full
+/// text as the expand detail (ADR-0078, issue #1636).
+fn bounded_name_summary(title: &str) -> (String, String, Option<String>) {
+    (
+        bounded_tool_name(title),
+        truncate_trace_summary(title),
+        summary_detail_for(title),
+    )
 }
 
 /// A failed row's (anchor, detail) text pair (ADR-0078 + issue #1610): the
@@ -1524,13 +1545,15 @@ fn failed_row_faces(content: &[ToolCallContent]) -> (String, String) {
     }
 }
 
-/// Derive a (name, summary) pair from a tool call's title + id. The title is
-/// the human-readable description; we use its bounded excerpt for both (the
-/// bridge's real tool name arrives MCP-side in slice 9b). Without a title the
-/// id stands in for both, bounded the same way (issue #629): the id rides the
-/// same IPC event + persisted recipe. This is the native-title arm of
-/// [`row_identity`] (issue #1222).
-fn name_summary(title: Option<&str>, id: &str) -> (String, String) {
+/// Derive a (name, summary, summary_detail) triple from a tool call's
+/// title and id. The title is the human-readable description; the name
+/// keeps the 240-char excerpt cap while the summary uses the 512-char
+/// summary budget and its cut detail (the bridge's real tool name arrives
+/// MCP-side in slice 9b). Without a title the id stands in for both,
+/// bounded the same way (issue #629): the id rides the same IPC event and
+/// persisted recipe. This is the native-title arm of [`row_identity`]
+/// (issue #1222).
+fn name_summary(title: Option<&str>, id: &str) -> (String, String, Option<String>) {
     match title.filter(|t| !t.is_empty()) {
         Some(t) => bounded_name_summary(t),
         None => bounded_name_summary(id),
@@ -1572,7 +1595,7 @@ pub(super) fn gateway_tool_badge(name: &str) -> OperationKind {
     }
 }
 
-/// Derive a tool-call row's identity (name, summary, badge) from the wire's
+/// Derive a tool-call row's identity (name, summary, badge, cut detail) from the wire's
 /// title + id + kind. A gateway-routed call the CLI renamed (issue #1222)
 /// normalizes to the authoritative bare name: the name the gateway's own
 /// trace rows carry, so the settle merge's by-name pairing replaces this row
@@ -1581,23 +1604,23 @@ pub(super) fn gateway_tool_badge(name: &str) -> OperationKind {
 /// approximation caveat applies) -- the CLI's `kind` for a renamed MCP tool
 /// is its own guess -- and with no arguments on this wire the summary degrades to
 /// the bare name (single source; the row never renders bare). A native
-/// tool's title keeps the pre-#1222 shape ([`name_summary`]): bounded title
-/// for both name and summary, the wire kind's badge (Read default).
+/// tool's title keeps the pre-#1222 shape ([`name_summary`]): bounded name,
+/// summary and cut detail, the wire kind's badge (Read default).
 fn row_identity(
     title: Option<&str>,
     id: &str,
     kind: Option<wire::ToolKind>,
-) -> (String, String, OperationKind) {
+) -> (String, String, OperationKind, Option<String>) {
     let title = title.filter(|t| !t.is_empty());
     let Some(bare) = title.and_then(strip_gateway_rename) else {
-        let (name, summary) = name_summary(title, id);
+        let (name, summary, summary_detail) = name_summary(title, id);
         let operation_kind = kind
             .map(|k| k.to_operation_kind())
             .unwrap_or(OperationKind::Read);
-        return (name, summary, operation_kind);
+        return (name, summary, operation_kind, summary_detail);
     };
-    let (name, summary) = bounded_name_summary(bare);
-    (name, summary, gateway_tool_badge(bare))
+    let (name, summary, summary_detail) = bounded_name_summary(bare);
+    (name, summary, gateway_tool_badge(bare), summary_detail)
 }
 
 // ---------------------------------------------------------------------------
@@ -1698,7 +1721,7 @@ fn decide_permission(
     // holds for titles past the trace cap too -- the channels used to fork
     // there (raw name, wider 512-char summary).
     let display = strip_gateway_rename(&tool_name);
-    let (body_tool, body_summary) = bounded_name_summary(display.unwrap_or(tool_name.as_str()));
+    let (body_tool, body_summary, _) = bounded_name_summary(display.unwrap_or(tool_name.as_str()));
     let operation_kind = match display {
         Some(bare) => gateway_tool_badge(bare),
         None => params
@@ -1834,42 +1857,47 @@ mod tests {
     /// id when the title is missing / empty.
     #[test]
     fn name_summary_prefers_title_and_falls_back_to_id() {
-        let (name, summary) = name_summary(Some("explore SELECT 1"), "tc_1");
+        let (name, summary, detail) = name_summary(Some("explore SELECT 1"), "tc_1");
         assert_eq!(name, "explore SELECT 1");
         assert_eq!(summary, "explore SELECT 1");
+        assert_eq!(detail, None);
 
-        let (name, summary) = name_summary(Some(""), "tc_2");
+        let (name, summary, detail) = name_summary(Some(""), "tc_2");
         assert_eq!(name, "tc_2");
         assert_eq!(summary, "tc_2");
+        assert_eq!(detail, None);
 
-        let (name, _) = name_summary(None, "tc_3");
+        let (name, _, _) = name_summary(None, "tc_3");
         assert_eq!(name, "tc_3");
     }
 
-    /// A very long title is bounded to the trace-excerpt cap -- BOTH the
-    /// summary and the name (the name rides the IPC + persisted recipe, so
-    /// an unbounded title grows them too, issue #629).
+    /// A very long title is bounded: the name keeps the trace-excerpt cap
+    /// (it rides the IPC + persisted recipe, issue #629), the summary uses
+    /// the 512-char summary budget, and a cut summary carries the full title
+    /// as its expand detail (issue #1636).
     #[test]
     fn name_summary_bounds_a_long_title() {
-        let long = "x".repeat(TRACE_EXCERPT_MAX + 50);
-        let (name, summary) = name_summary(Some(&long), "tc");
-        assert!(summary.chars().count() <= TRACE_EXCERPT_MAX);
-        assert!(summary.ends_with('…'), "bounded summary ends with ellipsis");
-        assert!(name.chars().count() <= TRACE_EXCERPT_MAX);
+        let long = "x".repeat(600);
+        let (name, summary, detail) = name_summary(Some(&long), "tc");
+        assert_eq!(name.chars().count(), TRACE_EXCERPT_MAX);
         assert!(name.ends_with('…'), "bounded name ends with ellipsis");
+        assert_eq!(summary.chars().count(), 512);
+        assert!(summary.ends_with('…'), "bounded summary ends with ellipsis");
+        assert_eq!(detail.as_deref(), Some(long.as_str()));
         // The no-title fallback bounds the id the same way (issue #629): the
         // id rides the same IPC event + persisted recipe.
-        let (name, summary) = name_summary(None, &long);
-        assert!(summary.chars().count() <= TRACE_EXCERPT_MAX);
-        assert!(
-            summary.ends_with('…'),
-            "bounded id fallback ends with ellipsis"
-        );
-        assert!(name.chars().count() <= TRACE_EXCERPT_MAX);
+        let (name, summary, detail) = name_summary(None, &long);
+        assert_eq!(name.chars().count(), TRACE_EXCERPT_MAX);
         assert!(
             name.ends_with('…'),
             "bounded id fallback name ends with ellipsis"
         );
+        assert_eq!(summary.chars().count(), 512);
+        assert!(
+            summary.ends_with('…'),
+            "bounded id fallback summary ends with ellipsis"
+        );
+        assert_eq!(detail.as_deref(), Some(long.as_str()));
     }
 
     /// Issue #1222: a CLI's flattened gateway rename (`<server>_<tool>`) and
@@ -1883,10 +1911,11 @@ mod tests {
             "toptopduck-gateway_explore",
             "mcp__toptopduck-gateway__explore",
         ] {
-            let (name, summary, kind) =
+            let (name, summary, kind, detail) =
                 row_identity(Some(renamed), "tc_1", Some(wire::ToolKind::Execute));
             assert_eq!(name, "explore", "from {renamed}");
             assert_eq!(summary, "explore", "the summary degrades to the name");
+            assert_eq!(detail, None);
             assert_eq!(
                 kind,
                 OperationKind::Read,
@@ -1963,13 +1992,93 @@ mod tests {
         );
     }
 
+    /// The ACP summary-detail wiring (issue #1636): a long native title's
+    /// live ToolCallStarted and settled row both carry the bounded full text
+    /// beside the 512-char summary head.
+    #[test]
+    fn finalize_row_carries_the_title_summary_detail() {
+        let title = "t".repeat(600);
+        let mut pump = fold_pump();
+        let mut phases = Vec::new();
+        pump.fold_update(
+            &SessionUpdate::ToolCall {
+                tool_call_id: "tc_10".into(),
+                title: Some(title.clone()),
+                status: wire::ToolCallStatus::Completed,
+                kind: Some(wire::ToolKind::Execute),
+                content: Vec::new(),
+            },
+            &mut |p| phases.push(p),
+        );
+        assert!(matches!(
+            &phases[0],
+            TurnPhase::ToolCallStarted { summary, summary_detail: Some(detail), .. }
+                if summary.chars().count() == 512 && detail == &title
+        ));
+        let rounds = pump.tracker.settle_rounds(&Termination::Cancelled);
+        let entry = &rounds[0].calls[0];
+        assert_eq!(entry.summary.chars().count(), 512);
+        assert_eq!(entry.summary_detail.as_deref(), Some(title.as_str()));
+    }
+
+    /// The late-title and drain paths also carry the cut title's detail.
+    #[test]
+    fn late_title_and_drain_carry_summary_detail() {
+        let title = "t".repeat(600);
+        let mut pump = fold_pump();
+        let mut phases = Vec::new();
+        pump.fold_update(
+            &SessionUpdate::ToolCall {
+                tool_call_id: String::new(),
+                title: None,
+                status: wire::ToolCallStatus::Pending,
+                kind: Some(wire::ToolKind::Execute),
+                content: Vec::new(),
+            },
+            &mut |p| phases.push(p),
+        );
+        pump.fold_update(
+            &SessionUpdate::ToolCallUpdate {
+                tool_call_id: String::new(),
+                status: Some(wire::ToolCallStatus::Completed),
+                title: Some(title.clone()),
+                content: Vec::new(),
+            },
+            &mut |p| phases.push(p),
+        );
+        let rounds = pump.tracker.settle_rounds(&Termination::Cancelled);
+        assert_eq!(
+            rounds[0].calls[0].summary_detail.as_deref(),
+            Some(title.as_str())
+        );
+
+        let drain_title = "d".repeat(600);
+        let mut pump = fold_pump();
+        pump.fold_update(
+            &SessionUpdate::ToolCall {
+                tool_call_id: "tc_drain".into(),
+                title: Some(drain_title.clone()),
+                status: wire::ToolCallStatus::Pending,
+                kind: Some(wire::ToolKind::Execute),
+                content: Vec::new(),
+            },
+            &mut |_| {},
+        );
+        pump.drain_unobserved(&mut |_| {});
+        let rounds = pump.tracker.settle_rounds(&Termination::Cancelled);
+        assert_eq!(
+            rounds[0].calls[0].summary_detail.as_deref(),
+            Some(drain_title.as_str())
+        );
+    }
+
     /// A namespaced external handle under the rename keeps its namespaced
     /// remainder (the gateway records those rows under the same handle) and
     /// takes the Network badge; a title that is only the server name, or the
     /// decoration with nothing under it, stays untouched.
     #[test]
     fn row_identity_strips_only_a_true_gateway_rename() {
-        let (name, _, kind) = row_identity(
+        let (name, _, kind, _) = row_identity(
             Some("toptopduck-gateway_mcp__duckdb__query_snapshot"),
             "tc_1",
             None,
@@ -1978,7 +2087,7 @@ mod tests {
         assert_eq!(kind, OperationKind::Network);
 
         for native in ["toptopduck-gateway", "toptopduck-gateway_", "bash ls"] {
-            let (name, _, kind) = row_identity(Some(native), "tc_2", Some(wire::ToolKind::Edit));
+            let (name, _, kind, _) = row_identity(Some(native), "tc_2", Some(wire::ToolKind::Edit));
             assert_eq!(name, native, "a non-rename title stays verbatim");
             assert_eq!(kind, OperationKind::Write, "the wire kind keeps deciding");
         }
@@ -3035,7 +3144,7 @@ mod tests {
         assert!(matches!(outcome, RequestPermissionOutcome::Selected { .. }));
         let body = sink.last_request.lock().unwrap();
         let body = body.as_ref().expect("request was emitted");
-        let (row_name, row_summary, _) =
+        let (row_name, row_summary, _, _) =
             row_identity(Some(title.as_str()), "tc_1", Some(wire::ToolKind::Execute));
         assert_eq!(body.tool, row_name, "the card name matches the trace row's");
         assert_eq!(
@@ -3043,9 +3152,10 @@ mod tests {
             "the card summary matches the trace row's"
         );
         assert!(
-            body.summary.chars().count() <= TRACE_EXCERPT_MAX,
-            "the card body rides the trace cap: {} > {TRACE_EXCERPT_MAX}",
-            body.summary.chars().count()
+            body.summary.chars().count() <= crate::approval::SUMMARY_MAX_CHARS,
+            "the card body rides the summary budget: {} > {}",
+            body.summary.chars().count(),
+            crate::approval::SUMMARY_MAX_CHARS
         );
     }
 

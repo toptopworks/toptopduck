@@ -54,8 +54,8 @@ use crate::analysis_tools::classify_call;
 use crate::approval::OperationKind;
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::{
-    derived_step_ceiling, truncate_trace_excerpt, LoopOutcome, LoopRound, Termination, TraceEntry,
-    MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX, WINDOW_CONVERGENCE_NUDGE,
+    derived_step_ceiling, LoopOutcome, LoopRound, Termination, TraceEntry, MAX_WINDOW_RESUMES,
+    WINDOW_CONVERGENCE_NUDGE,
 };
 use crate::contracts::progress::ProgressClock;
 use crate::model::{TraceEntryView, TurnPhase};
@@ -683,6 +683,9 @@ struct PendingClaudeCall {
     name: String,
     operation_kind: OperationKind,
     summary: String,
+    /// The full text behind a cut summary (issue #1636), carried through
+    /// from the classification so the row's expand block can recover it.
+    summary_detail: Option<String>,
     /// A gateway-routed echo (issue #1242): the gateway serve emits the
     /// row's live phases itself, so every fold-side emission is suppressed
     /// (the fold still lands -- the settle merge's anchor).
@@ -905,19 +908,18 @@ impl ClaudePump {
                     .find_map(|prefix| name.strip_prefix(prefix))
                     .filter(|bare| !bare.is_empty());
                 let bare = gateway_bare.unwrap_or(name.as_str());
-                let (_, operation_kind, summary, _, _) = classify_call(&ToolUse {
+                let (_, operation_kind, summary, summary_detail, _) = classify_call(&ToolUse {
                     id: id.clone(),
                     name: bare.to_string(),
                     input,
                 });
-                let summary = truncate_trace_excerpt(&summary, TRACE_EXCERPT_MAX);
                 if gateway_bare.is_none() {
                     on_phase(TurnPhase::ToolCallStarted {
                         id: None,
                         name: bare.to_string(),
                         operation_kind,
                         summary: summary.clone(),
-                        summary_detail: None,
+                        summary_detail: summary_detail.clone(),
                         task: None,
                     });
                 }
@@ -927,6 +929,7 @@ impl ClaudePump {
                     name: bare.to_string(),
                     operation_kind,
                     summary,
+                    summary_detail,
                     gateway: gateway_bare.is_some(),
                 });
                 None
@@ -1024,7 +1027,8 @@ impl ClaudePump {
                 row.summary.clone(),
                 UNOBSERVED_EXCERPT,
             ),
-        };
+        }
+        .with_summary_detail(row.summary_detail.clone());
         // The gateway echo's completion is silent too (issue #1242): the
         // gateway serve emits the row's authoritative completed phase.
         if !gateway {
@@ -1841,6 +1845,43 @@ mod tests {
         assert!(
             !rounds[0].calls[0].success,
             "the unobserved drain lands the honest failed marker"
+        );
+    }
+
+    /// Issue #1636: the Claude fold carries classify_call's summary_detail
+    /// through both the live ToolCallStarted and the settled row, with the
+    /// summary bounded at the shared 512-char budget (not the 240 excerpt cap).
+    #[test]
+    fn tool_summary_detail_rides_live_phase_and_settled_row() {
+        let mut pump = pump_with_bridge();
+        let mut phases = Vec::new();
+        let sql = format!("SELECT {} AS n", "x".repeat(600));
+        pump.fold(
+            ClaudeEvent::ToolUse {
+                id: "tu_detail".into(),
+                name: "explore".into(),
+                input: serde_json::json!({ "sql": sql }),
+            },
+            &mut |p| phases.push(p),
+        );
+        pump.fold(
+            ClaudeEvent::ToolResult {
+                id: "tu_detail".into(),
+                success: true,
+            },
+            &mut |p| phases.push(p),
+        );
+        assert!(matches!(
+            &phases[0],
+            TurnPhase::ToolCallStarted { summary, summary_detail: Some(detail), .. }
+                if summary.chars().count() == 512 && detail == &sql
+        ));
+        let rounds = pump
+            .tracker
+            .settle_rounds(&Termination::Text(String::new()));
+        assert_eq!(
+            rounds[0].calls[0].summary_detail.as_deref(),
+            Some(sql.as_str())
         );
     }
 
