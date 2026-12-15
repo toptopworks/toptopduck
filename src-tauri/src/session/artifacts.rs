@@ -27,6 +27,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -243,7 +244,13 @@ pub(crate) fn scan_reply_text(text: &str) -> Vec<String> {
     let mut wrapped: Vec<std::ops::Range<usize>> = Vec::new();
     for caps in MD_LINK.captures_iter(text) {
         wrapped.push(caps.get(0).expect("md-link match").range());
-        push(caps.get(1).expect("md-link capture").as_str());
+        // Markdown link targets are URIs: external CLIs percent-encode
+        // non-ASCII file names (`Android%E6%B8%B8...html`), so decode
+        // before the whitelist and settle existence checks -- the raw
+        // target names no file on disk.
+        let target = caps.get(1).expect("md-link capture").as_str();
+        let decoded = percent_decode_str(target).decode_utf8_lossy();
+        push(&decoded);
     }
     for caps in QUOTED.captures_iter(text) {
         let span = caps.get(0).expect("quoted match").range();
@@ -424,6 +431,31 @@ mod tests {
             "输出在 C:\\Users\\me\\Documents\\报告.html，附 readout.pdfx（非白名单）。",
         );
         assert_eq!(hits, vec!["C:\\Users\\me\\Documents\\报告.html"]);
+    }
+
+    /// Markdown link targets arrive URI-encoded from external CLIs (CJK
+    /// file names): the scan decodes them so the settle existence check
+    /// sees the real on-disk name.
+    #[test]
+    fn scan_decodes_percent_encoded_markdown_link_targets() {
+        let hits = scan_reply_text(
+            "点击打开[完整分析报告](C:/ws/Android%E6%B8%B8%E6%88%8F%E6%A6%9C%E5%8D%95%E5%88%86%E6%9E%90%E6%8A%A5%E5%91%8A.html)",
+        );
+        assert_eq!(hits, vec!["C:/ws/Android游戏榜单分析报告.html"]);
+    }
+
+    #[test]
+    fn settle_manifest_decodes_percent_encoded_markdown_link_hits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path();
+        let name = "Android游戏榜单分析报告.html";
+        std::fs::write(cwd.join(name), "<html/>").expect("write");
+        let encoded =
+            "Android%E6%B8%B8%E6%88%8F%E6%A6%9C%E5%8D%95%E5%88%86%E6%9E%90%E6%8A%A5%E5%91%8A.html";
+        let manifest = settle_manifest(&[], &format!("[报告]({encoded})"), cwd);
+        assert_eq!(manifest.len(), 1);
+        assert_eq!(manifest[0].file_name, name);
+        assert!(manifest[0].path.ends_with(name));
     }
 
     #[test]

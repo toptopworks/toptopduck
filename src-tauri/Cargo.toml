@@ -197,6 +197,11 @@ tar = "0.4"
 # payload; reqwest's `Response::chunk` yields it). A transitive dep of the
 # reqwest/rustls graph, declared explicitly since the transport names it.
 bytes = "1"
+# Percent-decoding for markdown link targets in the turn-artifact scan
+# (external CLIs URI-encode non-ASCII file names inside `[label](href)`).
+# Already in the tree transitively via `url`; declared directly so the
+# decoder is not hand-rolled.
+percent-encoding = "2"
 # URL parsing for the provider base_url scheme check (issue #244). `url::Url::parse`
 # rejects malformed / scheme-less base_urls and exposes the scheme so the provider
 # can admit only `http`/`https`, ruling out `file:` and other exfiltration vectors
