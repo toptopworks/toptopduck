@@ -5774,6 +5774,7 @@ dependencies = [
  "libc",
  "log",
  "mockito",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rig-agent",
