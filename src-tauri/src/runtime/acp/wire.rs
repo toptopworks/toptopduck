@@ -451,10 +451,9 @@ impl ToolKind {
 
 /// `session/request_permission` params. The agent asks the client to authorize a
 /// tool call. ADR-0081 maps this to the gateway policy via
-/// [`crate::approval::classify`]: the engine selects an auto-permitted
-/// option, or fail-fasts (rejects / cancels) when none is selectable -- ACP
-/// carries no interactive confirmation channel (that path is the MCP-side
-/// approval card, ADR-0080).
+/// [`crate::approval::classify`]: an auto-permitted option is selected
+/// immediately; a `NeedsApproval` call parks on the in-flow approval card
+/// (ADR-0081 calibration, issue #1502).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestPermissionParams {
@@ -470,12 +469,17 @@ pub struct RequestPermissionResult {
 }
 
 /// The tool-call descriptor a permission request carries. A subset of the full
-/// [`SessionUpdate::ToolCall`] shape -- only the fields the engine reads
-/// (title + kind + id) to derive a [`crate::approval::ToolKey`].
+/// [`SessionUpdate::ToolCall`] shape -- the fields the engine reads to derive a
+/// [`crate::approval::ToolKey`] + the card body. `name` is the ACP adapter's
+/// extension carrying the stable tool name (opencode sends it alongside a
+/// human/argument-shaped `title`); a missing `name` falls back to `title` /
+/// `tool_call_id` (issue #1502).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionToolCall {
     pub tool_call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

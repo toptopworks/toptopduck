@@ -691,14 +691,153 @@ fn play_scenario(
             notify(out, agent_message("I can't do that"));
             respond_prompt(out, &id, StopReason::Refusal);
         }
-        "permission" => {
+        "permission" | "permission_no_always" | "permission_reject_only" => {
             // Ask the client for permission; the engine's policy decides.
             let req_id = RequestId::Num(100);
-            request_permission(out, &req_id, "bash ls", ToolKind::Execute);
-            // Read the client's response (drain until the matching id).
-            drain_until_response(reader, &req_id, cancel_seen);
-            notify(out, agent_message("done"));
-            respond_prompt(out, &id, StopReason::EndTurn);
+            let options = match scenario {
+                "permission_no_always" => permission_options(false),
+                "permission_reject_only" => vec![PermissionOption {
+                    id: "reject_once".into(),
+                    label: "Reject".into(),
+                    kind: Some(PermissionOptionKind::RejectOnce),
+                }],
+                _ => permission_options(true),
+            };
+            request_permission(
+                out,
+                &req_id,
+                "perm_1",
+                Some("bash"),
+                "bash ls",
+                ToolKind::Execute,
+                options,
+            );
+            finish_permission_turn(out, &id, reader, &req_id, cancel_seen);
+        }
+        // Issue #1502: after the card is answered the agent stalls -- the
+        // watchdog must resume counting once the freeze guard drops.
+        "permission_then_stall" => {
+            let req_id = RequestId::Num(100);
+            request_permission(
+                out,
+                &req_id,
+                "perm_1",
+                Some("bash"),
+                "bash ls",
+                ToolKind::Execute,
+                permission_options(true),
+            );
+            let _ = drain_until_response(reader, &req_id, cancel_seen);
+            loop {
+                if *cancel_seen {
+                    respond_prompt(out, &id, StopReason::Cancelled);
+                    return;
+                }
+                if drain_once(reader, cancel_seen) {
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        // Issue #1502: a gated builtin meta-tool arrives on the handshake
+        // exactly like an external tool; the engine decides between auto-allow
+        // and the in-flow card through the same policy.
+        "permission_gated" => {
+            let req_id = RequestId::Num(100);
+            request_permission(
+                out,
+                &req_id,
+                "perm_gated",
+                Some("create_skill"),
+                "mcp__toptopduck-gateway__create_skill",
+                ToolKind::Other,
+                permission_options(true),
+            );
+            finish_permission_turn(out, &id, reader, &req_id, cancel_seen);
+        }
+        // Issue #1502: two permission requests while the first is parked --
+        // the second must be refused immediately with a Cancelled outcome and
+        // leave the first card valid.
+        "permission_twice" => {
+            let first = RequestId::Num(100);
+            let second = RequestId::Num(101);
+            request_permission(
+                out,
+                &first,
+                "perm_1",
+                Some("bash"),
+                "bash ls",
+                ToolKind::Execute,
+                permission_options(true),
+            );
+            request_permission(
+                out,
+                &second,
+                "perm_2",
+                Some("bash"),
+                "bash ls again",
+                ToolKind::Execute,
+                permission_options(true),
+            );
+            let first_v = serde_json::to_value(&first).unwrap();
+            let second_v = serde_json::to_value(&second).unwrap();
+            let mut seen_first = false;
+            let mut seen_second = false;
+            let mut line = String::new();
+            while !(seen_first && seen_second) {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim_end()) else {
+                    continue;
+                };
+                if v.get("method").and_then(serde_json::Value::as_str) == Some("session/cancel") {
+                    *cancel_seen = true;
+                    continue;
+                }
+                if v.get("method").is_some() {
+                    continue;
+                }
+                let outcome = v
+                    .pointer("/result/outcome/type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let option = v
+                    .pointer("/result/outcome/optionId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let id_v = v.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                if id_v == first_v {
+                    trace_line(&format!("PERMISSION_RESPONSE[first]={outcome}:{option}"));
+                    seen_first = true;
+                }
+                if id_v == second_v {
+                    trace_line(&format!("PERMISSION_RESPONSE[second]={outcome}:{option}"));
+                    seen_second = true;
+                }
+            }
+            if *cancel_seen {
+                respond_prompt(out, &id, StopReason::Cancelled);
+            } else {
+                notify(out, agent_message("done"));
+                respond_prompt(out, &id, StopReason::EndTurn);
+            }
+        }
+        // Issue #1502: the agent asks permission then dies -- stdout EOF while
+        // the card is parked settles the card abandoned and fails the turn.
+        "permission_disconnect" => {
+            let req_id = RequestId::Num(100);
+            request_permission(
+                out,
+                &req_id,
+                "perm_1",
+                Some("bash"),
+                "bash ls",
+                ToolKind::Execute,
+                permission_options(true),
+            );
+            std::process::exit(0);
         }
         "stuck" => {
             // Never produce a prompt response; wait for the engine's wall-clock
@@ -1306,29 +1445,80 @@ fn tool_call_start_failed(id: &str, title: &str, kind: ToolKind, err: &str) -> S
     }
 }
 
-fn request_permission(out: &mut std::io::Stdout, req_id: &RequestId, title: &str, kind: ToolKind) {
+fn permission_options(allow_always: bool) -> Vec<PermissionOption> {
+    let mut options = vec![PermissionOption {
+        id: "allow_once".into(),
+        label: "Allow once".into(),
+        kind: Some(PermissionOptionKind::AllowOnce),
+    }];
+    if allow_always {
+        options.push(PermissionOption {
+            id: "allow_always".into(),
+            label: "Always allow".into(),
+            kind: Some(PermissionOptionKind::AllowAlways),
+        });
+    }
+    options.push(PermissionOption {
+        id: "reject_once".into(),
+        label: "Reject".into(),
+        kind: Some(PermissionOptionKind::RejectOnce),
+    });
+    options
+}
+
+/// Drain the permission response, trace its outcome, then end the prompt
+/// cooperatively (Cancelled when the engine refused/cancelled, else EndTurn).
+fn finish_permission_turn(
+    out: &mut std::io::Stdout,
+    prompt_id: &RequestId,
+    reader: &mut BufReader<std::io::StdinLock<'_>>,
+    req_id: &RequestId,
+    cancel_seen: &mut bool,
+) {
+    let response = drain_until_response(reader, req_id, cancel_seen);
+    let outcome_type = response
+        .as_ref()
+        .and_then(|v| v.pointer("/result/outcome/type"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    trace_line(&format!("ACP_FAKE_PERMISSION_OUTCOME={outcome_type}"));
+    if let Some(option) = response
+        .as_ref()
+        .and_then(|v| v.pointer("/result/outcome/optionId"))
+        .and_then(serde_json::Value::as_str)
+    {
+        trace_line(&format!("ACP_FAKE_PERMISSION_OPTION={option}"));
+    }
+    if outcome_type == "cancelled" || *cancel_seen {
+        respond_prompt(out, prompt_id, StopReason::Cancelled);
+    } else {
+        notify(out, agent_message("done"));
+        respond_prompt(out, prompt_id, StopReason::EndTurn);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_permission(
+    out: &mut std::io::Stdout,
+    req_id: &RequestId,
+    tool_call_id: &str,
+    name: Option<&str>,
+    title: &str,
+    kind: ToolKind,
+    options: Vec<PermissionOption>,
+) {
     let req = wire::Request::new(
         req_id.clone(),
         "session/request_permission",
         RequestPermissionParams {
             session_id: "fake-session".into(),
             tool_call: PermissionToolCall {
-                tool_call_id: "perm_1".into(),
+                tool_call_id: tool_call_id.into(),
+                name: name.map(str::to_owned),
                 title: Some(title.into()),
                 kind: Some(kind),
             },
-            options: vec![
-                PermissionOption {
-                    id: "allow_once".into(),
-                    label: "Allow once".into(),
-                    kind: Some(PermissionOptionKind::AllowOnce),
-                },
-                PermissionOption {
-                    id: "reject_once".into(),
-                    label: "Reject".into(),
-                    kind: Some(PermissionOptionKind::RejectOnce),
-                },
-            ],
+            options,
         },
     );
     write_line(out, &req);
@@ -1373,18 +1563,19 @@ fn parse_id(v: &Option<serde_json::Value>) -> RequestId {
 
 /// Block reading lines until a response matching `req_id` arrives (the
 /// permission scenario's wait for the client's decision). Sets `cancel_seen`
-/// if a session/cancel notification passes through.
+/// if a session/cancel notification passes through. Returns the matching
+/// response line when one arrived before EOF.
 fn drain_until_response(
     reader: &mut BufReader<std::io::StdinLock<'_>>,
     req_id: &RequestId,
     cancel_seen: &mut bool,
-) {
+) -> Option<serde_json::Value> {
     let target = serde_json::to_value(req_id).unwrap_or(serde_json::Value::Null);
     let mut line = String::new();
     loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
+            return None;
         }
         let v: serde_json::Value = match serde_json::from_str(line.trim_end()) {
             Ok(v) => v,
@@ -1394,7 +1585,7 @@ fn drain_until_response(
             *cancel_seen = true;
         }
         if v.get("id") == Some(&target) && v.get("method").is_none() {
-            return;
+            return Some(v);
         }
     }
 }

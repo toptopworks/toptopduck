@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use toptopduck_lib::approval::{
-    ApprovalResponse, ApprovalSink, ApprovalState, AuthMode, OperationKind,
+    ApprovalResponse, ApprovalSink, ApprovalState, AuthMode, OperationKind, RespondError, ToolKey,
 };
 use toptopduck_lib::cancel::CancelToken;
 use toptopduck_lib::contracts::loop_contract::{DiscoveredRuntime, LoopOutcome, Termination};
@@ -57,12 +57,18 @@ fn engine(cancel: Arc<CancelToken>, step_cap: u32) -> AcpEngine {
 #[derive(Default)]
 struct RecordingSink {
     requests: std::sync::Mutex<Vec<String>>,
+    request_ids: std::sync::Mutex<Vec<String>>,
     resolved: std::sync::Mutex<Vec<ApprovalResponse>>,
+    abandoned: std::sync::atomic::AtomicUsize,
 }
 
 impl ApprovalSink for RecordingSink {
     fn emit_request(&self, body: &toptopduck_lib::approval::ApprovalRequestBody) {
         self.requests.lock().unwrap().push(body.tool.clone());
+        self.request_ids
+            .lock()
+            .unwrap()
+            .push(body.request_id.clone());
     }
     fn emit_resolved(
         &self,
@@ -70,6 +76,10 @@ impl ApprovalSink for RecordingSink {
         response: ApprovalResponse,
     ) {
         self.resolved.lock().unwrap().push(response);
+    }
+    fn emit_abandoned(&self, _body: &toptopduck_lib::approval::ApprovalRequestBody) {
+        self.abandoned
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1083,23 +1093,401 @@ fn permission_under_no_confirmation_allows() {
     );
 }
 
-/// A permission handshake under per-call + untrusted: fail-fast deny (the
-/// engine selects the reject option so the agent self-corrects, ADR-0077).
+/// Answer the first approval card that surfaces, optionally after a delay.
+fn respond_when_requested(
+    approval: Arc<ApprovalState>,
+    sink: Arc<RecordingSink>,
+    response: ApprovalResponse,
+    delay: std::time::Duration,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let id = sink.request_ids.lock().unwrap().last().cloned();
+            if let Some(id) = id {
+                std::thread::sleep(delay);
+                let uuid = uuid::Uuid::parse_str(&id).expect("card request id is a UUID");
+                approval.respond(uuid, response).expect("respond ok");
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "approval card never surfaced"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    })
+}
+
+/// Run one parked-permission scenario: spawn the engine against the fake CLI,
+/// answer its first card with `response` after `delay`, and return the
+/// observable record. Holds ENV_LOCK for the whole turn.
+fn run_permission_scenario(
+    scenario: &str,
+    response: ApprovalResponse,
+    delay: std::time::Duration,
+    no_progress_cap: std::time::Duration,
+) -> (
+    LoopOutcome,
+    Arc<RecordingSink>,
+    Arc<ApprovalState>,
+    TraceFile,
+    std::time::Duration,
+) {
+    let cancel = Arc::new(CancelToken::new());
+    let eng = AcpEngine::new(gemini_cli(), cancel).with_caps(24, Some(no_progress_cap));
+    let approval = Arc::new(ApprovalState::new()); // PerCall, empty trust
+    let sink = Arc::new(RecordingSink::default());
+    let trace = TraceFile::new();
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ACP_FAKE_SCENARIO", scenario);
+    std::env::set_var("ACP_FAKE_TRACE_FILE", &trace.path);
+    let responder =
+        respond_when_requested(Arc::clone(&approval), Arc::clone(&sink), response, delay);
+    let start = std::time::Instant::now();
+    let outcome = eng.run(&input(), &fake_cli(), &approval, &*sink, |_| {});
+    let elapsed = start.elapsed();
+    responder.join().expect("responder thread");
+    (outcome, sink, approval, trace, elapsed)
+}
+
+/// Issue #1502: per-call + untrusted parks on the in-flow card; AllowOnce
+/// answers with the `allow_once` option, completes the turn, and mints no
+/// session trust.
 #[test]
-fn permission_under_per_call_untrusted_fail_fast_denies() {
+fn permission_per_call_parks_and_allow_once_allows() {
+    let (outcome, sink, approval, trace, _) = run_permission_scenario(
+        "permission",
+        ApprovalResponse::AllowOnce,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(10),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::Text(_)),
+        "AllowOnce lets the turn finish: {:?}",
+        outcome.termination
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::AllowOnce]
+    );
+    assert_eq!(sink.request_ids.lock().unwrap().len(), 1);
+    assert!(
+        trace
+            .read_all()
+            .contains("ACP_FAKE_PERMISSION_OPTION=allow_once"),
+        "the agent received the allow_once option: {}",
+        trace.read_all()
+    );
+    assert!(
+        approval.trust_list().is_empty(),
+        "AllowOnce does not mint session trust"
+    );
+}
+
+/// Issue #1502: AlwaysAllow mints the stable tool key (`name`, not the
+/// path-shaped `title`) into session trust and answers with the preferred
+/// `allow_always` option.
+#[test]
+fn permission_always_allow_mints_session_trust() {
+    let (outcome, sink, approval, trace, _) = run_permission_scenario(
+        "permission",
+        ApprovalResponse::AlwaysAllow,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(10),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::Text(_)),
+        "AlwaysAllow lets the turn finish: {:?}",
+        outcome.termination
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::AlwaysAllow]
+    );
+    assert_eq!(
+        approval.trust_list(),
+        vec![ToolKey::external("gemini-cli", "bash")],
+        "the stable toolCall.name is the trust key"
+    );
+    assert!(
+        trace
+            .read_all()
+            .contains("ACP_FAKE_PERMISSION_OPTION=allow_always"),
+        "the agent received the allow_always option: {}",
+        trace.read_all()
+    );
+}
+
+/// Issue #1502: Deny selects the reject option, resolves the card as a
+/// denial, and mints no trust.
+#[test]
+fn permission_deny_rejects_without_minting_trust() {
+    let (outcome, sink, approval, trace, _) = run_permission_scenario(
+        "permission",
+        ApprovalResponse::Deny,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(10),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::Text(_)),
+        "the agent self-corrects after the deny: {:?}",
+        outcome.termination
+    );
+    assert_eq!(*sink.resolved.lock().unwrap(), vec![ApprovalResponse::Deny]);
+    assert!(approval.trust_list().is_empty());
+    assert!(
+        trace
+            .read_all()
+            .contains("ACP_FAKE_PERMISSION_OPTION=reject_once"),
+        "the agent received the reject option: {}",
+        trace.read_all()
+    );
+}
+
+/// Issue #1502: a gated builtin (`create_skill`) arriving on the handshake
+/// parks on the same in-flow card instead of fail-fast.
+#[test]
+fn permission_gated_builtin_parks_on_card() {
+    let (outcome, sink, approval, _trace, _) = run_permission_scenario(
+        "permission_gated",
+        ApprovalResponse::AllowOnce,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(10),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::Text(_)),
+        "gated builtin answered on the card: {:?}",
+        outcome.termination
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::AllowOnce]
+    );
+    assert!(
+        sink.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "create_skill"),
+        "the card surfaced the builtin tool"
+    );
+    assert!(approval.trust_list().is_empty());
+}
+
+/// Issue #1502: upstream EOF while the card is parked settles the card as
+/// abandoned (not a denial) and fails the turn instead of hanging.
+#[test]
+fn permission_parked_disconnect_abandons_card_and_fails_turn() {
     let cancel = Arc::new(CancelToken::new());
     let eng = engine(Arc::clone(&cancel), 24);
     let approval = ApprovalState::new(); // PerCall, empty trust
     let sink = RecordingSink::default();
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("ACP_FAKE_SCENARIO", "permission");
-    eng.run(&input(), &fake_cli(), &approval, &sink, |_| {});
+    std::env::set_var("ACP_FAKE_SCENARIO", "permission_disconnect");
+    let outcome = eng.run(&input(), &fake_cli(), &approval, &sink, |_| {});
     assert!(
-        sink.resolved
-            .lock()
-            .unwrap()
-            .contains(&ApprovalResponse::Deny),
-        "fail-fast emits a Deny resolved event"
+        matches!(&outcome.termination, Termination::Runtime(msg) if msg.contains("closed stdout")),
+        "upstream EOF fails the turn: {:?}",
+        outcome.termination
+    );
+    assert_eq!(
+        sink.abandoned.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the card settles abandoned, not denied"
+    );
+    assert!(
+        sink.resolved.lock().unwrap().is_empty(),
+        "no denial is emitted for a disconnect"
+    );
+    assert_eq!(sink.request_ids.lock().unwrap().len(), 1);
+    let parked_id = uuid::Uuid::parse_str(&sink.request_ids.lock().unwrap()[0])
+        .expect("card request id is a UUID");
+    assert_eq!(
+        approval.respond(parked_id, ApprovalResponse::AllowOnce),
+        Err(RespondError::NoPending),
+        "the pending slot is cleared on abandonment"
+    );
+}
+
+/// Issue #1502: user cancel while parked settles the card as resolved(Deny),
+/// replies Cancelled to the agent, and ends the turn Cancelled.
+#[test]
+fn permission_parked_cancel_denies_card_and_cancels_turn() {
+    let cancel = Arc::new(CancelToken::new());
+    let eng = engine(Arc::clone(&cancel), 24);
+    let approval = Arc::new(ApprovalState::new());
+    let sink = Arc::new(RecordingSink::default());
+    let trace = TraceFile::new();
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ACP_FAKE_SCENARIO", "permission");
+    std::env::set_var("ACP_FAKE_TRACE_FILE", &trace.path);
+    let sink_for_thread = Arc::clone(&sink);
+    let cancel_for_thread = Arc::clone(&cancel);
+    let watcher = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if !sink_for_thread.request_ids.lock().unwrap().is_empty() {
+                cancel_for_thread.request();
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "card never surfaced");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    let outcome = eng.run(&input(), &fake_cli(), &approval, &*sink, |_| {});
+    watcher.join().expect("cancel watcher");
+    assert!(
+        matches!(outcome.termination, Termination::Cancelled),
+        "cancel ends the turn Cancelled: {:?}",
+        outcome.termination
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::Deny],
+        "cancel settles the card as resolved(Deny)"
+    );
+    assert_eq!(sink.abandoned.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(
+        trace
+            .read_all()
+            .contains("ACP_FAKE_PERMISSION_OUTCOME=cancelled"),
+        "the agent received a Cancelled outcome: {}",
+        trace.read_all()
+    );
+}
+
+/// Issue #1502: AlwaysAllow still mints session trust when the agent offers
+/// only `allow_once` (no `allow_always`) -- the fallback selects allow_once
+/// and our own trust layer remembers the tool.
+#[test]
+fn permission_always_allow_without_always_option_mints_trust() {
+    let (outcome, sink, approval, trace, _) = run_permission_scenario(
+        "permission_no_always",
+        ApprovalResponse::AlwaysAllow,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(10),
+    );
+    assert!(matches!(outcome.termination, Termination::Text(_)));
+    assert_eq!(
+        approval.trust_list(),
+        vec![ToolKey::external("gemini-cli", "bash")]
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::AlwaysAllow]
+    );
+    assert!(
+        trace
+            .read_all()
+            .contains("ACP_FAKE_PERMISSION_OPTION=allow_once"),
+        "the fallback option is allow_once: {}",
+        trace.read_all()
+    );
+}
+
+/// Issue #1502: when the agent offers no option matching the answer's
+/// direction, the engine replies Cancelled, settles the card as Deny, and
+/// mints no trust.
+#[test]
+fn permission_no_matching_option_cancels_without_trust() {
+    let (outcome, sink, approval, trace, _) = run_permission_scenario(
+        "permission_reject_only",
+        ApprovalResponse::AllowOnce,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(10),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::Cancelled),
+        "no allow option -> Cancelled: {:?}",
+        outcome.termination
+    );
+    assert_eq!(*sink.resolved.lock().unwrap(), vec![ApprovalResponse::Deny]);
+    assert!(approval.trust_list().is_empty());
+    assert!(
+        trace
+            .read_all()
+            .contains("ACP_FAKE_PERMISSION_OUTCOME=cancelled"),
+        "the agent received Cancelled: {}",
+        trace.read_all()
+    );
+}
+
+/// Issue #1502: after the card is answered the freeze guard drops and the
+/// no-progress watchdog resumes counting -- a stalled agent trips it.
+#[test]
+fn permission_watchdog_restarts_after_card_answer() {
+    let (outcome, _sink, _approval, _trace, _) = run_permission_scenario(
+        "permission_then_stall",
+        ApprovalResponse::AllowOnce,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_millis(1200),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::NoProgress(_)),
+        "the watchdog resumes after the park: {:?}",
+        outcome.termination
+    );
+}
+
+/// Issue #1502: the no-progress watchdog stays frozen across the parked
+/// window -- a card sitting unanswered past the cap must not cancel the turn.
+#[test]
+fn permission_parked_freezes_watchdog_past_cap() {
+    // Generous cap (spawn + handshake must reach the park before it expires
+    // under parallel test load); the hold is past the cap by a clear margin.
+    let cap = std::time::Duration::from_millis(1000);
+    let hold = std::time::Duration::from_millis(1500);
+    let (outcome, sink, _approval, _trace, elapsed) =
+        run_permission_scenario("permission", ApprovalResponse::AllowOnce, hold, cap);
+    assert!(
+        matches!(outcome.termination, Termination::Text(_)),
+        "the frozen watchdog must not cancel the parked turn: {:?}",
+        outcome.termination
+    );
+    assert!(
+        elapsed >= hold,
+        "the test must actually hold past the cap: {elapsed:?}"
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::AllowOnce]
+    );
+}
+
+/// Issue #1502: a second permission request arriving while the first card is
+/// parked gets an immediate Cancelled outcome; the first card stays valid and
+/// only one request event is emitted.
+#[test]
+fn second_permission_while_parked_is_cancelled() {
+    let (outcome, sink, _approval, trace, _) = run_permission_scenario(
+        "permission_twice",
+        ApprovalResponse::AllowOnce,
+        std::time::Duration::from_millis(300),
+        std::time::Duration::from_secs(10),
+    );
+    assert!(
+        matches!(outcome.termination, Termination::Text(_)),
+        "the first parked card still settles: {:?}",
+        outcome.termination
+    );
+    let trace_text = trace.read_all();
+    assert!(
+        trace_text.contains("PERMISSION_RESPONSE[second]=cancelled:"),
+        "the second request must be refused immediately: {trace_text}"
+    );
+    assert!(
+        trace_text.contains("PERMISSION_RESPONSE[first]=selected:allow_once"),
+        "the first request takes the user's answer: {trace_text}"
+    );
+    assert_eq!(
+        sink.request_ids.lock().unwrap().len(),
+        1,
+        "only the first request emits a card"
+    );
+    assert_eq!(
+        *sink.resolved.lock().unwrap(),
+        vec![ApprovalResponse::AllowOnce]
     );
 }
 
