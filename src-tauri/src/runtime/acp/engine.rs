@@ -768,7 +768,16 @@ impl AcpIo {
                     }
                 }
                 if let Some(p) = parked.take() {
-                    approval.cancel_parked(p.request_id, &p.body, sink);
+                    // A false return means the slot was taken by a foreign
+                    // approval (single-slot invariant broken) -- make it loud.
+                    if !approval.cancel_parked(p.request_id, &p.body, sink) {
+                        log::warn!(
+                            target: "toptopduck::acp",
+                            "parked permission slot vanished before cancel (request {}); \
+                             a foreign approval overwrote the single pending slot",
+                            p.request_id
+                        );
+                    }
                     write_permission_result(
                         self,
                         child,
@@ -810,7 +819,14 @@ impl AcpIo {
                     }
                     ParkedState::Interrupted => {
                         let p = parked.take().expect("parked checked above");
-                        approval.cancel_parked(p.request_id, &p.body, sink);
+                        if !approval.cancel_parked(p.request_id, &p.body, sink) {
+                            log::warn!(
+                                target: "toptopduck::acp",
+                                "parked permission slot vanished before cancel (request {}); \
+                                 a foreign approval overwrote the single pending slot",
+                                p.request_id
+                            );
+                        }
                         write_permission_result(
                             self,
                             child,
@@ -1106,7 +1122,15 @@ fn answer_parked_permission(
 ) {
     match select_permission_option(response, &parked.options) {
         Some(option_id) => {
-            approval.settle_parked(parked.request_id, &parked.key, &parked.body, response, sink);
+            if !approval.settle_parked(parked.request_id, &parked.key, &parked.body, response, sink)
+            {
+                log::warn!(
+                    target: "toptopduck::acp",
+                    "parked permission slot vanished before settle (request {}); \
+                     a foreign approval overwrote the single pending slot",
+                    parked.request_id
+                );
+            }
             write_permission_result(
                 io,
                 child,
@@ -1119,13 +1143,20 @@ fn answer_parked_permission(
             // The agent offered no option matching the answer's direction:
             // refuse the call and settle the card as a denial, minting no
             // trust.
-            approval.settle_parked(
+            if !approval.settle_parked(
                 parked.request_id,
                 &parked.key,
                 &parked.body,
                 ApprovalResponse::Deny,
                 sink,
-            );
+            ) {
+                log::warn!(
+                    target: "toptopduck::acp",
+                    "parked permission slot vanished before settle (request {}); \
+                     a foreign approval overwrote the single pending slot",
+                    parked.request_id
+                );
+            }
             write_permission_result(
                 io,
                 child,
@@ -1825,8 +1856,8 @@ fn row_identity(
 /// (`mcp__<GATEWAY_SERVER_NAME>__<tool>`). The claude-code half is measured
 /// (issue #800's real-machine denial); the ACP adapters' request_permission
 /// title shape is expected to match but is pending the post-merge
-/// real-machine AC — a miss degrades to the external fail-fast lane (warned
-/// in `decide_permission`), never an over-allow. Kept a literal (argv
+/// real-machine AC — a miss parks under the external lane (warned in
+/// `decide_permission`), never an over-allow. Kept a literal (argv
 /// constants cannot concatenate) with a drift-guard test against
 /// [`crate::contracts::GATEWAY_SERVER_NAME`].
 const GATEWAY_TOOL_PREFIX: &str = "mcp__toptopduck-gateway__";

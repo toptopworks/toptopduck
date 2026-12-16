@@ -512,8 +512,9 @@ impl PermissionOptionKind {
     }
 }
 
-/// The client's answer to a permission request. Either the user (here: the
-/// gateway policy) selected an option, or the turn was cancelled.
+/// The client's answer to a permission request. Either an option was
+/// selected (the gateway policy auto-allows, or the user answered the parked
+/// card), or the turn was cancelled.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "type",
@@ -524,8 +525,8 @@ pub enum RequestPermissionOutcome {
     /// The turn was cancelled before an answer (the engine sends this on
     /// cancel / close).
     Cancelled,
-    /// An option was selected (the engine picks an auto-allowed option, or a
-    /// reject option on fail-fast).
+    /// An option was selected (the engine picks an auto-allowed option, or
+    /// the option matching the user's card answer).
     Selected { option_id: String },
 }
 

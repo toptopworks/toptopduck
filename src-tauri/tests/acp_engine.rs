@@ -1101,7 +1101,11 @@ fn respond_when_requested(
     delay: std::time::Duration,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Generous budget: the deadline's only job is converting a hang into
+        // a failure, and under build contention the spawn alone can eat
+        // seconds -- a missed short deadline would panic this thread while
+        // the parked freeze keeps eng.run from ever returning.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             let id = sink.request_ids.lock().unwrap().last().cloned();
             if let Some(id) = id {
@@ -1325,7 +1329,9 @@ fn permission_parked_cancel_denies_card_and_cancels_turn() {
     let sink_for_thread = Arc::clone(&sink);
     let cancel_for_thread = Arc::clone(&cancel);
     let watcher = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Same generous budget as respond_when_requested: a missed deadline
+        // must fail the test, not hang it past the frozen watchdog.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             if !sink_for_thread.request_ids.lock().unwrap().is_empty() {
                 cancel_for_thread.request();
