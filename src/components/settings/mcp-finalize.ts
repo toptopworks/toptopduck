@@ -16,6 +16,31 @@ import type {
 // (the save folds it into the probe result's error channel; the delete
 // raises it on the pane's error banner) — never a silent console.warn.
 //
+// Known ceilings of the save path (issue #1118 — accepted, not bugs):
+//
+// - A clear failure is exposed ONCE: the warning rides the probe result's
+//   error channel and any later probe of the row overwrites that result.
+//   On the full save the upsert has already dropped the deleted key names
+//   from keychain_env_keys / keychain_header_keys on disk, and a successful
+//   save closes the form (the deleted-key ref dies with the instance), so a
+//   reopened form no longer knows the names and no later save retries the
+//   clear. On a credentials-only save the config still lists the names (no
+//   upsert), but the reopened form's deleted-key ref is empty all the same,
+//   so the clear is not retried. Deleting the server does not recover the
+//   orphan either: clearRemovedServerSecrets only clears the key names the
+//   config still lists, and plugin-owned rows cannot be deleted from this
+//   pane. The stale credential stays in the OS keychain under the server's
+//   account namespace with no automatic UI recovery path.
+// - After a fatal secret write (a set*Secret rejection aborts the save;
+//   the config already lists the key names — committed by the upsert, or
+//   owned by the plugin record), Cancel leaves the config listing keychain
+//   keys whose values never landed or landed only partially. No extra
+//   Cancel prompt is added; the recovery is re-entering the value and
+//   saving again. A probe does NOT reliably surface the gap: the aborted
+//   save never syncs the parent list, and a missing keychain entry is
+//   skipped as Ok(None) at connect/probe time — the failure appears only
+//   if the server itself requires that secret.
+//
 // Secrets live in the OS keychain, never app-config (ADR-0038 app-config
 // holds no secrets; ADR-0029 the keychain transfer is one-way); persistence
 // stays per-control (ADR-0075 — no section-level Save is introduced here).
