@@ -32,3 +32,4 @@ thread 表现层把轮次账本渲染为 chat 消息流：一轮 = 右对齐用�
 - **live 姿态同构**：提交即现气泡，assistant 侧流式渲染 thinking 度量 / 轮散文 / 工具行。
 - **CONTEXT.md**：执行轨迹条目按轮分组校准（回指）。
 - **被 ADR-0151 收窄**：live 轮块「thinking 折叠 + 连接话语恒展开 + 步折叠」的随落形态收窄为「连接话语 + 双行活动线（活动行承载当前活动、状态行承载相位），封口段各落一行折叠」；不变面：按轮分组、chat 投影、审批卡 in-flow（ADR-0083）。
+- **被 ADR-0163 校准**：thinking 原文与 `asked_at`/`settled_at` 持久化不变；载体从 recipe 移入 `transcript.jsonl`（`Turn` 事件字段）。

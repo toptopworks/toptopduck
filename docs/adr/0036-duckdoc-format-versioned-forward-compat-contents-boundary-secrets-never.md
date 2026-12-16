@@ -51,3 +51,4 @@
 - 若未来加「用户手动调 viz」，那份手改状态须进 recipe（届时另开 ADR 校准本内容边界）。
 - **v1 实现侧（信任边界）**：相对路径在解析边界做 sandbox 检查（canonicalize 后须仍在 .duck 目录子树内），越界按源缺失诚实拒绝；绝对路径 fallback 信任用户首次 ingest 选择；recipe SQL 重放复用与 live turn 相同的沙箱与 wrapping（不另立重放专用规则）；不做 PII redaction / SQL AST 白名单。
 - v2 升级 portable 时须新开 ADR 校准本 Decision 5，并补 PII redaction + AST 白名单 + 外部 .duck 风险提示。
+- **被 ADR-0163 校准**：`format_version` 保留在 recipe 并升版（v8），版本权威唯一（transcript 无独立版本字段，读 transcript 先经 recipe 路由）；内容边界中「展示部分/全量对话历史」移入 transcript，secrets-never 仍覆盖两文件；迁移管线新增 v7→双文件布局拆分（读时内存迁移 + 惰性升格）。

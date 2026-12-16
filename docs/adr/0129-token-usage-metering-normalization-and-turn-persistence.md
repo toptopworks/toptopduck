@@ -52,3 +52,4 @@
 - claude stream-json 的 assistant 帧逐帧携带 usage、codex 的帧位与口径已真机钉死：codex `exec --json`（0.154 实测）不发 token_count.updated，usage 挂在 turn.completed（轮次终值，含 cache_write_input_tokens 与 reasoning_output_tokens 拆分，逐窗口累加），差分路径保留为未观测到的兜底；claude 帧缺 usage 时按 result 帧兜底，再缺则该轮次 fail-closed；ACP usage_update 为上下文占用快照（used/size），无计量数据源，该通道轮次账单恒 fail-closed。
 - 缓存写与思考数持久、与缓存读命中率同进轮次药丸的弹层明细；价格换算、上限表、组成拆解保持未决，出现可信上限来源或成本问责需求时另启决策；占用显示与占用百分比已立法于 ADR-0130。
 - **被 ADR-0162 修订**：Decision 2 的 codex 采集条款改为 `thread/tokenUsage/updated` 的轮次终值；上方 codex `exec --json` 帧位与口径条目随 exec 通道退役失效，五字段归一化与其余通道条款不变。
+- **被 ADR-0163 校准**：五字段归一化与轮次持久化不变；载体从 recipe 移入 `transcript.jsonl`（`Turn` 事件字段）。

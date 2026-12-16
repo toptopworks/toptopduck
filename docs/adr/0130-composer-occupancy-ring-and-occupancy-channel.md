@@ -49,3 +49,4 @@ ADR-0129 落地轮次账单时裁决「上下文占用不设专门计数器与 U
 - Thread 标题行合计与弹层合计相继退役后，会话合计无独立显示面——账单证据唯一显示面是轮卡 token 药丸。
 - 三态成为占用显示的横切契约：新增采集通道的验收含「无分子不渲染、无分母空心、绝不猜分母」。
 - **被 ADR-0162 修订**：Decision 2/4 的 codex 占用条款改为——分子取 `thread/tokenUsage/updated` 的 `last`，分母优先通道自报 `modelContextWindow`、缺省回落目录 stamp；三态环显示契约与其余通道条款不变。
+- **被 ADR-0163 校准**：占用采集与三态环契约不变；occupancy 载体从 recipe 移入 `transcript.jsonl`（`Turn` 事件字段）。

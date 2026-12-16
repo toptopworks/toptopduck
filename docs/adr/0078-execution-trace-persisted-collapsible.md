@@ -33,3 +33,4 @@ agent 轮次可发起多次调用（执行级兜底上限见 ADR-0081）。若�
 - **延伸 ADR-0040**：技能生命周期事件与源生命周期事件同构（恒可见、非轮次、进当前状态视图）；轮次记技能出处供审计。
 - **CONTEXT.md**：执行轨迹已入词条。
 - **ADR-0103 校准**：轨迹由扁平改为按轮分组（含连接话语 + thinking 子结构）；轮次加 `asked_at` / `settled_at` 可选字段（老轮 honest degrade）；ADR-0054 单行截断退役；thinking 接通随运行时数据源边界（内置 anthropic 随 posture thought-level 启用，其余协议 / 适配器 honest degrade）。
+- **被 ADR-0163 校准**：trace 持久化形态（按轮分组、含 thinking 子结构）不变；载体从 recipe 移入 `transcript.jsonl`（`Turn` 事件字段）。
