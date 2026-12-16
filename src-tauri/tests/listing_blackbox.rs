@@ -85,7 +85,6 @@ fn list_sessions_addresses_each_readable_duck_by_path_and_skips_the_rest() {
         assert!(m.last_modified_at > 0, "mtime should be non-zero");
         assert_eq!(m.format_version, RECIPE_FORMAT_VERSION);
         assert_eq!(m.source_summary.source_count, 1);
-        assert_eq!(m.source_summary.turn_count, 1);
     }
 }
 

@@ -187,7 +187,7 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
         recipe_path: "/x/persisted.json",
         display_name: "季报",
         last_modified_at: Date.now(),
-        source_summary: { first_source_name: "people", source_count: 1, turn_count: 1 },
+        source_summary: { first_source_name: "people", source_count: 1 },
         format_version: 1,
         pinned: false,
         archived: false,

@@ -75,8 +75,6 @@ export interface SidebarEntry {
   firstSourceName: string | null;
   /** Total loaded source count (ADR-0093, issue #513: hover-card metadata). */
   sourceCount: number;
-  /** Productive turn count, surfaced in the sidebar row's HoverCard. */
-  turnCount: number;
   /** last_modified_at, ms since epoch. A never-saved session has no mtime, so
    *  the caller stamps it at creation to land at the top of the Recent list. */
   lastModifiedAt: number;
@@ -168,7 +166,6 @@ function persistedEntry(
     pinned: m.pinned,
     firstSourceName: m.source_summary.first_source_name,
     sourceCount: m.source_summary.source_count,
-    turnCount: m.source_summary.turn_count,
     lastModifiedAt: m.last_modified_at,
   };
 }
@@ -318,7 +315,6 @@ export function buildSidebarModel(
       pinned: false,
       firstSourceName: null,
       sourceCount: 0,
-      turnCount: 0,
       lastModifiedAt: now,
     });
   }

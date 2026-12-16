@@ -17,7 +17,6 @@
 //! the runtime id are deliberately different things.
 
 use crate::persistence::organization;
-use crate::persistence::recipe::RecipeEntry;
 use crate::persistence::{
     read_recipe, LoadError, Recipe, LEGACY_RECIPE_FILE_NAME, RECIPE_FILE_NAME,
 };
@@ -148,8 +147,8 @@ impl RecipePath {
 
 /// One persisted session's sidebar metadata (ADR-0060/0061). Every field is
 /// derived -- nothing here is authored to disk separately. The frontend renders
-/// the left-sidebar entry from this (name + first source + turn count + mtime,
-/// grouped by relative time).
+/// the left-sidebar entry from this (name + first source + mtime, grouped by
+/// relative time).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionMetadata {
     /// The stable identity of a persisted session: the recipe file path (see
@@ -167,7 +166,7 @@ pub struct SessionMetadata {
     /// turn / source event, so it tracks the last real change.
     pub last_modified_at: i64,
     /// The working-set summary rendered as the sidebar entry's sub-line
-    /// (ADR-0060: first source name + source count + turn count).
+    /// (ADR-0060: first source name + source count).
     pub source_summary: SourceSummary,
     /// The recipe format version (ADR-0036). Always the current version for a
     /// readable v1 file; surfaced so a future newer-made file can be honestly
@@ -190,8 +189,8 @@ pub struct SessionMetadata {
 }
 
 /// A sidebar entry's working-set summary (ADR-0060): the first source's display
-/// name (the recognition anchor), how many sources are loaded, and how many
-/// turns the conversation has. All derived from the recipe -- no new fields.
+/// name (the recognition anchor) and how many sources are loaded. All derived
+/// from the recipe -- no new fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSummary {
     /// The first source's display label, or `None` when the working set is empty
@@ -200,9 +199,6 @@ pub struct SourceSummary {
     pub first_source_name: Option<String>,
     /// Number of loaded sources (`recipe.sources.len()`).
     pub source_count: usize,
-    /// Number of turns in the timeline (`recipe.history` Turn entries only --
-    /// source lifecycle events are not turns, ADR-0040).
-    pub turn_count: usize,
 }
 
 /// Build the session list from a set of `recipe.json` file paths (ADR-0060/0061).
@@ -374,18 +370,12 @@ fn display_name(recipe: &Recipe) -> String {
     }
 }
 
-/// The working-set summary: first source's display name + source count + turn
-/// count (ADR-0060). Turn count excludes source lifecycle events (ADR-0040).
+/// The working-set summary: first source's display name + source count
+/// (ADR-0060).
 fn source_summary(recipe: &Recipe) -> SourceSummary {
-    let turn_count = recipe
-        .history
-        .iter()
-        .filter(|e| matches!(e, RecipeEntry::Turn(_)))
-        .count();
     SourceSummary {
         first_source_name: recipe.sources.first().map(|s| s.display_name.clone()),
         source_count: recipe.sources.len(),
-        turn_count,
     }
 }
 
@@ -406,10 +396,8 @@ mod tests {
     //! `read_recipe` uses, so the listing reads exactly what resume reads.
 
     use super::*;
-    use crate::model::{SourceKind, SourceLifecycleEvent, SourceLifecycleKind};
-    use crate::persistence::recipe::{
-        RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
-    };
+    use crate::model::SourceKind;
+    use crate::persistence::recipe::SourceRef;
     use crate::persistence::save_atomic;
 
     fn csv_source(name: &str) -> SourceRef {
@@ -441,40 +429,12 @@ mod tests {
             &dir.path().join("analysis.json"),
             Recipe::build(
                 "我的分析".into(),
-                vec![csv_source("orders")],
-                vec![
-                    RecipeEntry::Source(SourceLifecycleEvent {
-                        kind: SourceLifecycleKind::Added,
-                        reference_name: "orders".into(),
-                        display_name: "orders".into(),
-                    }),
-                    RecipeEntry::Turn(RecipeTurn::without_audit(
-                        "多少单",
-                        RecipeOutcome::Materialized {
-                            promotions: vec![RecipePromotion {
-                                reference_name: "result_1".into(),
-                                display_name: "result_1".into(),
-                                sql: "SELECT 1".into(),
-                                stale: None,
-                            }],
-                            body: None,
-                            assumption: None,
-                        },
-                    )),
-                    RecipeEntry::Turn(RecipeTurn::without_audit(
-                        "再问",
-                        RecipeOutcome::Materialized {
-                            promotions: vec![RecipePromotion {
-                                reference_name: "result_2".into(),
-                                display_name: "result_2".into(),
-                                sql: "SELECT 2".into(),
-                                stale: None,
-                            }],
-                            body: None,
-                            assumption: None,
-                        },
-                    )),
-                ],
+                vec![csv_source("orders"), csv_source("suppliers")],
+                // Empty history: every derived field under assertion comes from
+                // the path, header, sources, or file mtime -- the turn_count
+                // derivation is gone (ADR-0163 D7), so events have no consumer
+                // here. The two sources pin `.first()` ordering + count.
+                Vec::new(),
             )
             .expect("build")
             .with_workspace(Some("/w/proj".into())),
@@ -487,14 +447,13 @@ mod tests {
         assert_eq!(m.recipe_path, RecipePath::new(path.clone()));
         // display_name = the user-given session_name.
         assert_eq!(m.display_name, "我的分析");
-        // source_summary: first source name + 1 source + 2 turns (the source
-        // lifecycle event is NOT a turn, ADR-0040).
+        // source_summary: the FIRST source's name (not the last) + both
+        // sources counted -- the multi-source shape pins the ordering.
         assert_eq!(
             m.source_summary.first_source_name.as_deref(),
             Some("orders")
         );
-        assert_eq!(m.source_summary.source_count, 1);
-        assert_eq!(m.source_summary.turn_count, 2);
+        assert_eq!(m.source_summary.source_count, 2);
         // format_version is the current recipe version.
         assert_eq!(m.format_version, crate::persistence::RECIPE_FORMAT_VERSION);
         // workspace projects from the recipe header (ADR-0137, issue #1381).
@@ -543,10 +502,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_working_set_yields_none_first_source_and_zero_counts() {
+    fn empty_working_set_yields_none_first_source_and_zero_source_count() {
         // ADR-0035: the last source can be removed to an empty working set. The
-        // summary then has no first source name, zero sources, and (here) zero
-        // turns. display_name falls back to the session_name "空" (non-empty).
+        // summary then has no first source name and zero sources. display_name
+        // falls back to the session_name "空" (non-empty).
         let dir = tempfile::tempdir().expect("tempdir");
         let path = write_recipe(
             &dir.path().join("empty.json"),
@@ -555,7 +514,6 @@ mod tests {
         let m = &list_session_metadata(&[path])[0];
         assert!(m.source_summary.first_source_name.is_none());
         assert_eq!(m.source_summary.source_count, 0);
-        assert_eq!(m.source_summary.turn_count, 0);
         assert_eq!(m.display_name, "空"); // session_name is non-empty -> used
     }
 
@@ -578,53 +536,6 @@ mod tests {
         let list = list_session_metadata(&[missing, good.clone(), foreign]);
         assert_eq!(list.len(), 1, "only the readable recipe is listed");
         assert_eq!(list[0].recipe_path, RecipePath::new(good));
-    }
-
-    #[test]
-    fn source_lifecycle_events_do_not_count_as_turns() {
-        // ADR-0040: source lifecycle events are first-class timeline entries but
-        // NOT turns -- turn_count counts RecipeEntry::Turn only.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_recipe(
-            &dir.path().join("lifecycle.json"),
-            Recipe::build(
-                "lc".into(),
-                vec![csv_source("a"), csv_source("b")],
-                vec![
-                    RecipeEntry::Source(SourceLifecycleEvent {
-                        kind: SourceLifecycleKind::Added,
-                        reference_name: "a".into(),
-                        display_name: "a".into(),
-                    }),
-                    RecipeEntry::Source(SourceLifecycleEvent {
-                        kind: SourceLifecycleKind::Added,
-                        reference_name: "b".into(),
-                        display_name: "b".into(),
-                    }),
-                    RecipeEntry::Turn(RecipeTurn::without_audit(
-                        "q",
-                        RecipeOutcome::Materialized {
-                            promotions: vec![RecipePromotion {
-                                reference_name: "result_1".into(),
-                                display_name: "result_1".into(),
-                                sql: "SELECT 1".into(),
-                                stale: None,
-                            }],
-                            body: None,
-                            assumption: None,
-                        },
-                    )),
-                ],
-            )
-            .expect("build"),
-        );
-        let m = &list_session_metadata(&[path])[0];
-        assert_eq!(m.source_summary.source_count, 2);
-        assert_eq!(
-            m.source_summary.turn_count, 1,
-            "two Added events + one turn"
-        );
-        assert_eq!(m.source_summary.first_source_name.as_deref(), Some("a"));
     }
 
     // --- scan_sessions_dir (ADR-0089 production data source) ---------------

@@ -229,7 +229,6 @@ describe("App composer file-reference wiring (issue #1746)", () => {
         source_summary: {
           first_source_name: null,
           source_count: 0,
-          turn_count: 0,
         },
         format_version: 1,
         pinned: false,
@@ -278,7 +277,6 @@ describe("App composer file-reference wiring (issue #1746)", () => {
         source_summary: {
           first_source_name: null,
           source_count: 0,
-          turn_count: 0,
         },
         format_version: 1,
         pinned: false,

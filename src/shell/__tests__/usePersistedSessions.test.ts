@@ -36,7 +36,7 @@ const SESSION_A: SessionMetadata = {
   recipe_path: "/x/a.json",
   display_name: "A",
   last_modified_at: 1000,
-  source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+  source_summary: { first_source_name: null, source_count: 0 },
   format_version: 1,
   pinned: false,
   archived: false,

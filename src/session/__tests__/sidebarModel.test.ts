@@ -31,7 +31,6 @@ function meta(
     source_summary: {
       first_source_name: opts.source_summary?.first_source_name ?? `${name}_src`,
       source_count: opts.source_summary?.source_count ?? 1,
-      turn_count: opts.source_summary?.turn_count ?? 1,
     },
     format_version: opts.format_version ?? 2,
     pinned: opts.pinned ?? false,
@@ -60,10 +59,10 @@ describe("buildSidebarModel", () => {
     // name. persistedEntry must carry it through from source_summary.
     const persisted = [
       meta("/a.json", "alpha", 0, {
-        source_summary: { first_source_name: "alpha.csv", source_count: 3, turn_count: 5 },
+        source_summary: { first_source_name: "alpha.csv", source_count: 3 },
       }),
       meta("/b.json", "beta", 0, {
-        source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+        source_summary: { first_source_name: null, source_count: 0 },
       }),
     ];
 
@@ -94,7 +93,6 @@ describe("buildSidebarModel", () => {
     expect(entry.active).toBe(true);
     expect(entry.firstSourceName).toBeNull();
     expect(entry.sourceCount).toBe(0);
-    expect(entry.turnCount).toBe(0);
   });
 
   it("marks only the active open row, leaving closed persisted rows inactive", () => {
@@ -198,8 +196,8 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
   // src "beta_src").NOW = 2026-07-10; beta's mtime = 2026-07-07.
   function twoPersisted(): SessionMetadata[] {
     return [
-      meta("/a.json", "alpha", 0, { source_summary: { first_source_name: "alpha_src", source_count: 1, turn_count: 4 } }),
-      meta("/b.json", "beta", 3, { source_summary: { first_source_name: "beta_src", source_count: 2, turn_count: 12 } }),
+      meta("/a.json", "alpha", 0, { source_summary: { first_source_name: "alpha_src", source_count: 1 } }),
+      meta("/b.json", "beta", 3, { source_summary: { first_source_name: "beta_src", source_count: 2 } }),
     ];
   }
   // An archived row rides the same metadata face with the organization flag
@@ -302,7 +300,7 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
     const { main } = buildSearchEntries(
       [
         meta("/data.json", "data", 0, {
-          source_summary: { first_source_name: "set_one", source_count: 1, turn_count: 1 },
+          source_summary: { first_source_name: "set_one", source_count: 1 },
         }),
       ],
       [],
@@ -420,7 +418,7 @@ describe("buildSearchEntries dual partition (ADR-0072, issue #252; archived part
     const archived = [
       meta("/c.json", "alpha-archived", 2, {
         archived: true,
-        source_summary: { first_source_name: "beta_src", source_count: 1, turn_count: 1 },
+        source_summary: { first_source_name: "beta_src", source_count: 1 },
       }),
     ];
     // Display-name hit, case-insensitive.
@@ -494,7 +492,6 @@ describe("buildArchivedEntries (ADR-0127, issue #1175)", () => {
       expect(e.active).toBe(false);
       expect(e.firstSourceName).toBe(`${e.name}_src`);
       expect(e.sourceCount).toBe(1);
-      expect(e.turnCount).toBe(1);
     }
   });
 });

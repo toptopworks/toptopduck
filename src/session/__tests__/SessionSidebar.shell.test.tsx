@@ -316,7 +316,7 @@ describe("SessionSidebar shell-skeleton visuals (ADR-0067, issue #171)", () => {
       recipe_path: "/x/closed.json",
       display_name: "Closed",
       last_modified_at: Date.now(),
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -357,7 +357,7 @@ describe("SessionSidebar shell-skeleton visuals (ADR-0067, issue #171)", () => {
       recipe_path: "/x/default.json",
       display_name: "Default",
       last_modified_at: Date.now(),
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -996,12 +996,12 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
     };
   }
 
-  it("shows source summary + turn count when sourceCount > 0", async () => {
+  it("shows source summary when sourceCount > 0", async () => {
     const persisted: SessionMetadata = {
       recipe_path: "/x/sourced.json",
       display_name: "With Sources",
       last_modified_at: Date.now() - 3 * 3600_000,
-      source_summary: { first_source_name: "data.csv", source_count: 3, turn_count: 5 },
+      source_summary: { first_source_name: "data.csv", source_count: 3 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1018,9 +1018,6 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
     expect(screen.getByText("Data source")).toBeInTheDocument();
     expect(screen.getByText(/data\.csv/)).toBeInTheDocument();
     expect(screen.getByText(/3 sources/)).toBeInTheDocument();
-    // Turns label + count (defaultMessage: "{count, plural, =0 {no turns} ...}").
-    expect(screen.getByText("Turns")).toBeInTheDocument();
-    expect(screen.getByText("5 turns")).toBeInTheDocument();
   });
 
   it("shows em-dash fallback for data source when sourceCount === 0", async () => {
@@ -1028,7 +1025,7 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
       recipe_path: "/x/empty.json",
       display_name: "No Sources",
       last_modified_at: Date.now(),
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1044,8 +1041,6 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
     // Data source value falls back to em-dash (the false arm of the ternary).
     expect(screen.getByText("Data source")).toBeInTheDocument();
     expect(screen.getByText("—")).toBeInTheDocument();
-    // Turn count with 0 renders "no turns" (defaultMessage =0 arm).
-    expect(screen.getByText("no turns")).toBeInTheDocument();
   });
 
   it("holds the card through the leave grace, cancels the close on card enter, closes on card leave", async () => {
@@ -1058,7 +1053,7 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
       recipe_path: "/x/grace.json",
       display_name: "Grace Card",
       last_modified_at: Date.now() - 3 * 3600_000,
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1101,7 +1096,7 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
       recipe_path: "/x/backstop.json",
       display_name: "Backstop Card",
       last_modified_at: Date.now() - 3 * 3600_000,
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1133,7 +1128,7 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
       recipe_path: "/x/menudismiss.json",
       display_name: "Menu Dismiss",
       last_modified_at: Date.now() - 3 * 3600_000,
-      source_summary: { first_source_name: "data.csv", source_count: 1, turn_count: 2 },
+      source_summary: { first_source_name: "data.csv", source_count: 1 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1161,7 +1156,7 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
       recipe_path: "/x/focusgate.json",
       display_name: "Focus Gate",
       last_modified_at: Date.now() - 3 * 3600_000,
-      source_summary: { first_source_name: "data.csv", source_count: 1, turn_count: 2 },
+      source_summary: { first_source_name: "data.csv", source_count: 1 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1199,7 +1194,7 @@ describe("SessionSidebar hover card content (ADR-0093, issue #513)", () => {
       recipe_path: "/x/closegate.json",
       display_name: "Close Gate",
       last_modified_at: Date.now(),
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 1 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
@@ -1310,9 +1305,9 @@ describe("SessionSidebar organization (ADR-0127, issue #1175)", () => {
     // Server order: the pinned block rides first (array position = MRU), so
     // Pin Old (older mtime) precedes Pin New; the body follows mtime-desc.
     return [
-      { recipe_path: "/x/p1.json", display_name: "Pin Old", last_modified_at: Date.now() - 3 * 86_400_000, source_summary: { first_source_name: null, source_count: 0, turn_count: 1 }, format_version: 1, pinned: true, archived: false, workspace: null },
-      { recipe_path: "/x/p2.json", display_name: "Pin New", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0, turn_count: 1 }, format_version: 1, pinned: true, archived: false, workspace: null },
-      { recipe_path: "/x/plain.json", display_name: "Plain", last_modified_at: Date.now(), source_summary: { first_source_name: null, source_count: 0, turn_count: 1 }, format_version: 1, pinned: false, archived: false, workspace: null },
+      { recipe_path: "/x/p1.json", display_name: "Pin Old", last_modified_at: Date.now() - 3 * 86_400_000, source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: true, archived: false, workspace: null },
+      { recipe_path: "/x/p2.json", display_name: "Pin New", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: true, archived: false, workspace: null },
+      { recipe_path: "/x/plain.json", display_name: "Plain", last_modified_at: Date.now(), source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: false, archived: false, workspace: null },
     ];
   }
 
@@ -1347,7 +1342,7 @@ describe("SessionSidebar organization (ADR-0127, issue #1175)", () => {
 
   it("omits the pinned section when no rows are pinned (empty-collection rule)", () => {
     const sessions: SessionMetadata[] = [
-      { recipe_path: "/x/plain.json", display_name: "Plain", last_modified_at: Date.now(), source_summary: { first_source_name: null, source_count: 0, turn_count: 1 }, format_version: 1, pinned: false, archived: false, workspace: null },
+      { recipe_path: "/x/plain.json", display_name: "Plain", last_modified_at: Date.now(), source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: false, archived: false, workspace: null },
     ];
     const { container } = renderShell(
       <SessionSidebar {...orgProps({ sessions })} />,
@@ -1444,7 +1439,7 @@ describe("SessionSidebar organization (ADR-0127, issue #1175)", () => {
     const onArchive = vi.fn();
     const onDelete = vi.fn();
     const archived: SessionMetadata[] = [
-      { recipe_path: "/x/arch.json", display_name: "Archived One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0, turn_count: 2 }, format_version: 1, pinned: false, archived: true, workspace: null },
+      { recipe_path: "/x/arch.json", display_name: "Archived One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: false, archived: true, workspace: null },
     ];
     const { container } = renderShell(
       <SessionSidebar
@@ -1543,8 +1538,8 @@ describe("SessionSidebar row actions menu (ADR-0133, issue #1319)", () => {
       // One open row (bound via openSessions) + one cold persisted row: the
       // item sets and the sid-bearing callbacks diverge between the two.
       sessions: [
-        { recipe_path: "/x/open.json", display_name: "Open One", last_modified_at: Date.now(), source_summary: { first_source_name: null, source_count: 1, turn_count: 2 }, format_version: 1, pinned: false, archived: false, workspace: null },
-        { recipe_path: "/x/cold.json", display_name: "Cold One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0, turn_count: 1 }, format_version: 1, pinned: false, archived: false, workspace: null },
+        { recipe_path: "/x/open.json", display_name: "Open One", last_modified_at: Date.now(), source_summary: { first_source_name: null, source_count: 1 }, format_version: 1, pinned: false, archived: false, workspace: null },
+        { recipe_path: "/x/cold.json", display_name: "Cold One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: false, archived: false, workspace: null },
       ],
       openSessions: [
         { sid: "sess-1", name: "Open One", path: "/x/open.json", pendingIngestPaths: [], pendingDirectories: [], pendingQuestion: null, pendingSkillInvocations: [] },
@@ -1612,7 +1607,7 @@ describe("SessionSidebar row actions menu (ADR-0133, issue #1319)", () => {
 
   it("archived row carries only Restore + Delete", () => {
     const archived: SessionMetadata[] = [
-      { recipe_path: "/x/arch.json", display_name: "Archived One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0, turn_count: 2 }, format_version: 1, pinned: false, archived: true, workspace: null },
+      { recipe_path: "/x/arch.json", display_name: "Archived One", last_modified_at: Date.now() - 86_400_000, source_summary: { first_source_name: null, source_count: 0 }, format_version: 1, pinned: false, archived: true, workspace: null },
     ];
     const { container } = renderShell(
       <SessionSidebar
@@ -1741,7 +1736,7 @@ describe("SessionSidebar archived-view gating (issue #1175)", () => {
       recipe_path: "/x/arch.json",
       display_name: "Archived One",
       last_modified_at: Date.now(),
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: true,
@@ -1804,7 +1799,7 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
       recipe_path: path,
       display_name: name,
       last_modified_at: Date.now(),
-      source_summary: { first_source_name: null, source_count: 0, turn_count: 0 },
+      source_summary: { first_source_name: null, source_count: 0 },
       format_version: 1,
       pinned: false,
       archived: false,
