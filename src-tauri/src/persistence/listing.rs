@@ -396,10 +396,8 @@ mod tests {
     //! `read_recipe` uses, so the listing reads exactly what resume reads.
 
     use super::*;
-    use crate::model::{SourceKind, SourceLifecycleEvent, SourceLifecycleKind};
-    use crate::persistence::recipe::{
-        RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
-    };
+    use crate::model::SourceKind;
+    use crate::persistence::recipe::SourceRef;
     use crate::persistence::save_atomic;
 
     fn csv_source(name: &str) -> SourceRef {
@@ -431,40 +429,12 @@ mod tests {
             &dir.path().join("analysis.json"),
             Recipe::build(
                 "我的分析".into(),
-                vec![csv_source("orders")],
-                vec![
-                    RecipeEntry::Source(SourceLifecycleEvent {
-                        kind: SourceLifecycleKind::Added,
-                        reference_name: "orders".into(),
-                        display_name: "orders".into(),
-                    }),
-                    RecipeEntry::Turn(RecipeTurn::without_audit(
-                        "多少单",
-                        RecipeOutcome::Materialized {
-                            promotions: vec![RecipePromotion {
-                                reference_name: "result_1".into(),
-                                display_name: "result_1".into(),
-                                sql: "SELECT 1".into(),
-                                stale: None,
-                            }],
-                            body: None,
-                            assumption: None,
-                        },
-                    )),
-                    RecipeEntry::Turn(RecipeTurn::without_audit(
-                        "再问",
-                        RecipeOutcome::Materialized {
-                            promotions: vec![RecipePromotion {
-                                reference_name: "result_2".into(),
-                                display_name: "result_2".into(),
-                                sql: "SELECT 2".into(),
-                                stale: None,
-                            }],
-                            body: None,
-                            assumption: None,
-                        },
-                    )),
-                ],
+                vec![csv_source("orders"), csv_source("suppliers")],
+                // Empty history: every derived field under assertion comes from
+                // the path, header, sources, or file mtime -- the turn_count
+                // derivation is gone (ADR-0163 D7), so events have no consumer
+                // here. The two sources pin `.first()` ordering + count.
+                Vec::new(),
             )
             .expect("build")
             .with_workspace(Some("/w/proj".into())),
@@ -477,12 +447,13 @@ mod tests {
         assert_eq!(m.recipe_path, RecipePath::new(path.clone()));
         // display_name = the user-given session_name.
         assert_eq!(m.display_name, "我的分析");
-        // source_summary: first source name + 1 source.
+        // source_summary: the FIRST source's name (not the last) + both
+        // sources counted -- the multi-source shape pins the ordering.
         assert_eq!(
             m.source_summary.first_source_name.as_deref(),
             Some("orders")
         );
-        assert_eq!(m.source_summary.source_count, 1);
+        assert_eq!(m.source_summary.source_count, 2);
         // format_version is the current recipe version.
         assert_eq!(m.format_version, crate::persistence::RECIPE_FORMAT_VERSION);
         // workspace projects from the recipe header (ADR-0137, issue #1381).
