@@ -1783,17 +1783,15 @@ fn source_summary_serializes_flat_snake_case() {
         &SourceSummary {
             first_source_name: Some("orders".into()),
             source_count: 3,
-            turn_count: 5,
         },
-        r#"{"first_source_name":"orders","source_count":3,"turn_count":5}"#,
+        r#"{"first_source_name":"orders","source_count":3}"#,
     );
     assert_wire(
         &SourceSummary {
             first_source_name: None,
             source_count: 0,
-            turn_count: 0,
         },
-        r#"{"first_source_name":null,"source_count":0,"turn_count":0}"#,
+        r#"{"first_source_name":null,"source_count":0}"#,
     );
 }
 
@@ -1816,14 +1814,13 @@ fn session_metadata_serializes_flat_snake_case() {
             source_summary: SourceSummary {
                 first_source_name: Some("orders".into()),
                 source_count: 1,
-                turn_count: 2,
             },
             format_version: 1,
             pinned: false,
             archived: false,
             workspace: Some("/home/user/project".into()),
         },
-        r#"{"recipe_path":"/x/analysis.json","display_name":"analysis","last_modified_at":1700000000000,"source_summary":{"first_source_name":"orders","source_count":1,"turn_count":2},"format_version":1,"pinned":false,"archived":false,"workspace":"/home/user/project"}"#,
+        r#"{"recipe_path":"/x/analysis.json","display_name":"analysis","last_modified_at":1700000000000,"source_summary":{"first_source_name":"orders","source_count":1},"format_version":1,"pinned":false,"archived":false,"workspace":"/home/user/project"}"#,
     );
     assert_wire(
         &SessionMetadata {
@@ -1833,14 +1830,13 @@ fn session_metadata_serializes_flat_snake_case() {
             source_summary: SourceSummary {
                 first_source_name: None,
                 source_count: 0,
-                turn_count: 1,
             },
             format_version: 1,
             pinned: false,
             archived: false,
             workspace: None,
         },
-        r#"{"recipe_path":"/x/chat.json","display_name":"chat","last_modified_at":1700000000000,"source_summary":{"first_source_name":null,"source_count":0,"turn_count":1},"format_version":1,"pinned":false,"archived":false,"workspace":null}"#,
+        r#"{"recipe_path":"/x/chat.json","display_name":"chat","last_modified_at":1700000000000,"source_summary":{"first_source_name":null,"source_count":0},"format_version":1,"pinned":false,"archived":false,"workspace":null}"#,
     );
 }
 

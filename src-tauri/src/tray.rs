@@ -714,7 +714,6 @@ mod tests {
             source_summary: SourceSummary {
                 first_source_name: None,
                 source_count: 0,
-                turn_count: 0,
             },
             format_version: 1,
             // Organization flags are joined by the scan, not the tray -- the

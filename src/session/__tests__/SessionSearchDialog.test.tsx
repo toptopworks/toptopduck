@@ -25,7 +25,6 @@ function meta(
     source_summary: opts.source_summary ?? {
       first_source_name: `${name}_src`,
       source_count: 1,
-      turn_count: 1,
     },
     format_version: opts.format_version ?? 2,
     pinned: opts.pinned ?? false,
@@ -92,10 +91,10 @@ describe("SessionSearchDialog (ADR-0072, issue #252)", () => {
         {...baseProps}
         sessions={[
           meta("/a.json", "alpha", {
-            source_summary: { first_source_name: "alpha_src", source_count: 1, turn_count: 1 },
+            source_summary: { first_source_name: "alpha_src", source_count: 1 },
           }),
           meta("/b.json", "beta", {
-            source_summary: { first_source_name: "beta_src", source_count: 1, turn_count: 1 },
+            source_summary: { first_source_name: "beta_src", source_count: 1 },
           }),
         ]}
       />,
@@ -366,7 +365,6 @@ describe("SessionSearchDialog (ADR-0072, issue #252)", () => {
             source_summary: {
               first_source_name: "Alpha Source",
               source_count: 2,
-              turn_count: 4,
             },
           }),
         ]}

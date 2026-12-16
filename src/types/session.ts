@@ -308,14 +308,12 @@ export interface SessionNamedPayload {
 // --- Persisted session metadata ------------------------------------------
 
 // The working-set summary rendered as a sidebar entry's sub-line (ADR-0060:
-// first source name + source count + turn count). Mirrors the Rust
-// `SourceSummary`. All derived from the recipe -- no new persisted fields.
+// first source name + source count). Mirrors the Rust `SourceSummary`. All
+// derived from the recipe -- no new persisted fields.
 export interface SourceSummary {
   // The first source's display label, or null when the working set is empty.
   first_source_name: string | null;
   source_count: number;
-  // Turn entries only -- source lifecycle events are not turns (ADR-0040).
-  turn_count: number;
 }
 
 // One persisted session's sidebar metadata (ADR-0060/0061, issue #76). Mirrors

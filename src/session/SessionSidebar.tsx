@@ -606,7 +606,7 @@ function ArchivedToggle({
 // The row carries the session title, a conditional status dot, and a compact
 // relative-time span. Management actions lived in .session-header from
 // ADR-0093 (slice 2) until ADR-0133 returned them to the row-end actions
-// menu; the persistent sub-line (first source + turn count) is retired in
+// menu; the persistent sub-line (first source) is retired in
 // favor of a HoverCard (slice 3, this change).
 // ADR-0127 (issue #1175): the row is a main activate BUTTON plus a trailing
 // SIBLING slot -- buttons cannot nest, so the whole-row button split. ADR-0133
@@ -684,8 +684,8 @@ function SidebarRow({
   // selector / test stability.
   //
   // ADR-0093 slice 3 (issue #513): the row is wrapped in a HoverCard so hover
-  // or keyboard focus surfaces the full metadata (title + source summary +
-  // turn count) in a fixed-width card positioned to the right. Sweep flicker
+  // or keyboard focus surfaces the full metadata (title + source summary) in
+  // a fixed-width card positioned to the right. Sweep flicker
   // is prevented by the machine's 300 ms open dwell, not by Radix's
   // openDelay, which is pinned to 0 under the controlled open.
   return (
@@ -815,7 +815,7 @@ function SidebarRow({
 }
 
 // Hover-card metadata body (ADR-0093, issue #513). Key-value pairs: full title
-// (wrapping, no truncation) + source summary + turn count. Last-modified is
+// (wrapping, no truncation) + source summary. Last-modified is
 // shown inline on the row (formatRelativeTime), not in the card.
 // Rendered inside a Radix Portal, but the React context tree (IntlProvider) is
 // preserved across portals, so useIntl works here.
@@ -852,18 +852,6 @@ function SidebarRowHoverContent({
                   { first: entry.firstSourceName ?? "—", count: entry.sourceCount },
                 )
               : "—"}
-          </dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-muted-foreground">
-            <FormattedMessage id="sidebar.hover.turns" defaultMessage="Turns" />
-          </dt>
-          <dd className="text-foreground">
-            <FormattedMessage
-              id="sidebar.turns"
-              defaultMessage="{count, plural, =0 {no turns} one {# turn} other {# turns}}"
-              values={{ count: entry.turnCount }}
-            />
           </dd>
         </div>
       </dl>
