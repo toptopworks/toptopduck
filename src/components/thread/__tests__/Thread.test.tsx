@@ -14,7 +14,7 @@ import type { LiveRound, LiveRoundRow, LiveTurn } from "../../../session/useTurn
 import type { DatasetDescriptor } from "../../../types/dataset";
 import type { SkillEntry } from "../../../types/skills";
 import { skillEntry } from "../../../test-fixtures";
-import type { ThreadEntry, TurnRecord } from "../../../types/thread";
+import type { ThreadEntry, TurnFailure, TurnRecord } from "../../../types/thread";
 
 // A fence chart may ride a turn prose body; jsdom cannot run vega-embed, so
 // the chart render is mocked -- the stage-link pin below is meaningful
@@ -1451,6 +1451,50 @@ describe("Thread", () => {
         "external runtime `cli-a` not found on PATH",
       );
     });
+
+    // Issue #1000: the five remaining TurnFailure kinds get the same
+    // render-side id pin as Execute (#720) and Runtime (#852). The expected
+    // zh-CN wording is a hardcoded literal -- not a catalog key -- because
+    // the pin's subject is the id-to-wording binding: an id typo falls back
+    // to the English defaultMessage and turns this red. Shape follows
+    // turnFailureDetail: Resource / InvalidConfig carry the detail fold;
+    // NotWired / NoModel / StaleReference are self-contained (no fold), and
+    // StaleReference interpolates the dead reference name into the reason.
+    const remainingKinds: Array<[string, TurnFailure, string, string | null]> = [
+      ["Resource", { kind: "Resource", data: { detail: "timeout" } }, "超出资源上限", "timeout"],
+      [
+        "InvalidConfig",
+        { kind: "InvalidConfig", data: { detail: "scheme `file` is not http/https" } },
+        "提供方配置无效",
+        "scheme `file` is not http/https",
+      ],
+      ["NotWired", { kind: "NotWired" }, "未配置 LLM 提供方", null],
+      ["NoModel", { kind: "NoModel" }, "未选择模型——发送前请在模型菜单中选择。", null],
+      [
+        "StaleReference",
+        { kind: "StaleReference", data: { reference_name: "result_1" } },
+        "引用了已失效的结果「result_1」",
+        null,
+      ],
+    ];
+    it.each(remainingKinds)(
+      "renders the %s failure reason via its catalog id with the matching fold shape (issue #1000)",
+      (_kind, failure, reason, detail) => {
+        const { container } = renderChat(
+          chatRecord({ outcome: { kind: "Failed", data: failure } }),
+        );
+        const card = container.querySelector(".turn-outcome.failed");
+        expect(card).not.toBeNull();
+        expect(card!.querySelector(".failed-reason")?.textContent).toBe(reason);
+        const fold = card!.querySelector(".error-details");
+        if (detail === null) {
+          expect(fold).toBeNull();
+        } else {
+          expect(fold).not.toBeNull();
+          expect(fold!.querySelector(".error-stack")?.textContent).toBe(detail);
+        }
+      },
+    );
 
     it("renders Cancelled as a same-shape muted card whose glyph head is the whole body (issue #720)", () => {
       const { container } = renderChat(chatRecord({ outcome: { kind: "Cancelled", data: null } }));
