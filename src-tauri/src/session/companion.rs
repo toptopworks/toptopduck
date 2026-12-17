@@ -28,9 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::model::{
     DatasetDescriptor, LineagePrecision, RectifyProvenance, SourceKind, StaleAnchor,
 };
-use crate::persistence::recipe::{
-    Recipe, RecipeEntry, RecipeOutcome, RecipePromotion, RECIPE_FORMAT_VERSION,
-};
+use crate::persistence::recipe::{Recipe, RecipePromotion, RECIPE_FORMAT_VERSION};
 use crate::workingset::WorkingSet;
 
 /// The companion DB file name inside the per-session tree (ADR-0136 D1/D2).
@@ -215,21 +213,10 @@ struct CompanionMeta {
 /// check (each live promotion's result must be in the working set), so the
 /// two views can never drift apart.
 pub(super) fn live_promotions(recipe: &Recipe) -> impl Iterator<Item = &RecipePromotion> {
-    recipe
-        .history
-        .iter()
-        .filter_map(|entry| {
-            // Source/skill lifecycle events are not replay inputs; a
-            // non-materialized turn executes no SQL on replay.
-            let RecipeEntry::Turn(turn) = entry else {
-                return None;
-            };
-            let RecipeOutcome::Materialized { promotions, .. } = &turn.outcome else {
-                return None;
-            };
-            Some(promotions.iter())
-        })
-        .flatten()
+    // ADR-0163: the promotion chains live in recipe.json's `turns` (joined by
+    // `turn_seq` to the transcript Turn rows); non-Materialized turns record
+    // no chain and need no replay input.
+    recipe.turns.iter().flat_map(|turn| turn.promotions.iter())
 }
 
 fn chain_digest(recipe: &Recipe) -> String {
@@ -398,7 +385,7 @@ pub(super) fn discard(recipe_path: &Path) {
 mod tests {
     use super::*;
     use crate::model::{RectifyProvenance, SourceKind};
-    use crate::persistence::recipe::{Recipe, RecipePromotion, RecipeTurn, SourceRef};
+    use crate::persistence::recipe::{Recipe, RecipePromotion, RecipeTurnPromotions, SourceRef};
 
     fn recipe_with(sql: &str) -> Recipe {
         Recipe::build(
@@ -413,21 +400,18 @@ mod tests {
                 reader: None,
                 source_kind: SourceKind::File,
             }],
-            vec![RecipeEntry::Turn(RecipeTurn::without_audit(
-                "q",
-                RecipeOutcome::Materialized {
-                    promotions: vec![RecipePromotion {
-                        reference_name: "result_1".into(),
-                        display_name: "result_1".into(),
-                        sql: sql.into(),
-                        stale: None,
-                    }],
-                    body: None,
-                    assumption: None,
-                },
-            ))],
+            vec![RecipeTurnPromotions {
+                turn_seq: 1,
+                promotions: vec![RecipePromotion {
+                    reference_name: "result_1".into(),
+                    display_name: "result_1".into(),
+                    sql: sql.into(),
+                    stale: None,
+                }],
+            }],
         )
         .expect("recipe builds")
+        .with_last_seq(1)
     }
 
     fn tree_with_companion() -> (tempfile::TempDir, Recipe) {

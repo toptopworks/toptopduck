@@ -76,40 +76,46 @@ fn replace_source_loaded(session: &mut Session, reference_name: &str, path: &Pat
     }
 }
 
-/// AC4 evidence (issue #52): source ops and turn finalization share a single
-/// `save_atomic` temp+rename path. After a successful rewrite the `.tmp` is
-/// consumed by the rename and the bind dir holds only the `recipe.json`. A black box
-/// cannot name the code path, but this pins its observable signature -- a
+/// AC4 evidence (issue #52, extended by ADR-0163): source ops, turn
+/// finalization, and transcript appends ride the atomic temp+rename path. After
+/// a successful rewrite neither `.tmp` lingers and the bind dir holds exactly
+/// the session pair (`recipe.json` + `transcript.jsonl`; ADR-0163 D1). A black
+/// box cannot name the code path, but this pins its observable signature -- a
 /// regression introducing a second non-atomic write would leave a temp residue
 /// or a different artifact. `TMP_SUFFIX` is `io.rs`-private, so the `.tmp`
 /// literal here is duplicated against that constant.
 fn assert_save_atomic_left_no_residue(duck: &Path) {
-    let tmp = duck.with_file_name(format!(
-        "{}.tmp",
+    let dir = duck.parent().expect("duck has a parent");
+    for name in [
         duck.file_name()
             .expect("duck has a file name")
-            .to_str()
-            .expect("duck file name is utf-8"),
-    ));
-    assert!(
-        !tmp.exists(),
-        "save_atomic must consume its temp via rename; found {tmp:?}",
-    );
-    let artifacts: Vec<String> = fs::read_dir(duck.parent().expect("duck has a parent"))
+            .to_string_lossy()
+            .into_owned(),
+        "transcript.jsonl".to_string(),
+    ] {
+        let tmp = dir.join(format!("{name}.tmp"));
+        assert!(
+            !tmp.exists(),
+            "atomic writes must consume their temp via rename; found {tmp:?}",
+        );
+    }
+    let mut artifacts: Vec<String> = fs::read_dir(dir)
         .expect("read bind dir")
         .filter_map(Result::ok)
         .filter(|e| e.file_type().map(|t| !t.is_dir()).unwrap_or(false))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
+    artifacts.sort();
     let expected = duck
         .file_name()
         .expect("duck file name")
         .to_string_lossy()
         .into_owned();
+    let mut expected_artifacts = vec![expected, "transcript.jsonl".to_string()];
+    expected_artifacts.sort();
     assert_eq!(
-        artifacts,
-        vec![expected],
-        "bind dir holds only the recipe.json after atomic rewrite (AC4 single-path signature)",
+        artifacts, expected_artifacts,
+        "bind dir holds only the v8 session pair after atomic writes (ADR-0163 D1)",
     );
 }
 
@@ -187,6 +193,26 @@ fn collect_events() -> (Rc<RefCell<Vec<ResumeEvent>>>, impl FnMut(ResumeEvent)) 
     let cb_cell = Rc::clone(&cell);
     let cb = move |ev: ResumeEvent| cb_cell.borrow_mut().push(ev);
     (cell, cb)
+}
+
+/// Read the persisted v8 transcript rows (`transcript.jsonl`, validated
+/// against `recipe.json`'s `last_seq`; ADR-0163).
+fn session_transcript(duck: &Path) -> Vec<toptopduck_lib::persistence::transcript::TranscriptLine> {
+    toptopduck_lib::persistence::read_session(duck)
+        .expect("read persisted session")
+        .transcript
+}
+
+/// The persisted transcript's Turn rows as `(seq, turn)` pairs.
+fn session_turns(duck: &Path) -> Vec<(u64, toptopduck_lib::persistence::recipe::RecipeTurn)> {
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    session_transcript(duck)
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            TranscriptEntry::Turn(t) => Some((line.seq, t)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -648,17 +674,17 @@ fn open_recipe_migrates_a_v6_file_to_v7_invocation_semantics() {
         resumed.invoked_skills().is_empty(),
         "no pre-v7 turn carries invocation records",
     );
-    // The skill events passed through: the timeline data still carries
-    // them verbatim -- the frontend renders no row for a legacy skill
-    // event (ADR-0119 Decision 2); the pass-through is the data contract.
+    // ADR-0163 D6: the legacy Skill rows are dead data (no writer, no
+    // render, no fold) -- the v7->v8 split drops them; the snapshot above is
+    // the surviving derived fact.
     let skill_events = resumed
         .conversation()
         .iter()
         .filter(|e| matches!(e, ThreadEntry::Skill(_)))
         .count();
     assert_eq!(
-        skill_events, 4,
-        "Mount + Mount + Activate + Unmount pass through the migration",
+        skill_events, 0,
+        "legacy Skill rows dropped by the v7->v8 split (ADR-0163 D6)",
     );
 }
 
@@ -697,13 +723,12 @@ fn a_v6_skill_entry_without_data_fails_to_open() {
         Ok(_) => panic!("a Skill entry without `data` must not open"),
         Err(err) => err,
     };
-    // The refusing layer is the history deserialization, never the fold: a
-    // fold-side hard error (turning the deliberate skip into a
-    // MigrationError) would surface as LoadError::Migration and fail this
-    // match -- the skip stays a skip, and the backstop stays the envelope.
+    // ADR-0163 D5: the v7->v8 split (migration layer) requires each legacy
+    // history entry's `data` payload; a data-less entry is corruption and
+    // refuses the open as a typed Migration error (never a silent drop).
     assert!(
-        matches!(err, ResumeError::Load(LoadError::Parse(_))),
-        "the open failure is the envelope deserialization, not the fold: {err:?}"
+        matches!(err, ResumeError::Load(LoadError::Migration(_))),
+        "a data-less legacy entry refuses at the migration layer: {err:?}"
     );
 }
 
@@ -738,22 +763,22 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
     // provenance, and BOTH survive the restart boundary -- the resumed
     // session harvests them from the recipe and re-persists them verbatim,
     // never re-synthesizing a single-call trace.
-    use toptopduck_lib::persistence::read_recipe;
-    use toptopduck_lib::persistence::recipe::{
-        Recipe, RecipeEntry, RecipeOutcome, RecipeTurn, RuntimeKind,
-    };
+    use toptopduck_lib::persistence::read_session;
+    use toptopduck_lib::persistence::recipe::{RecipeOutcome, RecipeTurn, RuntimeKind};
+    use toptopduck_lib::persistence::transcript::{TranscriptEntry, TranscriptLine};
 
-    fn materialized_turn(recipe: &Recipe) -> &RecipeTurn {
-        recipe
-            .history
+    fn materialized_turn(transcript: &[TranscriptLine]) -> &RecipeTurn {
+        transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Materialized { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(t.outcome, RecipeOutcome::Materialized { .. }) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Materialized turn in the recipe history")
+            .expect("a Materialized turn in the transcript")
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -774,9 +799,9 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
         .expect("bind");
     drop(session);
 
-    // The recipe.json carries the real two-call trace + builtin provenance.
-    let persisted = read_recipe(&duck).expect("read persisted");
-    let turn = materialized_turn(&persisted);
+    // The transcript.jsonl carries the real two-call trace + builtin provenance.
+    let persisted = read_session(&duck).expect("read persisted");
+    let turn = materialized_turn(&persisted.transcript);
     assert_eq!(
         turn.trace.len(),
         2,
@@ -844,8 +869,8 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
     // write reads the session's per-turn audit, seeded from this very recipe).
     let (_events, cb) = collect_events();
     let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
-    let repersisted = read_recipe(&duck).expect("read re-persisted");
-    let turn = materialized_turn(&repersisted);
+    let repersisted = read_session(&duck).expect("read re-persisted");
+    let turn = materialized_turn(&repersisted.transcript);
     assert_eq!(
         (
             turn.trace.clone(),
@@ -884,64 +909,72 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
 
 #[test]
 fn v6_recipe_without_body_key_reads_back_with_assumption_intact() {
-    // #847 (AC: legacy files stay readable): a pre-#847 v6 file carries its
-    // terminal text in `assumption` and has NO `body` key. Writing a recipe
-    // whose Materialized body is None reproduces that byte-level shape
-    // exactly (the field serializes only when Some) -- read_recipe must parse
-    // it without error, yielding body=None and the legacy assumption
-    // verbatim. Not migrated: the text keeps rendering as the side note it
-    // was stored as.
-    use toptopduck_lib::persistence::recipe::{
-        RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn,
-    };
-    use toptopduck_lib::persistence::{read_recipe, save_atomic, Recipe};
+    // #847 (AC: legacy files stay readable): a pre-#847 file carries its
+    // terminal text in `assumption` and has NO `body` key. A hand-written v7
+    // single-file recipe reproduces that shape; migration + split restores
+    // body=None and the legacy assumption verbatim in the transcript turn
+    // (ADR-0163 D5).
+    use toptopduck_lib::persistence::read_session;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let duck = dir.path().join("s.json");
-
-    let recipe = Recipe::build(
-        "旧档".into(),
-        vec![],
-        vec![RecipeEntry::Turn(RecipeTurn::without_audit(
-            "q".to_string(),
-            RecipeOutcome::Materialized {
-                promotions: vec![RecipePromotion {
-                    reference_name: "result_1".into(),
-                    display_name: "result_1".into(),
-                    sql: "SELECT 1".into(),
-                    stale: None,
-                }],
-                body: None,
-                assumption: Some("旧的终止文本存放在旁注槽".into()),
-            },
-        ))],
-    )
-    .expect("build");
-
-    let text = serde_json::to_string(&recipe).expect("serialize");
+    let legacy = serde_json::json!({
+        "format_version": 7,
+        "session_name": "旧档",
+        "sources": [],
+        "history": [{
+            "entry": "Turn",
+            "data": {
+                "question": "q",
+                "outcome": {
+                    "kind": "Materialized",
+                    "data": {
+                        "promotions": [{
+                            "reference_name": "result_1",
+                            "display_name": "result_1",
+                            "sql": "SELECT 1"
+                        }],
+                        "assumption": "旧的终止文本存放在旁注槽"
+                    }
+                }
+            }
+        }]
+    });
+    let text = serde_json::to_string(&legacy).expect("serialize");
     assert!(
         !text.contains("\"body\""),
         "a None body leaves no key: {text}"
     );
+    fs::write(&duck, text).expect("write legacy v7");
 
-    save_atomic(&duck, &recipe).expect("save");
-    let reread = read_recipe(&duck).expect("legacy shape parses");
-    match &reread.history[0] {
-        RecipeEntry::Turn(t) => match &t.outcome {
-            RecipeOutcome::Materialized {
-                body, assumption, ..
-            } => {
-                assert_eq!(body.as_deref(), None, "the absent key deserializes as None");
-                assert_eq!(
-                    assumption.as_deref(),
-                    Some("旧的终止文本存放在旁注槽"),
-                    "the legacy side-note text survives verbatim"
-                );
-            }
-            other => panic!("expected Materialized, got {other:?}"),
-        },
-        other => panic!("expected Turn, got {other:?}"),
+    let loaded = read_session(&duck).expect("legacy shape migrates and parses");
+    let toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(t) =
+        &loaded.transcript[0].entry
+    else {
+        panic!("expected Turn row");
+    };
+    match &t.outcome {
+        toptopduck_lib::persistence::recipe::RecipeOutcome::Materialized {
+            body,
+            assumption,
+            ..
+        } => {
+            assert_eq!(body.as_deref(), None, "the absent key deserializes as None");
+            assert_eq!(
+                assumption.as_deref(),
+                Some("旧的终止文本存放在旁注槽"),
+                "the legacy side-note text survives verbatim"
+            );
+        }
+        other => panic!("expected Materialized, got {other:?}"),
     }
+    // The promotion chain moved into recipe.turns keyed by the turn's seq.
+    assert_eq!(loaded.recipe.last_seq, 1);
+    assert_eq!(loaded.recipe.turns[0].turn_seq, 1);
+    assert_eq!(
+        loaded.recipe.turns[0].promotions[0].reference_name,
+        "result_1"
+    );
 }
 
 #[test]
@@ -1618,27 +1651,32 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
     // verbatim (its Materialized outcome, SQL, and result_2 promotion), not
     // a Failed overwrite: the timeline shows the degrade, the recipe keeps
     // the historical fact.
-    use toptopduck_lib::persistence::read_recipe;
-    use toptopduck_lib::persistence::recipe::{RecipeEntry, RecipeOutcome};
-    let rewritten = read_recipe(&duck).expect("read back the rewrite");
-    let break_turn = rewritten
-        .history
+    use toptopduck_lib::persistence::read_session;
+    use toptopduck_lib::persistence::recipe::RecipeOutcome;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    let rewritten = read_session(&duck).expect("read back the rewrite");
+    let break_line = rewritten
+        .transcript
         .iter()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) if t.question == "多少单" => Some(t),
-            _ => None,
-        })
-        .expect("the break turn's entry survives the rewrite");
-    match &break_turn.outcome {
-        RecipeOutcome::Materialized { promotions, .. } => {
-            assert_eq!(promotions[0].reference_name, "result_2");
-            assert_eq!(
-                promotions[0].sql,
-                "SELECT COUNT(*) AS n FROM \"orders\".data"
-            );
-        }
-        other => panic!("recorded history overwritten by the replay degrade: {other:?}"),
+        .find(|line| matches!(&line.entry, TranscriptEntry::Turn(t) if t.question == "多少单"))
+        .expect("the break turn's row survives the rewrite");
+    match &break_line.entry {
+        TranscriptEntry::Turn(t) => assert!(
+            matches!(t.outcome, RecipeOutcome::Materialized { .. }),
+            "recorded turn outcome stays Materialized: {:?}",
+            t.outcome
+        ),
+        other => panic!("expected Turn row, got {other:?}"),
     }
+    let promotions = rewritten
+        .recipe
+        .promotions_for_turn(break_line.seq)
+        .expect("the break turn's recorded promotion chain survives the rewrite");
+    assert_eq!(promotions[0].reference_name, "result_2");
+    assert_eq!(
+        promotions[0].sql,
+        "SELECT COUNT(*) AS n FROM \"orders\".data"
+    );
 }
 
 // --- Concurrency: in-process single-writer + external-change detection -----
@@ -2348,9 +2386,10 @@ fn open_recipe_migrates_a_lower_version_recipe_and_persists_current_shape() {
             "analytics.duckdb".to_string(),
             "analytics.duckdb.wal".to_string(),
             "snapshots".to_string(),
+            "transcript.jsonl".to_string(),
             "v0.json".to_string(),
         ],
-        "no backup produced by migration (the rewritten recipe.json + the ADR-0136 tree)",
+        "no backup produced by migration (the rewritten v8 pair + the ADR-0136 tree)",
     );
 }
 
@@ -2362,7 +2401,7 @@ fn open_recipe_migrates_a_lower_version_recipe_and_persists_current_shape() {
 /// display-part substructure.
 #[test]
 fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
-    use toptopduck_lib::persistence::{read_recipe, RecipeEntry, RECIPE_FORMAT_VERSION};
+    use toptopduck_lib::persistence::{read_recipe, read_session, RECIPE_FORMAT_VERSION};
 
     let dir = tempfile::tempdir().expect("tempdir");
     let duck = dir.path().join("v1.json");
@@ -2441,13 +2480,13 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
     // AC1/AC5: the on-disk recipe.json is now v2. Each Materialized turn carries the
     // synthesized single-call trace (the v2 display-part substructure); the
     // reconstructable fields are unchanged.
-    let persisted = read_recipe(&duck).expect("read persisted");
-    assert_eq!(persisted.format_version(), RECIPE_FORMAT_VERSION);
+    let persisted = read_session(&duck).expect("read persisted");
+    assert_eq!(persisted.recipe.format_version(), RECIPE_FORMAT_VERSION);
     let turns: Vec<_> = persisted
-        .history
+        .transcript
         .iter()
-        .filter_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
+        .filter_map(|line| match &line.entry {
+            toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(t) => Some(t),
             _ => None,
         })
         .collect();
@@ -2458,7 +2497,7 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
     assert_eq!(turns[1].trace[0].calls[0].name, "materialize");
     // AC2 (replay identity) is also pinned at the recipe level: the productive
     // chain is unchanged, so a future resume re-materializes the same results.
-    let chain = persisted.productive_chain();
+    let chain = persisted.recipe.productive_chain();
     assert_eq!(
         chain
             .iter()
@@ -2481,13 +2520,13 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
     let (_events2, cb2) = collect_events();
     let _resumed2 =
         resume_defaults(&duck, Arc::new(CancelToken::new()), cb2).expect("re-resume v2");
-    let persisted3 = read_recipe(&duck).expect("read v2 twice");
-    assert_eq!(persisted3.format_version(), RECIPE_FORMAT_VERSION);
+    let persisted3 = read_session(&duck).expect("read twice");
+    assert_eq!(persisted3.recipe.format_version(), RECIPE_FORMAT_VERSION);
     let turns2: Vec<_> = persisted3
-        .history
+        .transcript
         .iter()
-        .filter_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
+        .filter_map(|line| match &line.entry {
+            toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(t) => Some(t),
             _ => None,
         })
         .collect();
@@ -2510,7 +2549,7 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
 /// the failure bit + excerpt intact.
 #[test]
 fn open_recipe_migrates_a_v4_real_recording_shape_into_one_round() {
-    use toptopduck_lib::persistence::{read_recipe, RecipeEntry, RECIPE_FORMAT_VERSION};
+    use toptopduck_lib::persistence::{read_session, RECIPE_FORMAT_VERSION};
     use toptopduck_lib::OperationKind;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2620,10 +2659,12 @@ fn open_recipe_migrates_a_v4_real_recording_shape_into_one_round() {
 
     // The on-disk recipe.json re-persisted at v5: the wrapped round landed
     // verbatim, failure bit and excerpt and all.
-    let persisted = read_recipe(&duck).expect("read persisted");
-    assert_eq!(persisted.format_version(), RECIPE_FORMAT_VERSION);
-    let RecipeEntry::Turn(t) = &persisted.history[0] else {
-        panic!("first history entry is the turn");
+    let persisted = read_session(&duck).expect("read persisted");
+    assert_eq!(persisted.recipe.format_version(), RECIPE_FORMAT_VERSION);
+    let toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(t) =
+        &persisted.transcript[0].entry
+    else {
+        panic!("first transcript entry is the turn");
     };
     assert_eq!(t.trace.len(), 1);
     assert_eq!(t.trace[0].thinking, None);
@@ -3121,7 +3162,8 @@ fn open_recipe_refuses_a_higher_format_version_with_upgrade_prompt() {
 /// goes through the same temp+rename path turns use (AC4).
 #[test]
 fn add_source_atomically_rewrites_duck_with_source_and_added_event() {
-    use toptopduck_lib::persistence::{read_recipe, RecipeEntry};
+    use toptopduck_lib::persistence::read_recipe;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
     use toptopduck_lib::SourceLifecycleKind;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3149,13 +3191,15 @@ fn add_source_atomically_rewrites_duck_with_source_and_added_event() {
         after.sources.iter().any(|s| s.reference_name == "orders"),
         "orders landed in the recipe source set"
     );
-    let added_orders = after.history.iter().any(|e| match e {
-        RecipeEntry::Source(ev) => {
-            ev.kind == SourceLifecycleKind::Added && ev.reference_name == "orders"
-        }
-        _ => false,
-    });
-    assert!(added_orders, "Added event for orders in the timeline");
+    let added_orders = session_transcript(&duck)
+        .iter()
+        .any(|line| match &line.entry {
+            TranscriptEntry::Source(ev) => {
+                ev.kind == SourceLifecycleKind::Added && ev.reference_name == "orders"
+            }
+            _ => false,
+        });
+    assert!(added_orders, "Added event for orders in the transcript");
     // The bytes on disk changed -- the add itself triggered a rewrite (AC1),
     // not just the initial bind.
     assert_ne!(
@@ -3174,7 +3218,8 @@ fn add_source_atomically_rewrites_duck_with_source_and_added_event() {
 /// timeline marked stale (Replaced anchor), and a Replaced event appends.
 #[test]
 fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event() {
-    use toptopduck_lib::persistence::{read_recipe, RecipeEntry, RecipeOutcome};
+    use toptopduck_lib::persistence::read_recipe;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
     use toptopduck_lib::{SourceLifecycleKind, StaleReason};
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3221,34 +3266,30 @@ fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event()
         "source_path updated to the new file"
     );
 
-    // result_1's turn is STILL in history, marked stale with a Replaced anchor
-    // (ADR-0041 point 2: kept for display, never silently dropped).
+    // result_1's promotion chain is STILL in recipe.turns, marked stale with
+    // a Replaced anchor (ADR-0041 point 2: kept for display, never silently
+    // dropped).
     let stale_anchor = recipe
-        .history
+        .turns
         .iter()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => match &t.outcome {
-                RecipeOutcome::Materialized { promotions, .. } => promotions
-                    .iter()
-                    .find(|p| p.reference_name == "result_1")
-                    .and_then(|p| p.stale.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("result_1 turn present in history and marked stale");
+        .flat_map(|turn| turn.promotions.iter())
+        .find(|p| p.reference_name == "result_1")
+        .and_then(|p| p.stale.clone())
+        .expect("result_1 promotion chain present in recipe.turns and marked stale");
     assert_eq!(stale_anchor.reason, StaleReason::Replaced);
     assert_eq!(
         stale_anchor.reference_name, "people",
         "anchor names the invalidating source event"
     );
 
-    let replaced_event = recipe.history.iter().any(|e| match e {
-        RecipeEntry::Source(ev) => {
-            ev.kind == SourceLifecycleKind::Replaced && ev.reference_name == "people"
-        }
-        _ => false,
-    });
+    let replaced_event = session_transcript(&duck)
+        .iter()
+        .any(|line| match &line.entry {
+            TranscriptEntry::Source(ev) => {
+                ev.kind == SourceLifecycleKind::Replaced && ev.reference_name == "people"
+            }
+            _ => false,
+        });
     assert!(replaced_event, "Replaced event for people appended");
     // AC4: the replace rewrite rode the single `save_atomic` path.
     assert_save_atomic_left_no_residue(&duck);
@@ -3259,7 +3300,8 @@ fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event()
 /// (Deleted anchor), and a Deleted event appends.
 #[test]
 fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
-    use toptopduck_lib::persistence::{read_recipe, RecipeEntry, RecipeOutcome};
+    use toptopduck_lib::persistence::read_recipe;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
     use toptopduck_lib::{SourceLifecycleKind, StaleReason};
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3288,26 +3330,21 @@ fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
         "people removed from the source set"
     );
     let stale_anchor = recipe
-        .history
+        .turns
         .iter()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => match &t.outcome {
-                RecipeOutcome::Materialized { promotions, .. } => promotions
-                    .iter()
-                    .find(|p| p.reference_name == "result_1")
-                    .and_then(|p| p.stale.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("result_1 turn present and marked stale");
+        .flat_map(|turn| turn.promotions.iter())
+        .find(|p| p.reference_name == "result_1")
+        .and_then(|p| p.stale.clone())
+        .expect("result_1 promotion chain present and marked stale");
     assert_eq!(stale_anchor.reason, StaleReason::Deleted);
-    let deleted_event = recipe.history.iter().any(|e| match e {
-        RecipeEntry::Source(ev) => {
-            ev.kind == SourceLifecycleKind::Deleted && ev.reference_name == "people"
-        }
-        _ => false,
-    });
+    let deleted_event = session_transcript(&duck)
+        .iter()
+        .any(|line| match &line.entry {
+            TranscriptEntry::Source(ev) => {
+                ev.kind == SourceLifecycleKind::Deleted && ev.reference_name == "people"
+            }
+            _ => false,
+        });
     assert!(deleted_event, "Deleted event for people appended");
     // AC4: the remove rewrite rode the single `save_atomic` path.
     assert_save_atomic_left_no_residue(&duck);
@@ -3548,10 +3585,11 @@ fn resume_does_not_call_the_cloud_llm() {
 /// turns are dropped -- the honest partial state, not a silent gap.
 #[test]
 fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
-    use toptopduck_lib::persistence::recipe::RecipePromotion;
-    use toptopduck_lib::persistence::{
-        save_atomic, Recipe, RecipeEntry, RecipeOutcome, RecipeTurn, SourceRef,
+    use toptopduck_lib::persistence::recipe::{RecipePromotion, RecipeTurnPromotions};
+    use toptopduck_lib::persistence::transcript::{
+        transcript_path_for, write_transcript_atomic, TranscriptEntry, TranscriptLine,
     };
+    use toptopduck_lib::persistence::{save_atomic, Recipe, RecipeOutcome, RecipeTurn, SourceRef};
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3566,6 +3604,66 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
     // One good turn (result_1 from people) then one broken turn whose SQL
     // FROMs a relation that does not exist -- replay succeeds for result_1,
     // fails at result_2.
+    let turns = vec![
+        RecipeTurn::without_audit(
+            "good",
+            RecipeOutcome::Materialized {
+                promotions: vec![RecipePromotion {
+                    reference_name: "result_1".into(),
+                    display_name: "result_1".into(),
+                    sql: "SELECT COUNT(*) AS n FROM \"people\".data".into(),
+                    stale: None,
+                }],
+                body: None,
+                assumption: None,
+            },
+        ),
+        RecipeTurn::without_audit(
+            "broken",
+            RecipeOutcome::Materialized {
+                promotions: vec![RecipePromotion {
+                    reference_name: "result_2".into(),
+                    display_name: "result_2".into(),
+                    sql: "SELECT * FROM nonexistent_relation".into(),
+                    stale: None,
+                }],
+                body: None,
+                assumption: None,
+            },
+        ),
+        // A third turn whose SQL WOULD succeed if replayed -- pins that
+        // turns after the break (K+1..) are dropped, not silently skipped
+        // then recovered.
+        RecipeTurn::without_audit(
+            "after-break",
+            RecipeOutcome::Materialized {
+                promotions: vec![RecipePromotion {
+                    reference_name: "result_3".into(),
+                    display_name: "result_3".into(),
+                    sql: "SELECT COUNT(*) AS n FROM \"people\".data".into(),
+                    stale: None,
+                }],
+                body: None,
+                assumption: None,
+            },
+        ),
+    ];
+    let recipe_turns: Vec<RecipeTurnPromotions> = turns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, turn)| match &turn.outcome {
+            RecipeOutcome::Materialized { promotions, .. } => Some(RecipeTurnPromotions {
+                turn_seq: i as u64 + 1,
+                promotions: promotions.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let transcript: Vec<TranscriptLine> = turns
+        .into_iter()
+        .enumerate()
+        .map(|(i, turn)| TranscriptLine::new(i as u64 + 1, None, TranscriptEntry::turn_from(turn)))
+        .collect();
     let recipe = Recipe::build(
         "broken-sql".into(),
         vec![SourceRef {
@@ -3578,54 +3676,12 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
             reader: None,
             source_kind: SourceKind::File,
         }],
-        vec![
-            RecipeEntry::Turn(RecipeTurn::without_audit(
-                "good",
-                RecipeOutcome::Materialized {
-                    promotions: vec![RecipePromotion {
-                        reference_name: "result_1".into(),
-                        display_name: "result_1".into(),
-                        sql: "SELECT COUNT(*) AS n FROM \"people\".data".into(),
-                        stale: None,
-                    }],
-                    body: None,
-                    assumption: None,
-                },
-            )),
-            RecipeEntry::Turn(RecipeTurn::without_audit(
-                "broken",
-                RecipeOutcome::Materialized {
-                    promotions: vec![RecipePromotion {
-                        reference_name: "result_2".into(),
-                        display_name: "result_2".into(),
-                        sql: "SELECT * FROM nonexistent_relation".into(),
-                        stale: None,
-                    }],
-                    body: None,
-                    assumption: None,
-                },
-            )),
-            // A third turn whose SQL WOULD succeed if replayed -- pins that
-            // turns after the break (K+1..) are dropped, not silently skipped
-            // then recovered. If the truncation invariant broke, result_3
-            // would materialize and this test would fail.
-            RecipeEntry::Turn(RecipeTurn::without_audit(
-                "after-break",
-                RecipeOutcome::Materialized {
-                    promotions: vec![RecipePromotion {
-                        reference_name: "result_3".into(),
-                        display_name: "result_3".into(),
-                        sql: "SELECT COUNT(*) AS n FROM \"people\".data".into(),
-                        stale: None,
-                    }],
-                    body: None,
-                    assumption: None,
-                },
-            )),
-        ],
+        recipe_turns,
     )
-    .expect("build");
+    .expect("build")
+    .with_last_seq(transcript.len() as u64);
     save_atomic(&duck, &recipe).expect("save");
+    write_transcript_atomic(&transcript_path_for(&duck), &transcript).expect("write transcript");
 
     let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert!(
@@ -4092,5 +4148,264 @@ fn discard_survives_the_restart_boundary() {
     assert!(
         resumed.active().is_none(),
         "a discarded result is never the default target"
+    );
+}
+
+// --- ADR-0163: transcript.jsonl split, commit protocol, lazy v7 upgrade -------
+
+/// A minimal v7 single-file recipe with one Textual turn (+ a dead Skill row).
+fn legacy_v7_document() -> serde_json::Value {
+    json!({
+        "format_version": 7,
+        "session_name": "旧会话",
+        "sources": [],
+        "history": [
+            { "entry": "Skill", "data": { "kind": "Mount", "name": "sql-coach" } },
+            {
+                "entry": "Turn",
+                "data": {
+                    "question": "旧问",
+                    "outcome": {
+                        "kind": "Textual",
+                        "data": { "text_kind": "Agent", "body": "旧答" }
+                    }
+                }
+            }
+        ],
+        "active": null
+    })
+}
+
+#[test]
+fn open_v7_does_not_rewrite_until_next_write_and_upgrades_lazily() {
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    use toptopduck_lib::persistence::{read_session, RECIPE_FORMAT_VERSION};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("legacy.json");
+    let original = serde_json::to_string_pretty(&legacy_v7_document()).unwrap();
+    fs::write(&duck, &original).expect("write v7");
+
+    let (_events, cb) = collect_events();
+    let mut resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("v7 opens");
+    assert_eq!(
+        resumed.conversation().len(),
+        1,
+        "legacy Skill row dropped, Turn kept"
+    );
+    assert!(matches!(
+        &resumed.conversation()[0],
+        ThreadEntry::Turn(t) if t.question == "旧问"
+    ));
+    // Opening must not rewrite the single-file recipe nor create a transcript.
+    assert_eq!(fs::read_to_string(&duck).unwrap(), original);
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    assert!(
+        !transcript_path.exists(),
+        "open never writes transcript.jsonl"
+    );
+
+    // The next persistence write (a header rename) lazily upgrades the layout:
+    // transcript.jsonl atomically first, then recipe.json as v8.
+    resumed.rename("新名字").expect("rename persists");
+    let loaded = read_session(&duck).expect("upgraded v8 pair reads");
+    assert_eq!(loaded.recipe.format_version(), RECIPE_FORMAT_VERSION);
+    assert_eq!(loaded.recipe.session_name, "新名字");
+    assert_eq!(loaded.recipe.last_seq, 1);
+    assert_eq!(loaded.transcript.len(), 1);
+    assert_eq!(loaded.transcript[0].seq, 1);
+    assert_eq!(
+        loaded.transcript[0].ts, None,
+        "migrated row honest-degrades ts"
+    );
+    match &loaded.transcript[0].entry {
+        TranscriptEntry::Turn(t) => assert_eq!(t.question, "旧问"),
+        other => panic!("expected Turn row, got {other:?}"),
+    }
+}
+
+#[test]
+fn v7_lazy_upgrade_overwrites_an_orphan_transcript() {
+    use toptopduck_lib::persistence::read_session;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("legacy.json");
+    fs::write(&duck, serde_json::to_string(&legacy_v7_document()).unwrap()).expect("write v7");
+    // An upgrade crashed between writing transcript.jsonl and rewriting
+    // recipe.json: the old v7 recipe is intact beside an orphan transcript.
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    fs::write(
+        &transcript_path,
+        "{\"seq\":1,\"entry\":\"Turn\",\"data\":{\"question\":\"orphan\"}}\n",
+    )
+    .expect("seed orphan transcript");
+
+    let (_events, cb) = collect_events();
+    let mut resumed =
+        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("v7 still opens");
+    // The legitimate v7 content wins; the orphan was never read.
+    let questions: Vec<String> = resumed
+        .conversation()
+        .into_iter()
+        .filter_map(|e| match e {
+            ThreadEntry::Turn(t) => Some(t.question),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(questions, vec!["旧问".to_string()]);
+
+    // The next write overwrites the orphan transcript atomically and lands
+    // recipe.json v8.
+    resumed.rename("升级").expect("rename persists");
+    let loaded = read_session(&duck).expect("pair reads");
+    assert_eq!(loaded.recipe.session_name, "升级");
+    assert_eq!(loaded.recipe.last_seq, 1);
+    assert_eq!(loaded.transcript.len(), 1);
+    match &loaded.transcript[0].entry {
+        TranscriptEntry::Turn(t) => assert_eq!(t.question, "旧问"),
+        other => panic!("expected migrated Turn, got {other:?}"),
+    }
+}
+
+#[test]
+fn terminal_events_append_transcript_and_header_edits_only_rewrite_recipe() {
+    use toptopduck_lib::persistence::read_session;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let provider = FakeProvider::new()
+        .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
+        .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()));
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "原名".into())
+        .expect("bind");
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    assert!(transcript_path.exists(), "bind lays down the v8 pair");
+    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 0);
+
+    let _ = session.ask("第一问");
+    let first_transcript = fs::read_to_string(&transcript_path).expect("read transcript");
+    let loaded1 = read_session(&duck).expect("read after turn");
+    assert_eq!(loaded1.recipe.last_seq, 1);
+    assert_eq!(loaded1.transcript.len(), 1);
+    assert_eq!(loaded1.transcript[0].seq, 1);
+    assert!(
+        loaded1.transcript[0].ts.is_some(),
+        "live terminal rows carry write-time ts"
+    );
+
+    // Header-only edit (rename): recipe rewrites, transcript bytes unchanged,
+    // and no seq is consumed (ADR-0163 D4).
+    session.rename("改名").expect("rename");
+    assert_eq!(
+        fs::read_to_string(&transcript_path).expect("read transcript"),
+        first_transcript,
+        "header-only write leaves transcript.jsonl byte-identical"
+    );
+    let loaded_header = read_session(&duck).expect("read after header edit");
+    assert_eq!(loaded_header.recipe.session_name, "改名");
+    assert_eq!(loaded_header.recipe.last_seq, 1);
+
+    let _ = session.ask("第二问");
+    let loaded2 = read_session(&duck).expect("read after second turn");
+    assert_eq!(loaded2.recipe.last_seq, 2);
+    assert_eq!(loaded2.transcript.len(), 2);
+    assert_eq!(loaded2.transcript[1].seq, 2);
+    assert!(loaded2.transcript[1].ts.is_some());
+}
+
+#[test]
+fn uncommitted_transcript_tail_is_ignored_and_truncated_before_next_write() {
+    use toptopduck_lib::persistence::read_session;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let first_provider =
+        FakeProvider::new().scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()));
+    let mut session = Session::with_provider(Box::new(first_provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "原名".into())
+        .expect("bind");
+    let _ = session.ask("第一问");
+    drop(session);
+
+    let committed = fs::read_to_string(&transcript_path).expect("read committed transcript");
+    // Crash after appending an uncommitted row (seq > last_seq) but before the
+    // recipe rewrite: simulate a partial line past the committed boundary.
+    let dirty = format!("{committed}{{\"seq\":2,\"entry\":\"Tur");
+    fs::write(&transcript_path, &dirty).expect("seed tail");
+
+    // Reopening validates only committed rows (seq <= last_seq=1); the
+    // uncommitted tail is ignored. The post-open v8 header-shape write does
+    // not touch the transcript.
+    let second_provider =
+        FakeProvider::new().scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()));
+    let mut reopened = Session::open_recipe(
+        &duck,
+        Arc::new(CancelToken::new()),
+        Box::new(second_provider),
+        Default::default(),
+        |_| {},
+        |_| SourceResolution::Abort,
+    )
+    .expect("reopen ignores the uncommitted tail");
+    assert_eq!(
+        fs::read_to_string(&transcript_path).expect("read transcript"),
+        dirty,
+        "a header-only write leaves the transcript untouched"
+    );
+    assert_eq!(
+        reopened.conversation().len(),
+        1,
+        "the uncommitted row never enters the rebuilt thread"
+    );
+
+    // The next terminal event truncates the uncommitted tail before appending
+    // and reuses seq 2 without duplicating.
+    let _ = reopened.ask("第二问");
+    let loaded = read_session(&duck).expect("read pair");
+    assert_eq!(loaded.recipe.last_seq, 2);
+    assert_eq!(loaded.transcript.len(), 2);
+    assert_eq!(loaded.transcript[1].seq, 2);
+    assert_eq!(
+        fs::read_to_string(&transcript_path)
+            .unwrap()
+            .lines()
+            .count(),
+        2,
+        "no duplicate seq rows linger on disk"
+    );
+}
+
+#[test]
+fn corrupt_committed_transcript_line_refuses_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let provider =
+        FakeProvider::new().scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()));
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "原名".into())
+        .expect("bind");
+    let _ = session.ask("第一问");
+    drop(session);
+
+    // Corrupt a row INSIDE the committed boundary (recipe.last_seq = 1).
+    fs::write(
+        &transcript_path,
+        "{\"seq\":1,\"entry\":\"Turn\",\"data\":{\n",
+    )
+    .expect("corrupt transcript");
+    let (_events, cb) = collect_events();
+    let err = resume_defaults(&duck, Arc::new(CancelToken::new()), cb)
+        .err()
+        .expect("a corrupt committed line must refuse the open");
+    assert!(
+        matches!(err, ResumeError::Load(LoadError::Parse(_))),
+        "corruption inside the committed boundary is an honest parse error: {err:?}"
     );
 }

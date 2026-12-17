@@ -270,14 +270,23 @@ fn close_with_inflight_ask_discards_turn_not_in_thread_or_recipe() {
         );
     }
 
-    // The on-disk recipe also excludes the cancelled turn -- the prior turn's
-    // auto-persist is the last write, and close_session writes nothing extra
-    // (the cancelled turn's discard happens BEFORE record_turn / persist).
-    let recipe = toptopduck_lib::persistence::read_recipe(&duck).expect("read recipe back");
+    // The on-disk transcript also excludes the cancelled turn -- the prior
+    // turn's auto-persist is the last write, and close_session writes nothing
+    // extra (the cancelled turn's discard happens BEFORE record_turn / persist).
+    let loaded = toptopduck_lib::persistence::read_session(&duck).expect("read session back");
+    let turn_rows = loaded
+        .transcript
+        .iter()
+        .filter(|line| {
+            matches!(
+                line.entry,
+                toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(_)
+            )
+        })
+        .count();
     assert_eq!(
-        recipe.history.len(),
-        1,
-        "recipe holds exactly the one successful turn (cancelled turn excluded)"
+        turn_rows, 1,
+        "transcript holds exactly the one successful turn (cancelled turn excluded)"
     );
 }
 

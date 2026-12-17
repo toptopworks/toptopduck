@@ -15,8 +15,12 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::persistence::migration::migrate_to_current;
+use crate::persistence::migration::{migrate_to_v7, split_v7_to_v8};
 use crate::persistence::recipe::{Recipe, RECIPE_FORMAT_VERSION};
+use crate::persistence::transcript::{
+    read_transcript, transcript_path_for, write_transcript_atomic, TranscriptEntry,
+    TranscriptError, TranscriptLine,
+};
 
 use serde_json::Value;
 
@@ -261,17 +265,37 @@ pub fn save_atomic<T: serde::Serialize>(target: &Path, value: &T) -> Result<(), 
 
 /// Read a recipe, routing on `format_version` (ADR-0036 Decision 1). The file
 /// is parsed to [`Value`] BEFORE the typed deserialize so an older shape can be
-/// reshaped first: equal -> deserialize directly; lower -> forward-migrate via
-/// [`migrate_to_current`] (each per-version transform fills defaults / remaps
-/// semantics), then deserialize; higher -> honest refuse (a newer-made file is
-/// never silently mis-parsed). A missing or non-numeric `format_version` is an
-/// honest Parse error -- the field is mandatory on every v1+ recipe.json (ADR-0036).
+/// reshaped first: equal (v8) -> deserialize directly; lower (v0..v7) ->
+/// forward-migrate to v7 via [`migrate_to_v7`] and split in memory into the
+/// v8 recipe + transcript pair via [`split_v7_to_v8`] (ADR-0163 D5), returning
+/// the recipe and discarding the in-memory transcript rows; higher -> honest
+/// refuse. A missing or non-numeric `format_version` is an honest Parse error
+/// -- the field is mandatory on every v1+ recipe.json.
 ///
-/// The forward-migrate path returns the recipe in memory; ADR-0036 KISS lands
-/// persistence of the migrated shape on the next normal auto-write (the
-/// caller's `open_recipe` persists post-resume), so this function itself stays
-/// side-effect free and never backs up the original file (YAGNI).
+/// The forward-migrate path returns the recipe in memory; persistence of the
+/// migrated shape lands on the next normal auto-write / header write (ADR-0163
+/// D5 lazy upgrade), so `read_recipe` itself stays side-effect free and never
+/// touches `transcript.jsonl`.
 pub fn read_recipe(path: &Path) -> Result<Recipe, LoadError> {
+    Ok(read_recipe_document(path)?.recipe)
+}
+
+/// The recipe plus, when the file was pre-v8, the in-memory migrated
+/// transcript rows needed by the lazy v7 -> v8 upgrade (ADR-0163 D5). `None`
+/// means the file is already a v8 recipe and the caller must not expect a
+/// migration transcript.
+pub struct RecipeDocument {
+    pub recipe: Recipe,
+    pub legacy_transcript: Option<Vec<TranscriptLine>>,
+    /// The `format_version` the file carried (before any in-memory
+    /// migration). Lets `read_session` distinguish a v7 lazy-upgrade
+    /// document from an older v0..v6 file that still migrates eagerly at
+    /// resume (ADR-0036 / ADR-0163 D5).
+    pub source_format_version: u32,
+}
+
+/// Read a recipe document and route on `format_version` (see [`read_recipe`]).
+pub fn read_recipe_document(path: &Path) -> Result<RecipeDocument, LoadError> {
     let text = fs::read_to_string(path).map_err(|e| LoadError::Io(e.to_string()))?;
     let value: Value = serde_json::from_str(&text).map_err(|e| LoadError::Parse(e.to_string()))?;
     let raw = value
@@ -284,26 +308,37 @@ pub fn read_recipe(path: &Path) -> Result<Recipe, LoadError> {
     // the honest-refuse). External input -- ADR-0034 / ADR-0036 never silent.
     let version = u32::try_from(raw)
         .map_err(|_| LoadError::Parse(format!("format_version out of u32 range: {raw}")))?;
-    let value = if version > RECIPE_FORMAT_VERSION {
+    if version > RECIPE_FORMAT_VERSION {
         return Err(LoadError::VersionMismatch {
             found: version,
             supported: RECIPE_FORMAT_VERSION,
         });
-    } else if version < RECIPE_FORMAT_VERSION {
+    }
+    let (recipe, legacy_transcript) = if version < RECIPE_FORMAT_VERSION {
         // `?` lifts MigrationError into LoadError::Migration via From,
         // preserving the typed error (ADR-0036) instead of flattening to a
         // Parse string at this boundary.
-        migrate_to_current(value, version)?
+        let v7 = migrate_to_v7(value, version)?;
+        let (recipe, lines) = split_v7_to_v8(v7)?;
+        (recipe, Some(lines))
     } else {
-        value
+        let recipe: Recipe =
+            serde_json::from_value(value).map_err(|e| LoadError::Parse(e.to_string()))?;
+        (recipe, None)
     };
-    let recipe: Recipe =
-        serde_json::from_value(value).map_err(|e| LoadError::Parse(e.to_string()))?;
-    // Parse, don't validate (rust/security.md §input-validation): a hand-edited
-    // or corrupted recipe.json is external input (ADR-0034 user-owned document), so a
-    // structural invariant like unique source reference names must surface here
-    // as an honest parse error -- not later as a confusing mid-resume ambiguity
-    // over which duplicate source to re-read.
+    validate_recipe(&recipe)?;
+    Ok(RecipeDocument {
+        recipe,
+        legacy_transcript,
+        source_format_version: version,
+    })
+}
+
+/// Parse-time structural validation shared by every read path: unique source
+/// reference names and unique `turns` `turn_seq` keys (a duplicated key would
+/// make the transcript join ambiguous). A hand-edited / corrupted recipe.json
+/// is external input, so both surface as honest parse errors.
+fn validate_recipe(recipe: &Recipe) -> Result<(), LoadError> {
     let mut seen = HashSet::new();
     for src in &recipe.sources {
         if !seen.insert(&src.reference_name) {
@@ -313,22 +348,127 @@ pub fn read_recipe(path: &Path) -> Result<Recipe, LoadError> {
             )));
         }
     }
-    Ok(recipe)
+    let mut seen_seq = HashSet::new();
+    let mut seen_results = HashSet::new();
+    for turn in &recipe.turns {
+        if !seen_seq.insert(turn.turn_seq) {
+            return Err(LoadError::Parse(format!(
+                "duplicate turn_seq in recipe turns: {}",
+                turn.turn_seq
+            )));
+        }
+        for promotion in &turn.promotions {
+            if !seen_results.insert(&promotion.reference_name) {
+                return Err(LoadError::Parse(format!(
+                    "duplicate result reference name in recipe turns: {}",
+                    promotion.reference_name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A session loaded from its `recipe.json` + `transcript.jsonl` pair, or from
+/// a v7 single-file recipe migrated in memory (ADR-0163 D5).
+#[derive(Debug)]
+pub struct LoadedSession {
+    pub recipe: Recipe,
+    pub transcript: Vec<TranscriptLine>,
+    /// `true` when the file on disk is a pre-v8 single-file recipe: the
+    /// transcript rows are in-memory only and a persistence write upgrades
+    /// the layout (transcript atomically first, then recipe).
+    pub legacy_v7: bool,
+    /// `true` when that pre-v8 file is exactly v7: resume does NOT rewrite it
+    /// on open; the layout upgrade waits for the next real persistence write
+    /// (terminal event / header edit, ADR-0163 D5). Older v0..v6 files keep
+    /// ADR-0036's eager post-resume migrate-and-persist.
+    pub lazy_upgrade: bool,
+    /// Byte size of the committed transcript prefix on disk (0 for legacy).
+    pub committed_bytes: u64,
+    /// `true` when the v8 transcript file carried an uncommitted tail past
+    /// `recipe.last_seq`; the next write truncates it before appending.
+    pub has_uncommitted_tail: bool,
+}
+
+/// Read a full session: the recipe document plus (for v8) its transcript
+/// validated against `recipe.last_seq`, or (for v7) the in-memory split.
+/// `recipe.json` is read first because it is the sole version authority.
+pub fn read_session(path: &Path) -> Result<LoadedSession, LoadError> {
+    let doc = read_recipe_document(path)?;
+    if let Some(transcript) = doc.legacy_transcript {
+        return Ok(LoadedSession {
+            recipe: doc.recipe,
+            transcript,
+            legacy_v7: true,
+            lazy_upgrade: doc.source_format_version
+                == crate::persistence::migration::LAST_SINGLE_FILE_FORMAT_VERSION,
+            committed_bytes: 0,
+            has_uncommitted_tail: false,
+        });
+    }
+    let transcript_path = transcript_path_for(path);
+    let loaded = read_transcript(&transcript_path, doc.recipe.last_seq).map_err(|e| match e {
+        TranscriptError::Io(d) | TranscriptError::Missing(d) => LoadError::Io(d),
+        TranscriptError::Parse(d) | TranscriptError::Corrupt(d) => LoadError::Parse(d),
+    })?;
+    validate_turn_join(&doc.recipe, &loaded.lines)?;
+    Ok(LoadedSession {
+        recipe: doc.recipe,
+        transcript: loaded.lines,
+        legacy_v7: false,
+        lazy_upgrade: false,
+        committed_bytes: loaded.committed_bytes,
+        has_uncommitted_tail: loaded.has_uncommitted_tail,
+    })
+}
+
+/// Validate the `recipe.turns` -> transcript join (ADR-0163 D3): every
+/// recorded promotion chain must point at a real transcript `Turn` row; a
+/// dangling `turn_seq` is corruption, not a silent drop.
+fn validate_turn_join(recipe: &Recipe, lines: &[TranscriptLine]) -> Result<(), LoadError> {
+    for turn in &recipe.turns {
+        let found = lines.iter().any(|line| {
+            line.seq == turn.turn_seq && matches!(line.entry, TranscriptEntry::Turn(_))
+        });
+        if !found {
+            return Err(LoadError::Parse(format!(
+                "recipe turns entry turn_seq={} has no matching transcript Turn row",
+                turn.turn_seq
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Persist a recipe read for a header-only edit (rename, ADR-0163 D4/D5): a
+/// pre-v8 document upgrades lazily -- the migrated transcript is written
+/// atomically first (temp + rename), then the recipe is atomically rewritten
+/// as v8; a v8 document rewrites only `recipe.json` (no seq consumed, no
+/// transcript append). `legacy_transcript` is `Some` iff the document was
+/// pre-v8.
+pub fn write_recipe_header(
+    path: &Path,
+    recipe: &Recipe,
+    legacy_transcript: Option<&[TranscriptLine]>,
+) -> Result<(), SaveError> {
+    if let Some(lines) = legacy_transcript {
+        let transcript_path = transcript_path_for(path);
+        write_transcript_atomic(&transcript_path, lines).map_err(SaveError::Io)?;
+    }
+    save_atomic(path, recipe)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{RectifyProvenance, SourceKind};
-    use crate::persistence::recipe::{
-        RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef,
-    };
+    use crate::persistence::recipe::{RecipePromotion, RecipeTurnPromotions, SourceRef};
 
     fn sample_recipe(name: &str) -> Recipe {
         // Review H7 (issue #55): construct via the invariant-validating
         // build() -- the format_version field is now private, so struct-literal
-        // construction from outside the recipe module is impossible. active
-        // names a SOURCE (ADR-0035), not the result_N the prior literal used.
+        // construction from outside the recipe module is impossible.
         Recipe::build(
             name.into(),
             vec![SourceRef {
@@ -341,21 +481,18 @@ mod tests {
                 reader: None,
                 source_kind: SourceKind::File,
             }],
-            vec![RecipeEntry::Turn(RecipeTurn::without_audit(
-                "q",
-                RecipeOutcome::Materialized {
-                    promotions: vec![RecipePromotion {
-                        reference_name: "result_1".into(),
-                        display_name: "result_1".into(),
-                        sql: "SELECT 1".into(),
-                        stale: None,
-                    }],
-                    body: None,
-                    assumption: None,
-                },
-            ))],
+            vec![RecipeTurnPromotions {
+                turn_seq: 1,
+                promotions: vec![RecipePromotion {
+                    reference_name: "result_1".into(),
+                    display_name: "result_1".into(),
+                    sql: "SELECT 1".into(),
+                    stale: None,
+                }],
+            }],
         )
         .expect("sample_recipe satisfies Recipe::build invariants")
+        .with_last_seq(1)
     }
 
     #[test]
@@ -471,16 +608,150 @@ mod tests {
             "default display_name filled by the v0->v1 transform",
         );
         // The outcome discriminator was renamed so the Materialized variant
-        // deserialized -- a failed remap would have surfaced as a Parse error.
-        match &recipe.history[0] {
-            RecipeEntry::Turn(t) => match &t.outcome {
-                RecipeOutcome::Materialized { promotions, .. } => {
-                    assert_eq!(promotions.len(), 1);
-                    assert_eq!(promotions[0].reference_name, "result_1");
-                }
-                other => panic!("expected Materialized after migration, got {other:?}"),
-            },
-            other => panic!("expected Turn after migration, got {other:?}"),
+        // deserialized; the v7 split moved the promotion chain to `turns`.
+        assert_eq!(recipe.last_seq, 1, "one kept history entry -> seq 1");
+        assert_eq!(recipe.turns.len(), 1);
+        assert_eq!(recipe.turns[0].turn_seq, 1);
+        assert_eq!(recipe.turns[0].promotions.len(), 1);
+        assert_eq!(recipe.turns[0].promotions[0].reference_name, "result_1");
+    }
+
+    #[test]
+    fn read_recipe_rejects_duplicate_promotion_reference_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("recipe.json");
+        let dup = serde_json::json!({
+            "format_version": RECIPE_FORMAT_VERSION,
+            "session_name": "dup",
+            "sources": [],
+            "last_seq": 2,
+            "turns": [
+                {"turn_seq": 1, "promotions": [
+                    {"reference_name": "result_1", "display_name": "result_1", "sql": "SELECT 1"}
+                ]},
+                {"turn_seq": 2, "promotions": [
+                    {"reference_name": "result_1", "display_name": "result_1", "sql": "SELECT 2"}
+                ]}
+            ]
+        });
+        fs::write(&path, serde_json::to_string(&dup).unwrap()).expect("write");
+        match read_recipe(&path) {
+            Err(LoadError::Parse(msg)) => {
+                assert!(msg.contains("duplicate result reference name"), "{msg}")
+            }
+            other => panic!("expected honest duplicate parse error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_session_loads_a_v8_pair_and_reports_clean_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("recipe.json");
+        let recipe = sample_recipe("pair");
+        let line = TranscriptLine::new(
+            1,
+            Some(1234),
+            TranscriptEntry::turn_from(crate::persistence::recipe::RecipeTurn::without_audit(
+                "q",
+                crate::persistence::recipe::RecipeOutcome::Materialized {
+                    promotions: Vec::new(),
+                    body: None,
+                    assumption: None,
+                },
+            )),
+        );
+        save_atomic(&path, &recipe).expect("save recipe");
+        write_transcript_atomic(&transcript_path_for(&path), std::slice::from_ref(&line))
+            .expect("save transcript");
+        let loaded = read_session(&path).expect("read session");
+        assert!(!loaded.legacy_v7);
+        assert!(!loaded.has_uncommitted_tail);
+        assert_eq!(loaded.transcript, vec![line]);
+        assert_eq!(loaded.recipe, recipe);
+    }
+
+    #[test]
+    fn read_session_migrates_a_v7_file_in_memory_without_touching_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("recipe.json");
+        let v7 = serde_json::json!({
+            "format_version": 7,
+            "session_name": "legacy",
+            "sources": [],
+            "history": [
+                {"entry": "Skill", "data": {"kind": "Mount", "name": "sql-coach"}},
+                {"entry": "Turn", "data": {
+                    "question": "q",
+                    "outcome": {"kind": "Materialized", "data": {
+                        "promotions": [{
+                            "reference_name": "result_1",
+                            "display_name": "result_1",
+                            "sql": "SELECT 1"
+                        }],
+                        "body": "ok"
+                    }}
+                }},
+                {"entry": "Source", "data": {
+                    "kind": "Added", "reference_name": "people", "display_name": "people"
+                }}
+            ]
+        });
+        let original = serde_json::to_string_pretty(&v7).unwrap();
+        fs::write(&path, &original).expect("write v7");
+
+        let loaded = read_session(&path).expect("v7 session reads");
+        assert!(loaded.legacy_v7, "pre-v8 file flagged for lazy upgrade");
+        assert_eq!(loaded.recipe.last_seq, 2, "Skill dropped, two entries kept");
+        assert_eq!(loaded.recipe.turns.len(), 1);
+        assert_eq!(loaded.recipe.turns[0].turn_seq, 1);
+        assert_eq!(loaded.transcript.len(), 2);
+        assert_eq!(loaded.transcript[0].seq, 1);
+        assert_eq!(
+            loaded.transcript[0].ts, None,
+            "migrated rows honest-degrade ts"
+        );
+        assert!(matches!(
+            loaded.transcript[1].entry,
+            TranscriptEntry::Source(_)
+        ));
+        // Opening never rewrites the file nor creates a transcript.
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(!transcript_path_for(&path).exists());
+    }
+
+    #[test]
+    fn read_session_rejects_a_transcript_with_a_missing_committed_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("recipe.json");
+        let recipe = sample_recipe("missing-row");
+        save_atomic(&path, &recipe).expect("save recipe");
+        // recipe declares last_seq=1 but transcript.jsonl is absent.
+        match read_session(&path) {
+            Err(LoadError::Io(_)) => {}
+            other => panic!("expected honest missing-transcript error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_session_rejects_a_dangling_turns_turn_seq() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("recipe.json");
+        let recipe = sample_recipe("dangling");
+        save_atomic(&path, &recipe).expect("save recipe");
+        // Committed transcript row is a Source, not a Turn for turn_seq=1.
+        let line = TranscriptLine::new(
+            1,
+            None,
+            TranscriptEntry::Source(crate::model::SourceLifecycleEvent {
+                kind: crate::model::SourceLifecycleKind::Added,
+                reference_name: "people".into(),
+                display_name: "people".into(),
+            }),
+        );
+        write_transcript_atomic(&transcript_path_for(&path), &[line]).expect("save transcript");
+        match read_session(&path) {
+            Err(LoadError::Parse(msg)) => assert!(msg.contains("turn_seq=1"), "{msg}"),
+            other => panic!("expected dangling join parse error, got {other:?}"),
         }
     }
 }

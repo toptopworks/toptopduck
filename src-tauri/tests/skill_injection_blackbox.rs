@@ -23,7 +23,7 @@ use std::sync::Arc;
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::model::SkillLifecycleActor;
 use toptopduck_lib::model::SkillProvenance;
-use toptopduck_lib::persistence::recipe::{Recipe, RecipeEntry, RecipeTurn};
+use toptopduck_lib::persistence::recipe::RecipeTurn;
 use toptopduck_lib::provider::tool_calling::ToolTurnReply;
 use toptopduck_lib::skills::{resolve_prompt_fragments, SkillPromptFragment};
 use toptopduck_lib::util::sha256_hex;
@@ -67,24 +67,24 @@ fn put_skill(root: &Path, name: &str, description: &str, body: &str) {
     fs::write(dir.join("SKILL.md"), content).unwrap();
 }
 
-/// The recipe's Turn entries in timeline order -- the single extraction
-/// point for the turn-level reads (issue #707: the `RecipeEntry::Turn`
-/// unwrap had been hand-rolled per site). The last entry is the most recent
-/// turn, which the provenance asserts target.
-fn turns(recipe: &Recipe) -> Vec<&RecipeTurn> {
-    recipe
-        .history
-        .iter()
-        .filter_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
+/// The session's transcript Turn rows in timeline order -- the single
+/// extraction point for the turn-level reads (ADR-0163 moved the timeline
+/// from recipe.json into transcript.jsonl).
+fn turns(session: &Session) -> Vec<RecipeTurn> {
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    session
+        .build_transcript()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            TranscriptEntry::Turn(t) => Some(t),
             _ => None,
         })
         .collect()
 }
 
-/// The recipe's LAST turn entry, or None when no turn has landed yet.
-fn last_turn(recipe: &Recipe) -> Option<&RecipeTurn> {
-    turns(recipe).pop()
+/// The transcript's LAST turn row, or None when no turn has landed yet.
+fn last_turn(session: &Session) -> Option<RecipeTurn> {
+    turns(session).pop()
 }
 
 /// ADR-0119 (issue #983): a USER invocation expands at its call site -- the
@@ -221,8 +221,7 @@ fn user_invocation_body_in_prompt_and_provenance() {
 
     // The turn's provenance is the invocation records' name set, and the
     // record itself persists on the turn.
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("at least one turn in the recipe");
+    let turn = last_turn(&session).expect("at least one turn in the recipe");
     assert_eq!(
         turn.provenance.skills,
         vec![SkillProvenance {
@@ -310,8 +309,7 @@ fn snapshot_skill_without_invocation_lands_index_row_not_body() {
     drop(guard);
 
     // The turn's provenance records the (empty) invocation set.
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("at least one turn");
+    let turn = last_turn(&session).expect("at least one turn");
     assert!(
         turn.provenance.skills.is_empty(),
         "an uninvoked skill contributes nothing to the turn's provenance"
@@ -380,8 +378,7 @@ fn invocation_resides_in_history_and_index_stays_constant() {
     };
     // The provenance names of the recipe's nth Turn entry (0-based).
     let provenance_names = |session: &Session, n: usize| -> Vec<String> {
-        let recipe = session.build_recipe();
-        let entries = turns(&recipe);
+        let entries = turns(session);
         entries[n]
             .provenance
             .skills
@@ -563,8 +560,7 @@ fn empty_mount_set_omits_skill_section_and_provenance() {
     );
     drop(guard);
 
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("at least one turn");
+    let turn = last_turn(&session).expect("at least one turn");
     assert!(
         turn.provenance.skills.is_empty(),
         "no skills in provenance when nothing is mounted"
@@ -693,16 +689,7 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
         "got {outcome:?}"
     );
     // ...but the invocation already rides the turn record.
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("the failed turn in history");
+    let last_turn = last_turn(&session).expect("the failed turn in transcript");
     assert_eq!(last_turn.invocations.len(), 1, "one invocation record");
     assert_eq!(last_turn.invocations[0].id, "sql-coach");
     assert_eq!(
@@ -968,8 +955,7 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
     );
     // The mid-turn invocation's record rides turn 1 with the AGENT actor +
     // the pinned body.
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("turn 1");
+    let turn = last_turn(&session).expect("turn 1");
     assert_eq!(turn.invocations.len(), 1);
     assert_eq!(turn.invocations[0].id, "sql-coach");
     assert_eq!(turn.invocations[0].actor, SkillLifecycleActor::Agent);

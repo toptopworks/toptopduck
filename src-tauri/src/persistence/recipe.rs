@@ -24,8 +24,8 @@ use crate::approval::OperationKind;
 use crate::contracts::loop_contract::{reduced_trace, LoopRound, TraceEntry};
 use crate::model::ThinkingTrace;
 use crate::model::{
-    CancelledReason, RectifyProvenance, SkillLifecycleEvent, SkillLifecycleKind, SkillProvenance,
-    SourceKind, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, TextKind, TurnFailure,
+    CancelledReason, RectifyProvenance, SkillProvenance, SourceKind, StaleAnchor, TextKind,
+    TurnFailure,
 };
 
 /// Recipe format version (ADR-0036). Opening routes on this value: equal
@@ -55,8 +55,8 @@ use crate::model::{
 /// existing higher-version honest-refuse path (ADR-0036).
 ///
 /// v4 (ADR-0086, issue #363) adds skill lifecycle to the timeline + sharpens
-/// turn provenance: a new [`RecipeEntry::Skill`] variant (isomorphic to
-/// [`RecipeEntry::Source`]) records each Mount / Unmount, and
+/// turn provenance: a new `Skill` timeline variant (isomorphic to
+/// `Source`) records each Mount / Unmount, and
 /// [`TurnProvenance::skills`] changes from `Vec<String>` to
 /// `Vec<`[`SkillProvenance`]`>` (each carrying its `content_hash` at assembly
 /// time). The legacy active skill set was never a stored snapshot -- it was
@@ -120,7 +120,7 @@ use crate::model::{
 /// pre-#1090 reader rejects at deserialize -- the unreleased-app posture
 /// the v1 `Failed` widening used, so no migration.
 ///
-/// Still v7 (#1473): [`RecipeEntry`] gains the `SharedAttach` variant (a
+/// Still v7 (#1473): the timeline entry enum gains the `SharedAttach` variant (a
 /// workspace shared-dataset attach riding the history, ADR-0141 D9). A
 /// pre-#1473 reader rejects the new variant at deserialize -- the same
 /// unreleased-app posture as #1090 above, so no version bump and no
@@ -140,7 +140,16 @@ use crate::model::{
 /// activated set silently (its bodies never entered persisted history).
 /// Older clients reading a v7 file hit the higher-version honest-refuse
 /// path (ADR-0036).
-pub const RECIPE_FORMAT_VERSION: u32 = 7;
+///
+/// v8 (ADR-0163, issue #1821) splits session persistence into two files:
+/// `recipe.json` (current-state truth + commit boundary) and
+/// `transcript.jsonl` (append-only event log). `Recipe` loses `history`,
+/// gains `last_seq` (highest committed transcript `seq`) and per-turn
+/// promotion chains `turns: Vec<RecipeTurnPromotions>` (keyed by the turn's
+/// transcript `seq`); the full timeline moves to [`crate::persistence::transcript`].
+/// A v7 single-file recipe opens through an in-memory split and upgrades
+/// lazily on the next persistence write.
+pub const RECIPE_FORMAT_VERSION: u32 = 8;
 
 /// The recipe file name every new write uses (ADR-0136 D5). One constant for
 /// the writer (session creation) and the scanner -- a write-side rename the
@@ -216,43 +225,6 @@ pub struct ProductiveTurn {
     pub reference_name: String,
     pub display_name: String,
     pub sql: String,
-}
-
-/// The recipe's conversation timeline (ADR-0028/0039/0040/0086): every turn,
-/// every source lifecycle event, and every skill lifecycle event -- always
-/// visible, in order. A trimmed mirror of [`crate::model::ThreadEntry`]: a
-/// Turn entry drops materialized descriptor fields resume re-derives; a Source
-/// entry passes through verbatim (ADR-0040 first-class timeline slot, never
-/// enters the LLM window); a Skill entry passes through verbatim too
-/// (ADR-0086, isomorphic to Source -- kept so pre-v7 files open; ADR-0119
-/// retired the event's writer and its fold).
-/// Adjacently-tagged so a future reader narrows on `entry` uniformly, mirroring
-/// the IPC `ThreadEntry` shape.
-// The turn variant dwarfs the lifecycle events (the ADR-0129 usage
-// aggregate widened it past clippy's threshold); the recipe is a
-// load/parse-time structure, not a hot loop, so the size rides -- the
-// same posture ThreadEntry takes.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "entry", content = "data")]
-pub enum RecipeEntry {
-    Turn(RecipeTurn),
-    Source(SourceLifecycleEvent),
-    /// A skill lifecycle event (ADR-0086, issue #363; ADR-0110, issue
-    /// #698). Isomorphic to [`Self::Source`]: first-class timeline slot,
-    /// never a turn (never enters the LLM window, never advances
-    /// `result_N`). v7 files carry none (ADR-0119 Decision 2 -- invocation
-    /// records ride the turn); the variant stays so a migrated pre-v7 file
-    /// opens -- the legacy events persist in the timeline data verbatim,
-    /// and the frontend renders no row for them (ADR-0119 Decision 2: the
-    /// timeline's visual species are turns and source events only).
-    Skill(SkillLifecycleEvent),
-    /// A workspace shared-dataset attach (ADR-0141 D9): the 挂名 / entry
-    /// name / fingerprint triple resume restores the attaches from, BEFORE
-    /// replay.
-    /// Isomorphic to [`Self::Skill`]'s persistence posture -- a first-class
-    /// history slot, never a turn, no rendered thread row.
-    SharedAttach(crate::model::SharedAttachEvent),
 }
 
 /// One entry in a turn's persisted execution trace (ADR-0078). The trace is a
@@ -781,6 +753,14 @@ pub enum RecipeOutcome {
     Materialized {
         /// The turn's promotions in promotion order (ADR-0022 monotonic
         /// numbering: result_1, result_2, ...). Non-empty for a result turn.
+        /// ADR-0163 D3/D4: the authoritative promotion chains live in
+        /// `recipe.json`'s `turns` (keyed by the turn's transcript `seq`);
+        /// the transcript Turn row carries `body` / `assumption` only. The
+        /// field stays on the in-memory type so join/resume code works with
+        /// one shape; it is omitted from transcript JSON when empty
+        /// (`skip_serializing_if`), so transcript rows never duplicate the
+        /// recipe's promotion chains.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         promotions: Vec<RecipePromotion>,
         /// #847: the agent loop's terminal text -- the turn's prose answer,
         /// restored verbatim into the rebuilt timeline's `body`. Absent on
@@ -829,15 +809,28 @@ pub enum RecipeOutcome {
 /// outside this module is impossible (Rust requires every field reachable for
 /// a literal) -- external code MUST go through `build` (validated) or serde
 /// (reader-checked). The other fields stay `pub` for read access (mirroring
-/// `SourceRef` / `RecipeEntry`, whose fields are `pub`); the strong guarantee
+/// `SourceRef` / timeline entries, whose fields are `pub`); the strong guarantee
 /// -- "no illegal state reaches disk" -- is carried by the private
 /// `format_version` + `build`'s validation, not by field-level encapsulation.
 /// Serde still (de)serializes `format_version` because the derive lives in
 /// this module -- the field rides the `recipe.json` file for version routing
 /// (ADR-0036), even though the Rust value is the constant.
+/// Per-turn promotion chain in `recipe.json` (ADR-0163 D3): the current-state
+/// replay input for one Materialized turn, keyed by the transcript line's
+/// `seq` (`turn_seq`). Only turns with promotions appear; stale turns are
+/// retained for display/history reconstruction while the replay chain
+/// ([`Recipe::productive_chain`]) flattens only `stale.is_none()` entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeTurnPromotions {
+    /// The transcript Turn row's `seq` this chain belongs to.
+    pub turn_seq: u64,
+    /// The turn's promotions in promotion order (ADR-0022).
+    pub promotions: Vec<RecipePromotion>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
-    /// Format version (ADR-0036). v1 today; opening refuses a higher version
+    /// Format version (ADR-0036). v8 today; opening refuses a higher version
     /// honestly so a newer-made file is never silently mis-parsed. Private --
     /// always [`RECIPE_FORMAT_VERSION`], pinned by [`Recipe::build`].
     format_version: u32,
@@ -848,11 +841,15 @@ pub struct Recipe {
     /// removed source is absent; a replaced one keeps the name with the new
     /// fingerprint.
     pub sources: Vec<SourceRef>,
-    /// The full conversation timeline (ADR-0028/0039/0040): every turn +
-    /// every source lifecycle event, always visible, pure-append. The
-    /// productive replay chain is derived from this at resume time
-    /// ([`Self::productive_chain`]).
-    pub history: Vec<RecipeEntry>,
+    /// Highest committed transcript `seq` (ADR-0163 D4 commit boundary):
+    /// transcript rows with `seq > last_seq` are uncommitted and ignored on
+    /// read; rows `1..=last_seq` must be present and well-formed.
+    pub last_seq: u64,
+    /// Per-turn promotion chains in transcript order (ADR-0163 D3), keyed by
+    /// `turn_seq` to the turn's transcript row. The full timeline (turn
+    /// question/prose/audit + source/attach events) lives in
+    /// `transcript.jsonl`; this list is the current-state replay projection.
+    pub turns: Vec<RecipeTurnPromotions>,
     /// The session-level external-runtime model choice (ADR-0095 Decision 6).
     /// NOT a replay input -- the model shapes HOW a turn is answered, not the
     /// deterministic data chain, so it lives in the header beside the other
@@ -923,33 +920,11 @@ pub struct Recipe {
 /// logic bug or a hand-edited recipe fed back through the constructor.
 #[derive(Debug)]
 pub enum RecipeError {
-    /// Two `Materialized` turns in `history` share a `reference_name`.
+    /// Two promotions across `turns` share a `reference_name`.
     /// `result_N` numbering is never-reused (ADR-0022), so a duplicate is
     /// always corrupt and must not silently reach the replay chain (one turn
     /// would shadow the other on resume).
     DuplicateResultReference { reference_name: String },
-    /// A source-lifecycle event in `history` carries an empty `reference_name`
-    /// -- minimal reference-name validation. Full lifecycle consistency
-    /// (Added-before-Deleted ordering, etc.) is enforced by the live write
-    /// path and deferred here; an empty name is the unambiguous corruption
-    /// signal. Carries the offending event's history `index` and `kind` so a
-    /// hand-edited recipe's corruption can be pinpointed without re-scanning
-    /// the timeline.
-    EmptySourceEventReference {
-        index: usize,
-        kind: SourceLifecycleKind,
-    },
-    /// A skill-lifecycle event in `history` carries an empty `name` (ADR-0086,
-    /// issue #363). Mirrors [`Self::EmptySourceEventReference`]: an empty
-    /// skill name is unambiguous corruption (the spec requires a non-empty
-    /// kebab-case name equal to the directory), full Mount/Unmount ordering
-    /// consistency stays the write path's job. Carries the offending event's
-    /// history `index` and `kind` so a hand-edited recipe's corruption can be
-    /// pinpointed.
-    EmptySkillEventName {
-        index: usize,
-        kind: SkillLifecycleKind,
-    },
 }
 
 impl std::fmt::Display for RecipeError {
@@ -957,15 +932,7 @@ impl std::fmt::Display for RecipeError {
         match self {
             Self::DuplicateResultReference { reference_name } => write!(
                 f,
-                "history 中存在重复的 Materialized 引用名「{reference_name}」（result_N 不可复用）"
-            ),
-            Self::EmptySourceEventReference { index, kind } => write!(
-                f,
-                "history 第 {index} 个条目是引用名为空的源生命周期事件（{kind:?}）"
-            ),
-            Self::EmptySkillEventName { index, kind } => write!(
-                f,
-                "history 第 {index} 个条目是名字为空的技能生命周期事件（{kind:?}）"
+                "turns 中存在重复的 Materialized 引用名「{reference_name}」（result_N 不可复用）"
             ),
         }
     }
@@ -988,52 +955,21 @@ impl Recipe {
     /// literal could otherwise mis-set.
     ///
     /// Validated:
-    /// - Every `Materialized` turn's `reference_name` is unique in `history`
-    ///   (ADR-0022 result_N never-reused).
-    /// - Every source-lifecycle event in `history` carries a non-empty
-    ///   `reference_name` (minimal reference-name check; full lifecycle ordering is
-    ///   the write path's responsibility).
-    /// - Every skill-lifecycle event in `history` carries a non-empty `name`
-    ///   (ADR-0086; full Mount/Unmount ordering is the write path's job).
+    /// - Every promotion's `reference_name` across `turns` is unique
+    ///   (ADR-0022 result_N never-reused), stale promotions included.
     pub fn build(
         session_name: String,
         sources: Vec<SourceRef>,
-        history: Vec<RecipeEntry>,
+        turns: Vec<RecipeTurnPromotions>,
     ) -> Result<Recipe, RecipeError> {
         let mut seen_results: HashSet<String> = HashSet::new();
-        for (index, entry) in history.iter().enumerate() {
-            match entry {
-                RecipeEntry::Turn(turn) => {
-                    if let RecipeOutcome::Materialized { promotions, .. } = &turn.outcome {
-                        for promotion in promotions {
-                            if !seen_results.insert(promotion.reference_name.clone()) {
-                                return Err(RecipeError::DuplicateResultReference {
-                                    reference_name: promotion.reference_name.clone(),
-                                });
-                            }
-                        }
-                    }
+        for turn in &turns {
+            for promotion in &turn.promotions {
+                if !seen_results.insert(promotion.reference_name.clone()) {
+                    return Err(RecipeError::DuplicateResultReference {
+                        reference_name: promotion.reference_name.clone(),
+                    });
                 }
-                RecipeEntry::Source(ev) => {
-                    if ev.reference_name.is_empty() {
-                        return Err(RecipeError::EmptySourceEventReference {
-                            index,
-                            kind: ev.kind,
-                        });
-                    }
-                }
-                RecipeEntry::Skill(ev) => {
-                    if ev.name.is_empty() {
-                        return Err(RecipeError::EmptySkillEventName {
-                            index,
-                            kind: ev.kind,
-                        });
-                    }
-                }
-                // ADR-0141 D9: a shared attach carries its own integrity (a
-                // non-empty triple) but nothing build-gated depends on it --
-                // accept as-is, preserving the resume-restore input verbatim.
-                RecipeEntry::SharedAttach(_) => {}
             }
         }
         Ok(Recipe {
@@ -1041,7 +977,8 @@ impl Recipe {
             discovery_snapshot: Vec::new(),
             session_name,
             sources,
-            history,
+            last_seq: 0,
+            turns,
             // ADR-0095/0102 header facts: Recipe::build constructs the replay
             // projection; the caller (RecipePersister::build_recipe) layers
             // the session-level facts on top via
@@ -1053,6 +990,24 @@ impl Recipe {
             posture_endpoint: None,
             workspace: None,
         })
+    }
+
+    /// Layer the commit boundary (`last_seq`) onto a recipe built by
+    /// [`Recipe::build`] (ADR-0163 D4). The persister owns the boundary; the
+    /// constructor defaults it to 0 so hand-built test recipes stay terse.
+    pub fn with_last_seq(mut self, last_seq: u64) -> Recipe {
+        self.last_seq = last_seq;
+        self
+    }
+
+    /// Look up the promotion chain recorded for a transcript turn `seq`
+    /// (ADR-0163 D3 join). `None` = the turn has no recipe promotion chain
+    /// (e.g. it was GC'd or was a non-Materialized outcome).
+    pub fn promotions_for_turn(&self, turn_seq: u64) -> Option<&[RecipePromotion]> {
+        self.turns
+            .iter()
+            .find(|t| t.turn_seq == turn_seq)
+            .map(|t| t.promotions.as_slice())
     }
 
     /// Layer the session-level runtime facts onto the recipe header
@@ -1112,68 +1067,38 @@ impl Recipe {
         self.format_version
     }
 
-    /// The still-valid productive chain (ADR-0034/0041): the LIVE Materialized
-    /// turns in timeline order -- stale ones (`stale: Some`) are dead turns
+    /// The still-valid productive chain (ADR-0034/0041): the LIVE promotions
+    /// in recipe turn order -- stale ones (`stale: Some`) are dead turns
     /// (ADR-0041 point 1) and never replayed. This is what resume re-executes:
     /// one SQL per entry, reusing the `result_N` numbering (ADR-0022). Stale
-    /// turns remain in `history` for display + the LLM window (point 2) but are
+    /// turns remain in `turns` for display + the LLM window (point 2) but are
     /// absent here, so the replay chain is exactly the live derivations.
     pub fn productive_chain(&self) -> Vec<ProductiveTurn> {
-        self.history
+        self.turns
             .iter()
-            .flat_map(|entry| match entry {
-                RecipeEntry::Turn(turn) => match &turn.outcome {
-                    // ADR-0084: flatten the turn's promotion chain into the flat
-                    // replay list, in promotion order. Each live promotion
-                    // (stale: None) re-materializes its result_N; stale ones
-                    // (ADR-0041 dead results) are skipped. Replay re-executes
-                    // SQL only (LLM-free resume) -- the turn-level prose and
-                    // side note ride the timeline rebuild, not this chain (#847
-                    // retired the assumption slot here; nothing read it).
-                    RecipeOutcome::Materialized { promotions, .. } => promotions
-                        .iter()
-                        .filter(|p| p.stale.is_none())
-                        .map(|p| ProductiveTurn {
-                            reference_name: p.reference_name.clone(),
-                            display_name: p.display_name.clone(),
-                            sql: p.sql.clone(),
-                        })
-                        .collect::<Vec<_>>(),
-                    _ => Vec::new(),
-                },
-                RecipeEntry::Source(_) | RecipeEntry::Skill(_) | RecipeEntry::SharedAttach(_) => {
-                    Vec::new()
-                }
+            .flat_map(|turn| {
+                // ADR-0084: flatten the turn's promotion chain into the flat
+                // replay list, in promotion order. Each live promotion
+                // (stale: None) re-materializes its result_N; stale ones
+                // (ADR-0041 dead results) are skipped.
+                turn.promotions
+                    .iter()
+                    .filter(|p| p.stale.is_none())
+                    .map(|p| ProductiveTurn {
+                        reference_name: p.reference_name.clone(),
+                        display_name: p.display_name.clone(),
+                        sql: p.sql.clone(),
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect()
-    }
-
-    /// The session-invoked skill names, folded from the timeline's turn
-    /// invocation records (ADR-0119 Decision 4, issue #983): a derived view
-    /// that only ever grows -- invocation is a turn-input fact, nothing can
-    /// un-invoke a past turn. First-invocation insertion order; the
-    /// `read_skill_file` gate's eligibility base (its turn-start snapshot)
-    /// reads through this fold (a live session memoizes it).
-    pub fn invoked_skills(&self) -> Vec<String> {
-        let mut invoked: Vec<String> = Vec::new();
-        for entry in &self.history {
-            if let RecipeEntry::Turn(turn) = entry {
-                for invocation in &turn.invocations {
-                    crate::util::push_unique(&mut invoked, &invocation.id);
-                }
-            }
-        }
-        invoked
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{
-        SkillLifecycleActor, SourceLifecycleEvent, SourceLifecycleKind, StaleAnchor, StaleReason,
-        TraceEntryView,
-    };
+    use crate::model::{StaleAnchor, StaleReason, TraceEntryView};
 
     fn csv_source(name: &str, fp: &str) -> SourceRef {
         SourceRef {
@@ -1188,43 +1113,38 @@ mod tests {
         }
     }
 
+    fn live_promotion(reference_name: &str, sql: &str) -> RecipePromotion {
+        RecipePromotion {
+            reference_name: reference_name.into(),
+            display_name: reference_name.into(),
+            sql: sql.into(),
+            stale: None,
+        }
+    }
+
+    fn turn_promotions(turn_seq: u64, promotions: Vec<RecipePromotion>) -> RecipeTurnPromotions {
+        RecipeTurnPromotions {
+            turn_seq,
+            promotions,
+        }
+    }
+
     fn build_recipe() -> Recipe {
-        // Two sources, one productive result turn, one textual no-result
-        // turn, and an Added source event -- the minimal shape the tracer
-        // bullet's black-box test drives.
+        // One source, one productive result turn (recipe.json's `turns` holds
+        // its promotion chain; ADR-0163 D3).
         Recipe {
             format_version: RECIPE_FORMAT_VERSION,
             discovery_snapshot: Vec::new(),
             session_name: "分析 A".to_string(),
             sources: vec![csv_source("people", "fp-people")],
-            history: vec![
-                RecipeEntry::Source(SourceLifecycleEvent {
-                    kind: SourceLifecycleKind::Added,
-                    reference_name: "people".into(),
-                    display_name: "people".into(),
-                }),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "多少人",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_1".into(),
-                            display_name: "result_1".into(),
-                            sql: "SELECT COUNT(*) AS n FROM \"people\".data".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "哪种名字",
-                    RecipeOutcome::Textual {
-                        text_kind: TextKind::Clarify,
-                        body: "按姓还是名？".into(),
-                        assumption: None,
-                    },
-                )),
-            ],
+            last_seq: 3,
+            turns: vec![turn_promotions(
+                2,
+                vec![live_promotion(
+                    "result_1",
+                    "SELECT COUNT(*) AS n FROM \"people\".data",
+                )],
+            )],
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1243,17 +1163,21 @@ mod tests {
         let json = serde_json::to_string(&recipe).expect("serialize");
         let back: Recipe = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, recipe);
+        // ADR-0163 D3: recipe.json carries no `history` field; the transcript
+        // holds the timeline instead.
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert!(value.get("history").is_none(), "no history field on v8");
+        assert_eq!(value["last_seq"], 3);
+        assert_eq!(value["turns"][0]["turn_seq"], 2);
     }
 
     #[test]
-    fn recipe_format_version_is_seven() {
-        // ADR-0119 (issue #983): v7 carries format_version = 7 (the turn
-        // invocation records + the explicit discovery snapshot; the v6->v7
-        // migration materializes the mount fold into the snapshot). Pin the
-        // constant so the open-path version check stays in sync with what
-        // save writes.
-        assert_eq!(RECIPE_FORMAT_VERSION, 7);
-        assert_eq!(build_recipe().format_version, 7);
+    fn recipe_format_version_is_eight() {
+        // ADR-0163: v8 splits recipe.json (current state + commit boundary)
+        // from transcript.jsonl. Pin the constant so the open-path version
+        // check stays in sync with what save writes.
+        assert_eq!(RECIPE_FORMAT_VERSION, 8);
+        assert_eq!(build_recipe().format_version, 8);
     }
 
     #[test]
@@ -1384,33 +1308,13 @@ mod tests {
             discovery_snapshot: Vec::new(),
             session_name: "s".into(),
             sources: vec![csv_source("people", "fp")],
-            history: vec![
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "q1",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_1".into(),
-                            display_name: "result_1".into(),
-                            sql: "SELECT 1".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "q2",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_2".into(),
-                            display_name: "result_2".into(),
-                            sql: "SELECT * FROM \"result_1\"".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
+            last_seq: 2,
+            turns: vec![
+                turn_promotions(1, vec![live_promotion("result_1", "SELECT 1")]),
+                turn_promotions(
+                    2,
+                    vec![live_promotion("result_2", "SELECT * FROM \"result_1\"")],
+                ),
             ],
             model: None,
             thought_level: None,
@@ -1454,14 +1358,15 @@ mod tests {
     #[test]
     fn recipe_accepts_empty_working_set() {
         // ADR-0035: the last source can be removed to an empty working set,
-        // and that state must persist + resume. Empty sources + empty history
+        // and that state must persist + resume. Empty sources + empty turns
         // is a valid recipe.
         let recipe = Recipe {
             format_version: RECIPE_FORMAT_VERSION,
             discovery_snapshot: Vec::new(),
             session_name: "空".into(),
             sources: Vec::new(),
-            history: Vec::new(),
+            last_seq: 0,
+            turns: Vec::new(),
             model: None,
             thought_level: None,
             cached_discovered: None,
@@ -1474,63 +1379,48 @@ mod tests {
         assert_eq!(back, recipe);
     }
 
-    /// Helper: a Materialized outcome with an explicit stale anchor (the shape
-    /// `build_recipe` writes for a cascade-invalidated result_N, issue #52).
-    fn stale_materialized(
+    /// Helper: a promotion with an explicit stale anchor (the shape the
+    /// persister writes for a cascade-invalidated result_N, issue #52).
+    fn stale_promotion(
         reference_name: &str,
         sql: &str,
         anchor_ref: &str,
         reason: StaleReason,
-    ) -> RecipeOutcome {
-        RecipeOutcome::Materialized {
-            promotions: vec![RecipePromotion {
-                reference_name: reference_name.into(),
-                display_name: reference_name.into(),
-                sql: sql.into(),
-                stale: Some(StaleAnchor {
-                    reference_name: anchor_ref.into(),
-                    display_name: anchor_ref.into(),
-                    reason,
-                }),
-            }],
-            body: None,
-            assumption: None,
+    ) -> RecipePromotion {
+        RecipePromotion {
+            reference_name: reference_name.into(),
+            display_name: reference_name.into(),
+            sql: sql.into(),
+            stale: Some(StaleAnchor {
+                reference_name: anchor_ref.into(),
+                display_name: anchor_ref.into(),
+                reason,
+            }),
         }
     }
 
     #[test]
     fn productive_chain_excludes_stale_materialized_turns() {
         // ADR-0041 point 1 (issue #52): a stale result_N is a dead turn --
-        // kept in history (point 2) but NEVER replayed. With one live and one
-        // stale Materialized turn, productive_chain returns only the live one.
+        // kept in `turns` (point 2) but NEVER replayed. With one live and one
+        // stale turn, productive_chain returns only the live one.
         let recipe = Recipe {
             format_version: RECIPE_FORMAT_VERSION,
             discovery_snapshot: Vec::new(),
             session_name: "stale-chain".into(),
             sources: vec![csv_source("people", "fp")],
-            history: vec![
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "live",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_1".into(),
-                            display_name: "result_1".into(),
-                            sql: "SELECT 1".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "stale",
-                    stale_materialized(
+            last_seq: 2,
+            turns: vec![
+                turn_promotions(1, vec![live_promotion("result_1", "SELECT 1")]),
+                turn_promotions(
+                    2,
+                    vec![stale_promotion(
                         "result_2",
                         "SELECT * FROM \"people\".data",
                         "people",
                         StaleReason::Replaced,
-                    ),
-                )),
+                    )],
+                ),
             ],
             model: None,
             thought_level: None,
@@ -1552,34 +1442,28 @@ mod tests {
 
     #[test]
     fn stale_materialized_turn_round_trips_with_anchor() {
-        // ADR-0041 point 2 (issue #52): the stale turn (with its anchor) must
-        // survive serialize -> deserialize so resume can rebuild the timeline
-        // AND mark the result_N stale in the working set. A dropped or
-        // truncated anchor would silently lose the stale badge after reopen.
-        let turn = RecipeTurn::without_audit(
-            "stale",
-            stale_materialized(
+        // ADR-0041 point 2 (issue #52) + ADR-0163 D3: the stale promotion
+        // (with its anchor) lives in recipe.json's `turns` and must survive
+        // serialize -> deserialize so resume rebuilds the timeline AND marks
+        // the result_N stale in the working set.
+        let turns = vec![turn_promotions(
+            2,
+            vec![stale_promotion(
                 "result_2",
                 "SELECT COUNT(*) FROM \"orders\".data",
                 "orders",
                 StaleReason::Deleted,
-            ),
-        );
-        let json = serde_json::to_string(&turn).expect("serialize");
-        let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, turn);
-        // The anchor's reason is preserved (not defaulted back to Deleted).
-        match &back.outcome {
-            RecipeOutcome::Materialized { promotions, .. } => {
-                let anchor = promotions[0]
-                    .stale
-                    .as_ref()
-                    .expect("stale anchor survives the round trip");
-                assert_eq!(anchor.reason, StaleReason::Deleted);
-                assert_eq!(anchor.reference_name, "orders");
-            }
-            other => panic!("expected stale Materialized, got {other:?}"),
-        }
+            )],
+        )];
+        let json = serde_json::to_string(&turns).expect("serialize");
+        let back: Vec<RecipeTurnPromotions> = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, turns);
+        let anchor = back[0].promotions[0]
+            .stale
+            .as_ref()
+            .expect("stale anchor survives the round trip");
+        assert_eq!(anchor.reason, StaleReason::Deleted);
+        assert_eq!(anchor.reference_name, "orders");
     }
 
     /// Pre-#52 forward-compat (issue #52): a v1 recipe written before the
@@ -1641,42 +1525,19 @@ mod tests {
             discovery_snapshot: Vec::new(),
             session_name: "interleaved".into(),
             sources: vec![csv_source("people", "fp")],
-            history: vec![
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "first live",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_1".into(),
-                            display_name: "result_1".into(),
-                            sql: "SELECT 1".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "stale middle",
-                    stale_materialized(
+            last_seq: 3,
+            turns: vec![
+                turn_promotions(1, vec![live_promotion("result_1", "SELECT 1")]),
+                turn_promotions(
+                    2,
+                    vec![stale_promotion(
                         "result_2",
                         "SELECT * FROM \"people\".data",
                         "people",
                         StaleReason::Replaced,
-                    ),
-                )),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "live after gap",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_3".into(),
-                            display_name: "result_3".into(),
-                            sql: "SELECT 3".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
+                    )],
+                ),
+                turn_promotions(3, vec![live_promotion("result_3", "SELECT 3")]),
             ],
             model: None,
             thought_level: None,
@@ -1707,24 +1568,15 @@ mod tests {
 
     #[test]
     fn build_accepts_a_valid_recipe_and_pins_format_version() {
-        // The minimal valid shape: one source + one productive turn.
+        // The minimal valid shape: one source + one productive turn chain.
         // format_version comes from the constant -- the caller does not pass it.
         let recipe = Recipe::build(
             "valid".into(),
             vec![csv_source("people", "fp")],
-            vec![RecipeEntry::Turn(RecipeTurn::without_audit(
-                "多少人",
-                RecipeOutcome::Materialized {
-                    promotions: vec![RecipePromotion {
-                        reference_name: "result_1".into(),
-                        display_name: "result_1".into(),
-                        sql: "SELECT 1".into(),
-                        stale: None,
-                    }],
-                    body: None,
-                    assumption: None,
-                },
-            ))],
+            vec![turn_promotions(
+                1,
+                vec![live_promotion("result_1", "SELECT 1")],
+            )],
         )
         .expect("valid recipe builds");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
@@ -1739,7 +1591,8 @@ mod tests {
             "format_version": RECIPE_FORMAT_VERSION,
             "session_name": "legacy",
             "sources": [],
-            "history": [],
+            "last_seq": 0,
+            "turns": [],
             "active": "people",
         });
         let recipe: Recipe = serde_json::from_value(json).expect("legacy recipe reads");
@@ -1762,68 +1615,20 @@ mod tests {
 
     #[test]
     fn build_rejects_a_duplicate_materialized_reference_name() {
-        // ADR-0022 result_N is never reused. Two Materialized turns sharing a
-        // name would shadow one another on the replay chain; build refuses.
-        let dup_turn = RecipeTurn::without_audit(
-            "q",
-            RecipeOutcome::Materialized {
-                promotions: vec![RecipePromotion {
-                    reference_name: "result_1".into(),
-                    display_name: "result_1".into(),
-                    sql: "SELECT 1".into(),
-                    stale: None,
-                }],
-                body: None,
-                assumption: None,
-            },
-        );
+        // ADR-0022 result_N is never reused. Two recorded promotion chains
+        // sharing a name would shadow one another on the replay chain; build
+        // refuses.
         let err = Recipe::build(
             "dup".into(),
             vec![csv_source("people", "fp")],
             vec![
-                RecipeEntry::Turn(dup_turn.clone()),
-                RecipeEntry::Turn(dup_turn),
+                turn_promotions(1, vec![live_promotion("result_1", "SELECT 1")]),
+                turn_promotions(2, vec![live_promotion("result_1", "SELECT 2")]),
             ],
         )
         .unwrap_err();
-        match err {
-            RecipeError::DuplicateResultReference { reference_name } => {
-                assert_eq!(reference_name, "result_1");
-            }
-            other => panic!("expected DuplicateResultReference, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn build_rejects_an_empty_source_event_reference_name() {
-        // A source-lifecycle event with an empty reference_name is unambiguous
-        // corruption (a hand edit or a logic bug); build surfaces it rather
-        // than persisting a recipe whose timeline cannot name what it refers
-        // to. Full lifecycle ordering (Added-before-Deleted) stays the write
-        // path's job -- this is the minimal reference-name check.
-        use crate::model::SourceLifecycleKind;
-        let err = Recipe::build(
-            "empty-ev".into(),
-            vec![csv_source("people", "fp")],
-            vec![RecipeEntry::Source(SourceLifecycleEvent {
-                kind: SourceLifecycleKind::Added,
-                reference_name: String::new(),
-                display_name: "people".into(),
-            })],
-        )
-        .unwrap_err();
-        // The event is history[0]; its kind is the Added constructed above.
-        // The payload pinpoints the corruption rather than just the variant.
-        assert!(
-            matches!(
-                err,
-                RecipeError::EmptySourceEventReference {
-                    index: 0,
-                    kind: SourceLifecycleKind::Added,
-                }
-            ),
-            "expected EmptySourceEventReference {{ index: 0, kind: Added }}, got {err:?}",
-        );
+        let RecipeError::DuplicateResultReference { reference_name } = err;
+        assert_eq!(reference_name, "result_1");
     }
 
     /// The accessor returns the same value the field holds -- pins that build
@@ -2281,179 +2086,6 @@ mod tests {
         );
     }
 
-    // --- v4 skill lifecycle (ADR-0086, issue #363) --------------------------
-
-    #[test]
-    fn recipe_round_trips_with_a_skill_lifecycle_event() {
-        // ADR-0086: a Skill entry rides the timeline isomorphic to a Source
-        // entry (always visible, never a turn) and survives a serialize ->
-        // deserialize cycle byte-for-byte so the active set folds identically
-        // after reopen.
-        let recipe = Recipe {
-            format_version: RECIPE_FORMAT_VERSION,
-            discovery_snapshot: Vec::new(),
-            session_name: "skills".into(),
-            sources: Vec::new(),
-            history: vec![
-                RecipeEntry::Skill(SkillLifecycleEvent {
-                    kind: SkillLifecycleKind::Mount,
-                    name: "sql-coach".into(),
-                    actor: None,
-                }),
-                RecipeEntry::Skill(SkillLifecycleEvent {
-                    kind: SkillLifecycleKind::Unmount,
-                    name: "sql-coach".into(),
-                    actor: None,
-                }),
-            ],
-            model: None,
-            thought_level: None,
-            cached_discovered: None,
-            last_runtime: None,
-            posture_endpoint: None,
-            workspace: None,
-        };
-        let json = serde_json::to_string(&recipe).expect("serialize");
-        let back: Recipe = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, recipe);
-    }
-
-    #[test]
-    fn v5_skill_events_without_actor_deserialize_as_none() {
-        // ADR-0110 (issue #698): a v5 recipe's Skill entries carry no `actor`
-        // key (recorded before the field existed). `serde(default)` keeps the
-        // old shape deserializing through the full adjacently-tagged
-        // RecipeEntry envelope -- None is the honest value, and the migrated
-        // save re-stamps it as explicit null under v6.
-        let v5_json = serde_json::json!({
-            "entry": "Skill",
-            "data": { "kind": "Mount", "name": "sql-coach" },
-        });
-        let entry: RecipeEntry = serde_json::from_value(v5_json).expect("v5 shape parses");
-        match entry {
-            RecipeEntry::Skill(ev) => {
-                assert_eq!(ev.kind, SkillLifecycleKind::Mount);
-                assert_eq!(ev.name, "sql-coach");
-                assert_eq!(ev.actor, None);
-            }
-            other => panic!("expected Skill entry, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn recipe_round_trips_an_activate_event_with_actor() {
-        // ADR-0110 (issue #698): an Activate event carrying the user actor
-        // survives a serialize -> deserialize cycle byte-for-byte so the
-        // activated set folds identically after reopen; Mount / Unmount
-        // events serialize their actor as explicit null (the no-skip
-        // convention).
-        let recipe = Recipe {
-            format_version: RECIPE_FORMAT_VERSION,
-            discovery_snapshot: Vec::new(),
-            session_name: "activate-rt".into(),
-            sources: Vec::new(),
-            history: vec![
-                RecipeEntry::Skill(SkillLifecycleEvent {
-                    kind: SkillLifecycleKind::Mount,
-                    name: "sql-coach".into(),
-                    actor: None,
-                }),
-                RecipeEntry::Skill(SkillLifecycleEvent {
-                    kind: SkillLifecycleKind::Activate,
-                    name: "sql-coach".into(),
-                    actor: Some(SkillLifecycleActor::User),
-                }),
-            ],
-            model: None,
-            thought_level: None,
-            cached_discovered: None,
-            last_runtime: None,
-            posture_endpoint: None,
-            workspace: None,
-        };
-        let json = serde_json::to_string(&recipe).expect("serialize");
-        assert!(
-            json.contains(r#""actor":"User""#),
-            "the Activate actor serializes inline: {json}",
-        );
-        assert!(
-            json.contains(r#""actor":null"#),
-            "Mount/Unmount serialize explicit null: {json}",
-        );
-        let back: Recipe = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, recipe);
-    }
-
-    #[test]
-    fn build_rejects_an_empty_skill_event_name() {
-        // ADR-0086: a skill lifecycle event with an empty name is unambiguous
-        // corruption (the spec requires a non-empty kebab-case name); build
-        // surfaces it rather than persisting a recipe the fold cannot resolve.
-        // Mirrors the Source-name refusal.
-        let err = Recipe::build(
-            "empty-skill".into(),
-            Vec::new(),
-            vec![RecipeEntry::Skill(SkillLifecycleEvent {
-                kind: SkillLifecycleKind::Mount,
-                name: String::new(),
-                actor: None,
-            })],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                RecipeError::EmptySkillEventName {
-                    index: 0,
-                    kind: SkillLifecycleKind::Mount,
-                }
-            ),
-            "expected EmptySkillEventName {{ index: 0, kind: Mount }}, got {err:?}",
-        );
-    }
-
-    #[test]
-    fn productive_chain_skips_skill_lifecycle_entries() {
-        // ADR-0086: a Skill entry is never a productive turn -- the replay
-        // chain ignores it (only Materialized turns re-materialize). A skill
-        // event interleaved with a result turn does not pollute the chain.
-        let recipe = Recipe {
-            format_version: RECIPE_FORMAT_VERSION,
-            discovery_snapshot: Vec::new(),
-            session_name: "skip-skill".into(),
-            sources: vec![csv_source("people", "fp")],
-            history: vec![
-                RecipeEntry::Skill(SkillLifecycleEvent {
-                    kind: SkillLifecycleKind::Mount,
-                    name: "sql-coach".into(),
-                    actor: None,
-                }),
-                RecipeEntry::Turn(RecipeTurn::without_audit(
-                    "q",
-                    RecipeOutcome::Materialized {
-                        promotions: vec![RecipePromotion {
-                            reference_name: "result_1".into(),
-                            display_name: "result_1".into(),
-                            sql: "SELECT 1".into(),
-                            stale: None,
-                        }],
-                        body: None,
-                        assumption: None,
-                    },
-                )),
-            ],
-            model: None,
-            thought_level: None,
-            cached_discovered: None,
-            last_runtime: None,
-            posture_endpoint: None,
-            workspace: None,
-        };
-        let chain = recipe.productive_chain();
-        assert_eq!(chain.len(), 1);
-        assert_eq!(chain[0].reference_name, "result_1");
-    }
-
     /// ADR-0095 (AC): an old recipe file without the model / thought_level /
     /// cached_discovered header fields deserializes with all three as `None`
     /// (serde default), and the fields round-trip through serialization when
@@ -2461,10 +2093,11 @@ mod tests {
     #[test]
     fn recipe_model_config_defaults_none_and_round_trips() {
         let old = serde_json::json!({
-            "format_version": 1,
+            "format_version": RECIPE_FORMAT_VERSION,
             "session_name": "s",
             "sources": [],
-            "history": [],
+            "last_seq": 0,
+            "turns": [],
         });
         let recipe: Recipe = serde_json::from_value(old).expect("old recipe parses");
         assert_eq!(recipe.model, None);
@@ -2509,10 +2142,11 @@ mod tests {
     #[test]
     fn recipe_last_runtime_defaults_none_and_round_trips() {
         let old = serde_json::json!({
-            "format_version": 1,
+            "format_version": RECIPE_FORMAT_VERSION,
             "session_name": "s",
             "sources": [],
-            "history": [],
+            "last_seq": 0,
+            "turns": [],
             "model": "fake-opus",
         });
         let recipe: Recipe = serde_json::from_value(old).expect("pre-#589 recipe parses");
@@ -2569,10 +2203,11 @@ mod tests {
     #[test]
     fn recipe_cached_discovered_adapter_id_defaults_none() {
         let old_catalog = serde_json::json!({
-            "format_version": 1,
+            "format_version": RECIPE_FORMAT_VERSION,
             "session_name": "s",
             "sources": [],
-            "history": [],
+            "last_seq": 0,
+            "turns": [],
             "model": "fake-opus",
             "cached_discovered": {
                 "models": ["fake-opus"],
