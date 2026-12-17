@@ -3499,6 +3499,58 @@ fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
     );
 }
 
+/// Review Important 1 (PR #1827 six-axis pass): the Deleted event's
+/// `source.reader` had zero coverage -- every existing Deleted fixture
+/// ingested manually, so `source_readers` was empty and swapping the capture
+/// past `release_snapshot` (which retires the reader entry, ADR-0137 D4)
+/// reddened nothing. A programmatically registered source (tool-SQL
+/// `read_csv_auto`, the shape a derived registration takes) fills the reader
+/// map, so its removal must snapshot the recorded reader into the Deleted
+/// event's spec. This pins both the field and the capture ordering: the
+/// assertion reddens the moment `source_ref_for` runs after the release.
+#[test]
+fn deleted_event_carries_the_recorded_reader_of_a_derived_source() {
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    use toptopduck_lib::SourceLifecycleKind;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let sql = format!(
+        "SELECT * FROM read_csv_auto('{}')",
+        fixture("people.csv").to_string_lossy()
+    );
+    let provider = FakeProvider::new().scripted_tool_turn_seq("读档", productive(&sql));
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "reader-pin".into())
+        .expect("bind");
+    let _ = session.ask("读档");
+    assert!(
+        session.get("people").is_some(),
+        "the derived source registered"
+    );
+
+    session
+        .remove_source("people")
+        .expect("remove the derived source");
+
+    let transcript = session_transcript(&duck);
+    let deleted = transcript
+        .iter()
+        .filter_map(|line| match &line.entry {
+            TranscriptEntry::Source(ev) => Some(ev),
+            _ => None,
+        })
+        .find(|ev| ev.kind == SourceLifecycleKind::Deleted)
+        .expect("Deleted event persisted");
+    let spec = deleted.source.as_ref().expect("Deleted carries the spec");
+    assert_eq!(
+        spec.reader.as_deref(),
+        Some("read_csv_auto"),
+        "the spec snapshots the recorded reader BEFORE the release retires it"
+    );
+}
+
 /// AC5/AC6/AC7 (replace): cross-restart black-box. A session with a replaced
 /// source + a post-replace live result. Close + reopen: the dead turn
 /// (result_1, stale) is NOT replayed but stays in the timeline and working set
