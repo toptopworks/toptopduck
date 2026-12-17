@@ -603,7 +603,7 @@ mod transforms {
     /// v6 -> v7 (ADR-0119 Decision 6, issue #983): the invocation-semantics
     /// breakpoint. Three moves, all header-level -- skill lifecycle events
     /// PASS THROUGH (the v7 struct still deserializes them; the legacy
-    /// channels keep writing through the coexistence period), the Mount/
+    /// channels kept writing until ADR-0163 D6 retired them), the Mount/
     /// Unmount fold MATERIALIZES as the explicit `discovery_snapshot` (the
     /// nearest honest value for a pre-snapshot file: the session's visible
     /// skill set), and the activated set RETIRES silently (its bodies never

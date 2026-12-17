@@ -1351,54 +1351,6 @@ fn thread_entry_discard_wraps_the_discard_event_under_data() {
 }
 
 #[test]
-fn thread_entry_skill_wraps_a_lifecycle_event_with_the_actor_mark() {
-    // ADR-0086 (issue #363) / ADR-0110 (issue #698): the Skill entry wraps
-    // the lifecycle event under `data`; `actor` rides inline in declaration
-    // order -- explicit null on Mount / Unmount (the no-skip convention) and
-    // the bare variant string on an Activate. Pin the exact shape
-    // src/types/skills.ts mirrors as a REQUIRED `actor` field: a future
-    // skip_serializing_if would silently make it optional on the wire and
-    // break the TS mirror's non-optional contract. Both actor variants are
-    // pinned: the Agent half has no construction site until #701, so only
-    // this pin holds its serde spelling to the TS union.
-    use toptopduck_lib::model::{
-        SkillLifecycleActor, SkillLifecycleEvent, SkillLifecycleKind, ThreadEntry,
-    };
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Mount,
-            name: "sql-coach".into(),
-            actor: None,
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Mount","name":"sql-coach","actor":null}}"#,
-    );
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Unmount,
-            name: "sql-coach".into(),
-            actor: None,
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Unmount","name":"sql-coach","actor":null}}"#,
-    );
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Activate,
-            name: "sql-coach".into(),
-            actor: Some(SkillLifecycleActor::User),
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Activate","name":"sql-coach","actor":"User"}}"#,
-    );
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Activate,
-            name: "sql-coach".into(),
-            actor: Some(SkillLifecycleActor::Agent),
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Activate","name":"sql-coach","actor":"Agent"}}"#,
-    );
-}
-
-#[test]
 fn session_error_serializes_as_adjacently_tagged_kind_data() {
     // SessionError crosses IPC as a serde-structured value (issue #119):
     // `#[serde(tag = "kind", content = "data")]`, the same adjacently-tagged

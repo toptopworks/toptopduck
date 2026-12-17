@@ -57,7 +57,8 @@ pub use crate::model::SourceRef;
 ///
 /// v4 (ADR-0086, issue #363) adds skill lifecycle to the timeline + sharpens
 /// turn provenance: a new `Skill` timeline variant (isomorphic to
-/// `Source`) records each Mount / Unmount, and
+/// `Source`) records each Mount / Unmount -- retired with ADR-0163 D6,
+/// whose migration drops the legacy rows -- and
 /// [`TurnProvenance::skills`] changes from `Vec<String>` to
 /// `Vec<`[`SkillProvenance`]`>` (each carrying its `content_hash` at assembly
 /// time). The legacy active skill set was never a stored snapshot -- it was
@@ -82,8 +83,8 @@ pub use crate::model::SourceRef;
 /// Older clients reading a v5 file hit the existing higher-version
 /// honest-refuse path (ADR-0036).
 ///
-/// v6 (ADR-0110, issue #698) adds the third skill lifecycle state:
-/// [`SkillLifecycleEvent`] gains the `Activate` variant and an actor mark
+/// v6 (ADR-0110, issue #698) adds the third legacy skill lifecycle state:
+/// the skill lifecycle event gains the `Activate` variant and an actor mark
 /// (`actor`, present iff `Activate`). The v5->v6 mapping is a no-op for every
 /// production recipe -- no v5 file can carry an `Activate` event, and the
 /// actor field deserializes as None when absent (`serde(default)`), so a v5
@@ -135,8 +136,9 @@ pub use crate::model::SourceRef;
 /// the header gains the explicit
 /// `discovery_snapshot` (the creation-time enabled set, immutable within the
 /// session), and the new semantics stop WRITING skill lifecycle events (the
-/// legacy channels keep writing through the coexistence period; the fold
-/// readers stay). The v6->v7 migration passes the events through,
+/// legacy channels kept writing through the coexistence period; both the
+/// channels and the fold readers retired with ADR-0163 D6). The v6->v7
+/// migration passes the events through,
 /// materializes the Mount/Unmount fold as the snapshot, and retires the
 /// activated set silently (its bodies never entered persisted history).
 /// Older clients reading a v7 file hit the higher-version honest-refuse
@@ -148,8 +150,10 @@ pub use crate::model::SourceRef;
 /// gains `last_seq` (highest committed transcript `seq`) and per-turn
 /// promotion chains `turns: Vec<RecipeTurnPromotions>` (keyed by the turn's
 /// transcript `seq`); the full timeline moves to [`crate::persistence::transcript`].
-/// A v7 single-file recipe opens through an in-memory split and upgrades
-/// lazily on the next persistence write.
+/// The split drops the retired legacy `Skill` entries (ADR-0163 D6): dead
+/// data with no writer, render, or fold consumer, they silently vanish from
+/// the migrated timeline. A v7 single-file recipe opens through an in-memory
+/// split and upgrades lazily on the next persistence write.
 pub const RECIPE_FORMAT_VERSION: u32 = 8;
 
 /// The recipe file name every new write uses (ADR-0136 D5). One constant for

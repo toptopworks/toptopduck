@@ -17,7 +17,7 @@ import type { ThreadEntry } from "../types/thread";
 // The "latest settled turn is Failed" predicate (issue #1005): scan the
 // timeline from the tail and read the FIRST turn entry -- non-Turn entries
 // never settle (only the Turn variant carries an outcome), so any of them,
-// source / skill lifecycle or a future kind, never displaces the verdict.
+// source lifecycle, attach, discard, or a future kind, never displaces the verdict.
 // An empty timeline (or one with no turns at all) reads as not-failed:
 // nothing has settled, so nothing is wrong.
 export function isLatestTurnFailed(entries: readonly ThreadEntry[]): boolean {

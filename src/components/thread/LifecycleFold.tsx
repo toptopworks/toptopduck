@@ -7,7 +7,7 @@
 // see the member names (no hover tooltip: the count label never overflows,
 // so a truncation-recovery tooltip would be dead chrome; ruled during
 // implementation). The kind glyph + tone mirror the scatter rows exactly
-// (SourceMarker; the timeline's skill species retired with ADR-0119 --
+// (SourceMarker; the timeline's skill species retired with ADR-0163 D6 --
 // only source events fold) so the collapsed row reads as the same species
 // at a glance. The aggregated disclosure rides the row: the summed
 // invalidation count reuses the scatter suffix id, and the combined
@@ -26,16 +26,15 @@ import { staleDerivativeCount, type LifecycleFoldInfo } from "./turn-visual";
 import type { ThreadEntry } from "../../types/thread";
 
 // Lucide glyph + i18n'd count text per (species, kind) -- the scatter rows'
-// verb (Mounted/Activated/…), pluralized over the count (ICU plural with all
-// branches; zh carries no plural, a plain {count}). Exhaustiveness guards
-// mirroring skillMarkerText/sourceMarkerText: a future variant must add a
+// verb (Loaded/Deleted/Replaced), pluralized over the count (ICU plural with
+// all branches; zh carries no plural, a plain {count}). Exhaustiveness
+// guards mirroring sourceMarkerText: a future variant must add a
 // branch here.
 function foldText(
   intl: IntlShape,
   group: LifecycleFoldInfo,
 ): { Icon: LucideIcon; text: string } {
-  // Source-only (ADR-0119 Decision 2): the skill kinds retired with the
-  // timeline's skill species.
+  // Source-only: the timeline's skill species retired with ADR-0163 D6.
   const count = group.memberIdxs.length;
   const sourceKind = group.kind;
   switch (sourceKind) {
@@ -117,7 +116,7 @@ export function LifecycleFold({
       type="button"
       className={cn(
         // The hook class carries the kind for kind-targeted selectors/tests,
-        // matching the scatter rows' .skill-lifecycle.mount / .source-lifecycle.added.
+        // matching the scatter rows' .source-lifecycle.added.
         "lifecycle-fold",
         group.kind.toLowerCase(),
         // The marker line's only interactive control, so it carries the full

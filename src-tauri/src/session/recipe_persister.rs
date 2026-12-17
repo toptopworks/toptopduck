@@ -87,7 +87,7 @@ pub(super) fn hash_file(path: &Path) -> Result<Option<String>, std::io::Error> {
 struct Projection {
     recipe: Recipe,
     new_lines: Vec<TranscriptLine>,
-    seqs: Vec<Option<u64>>,
+    seqs: Vec<u64>,
 }
 
 /// The session's persistence concern (issue #415): owns the `recipe.json`
@@ -140,10 +140,9 @@ pub(super) struct RecipePersister {
     /// boundary (ADR-0163 D4).
     last_seq: u64,
     /// Seq assigned to each timeline entry in the committed prefix, parallel
-    /// to `timeline[..timeline_seq_map.len()]` (`None` for a legacy Skill
-    /// entry that has no transcript row). Its length also acts as the
+    /// to `timeline[..timeline_seq_map.len()]`. Its length also acts as the
     /// committed timeline cursor: entries at or past it are new events.
-    timeline_seq_map: Vec<Option<u64>>,
+    timeline_seq_map: Vec<u64>,
     /// Byte length of the committed transcript prefix on disk.
     committed_bytes: u64,
     /// The on-disk transcript may carry an uncommitted tail past
@@ -257,17 +256,13 @@ impl RecipePersister {
     }
 
     /// The seq the next appended transcript row will occupy (ADR-0163 D4):
-    /// the committed `last_seq` plus the pending non-Skill timeline entries
-    /// plus one. Callers that need the causal `at_seq` BEFORE the event lands
-    /// (source cascades, discards) read this; the projection assigns the same
-    /// number once the entry is pushed.
+    /// the committed `last_seq` plus the pending timeline entries plus one.
+    /// Callers that need the causal `at_seq` BEFORE the event lands (source
+    /// cascades, discards) read this; the projection assigns the same number
+    /// once the entry is pushed.
     pub(super) fn next_seq_after(&self, timeline: &[TimelineEntry]) -> u64 {
         let committed = self.timeline_seq_map.len();
-        let pending = timeline
-            .iter()
-            .skip(committed)
-            .filter(|entry| !matches!(entry, TimelineEntry::Skill(_)))
-            .count() as u64;
+        let pending = timeline.iter().skip(committed).count() as u64;
         self.last_seq + pending + 1
     }
 
@@ -314,22 +309,13 @@ impl RecipePersister {
             "timeline shrank below the committed transcript cursor ({committed_cursor} > {})",
             timeline.len()
         );
-        let mut seqs: Vec<Option<u64>> = self.timeline_seq_map.clone();
+        let mut seqs: Vec<u64> = self.timeline_seq_map.clone();
         let mut next_seq = self.last_seq;
         let mut new_lines: Vec<TranscriptLine> = Vec::new();
 
         for entry in timeline.iter().skip(committed_cursor) {
-            if matches!(entry, TimelineEntry::Skill(_)) {
-                // Legacy Skill events have no transcript row (ADR-0163 D6);
-                // no live or resumed path can produce one today (resumed
-                // timelines rebuild from TranscriptEntry, which has no Skill
-                // variant) -- the None keeps this projection total and the
-                // cursor aligned regardless.
-                seqs.push(None);
-                continue;
-            }
             next_seq += 1;
-            seqs.push(Some(next_seq));
+            seqs.push(next_seq);
             let payload = match entry {
                 TimelineEntry::Turn {
                     record,
@@ -345,7 +331,6 @@ impl RecipePersister {
                 TimelineEntry::Source(ev) => TranscriptEntry::Source(ev.clone()),
                 TimelineEntry::SharedAttach(ev) => TranscriptEntry::SharedAttach(ev.clone()),
                 TimelineEntry::Discard(ev) => TranscriptEntry::Discard(ev.clone()),
-                TimelineEntry::Skill(_) => unreachable!("handled above"),
             };
             new_lines.push(TranscriptLine::new(next_seq, now_ts, payload));
         }
@@ -364,7 +349,7 @@ impl RecipePersister {
                 else {
                     return None;
                 };
-                let turn_seq = (*seq)?;
+                let turn_seq = *seq;
                 let promotions = match preserved {
                     Some(original) => match &original.outcome {
                         RecipeOutcome::Materialized { promotions, .. } => promotions.clone(),
@@ -770,7 +755,7 @@ impl RecipePersister {
 
     /// Record the committed timeline prefix -> transcript seq map after
     /// resume rebuilt the timeline from the joined transcript/recipe pair.
-    pub(super) fn adopt_timeline_seq_map(&mut self, seqs: Vec<Option<u64>>) {
+    pub(super) fn adopt_timeline_seq_map(&mut self, seqs: Vec<u64>) {
         self.timeline_seq_map = seqs;
     }
 

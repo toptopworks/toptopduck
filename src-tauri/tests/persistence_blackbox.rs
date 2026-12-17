@@ -227,7 +227,6 @@ fn resume_restores_working_set_history_and_active() {
         .map(|e| match e {
             ThreadEntry::Turn(t) => t.question.clone(),
             ThreadEntry::Source(ev) => format!("<{}>", ev.reference_name),
-            ThreadEntry::Skill(ev) => format!("[{}]", ev.name),
             ThreadEntry::SharedAttach(ev) => format!("{{share {}}}", ev.reference_name),
             ThreadEntry::Discard(ev) => format!("{{discard {}}}", ev.reference_name),
         })
@@ -262,7 +261,6 @@ fn resume_restores_working_set_history_and_active() {
         .map(|e| match e {
             ThreadEntry::Turn(t) => t.question.clone(),
             ThreadEntry::Source(ev) => format!("<{}>", ev.reference_name),
-            ThreadEntry::Skill(ev) => format!("[{}]", ev.name),
             ThreadEntry::SharedAttach(ev) => format!("{{share {}}}", ev.reference_name),
             ThreadEntry::Discard(ev) => format!("{{discard {}}}", ev.reference_name),
         })
@@ -670,14 +668,9 @@ fn open_recipe_migrates_a_v6_file_to_v7_invocation_semantics() {
     // ADR-0163 D6: the legacy Skill rows are dead data (no writer, no
     // render, no fold) -- the v7->v8 split drops them; the snapshot above is
     // the surviving derived fact.
-    let skill_events = resumed
-        .conversation()
-        .iter()
-        .filter(|e| matches!(e, ThreadEntry::Skill(_)))
-        .count();
-    assert_eq!(
-        skill_events, 0,
-        "legacy Skill rows dropped by the v7->v8 split (ADR-0163 D6)",
+    assert!(
+        resumed.conversation().is_empty(),
+        "legacy Skill rows dropped by the v7->v8 split, leaving no conversation entries (ADR-0163 D6)",
     );
 }
 

@@ -323,7 +323,7 @@ impl<'a> Resumer<'a> {
         &self,
         working_set: &mut WorkingSet,
         break_at: Option<&ReplayBreak>,
-    ) -> Result<(Vec<TimelineEntry>, Vec<Option<u64>>), ResumeError> {
+    ) -> Result<(Vec<TimelineEntry>, Vec<u64>), ResumeError> {
         // Join transcript Turn rows with recipe `turns` by turn_seq (ADR-0163
         // D3): the transcript outcome carries body/assumption only; the
         // promotion chain (SQL, display name, stale anchor) comes from
@@ -399,7 +399,7 @@ impl<'a> Resumer<'a> {
         // under a user-configured higher cap.
         register_stale_placeholders(working_set, &joined, end);
 
-        let seqs: Vec<Option<u64>> = joined.iter().map(|(seq, _)| Some(*seq)).collect();
+        let seqs: Vec<u64> = joined.iter().map(|(seq, _)| *seq).collect();
         let timeline = joined
             .into_iter()
             .enumerate()

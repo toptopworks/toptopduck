@@ -175,8 +175,8 @@ impl super::Session {
     }
 
     /// Whether the timeline already holds a recorded turn -- the auto-name
-    /// predicate (ADR-0089 Decision 4): source/skill lifecycle events do not
-    /// count as turns, so a session that loaded files or mounted skills
+    /// predicate (ADR-0089 Decision 4): source lifecycle events do not
+    /// count as turns, so a session that loaded files
     /// before its first question still auto-names on that first question.
     /// `pub(super)`: `record_turn` (the fallback namer, session/mod.rs)
     /// shares the one predicate.

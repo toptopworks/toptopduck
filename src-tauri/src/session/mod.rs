@@ -45,9 +45,9 @@ use crate::contracts::loop_contract::LoopRound;
 use crate::ingest::schema::quote_ident;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DatasetProvenance, DeleteImpactEntry, ExportRowsError,
-    MentionDatasetRow, RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance,
-    SourceKind, SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance,
-    TurnRecord, TurnRuntime, WorkingSetRow,
+    MentionDatasetRow, RenameError, RowPage, RowReadError, SkillProvenance, SourceKind,
+    SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord,
+    TurnRuntime, WorkingSetRow,
 };
 use crate::persistence::recipe::{
     LastRuntime, Recipe, RecipeTraceRound, RecipeTurn, RuntimeKind,
@@ -573,9 +573,10 @@ pub struct Session {
     /// store-less Sessions (tests, non-command paths); the warn omits the
     /// attribution then.
     session_id: Option<SessionId>,
-    /// The conversation thread (ADR-0028/0039/0040): a unified timeline of turns
-    /// AND source/skill lifecycle events, in order. The source of truth the
-    /// frontend renders (via [`Self::conversation`]); the window assembler reads
+    /// The conversation thread (ADR-0028/0039/0040): a unified timeline of
+    /// turns AND non-turn events (source lifecycle, attach, discard), in
+    /// order. The source of truth the frontend renders (via
+    /// [`Self::conversation`]); the window assembler reads
     /// only the turns (via [`Self::turns`]), so non-turn events occupy a
     /// timeline slot and stay always-visible yet never enter the LLM turn window
     /// or advance result_N (ADR-0040). Each turn entry carries its persisted
@@ -703,9 +704,9 @@ pub struct Session {
     /// the enabled set at session creation, immutable within the session.
     /// Materialized once at creation (from the same seed computation the
     /// mount fold seeds from) and restored from the recipe header on resume;
-    /// the metadata index lists it wholesale every turn. The legacy mount /
-    /// activation folds stay live during the channel coexistence period --
-    /// this field is the new assembly source, not a mirror of either.
+    /// the metadata index lists it wholesale every turn. This field is the
+    /// sole assembly source -- the legacy folds retired with ADR-0163 D6
+    /// (the v6 migration still materializes that era's mount fold into it).
     discovery_snapshot: Vec<String>,
     /// Non-blocking source status notices collected on the resume watermark
     /// hit path (ADR-0136 D3): a source file that is missing or drifted does
@@ -725,8 +726,8 @@ pub struct Session {
 /// One entry in the session's unified timeline (issue #325). Replaces the
 /// former pair of index-aligned `Vec<ThreadEntry>` + `Vec<TurnAudit>` so
 /// alignment is structural (compile-time): a turn entry CANNOT exist without
-/// its audit, and a non-turn entry (Source/Skill lifecycle) CANNOT carry
-/// audit data. The `TurnAudit::default()` sentinel is eliminated.
+/// its audit, and a non-turn entry (source lifecycle, attach, discard)
+/// CANNOT carry audit data. The `TurnAudit::default()` sentinel is eliminated.
 // A deliberately un-boxed variant: the Turn arm (record + round-grouped
 // audit) is large, but the timeline holds one entry per turn and each
 // projection clones it once per turn / active read (see `turns`'s clone
@@ -750,11 +751,6 @@ pub(super) enum TimelineEntry {
     },
     /// A source lifecycle event (ADR-0040): first-class timeline slot, not a turn.
     Source(SourceLifecycleEvent),
-    /// A skill lifecycle event (ADR-0086): first-class timeline slot, not a turn.
-    /// Persistence stopped creating these entries in ADR-0163 D6 (v7 migration
-    /// drops them; full in-memory/IPC removal tracked by #1823).
-    #[allow(dead_code)]
-    Skill(SkillLifecycleEvent),
     /// A workspace shared-dataset attach (ADR-0141 D9): recipe-round-trip slot
     /// (persist + resume restore); never a turn and never a rendered thread
     /// row.
@@ -773,7 +769,6 @@ impl TimelineEntry {
         match self {
             TimelineEntry::Turn { record, .. } => ThreadEntry::Turn(record.clone()),
             TimelineEntry::Source(ev) => ThreadEntry::Source(ev.clone()),
-            TimelineEntry::Skill(ev) => ThreadEntry::Skill(ev.clone()),
             TimelineEntry::SharedAttach(ev) => ThreadEntry::SharedAttach(ev.clone()),
             TimelineEntry::Discard(ev) => ThreadEntry::Discard(ev.clone()),
         }
@@ -1289,7 +1284,7 @@ impl Session {
     }
 
     /// Whether the timeline carries no content at all (ADR-0089 Decision 6):
-    /// no turns, no source lifecycle events, no skill lifecycle events. Used by
+    /// no turns, no source lifecycle, attach, or discard events. Used by
     /// `close_session` to decide whether to delete the per-session directory so
     /// empty sessions do not linger in the sidebar as "新会话" entries.
     pub fn is_timeline_empty(&self) -> bool {
@@ -1554,7 +1549,7 @@ impl Session {
     /// already decided the outcome, so this just persists + returns it. The turn
     /// is wrapped in a [`TimelineEntry::Turn`] carrying both the IPC-visible
     /// [`TurnRecord`] and the persisted [`TurnAudit`] (ADR-0078) so alignment
-    /// is structural (issue #325). Source/skill lifecycle events share the same
+    /// is structural (issue #325). Source lifecycle events share the same
     /// timeline (ADR-0040) but never enter the LLM window. `trace` is the agent
     /// loop's recorded call trajectory for this turn; it snapshots into the
     /// turn's persisted audit so [`Self::build_recipe`]'s whole-file rebuild
@@ -1869,7 +1864,7 @@ impl Session {
     }
 
     /// The turn-only view of the timeline, cloned out for the window assembler
-    /// (ADR-0040): source + skill lifecycle events share the timeline but the
+    /// (ADR-0040): source lifecycle events share the timeline but the
     /// LLM payload is built from turns alone. A clone (not a borrow) so the
     /// slice the assembler reads is `&[TurnRecord]` unchanged -- the assembler
     /// and its tests stay event-agnostic. The clone is negligible (a small
@@ -1880,7 +1875,6 @@ impl Session {
             .filter_map(|entry| match entry {
                 TimelineEntry::Turn { record, .. } => Some(record.clone()),
                 TimelineEntry::Source(_)
-                | TimelineEntry::Skill(_)
                 | TimelineEntry::SharedAttach(_)
                 | TimelineEntry::Discard(_) => None,
             })
@@ -1888,11 +1882,12 @@ impl Session {
     }
 
     /// The conversation thread (ADR-0028/0039/0040): the unified timeline of
-    /// turns AND source/skill lifecycle events, projected to the IPC-visible
-    /// [`ThreadEntry`] form. The thread is the source of truth the frontend
+    /// turns AND non-turn events (source lifecycle, attach, discard),
+    /// projected to the IPC-visible [`ThreadEntry`] form. The thread is
+    /// the source of truth the frontend
     /// renders; the window assembler reads only the turns (via [`Self::turns`])
     /// to build the provider payload (ADR-0023 window + ADR-0039 summary).
-    /// Source/skill events are first-class here but never reach the window.
+    /// Source events are first-class here but never reach the window.
     /// The projection drops the persisted audit (ADR-0078) so the wire shape
     /// stays unchanged (issue #325).
     pub fn conversation(&self) -> Vec<ThreadEntry> {
@@ -3882,7 +3877,7 @@ mod tests {
 
     #[test]
     fn record_turn_auto_names_after_source_events() {
-        // ADR-0089: source/skill lifecycle events do not count as turns.
+        // ADR-0089: source lifecycle events do not count as turns.
         // A session that loaded a source before its first question still
         // auto-names on that first question.
         let (mut session, _duck) = session_with_recipe("");
@@ -4015,24 +4010,33 @@ mod tests {
     }
 
     #[test]
-    fn is_timeline_empty_false_after_skill_event() {
-        // A skill lifecycle event occupies a timeline slot (ADR-0086, the
-        // third TimelineEntry variant). v7 sessions no longer write one
-        // (ADR-0119 Decision 2), but a migrated pre-v7 file still carries
-        // them -- the emptiness read must see them regardless.
-        use super::TimelineEntry;
-
-        let mut session = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
+    fn next_seq_after_counts_every_stranded_entry_kind() {
+        // pending>0 occurs only when a failed persist leaves entries
+        // stranded in the timeline (seq advances after BOTH files land,
+        // ADR-0163 D4) -- the healthy path commits before the next event,
+        // so the stranded state is only reachable white-box. The anchor
+        // at_seq read for that next event must count EVERY stranded kind:
+        // a reintroduced species filter in the pending count (the retired
+        // dual-formula coupling) would drift it.
+        let (mut session, _duck) = session_with_recipe("");
+        session.timeline.push(super::TimelineEntry::Source(
+            crate::model::SourceLifecycleEvent {
+                kind: crate::model::SourceLifecycleKind::Added,
+                reference_name: "a.csv".to_string(),
+                display_name: "a.csv".to_string(),
+                source: None,
+            },
+        ));
         session
             .timeline
-            .push(TimelineEntry::Skill(crate::model::SkillLifecycleEvent {
-                kind: crate::model::SkillLifecycleKind::Mount,
-                name: "code-review".to_string(),
-                actor: None,
+            .push(super::TimelineEntry::Discard(crate::model::DiscardEvent {
+                reference_name: "result_1".to_string(),
+                display_name: "result 1".to_string(),
             }));
-        assert!(
-            !session.is_timeline_empty(),
-            "session with a skill lifecycle event is not empty"
+        assert_eq!(
+            session.persister.next_seq_after(&session.timeline),
+            3,
+            "last_seq 0 + both stranded entries + 1"
         );
     }
 
