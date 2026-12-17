@@ -393,9 +393,6 @@ export function staleDerivativeCount(
   return staleCountsByKey?.get(staleKey(event.reference_name, event.kind)) ?? 0;
 }
 
-// A standalone marker's segmentation identity is the kind alone (the
-// projector hands the fold only source entries).
-
 // Aggregate a fold group's disclosure count. Kept next to the projector so
 // the "which member contributes what" rule lives with the segmentation it
 // summarizes.
@@ -425,7 +422,8 @@ function buildFoldGroup(
 
 // Issue #737: project the timeline entries into the visual row model --
 // maximal same-kind source subsegments fold into one row at
-// LIFECYCLE_FOLD_THRESHOLD or more, everything below stays scatter. A Turn
+// LIFECYCLE_FOLD_THRESHOLD or more, everything below stays scatter (a
+// standalone marker's segmentation identity is the kind alone). A Turn
 // ALWAYS breaks a segment, and a non-Turn/non-Source entry renders NO row at
 // all. The thread is append-only
 // (ADR-0028/0040), so the projection recomputes cheaply on each render from

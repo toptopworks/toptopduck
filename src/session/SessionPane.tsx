@@ -33,7 +33,6 @@ import { toast } from "../components/ui/use-toast";
 import { useWorkingSet, type ReplaceFlightInfo, type ReplaceProgress, type UseWorkingSetSurfaces } from "./useWorkingSet";
 import { useArtifactAutoOpen } from "./useArtifactAutoOpen";
 import { cn } from "@/lib/utils";
-import type { ThreadEntry } from "../types/thread";
 import type { DatasetDescriptor } from "../types/dataset";
 import {
   INITIAL_TAB_GROUP,
@@ -1955,7 +1954,3 @@ function RightSidebarResult({
     }
   }
 }
-
-// Re-exported for tests that want to assert on the thread type without reaching
-// into ../types directly.
-export type { ThreadEntry };

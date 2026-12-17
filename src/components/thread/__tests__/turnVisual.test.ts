@@ -221,6 +221,23 @@ describe("lifecycleVisualRows (fold segmentation, issue #737)", () => {
     ).toEqual(["marker", "marker", "turn", "marker", "marker"]);
   });
 
+  it("renders no row for a non-Turn non-Source entry", () => {
+    // SharedAttach and Discard cross IPC but render no thread row -- the
+    // projector skips every species that is neither Turn nor Source (the
+    // retired skill events used to ride this same no-row posture).
+    const shared: ThreadEntry = {
+      entry: "SharedAttach",
+      data: { reference_name: "ds", entry_name: "ds", fingerprint: "fp" },
+    };
+    const discard: ThreadEntry = {
+      entry: "Discard",
+      data: { reference_name: "result_1", display_name: "结果 1" },
+    };
+    expect(
+      lifecycleVisualRows([srcNamed("a"), shared, discard, turn]).map((r) => r.row),
+    ).toEqual(["marker", "turn"]);
+  });
+
   it("sums invalidation counts onto the fold; an Added never contributes", () => {
     // Even a stale map keyed for an Added (impossible via StaleReason, but
     // the input is just a map) must not leak into the fold: the aggregation
