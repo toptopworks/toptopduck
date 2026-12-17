@@ -4317,13 +4317,12 @@ fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_se
     let committed_len = fs::metadata(&transcript_path).unwrap().len();
     assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
 
-    // Recipe unwritable -> the terminal write fails AFTER the append.
-    #[allow(clippy::permissions_set_readonly_false)]
-    {
-        let mut perms = fs::metadata(&duck).unwrap().permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&duck, perms).unwrap();
-    }
+    // Block the recipe's atomic rewrite at its temp-file step -- a directory
+    // squatting on the `.tmp` path fails file creation on every platform
+    // (a read-only target only refuses the rename on Windows; POSIX would
+    // happily replace it). The terminal write fails AFTER the append.
+    let tmp_path = duck.with_file_name("s.json.tmp");
+    fs::create_dir(&tmp_path).expect("squat on the temp path");
     let _ = session.ask("第二问");
     assert!(
         fs::metadata(&transcript_path).unwrap().len() > committed_len,
@@ -4335,15 +4334,9 @@ fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_se
         "the appended row stays uncommitted (recipe still declares one)"
     );
 
-    // Restore writability (also lets tempdir cleanup delete the file) and
-    // write again: the tail is dropped, the seq is reused, and the pair
-    // holds exactly two committed rows.
-    #[allow(clippy::permissions_set_readonly_false)]
-    {
-        let mut perms = fs::metadata(&duck).unwrap().permissions();
-        perms.set_readonly(false);
-        fs::set_permissions(&duck, perms).unwrap();
-    }
+    // Unblock the temp path and write again: the tail is dropped, and the
+    // pair holds the pending rows exactly once each.
+    fs::remove_dir(&tmp_path).expect("unblock the temp path");
     let _ = session.ask("第三问");
     // The failed turn was never dropped from the timeline, so the recovery
     // write commits BOTH pending rows: the tail was truncated first, then
