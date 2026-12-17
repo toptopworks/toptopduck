@@ -327,8 +327,7 @@ pub fn create_session(
     // ADR-0089: per-session directory `{sessions_root}/{uuid}/`. The UUID
     // directory name is the stable identity; the fixed recipe filename is
     // `recipe.json` (ADR-0136 D5 -- the recipe is JSON text and real database
-    // files now live beside it; the old `session.duck` name stays
-    // forever-readable, no in-place migration).
+    // files live beside it).
     let session_dir = sessions_root.path().join(id.to_string());
     let recipe_path = session_dir.join(RECIPE_FILE_NAME);
 
@@ -2649,14 +2648,17 @@ pub async fn set_session_archived(
 
 /// Resolve a `recipe.json` path to its sidecar key (the `{uuid}` directory name,
 /// ADR-0089) after the under-root guard. Mirrors `delete_session`'s approach:
-/// canonicalize the duck (parent-dir fallback), require the parent directory
-/// to sit under the canonicalized sessions root. Every sidecar write that can
-/// ADD a key (pin / archive) goes through this guard; the open-is-unarchive
-/// path does not, but it only removes, so a key it fails to address is
-/// inert -- same posture as the unknown-uuid no-op.
-fn session_dir_uuid_under_root(root: &Path, duck: &str) -> Result<String, StoreCommandError> {
+/// canonicalize the recipe path (parent-dir fallback), require the parent
+/// directory to sit under the canonicalized sessions root. Every sidecar write
+/// that can ADD a key (pin / archive) goes through this guard; the
+/// open-is-unarchive path does not, but it only removes, so a key it fails to
+/// address is inert -- same posture as the unknown-uuid no-op.
+fn session_dir_uuid_under_root(
+    root: &Path,
+    recipe_path: &str,
+) -> Result<String, StoreCommandError> {
     use crate::persistence::canonicalize_recipe;
-    let trimmed = duck.trim();
+    let trimmed = recipe_path.trim();
     if trimmed.is_empty() {
         return Err(StoreCommandError::IoFailure(
             "empty session path; cannot resolve the sidecar key".into(),
@@ -2684,7 +2686,7 @@ fn session_dir_uuid_under_root(root: &Path, duck: &str) -> Result<String, StoreC
         )));
     }
     // The parent of the {uuid} dir is the root itself for a loose root-level
-    // duck -- the file_name then names the root, which is never a scan row's
+    // recipe -- the file_name then names the root, which is never a scan row's
     // key (rows key on the root's CHILD directory names), so the write is an
     // inert miss the next sweep prunes. No special case needed.
     session_dir
@@ -2702,14 +2704,14 @@ fn session_dir_uuid_under_root(root: &Path, duck: &str) -> Result<String, StoreC
 /// ADR-0127 Decision 4: open-is-unarchive. After a successful bind, an
 /// archived membership is contradictory ("active but invisible"), so the
 /// sidecar drops it in one write -- file-picker / OS-association entry
-/// points thereby auto-restore without the sidebar. Only ducks under the
-/// managed sessions root are sidecar business: an out-of-root duck is
+/// points thereby auto-restore without the sidebar. Only recipes under the
+/// managed sessions root are sidecar business: an out-of-root recipe is
 /// skipped, so a parent-name collision cannot cross-unarchive a managed
 /// session. Best-effort: the resume already succeeded, an
 /// organization-write failure only logs. Extracted so the wiring is testable
 /// without an AppHandle (the `rename_persisted_session_blocking` precedent).
-fn unarchive_after_open(sessions_root: &Path, duck: &Path) {
-    let uuid = match session_dir_uuid_under_root(sessions_root, &duck.to_string_lossy()) {
+fn unarchive_after_open(sessions_root: &Path, recipe_path: &Path) {
+    let uuid = match session_dir_uuid_under_root(sessions_root, &recipe_path.to_string_lossy()) {
         Ok(uuid) => uuid,
         Err(_) => return,
     };
@@ -2981,15 +2983,15 @@ pub fn get_sessions_dir(sessions_root: State<'_, SessionsRoot>) -> Result<String
 ///   rather than risk deleting an equivalent path's parent.
 /// - `starts_with(sessions_root)`: skip if the stale directory is outside the
 ///   managed sessions root (defense-in-depth, matches `delete_session`'s M2
-///   guard at `commands.rs:1377-1395` — an external `recipe.json` rebind must never
-///   trigger deletion of a user-chosen parent directory).
+///   under-root guard — an external `recipe.json` rebind must never trigger
+///   deletion of a user-chosen parent directory).
 fn cleanup_orphaned_session_dir(
-    stale_duck: Option<&Path>,
+    stale_recipe_path: Option<&Path>,
     resume_target: &Path,
     was_empty: bool,
     sessions_root: &Path,
 ) {
-    let Some(stale) = stale_duck else {
+    let Some(stale) = stale_recipe_path else {
         return;
     };
     if !was_empty {
@@ -3261,7 +3263,7 @@ pub async fn open_recipe(
         // open_recipe rebinds the session to `path` (the resume target),
         // orphaning that directory. Without cleanup, list_sessions surfaces a
         // phantom empty sidebar entry that multiplies on each click.
-        let stale_duck = s.recipe_path().map(|p| p.to_path_buf());
+        let stale_recipe_path = s.recipe_path().map(|p| p.to_path_buf());
         let stale_was_empty = s.is_timeline_empty();
         *s = new_session;
         // Release the session lock before filesystem cleanup.
@@ -3282,7 +3284,7 @@ pub async fn open_recipe(
         // cannot race a writer. Best-effort: a failure logs a warning (the
         // orphan is a cosmetic sidebar issue, not a correctness problem).
         cleanup_orphaned_session_dir(
-            stale_duck.as_deref(),
+            stale_recipe_path.as_deref(),
             &path,
             stale_was_empty,
             &sessions_root_path,
@@ -5517,22 +5519,25 @@ mod tests {
         );
     }
 
-    // ADR-0127 (issue #1174): the sidecar key guard. A duck under the managed
+    // ADR-0127 (issue #1174): the sidecar key guard. A recipe under the managed
     // root resolves to its {uuid} directory name; anything else refuses with
     // the StoreCommandError::IoFailure convention the other store commands use.
     #[test]
     fn session_dir_uuid_under_root_resolves_the_uuid_directory() {
         let root = tempfile::tempdir().expect("tempdir");
-        let duck = root.path().join("abc-123").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
-        let uuid = session_dir_uuid_under_root(root.path(), &duck.to_string_lossy())
-            .expect("under-root duck resolves");
+        let recipe_path = root.path().join("abc-123").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
+        let uuid = session_dir_uuid_under_root(root.path(), &recipe_path.to_string_lossy())
+            .expect("under-root recipe resolves");
         assert_eq!(uuid, "abc-123");
         // Whitespace is trimmed, mirroring delete_session's input posture.
         assert_eq!(
-            session_dir_uuid_under_root(root.path(), &format!("  {}  ", duck.to_string_lossy()))
-                .expect("trimmed path resolves"),
+            session_dir_uuid_under_root(
+                root.path(),
+                &format!("  {}  ", recipe_path.to_string_lossy())
+            )
+            .expect("trimmed path resolves"),
             "abc-123"
         );
     }
@@ -5541,11 +5546,11 @@ mod tests {
     fn session_dir_uuid_under_root_refuses_paths_outside_the_root() {
         let root = tempfile::tempdir().expect("tempdir");
         let outside = tempfile::tempdir().expect("tempdir");
-        let duck = outside.path().join("abc-123").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
-        let err = session_dir_uuid_under_root(root.path(), &duck.to_string_lossy())
-            .expect_err("an outside-root duck refuses");
+        let recipe_path = outside.path().join("abc-123").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
+        let err = session_dir_uuid_under_root(root.path(), &recipe_path.to_string_lossy())
+            .expect_err("an outside-root recipe refuses");
         assert!(
             matches!(err, StoreCommandError::IoFailure(_)),
             "typed as the store-command IO lane: {err:?}"
@@ -5586,9 +5591,9 @@ mod tests {
     #[test]
     fn unarchive_after_open_removes_archived_membership_under_the_root() {
         let root = tempfile::tempdir().expect("tempdir");
-        let duck = root.path().join("arch-1").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
+        let recipe_path = root.path().join("arch-1").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
         std::fs::create_dir_all(root.path().join("pin-1")).expect("mkdir pin-1");
         std::fs::write(
             root.path()
@@ -5596,7 +5601,7 @@ mod tests {
             r#"{"format":1,"pinned":["pin-1"],"archived":["arch-1"]}"#,
         )
         .expect("write sidecar");
-        unarchive_after_open(root.path(), &duck);
+        unarchive_after_open(root.path(), &recipe_path);
         let sidecar = std::fs::read_to_string(
             root.path()
                 .join(crate::persistence::organization::SIDECAR_NAME),
@@ -5613,8 +5618,8 @@ mod tests {
     }
 
     #[test]
-    fn unarchive_after_open_skips_out_of_root_ducks_and_non_members() {
-        // An out-of-root duck whose parent name collides with an archived
+    fn unarchive_after_open_skips_out_of_root_recipes_and_non_members() {
+        // An out-of-root recipe whose parent name collides with an archived
         // managed session's uuid must not cross-unarchive it; a non-member
         // under the root writes nothing at all.
         let managed = tempfile::tempdir().expect("tempdir");
@@ -5642,10 +5647,10 @@ mod tests {
             "no cross-root unarchive on a uuid collision: {sidecar}"
         );
         let quiet = tempfile::tempdir().expect("tempdir");
-        let duck = quiet.path().join("plain").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
-        unarchive_after_open(quiet.path(), &duck);
+        let recipe_path = quiet.path().join("plain").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
+        unarchive_after_open(quiet.path(), &recipe_path);
         assert!(
             !quiet
                 .path()
@@ -7444,11 +7449,11 @@ mod tests {
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
         let stale_dir = make_stale_session(&root, "uuid-a");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         let resume_target = tmp.path().join("external.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
-        cleanup_orphaned_session_dir(Some(&stale_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&stale_recipe_path), &resume_target, true, &root);
         assert!(!stale_dir.exists(), "orphan dir should be deleted");
     }
 
@@ -7459,12 +7464,12 @@ mod tests {
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
         let stale_dir = make_stale_session(&root, "uuid-b");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         let resume_target = tmp.path().join("other.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
         cleanup_orphaned_session_dir(
-            Some(&stale_duck),
+            Some(&stale_recipe_path),
             &resume_target,
             false, // non-empty
             &root,
@@ -7479,11 +7484,11 @@ mod tests {
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
         let stale_dir = make_stale_session(&root, "uuid-c");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
 
         cleanup_orphaned_session_dir(
-            Some(&stale_duck),
-            &stale_duck, // same path
+            Some(&stale_recipe_path),
+            &stale_recipe_path, // same path
             true,
             &root,
         );
@@ -7498,12 +7503,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let external_dir = tmp.path().join("external-session");
         std::fs::create_dir_all(&external_dir).unwrap();
-        let external_duck = external_dir.join("recipe.json");
-        std::fs::write(&external_duck, b"{}").unwrap();
+        let external_recipe_path = external_dir.join("recipe.json");
+        std::fs::write(&external_recipe_path, b"{}").unwrap();
         let resume_target = tmp.path().join("other.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
-        cleanup_orphaned_session_dir(Some(&external_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&external_recipe_path), &resume_target, true, &root);
         assert!(
             external_dir.exists(),
             "dir outside sessions_root must not be deleted"
@@ -7511,12 +7516,12 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_skips_when_stale_duck_is_none() {
+    fn cleanup_skips_when_stale_recipe_path_is_none() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
 
-        // No stale_duck path → pure no-op, must not panic.
+        // No stale recipe path → pure no-op, must not panic.
         cleanup_orphaned_session_dir(None, &tmp.path().join("resume.json"), true, &root);
     }
 
@@ -7528,14 +7533,14 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // Create then manually delete to simulate "already gone".
         let stale_dir = make_stale_session(&root, "uuid-d");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         std::fs::remove_dir_all(&stale_dir).unwrap();
         let resume_target = tmp.path().join("other.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
-        // stale_duck path still points to the gone dir; canonicalize of the
+        // stale recipe path still points to the gone dir; canonicalize of the
         // stale_dir will return NotFound → silent return.
-        cleanup_orphaned_session_dir(Some(&stale_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&stale_recipe_path), &resume_target, true, &root);
         // Should not panic — that's the assertion.
     }
 
@@ -7552,10 +7557,10 @@ mod tests {
         // Two sessions under the same root, different uuid dirs.
         let stale_dir = make_stale_session(&root, "uuid-e");
         let target_dir = make_stale_session(&root, "uuid-f");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         let resume_target = target_dir.join("recipe.json");
 
-        cleanup_orphaned_session_dir(Some(&stale_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&stale_recipe_path), &resume_target, true, &root);
         assert!(!stale_dir.exists(), "stale orphan should be deleted");
         assert!(target_dir.exists(), "resume target dir must be preserved");
     }

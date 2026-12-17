@@ -10,7 +10,7 @@
 
 4. **sandbox 与资源上限机制不动。** sandbox 维持每轮内存实例；结果经 Value mirror 装载、源经只读挂载的既有机制不变；`memory_limit` 与 threads 的施加通道不变——文件连接下 buffer manager 自带逐出，工作集存储不再有不可逐出面。
 
-5. **recipe 更名 `session.duck` → `recipe.json`。** 新会话写 `recipe.json`；列表扫描、打开、导入导出对话框对双后缀 forever 接受——旧名文件不迁移、不做原地改名。wire 字段 `duck_path` 更名 `recipe_path`，前后端同 PR。
+5. **recipe 更名 `session.duck` → `recipe.json`。** 新会话写 `recipe.json`；列表扫描、打开、导入导出对话框只接受 `recipe.json`——旧会话不做自动迁移或原地改名，用户手工把 `session.duck` 改名为 `recipe.json` 即可恢复。wire 字段 `duck_path` 更名 `recipe_path`，前后端同 PR。
 
 ## Context
 
@@ -38,11 +38,11 @@ recipe 是 JSON 文本（`.duck` 为历史命名）；树内即将并存真数�
 - **`memory_limit` 全局预算协调**：跨会话共享预算的新协调面与配置域。**否决**——文件连接下各会话驻留已被各自上限封顶，实测咬人再议。
 - **resume 失配增量追赶（只补失配点之后的 turn）**：须处理伴生库半截 turn 的状态机与逐 turn 对账。**否决**——全量重建原样复用既有路径，最坏付一次重放。
 - **阈值化落盘（仅大文件会话 file-backed）**：双存储路径并存与阈值调参。**否决**——统一单一代码路径，按需物化（ADR-0104）已天然免除纯聊天会话的文件创建。
-- **recipe 原地改名迁移**：已绑定路径被前端会话状态与 tray 载荷持有，中途改名引入路径失效面。**否决**——双后缀接受零搬迁零失效。
+- **recipe 原地改名迁移**：已绑定路径被前端会话状态与 tray 载荷持有，中途改名引入路径失效面。**否决**——不做自动迁移，旧会话手工改名即可恢复。
 
 ## Consequences
 
-- per-session 树内容扩为：`recipe.json`（或旧名 `session.duck`）+ 源快照 `<ref>.duckdb` + 伴生库与 WAL + `assets/` + `artifacts/`；**关闭会话的磁盘常驻从纯 recipe 变为含源快照拷贝**，直至会话删除——这是 resume 独立性的对价。
+- per-session 树内容扩为：`recipe.json` + 源快照 `<ref>.duckdb` + 伴生库与 WAL + `assets/` + `artifacts/`；**关闭会话的磁盘常驻从纯 recipe 变为含源快照拷贝**，直至会话删除——这是 resume 独立性的对价。
 - 校准 ADR-0005：L3 资源上限的施加通道与默认值不变；文件连接下 `memory_limit` 事实上覆盖表存储缓存（不再有不可逐出面）。
 - 校准 ADR-0027：「每会话一个独立内存 DuckDB 实例」→「每会话一个独立 file-backed DuckDB 实例」；物理隔离、每会话单飞行、各自上限语义不变。
 - 校准 ADR-0034：Decision 2「缓存落盘是优化、非真相来源，v1 不做（YAGNI）」的延迟条件已由主形态大文件负载触发，本 ADR 即该款预留的后续决策——伴生库为派生缓存、recipe 仍是真相来源的边界不变；Decision 4 急切重放在水印命中路径豁免，失配路径原样保留。
@@ -52,5 +52,5 @@ recipe 是 JSON 文本（`.duck` 为历史命名）；树内即将并存真数�
 - wire 面变化：`SessionMetadata.duck_path` → `recipe_path`，前后端同 PR；tray 载荷语义不变（携带路径本身）。
 - sandbox 每轮的结果历史镜像仍为内存形态（count/row cap 封顶），本 ADR 不动。
 - 设置界面 `memory_limit` 文案随语义表述校准。
-- 留实现期：水印摘要算法与加盖挂点、CHECKPOINT 时机、WAL 清理挂点、树内快照子目录布局、双后缀扫描次序、导入导出对话框过滤。
+- 留实现期：水印摘要算法与加盖挂点、CHECKPOINT 时机、WAL 清理挂点、树内快照子目录布局、导入导出对话框过滤。
 - **被 ADR-0159 校准**：伴生库中的血缘边定位为带校验的缓存，不构成第二权威；解析规则变化使缓存失效并回退重建。见 ADR-0159。

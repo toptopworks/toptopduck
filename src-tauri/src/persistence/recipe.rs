@@ -156,13 +156,10 @@ pub use crate::model::SourceRef;
 /// split and upgrades lazily on the next persistence write.
 pub const RECIPE_FORMAT_VERSION: u32 = 8;
 
-/// The recipe file name every new write uses (ADR-0136 D5). One constant for
-/// the writer (session creation) and the scanner -- a write-side rename the
-/// scan never hears about would silently drop new sessions from the list.
+/// The recipe file name (ADR-0136 D5). One constant for the writer (session
+/// creation) and the scanner -- a write-side rename the scan never hears about
+/// would silently drop new sessions from the list.
 pub const RECIPE_FILE_NAME: &str = "recipe.json";
-/// The pre-0136 recipe file name, accepted by the scan forever (no in-place
-/// migration, ADR-0136 D5).
-pub const LEGACY_RECIPE_FILE_NAME: &str = "session.duck";
 
 /// One productive turn in the replayable chain (ADR-0034): the `result_N`
 /// reference name (stable identity), the user-facing display label (so a

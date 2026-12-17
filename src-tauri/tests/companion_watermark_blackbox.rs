@@ -32,12 +32,12 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn resume_defaults(
-    duck: &Path,
+    recipe_path: &Path,
     cancel: Arc<CancelToken>,
     on_progress: impl FnMut(ResumeEvent),
 ) -> Result<Session, ResumeError> {
     Session::open_recipe(
-        duck,
+        recipe_path,
         cancel,
         Box::new(toptopduck_lib::UnwiredProvider),
         Default::default(),
@@ -66,10 +66,10 @@ fn productive(sql: &str) -> Vec<Result<ToolTurnReply, toptopduck_lib::ProviderEr
 
 /// Build the production-shaped session: bind FIRST (create_session order,
 /// ADR-0089), then ingest one CSV source + run two productive turns. Source
-/// snapshots land in `{duck_dir}/snapshots/`, the result history in the
-/// companion `{duck_dir}/analytics.duckdb`, and each settle stamps the watermark.
+/// snapshots land in `{session_dir}/snapshots/`, the result history in the
+/// companion `{session_dir}/analytics.duckdb`, and each settle stamps the watermark.
 /// The caller drops the returned session to simulate a clean close.
-fn build_hit_session(duck: &Path, csv: &Path) -> Session {
+fn build_hit_session(recipe_path: &Path, csv: &Path) -> Session {
     let provider = FakeProvider::new()
         .scripted_tool_turn_seq(
             "多少人",
@@ -81,7 +81,7 @@ fn build_hit_session(duck: &Path, csv: &Path) -> Session {
         );
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.to_path_buf(), "水印分析".into())
+        .bind_recipe(recipe_path.to_path_buf(), "水印分析".into())
         .expect("bind");
     load_source(&mut session, csv);
     let _ = session.ask("多少人");
@@ -122,8 +122,8 @@ fn turn_questions(session: &Session) -> Vec<String> {
 #[test]
 fn watermark_hit_reopens_without_replay() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_hit_session(&duck, &fixture("people.csv"));
+    let recipe_path = dir.path().join("s.json");
+    let session = build_hit_session(&recipe_path, &fixture("people.csv"));
     let expected_names = dataset_names(&session);
     let expected_questions = turn_questions(&session);
     let expected_active = session.active().map(|d| d.reference_name.clone());
@@ -135,8 +135,8 @@ fn watermark_hit_reopens_without_replay() {
     assert!(tree.join("analytics.duckdb").exists());
 
     let (events, cb) = collect_events();
-    let mut resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("watermark hit resume");
+    let mut resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("watermark hit resume");
     assert!(
         events.borrow().is_empty(),
         "hit path fires no source-verify or replay events (got {:?})",
@@ -167,17 +167,17 @@ fn watermark_hit_reopens_without_replay() {
 #[test]
 fn watermark_hit_opens_with_a_missing_source_as_a_notice() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     // A private copy of the fixture so the test can delete it.
     let csv = dir.path().join("people.csv");
     fs::copy(fixture("people.csv"), &csv).expect("copy fixture");
-    let session = build_hit_session(&duck, &csv);
+    let session = build_hit_session(&recipe_path, &csv);
     drop(session);
     fs::remove_file(&csv).expect("source gone");
 
     let (events, cb) = collect_events();
-    let mut resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("hit opens without source");
+    let mut resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("hit opens without source");
     assert!(events.borrow().is_empty(), "still the hit path, no replay");
     assert_eq!(
         dataset_names(&resumed),
@@ -200,16 +200,16 @@ fn watermark_hit_opens_with_a_missing_source_as_a_notice() {
 #[test]
 fn watermark_hit_reports_a_changed_source_as_a_notice() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = dir.path().join("people.csv");
     fs::copy(fixture("people.csv"), &csv).expect("copy fixture");
-    let session = build_hit_session(&duck, &csv);
+    let session = build_hit_session(&recipe_path, &csv);
     drop(session);
     fs::write(&csv, "id,name,score,extra\n99,z,1,2\n").expect("rewrite source");
 
     let (_events, cb) = collect_events();
-    let mut resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("hit opens on drift");
+    let mut resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("hit opens on drift");
     assert_eq!(
         resumed.take_source_notices(),
         vec![SourceNotice::Changed {
@@ -224,15 +224,15 @@ fn watermark_hit_reports_a_changed_source_as_a_notice() {
 #[test]
 fn a_corrupt_companion_falls_back_to_full_replay_then_hits() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_hit_session(&duck, &fixture("people.csv"));
+    let recipe_path = dir.path().join("s.json");
+    let session = build_hit_session(&recipe_path, &fixture("people.csv"));
     drop(session);
     fs::write(dir.path().join("analytics.duckdb"), b"not a duckdb file")
         .expect("corrupt companion");
 
     let (events, cb) = collect_events();
-    let resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("fallback replay rebuilds");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("fallback replay rebuilds");
     let fired = events.borrow().clone();
     assert!(
         fired
@@ -255,7 +255,7 @@ fn a_corrupt_companion_falls_back_to_full_replay_then_hits() {
     // The replay re-stamped -- the second reopen is a hit.
     let (events, cb) = collect_events();
     let mut reopened =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("second open");
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("second open");
     assert!(
         events.borrow().is_empty(),
         "post-rebuild reopen hits: {:?}",
@@ -271,20 +271,20 @@ fn an_edited_chain_invalidates_the_watermark() {
     use toptopduck_lib::persistence::{read_recipe, save_atomic};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_hit_session(&duck, &fixture("people.csv"));
+    let recipe_path = dir.path().join("s.json");
+    let session = build_hit_session(&recipe_path, &fixture("people.csv"));
     drop(session);
-    let mut recipe = read_recipe(&duck).expect("read recipe");
+    let mut recipe = read_recipe(&recipe_path).expect("read recipe");
     for turn in &mut recipe.turns {
         if let Some(promotion) = turn.promotions.first_mut() {
             promotion.sql = format!("{} ", promotion.sql); // whitespace edits the chain
         }
     }
-    save_atomic(&duck, &recipe).expect("edit recipe");
+    save_atomic(&recipe_path, &recipe).expect("edit recipe");
 
     let (events, cb) = collect_events();
-    let resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("edited chain replays");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("edited chain replays");
     assert!(
         events
             .borrow()
@@ -301,7 +301,8 @@ fn an_edited_chain_invalidates_the_watermark() {
     // The rebuild re-stamped the companion against the EDITED chain -- the
     // next open hits.
     let (events, cb) = collect_events();
-    let _reopened = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("second open");
+    let _reopened =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("second open");
     assert!(
         events.borrow().is_empty(),
         "post-rebuild reopen hits: {:?}",
@@ -316,7 +317,7 @@ fn an_edited_chain_invalidates_the_watermark() {
 #[test]
 fn a_legacy_pure_recipe_session_replays_once_then_hits() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     // Pre-0136 test order: unbound SQL first, bind last.
     let provider = FakeProvider::new().scripted_tool_turn_seq(
         "多少人",
@@ -326,7 +327,7 @@ fn a_legacy_pure_recipe_session_replays_once_then_hits() {
     load_source(&mut session, &fixture("people.csv"));
     let _ = session.ask("多少人");
     session
-        .bind_recipe(duck.to_path_buf(), "旧会话".into())
+        .bind_recipe(recipe_path.to_path_buf(), "旧会话".into())
         .expect("bind");
     drop(session);
 
@@ -334,8 +335,8 @@ fn a_legacy_pure_recipe_session_replays_once_then_hits() {
     assert!(!dir.path().join("analytics.duckdb").exists());
 
     let (events, cb) = collect_events();
-    let resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("legacy session replays");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("legacy session replays");
     assert!(
         events
             .borrow()
@@ -353,7 +354,8 @@ fn a_legacy_pure_recipe_session_replays_once_then_hits() {
     // next open is a hit.
     assert!(dir.path().join("analytics.duckdb").exists());
     let (events, cb) = collect_events();
-    let _reopened = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("second open");
+    let _reopened =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("second open");
     assert!(
         events.borrow().is_empty(),
         "post-migration reopen hits: {:?}",
@@ -366,11 +368,11 @@ fn a_legacy_pure_recipe_session_replays_once_then_hits() {
 #[test]
 fn a_clean_close_leaves_a_self_contained_tree_without_a_wal() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_hit_session(&duck, &fixture("people.csv"));
+    let recipe_path = dir.path().join("s.json");
+    let session = build_hit_session(&recipe_path, &fixture("people.csv"));
     drop(session);
 
-    assert!(duck.exists(), "recipe file");
+    assert!(recipe_path.exists(), "recipe file");
     assert!(dir.path().join("analytics.duckdb").exists(), "companion");
     assert!(
         dir.path().join("snapshots").join("people.duckdb").exists(),
@@ -388,15 +390,15 @@ fn a_clean_close_leaves_a_self_contained_tree_without_a_wal() {
 #[test]
 fn a_watermark_miss_rebuilds_results_from_scratch() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_hit_session(&duck, &fixture("people.csv"));
+    let recipe_path = dir.path().join("s.json");
+    let session = build_hit_session(&recipe_path, &fixture("people.csv"));
     drop(session);
     // Force a miss by deleting one tree snapshot (the probe requires all of
     // them) while keeping the companion intact.
     fs::remove_file(dir.path().join("snapshots").join("people.duckdb")).expect("drop snapshot");
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb)
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
         .expect("miss rebuilds from the source file");
     assert_eq!(
         dataset_names(&resumed),
@@ -416,7 +418,7 @@ fn a_watermark_miss_rebuilds_results_from_scratch() {
 #[test]
 fn a_watermark_miss_replays_a_reader_mismatch_source_by_the_recorded_reader() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     // JSON bytes under a `.txt` spelling outside the session tree.
     let notes = dir.path().join("notes.txt");
     fs::write(&notes, r#"[{"secret":"PASSWORD"}]"#).expect("write notes");
@@ -427,7 +429,7 @@ fn a_watermark_miss_replays_a_reader_mismatch_source_by_the_recorded_reader() {
     let provider = FakeProvider::new().scripted_tool_turn_seq("笔记", productive(&sql));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "分叉分析".into())
+        .bind_recipe(recipe_path.clone(), "分叉分析".into())
         .expect("bind");
     let _ = session.ask("笔记");
     assert!(session.get("notes").is_some(), "the mismatch registered");
@@ -435,7 +437,7 @@ fn a_watermark_miss_replays_a_reader_mismatch_source_by_the_recorded_reader() {
     // Force a miss by deleting the tree snapshot while keeping the companion.
     fs::remove_file(dir.path().join("snapshots").join("notes.duckdb")).expect("drop snapshot");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {})
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {})
         .expect("miss replays by the recorded reader");
     let page = resumed
         .read_rows("notes", 0, 10)
@@ -450,7 +452,7 @@ fn a_watermark_miss_replays_a_reader_mismatch_source_by_the_recorded_reader() {
     // rebuilds the recipe from the persister map, so the miss leg must
     // have refilled the reader or the rewrite silently strips the field.
     drop(resumed);
-    let disk = fs::read_to_string(&duck).expect("read recipe");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
     let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert_eq!(
         v["sources"][0]["reader"],
@@ -467,7 +469,7 @@ fn a_watermark_miss_replays_a_reader_mismatch_source_by_the_recorded_reader() {
 #[test]
 fn a_watermark_hit_preserves_the_recorded_reader_through_the_rewrite() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     // JSON bytes under a `.txt` spelling outside the session tree.
     let notes = dir.path().join("notes.txt");
     fs::write(&notes, r#"[{"secret":"PASSWORD"}]"#).expect("write notes");
@@ -478,13 +480,14 @@ fn a_watermark_hit_preserves_the_recorded_reader_through_the_rewrite() {
     let provider = FakeProvider::new().scripted_tool_turn_seq("笔记", productive(&sql));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "分叉分析".into())
+        .bind_recipe(recipe_path.clone(), "分叉分析".into())
         .expect("bind");
     let _ = session.ask("笔记");
     drop(session); // the snapshot stays -- the reopen hits
 
     let (events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("hit reopen");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("hit reopen");
     assert!(
         events.borrow().is_empty(),
         "the reopen hits (got {:?})",
@@ -492,7 +495,7 @@ fn a_watermark_hit_preserves_the_recorded_reader_through_the_rewrite() {
     );
     drop(resumed);
 
-    let disk = fs::read_to_string(&duck).expect("read recipe");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
     let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert_eq!(
         v["sources"][0]["reader"],
@@ -508,7 +511,7 @@ fn a_watermark_hit_preserves_the_recorded_reader_through_the_rewrite() {
 #[test]
 fn a_replace_clears_the_recorded_reader_for_the_replacement() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let notes = dir.path().join("notes.txt");
     fs::write(&notes, r#"[{"secret":"PASSWORD"}]"#).expect("write notes");
     let sql = format!(
@@ -518,7 +521,7 @@ fn a_replace_clears_the_recorded_reader_for_the_replacement() {
     let provider = FakeProvider::new().scripted_tool_turn_seq("笔记", productive(&sql));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "分叉分析".into())
+        .bind_recipe(recipe_path.clone(), "分叉分析".into())
         .expect("bind");
     let _ = session.ask("笔记");
     // A same-name replace onto a CSV: the replacement is read by ITS
@@ -531,7 +534,7 @@ fn a_replace_clears_the_recorded_reader_for_the_replacement() {
     }
     drop(session);
 
-    let disk = fs::read_to_string(&duck).expect("read recipe");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
     let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     let src = &v["sources"][0];
     assert_eq!(
@@ -553,7 +556,7 @@ fn a_replace_clears_the_recorded_reader_for_the_replacement() {
 #[test]
 fn a_removal_lets_a_same_name_manual_ingest_start_reader_clean() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let notes = dir.path().join("notes.txt");
     fs::write(&notes, r#"[{"secret":"PASSWORD"}]"#).expect("write notes");
     let sql = format!(
@@ -563,7 +566,7 @@ fn a_removal_lets_a_same_name_manual_ingest_start_reader_clean() {
     let provider = FakeProvider::new().scripted_tool_turn_seq("笔记", productive(&sql));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "分叉分析".into())
+        .bind_recipe(recipe_path.clone(), "分叉分析".into())
         .expect("bind");
     let _ = session.ask("笔记");
     assert!(
@@ -584,7 +587,7 @@ fn a_removal_lets_a_same_name_manual_ingest_start_reader_clean() {
     load_source(&mut session, &manual);
     drop(session);
 
-    let disk = fs::read_to_string(&duck).expect("read recipe");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
     let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     let src = v["sources"]
         .as_array()
@@ -617,14 +620,14 @@ fn a_watermark_hit_re_attaches_shared_datasets_and_serves_reads() {
     fs::copy(fixture("people.csv"), &csv).expect("copy fixture");
     toptopduck_lib::workspace::datasets::add(&ws, &csv).expect("shared entry lands");
 
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let provider = FakeProvider::new().scripted_tool_turn_seq(
         "多少人",
         productive("SELECT COUNT(*) AS n FROM \"people\".data"),
     );
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "共享分析".into())
+        .bind_recipe(recipe_path.clone(), "共享分析".into())
         .expect("bind");
     session.set_workspace(ws.canonicalize().expect("canonical ws"));
     let _ = session.ask("多少人");
@@ -637,7 +640,8 @@ fn a_watermark_hit_re_attaches_shared_datasets_and_serves_reads() {
     // The reopen is a watermark hit (the shared attach sits in the history,
     // so no source re-reads and no replay) ...
     let (events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("hit reopen");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("hit reopen");
     assert!(
         events.borrow().is_empty(),
         "the reopen hits (got {:?})",
@@ -670,7 +674,7 @@ fn a_watermark_hit_re_attaches_shared_datasets_and_serves_reads() {
 #[test]
 fn a_replaced_source_survives_close_and_the_reopen_hit_serves_it() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv_v1 = dir.path().join("people.csv");
     fs::copy(fixture("people.csv"), &csv_v1).expect("copy fixture");
     // Same schema, one extra row: a same-schema replace is the silent-wrong-
@@ -682,7 +686,7 @@ fn a_replaced_source_survives_close_and_the_reopen_hit_serves_it() {
     )
     .expect("write v2");
 
-    let mut session = build_hit_session(&duck, &csv_v1);
+    let mut session = build_hit_session(&recipe_path, &csv_v1);
     match session.replace_source("people", &csv_v2) {
         LoadOutcome::Loaded(_) => {}
         other => panic!("expected replace to load, got {other:?}"),
@@ -690,8 +694,8 @@ fn a_replaced_source_survives_close_and_the_reopen_hit_serves_it() {
     drop(session); // clean close: the tree must hold the REPLACEMENT
 
     let (events, cb) = collect_events();
-    let mut resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("reopen after replace");
+    let mut resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
+        .expect("reopen after replace");
     assert!(
         events.borrow().is_empty(),
         "the replacement settled into the watermark: the reopen hits (got {:?})",

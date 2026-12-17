@@ -536,8 +536,11 @@ mod tests {
         )
         .expect("rewrite row");
         drop(conn);
-        let duck = dir.path().join("recipe.json");
-        assert!(probe(&duck, &recipe).is_none(), "future version -> miss");
+        let recipe_path = dir.path().join("recipe.json");
+        assert!(
+            probe(&recipe_path, &recipe).is_none(),
+            "future version -> miss"
+        );
     }
 
     #[test]
@@ -545,10 +548,13 @@ mod tests {
         // ADR-0136 D3: equal digest -> hit; the digest tracks the promotion
         // SQL, so a changed chain misses.
         let (dir, recipe) = tree_with_companion();
-        let duck = dir.path().join("recipe.json");
-        assert!(probe(&duck, &recipe).is_some(), "fresh stamp hits");
+        let recipe_path = dir.path().join("recipe.json");
+        assert!(probe(&recipe_path, &recipe).is_some(), "fresh stamp hits");
         let changed = recipe_with("SELECT 2");
-        assert!(probe(&duck, &changed).is_none(), "changed chain misses");
+        assert!(
+            probe(&recipe_path, &changed).is_none(),
+            "changed chain misses"
+        );
     }
 
     #[test]
@@ -558,9 +564,9 @@ mod tests {
         let (dir, mut recipe) = tree_with_companion();
         recipe.session_name = "renamed".into();
         recipe.sources[0].source_path = "/moved/people.csv".into();
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         assert!(
-            probe(&duck, &recipe).is_some(),
+            probe(&recipe_path, &recipe).is_some(),
             "display-only change still hits"
         );
     }
@@ -571,27 +577,33 @@ mod tests {
         // source, so the probe falls back to replay even on a digest hit.
         let (dir, recipe) = tree_with_companion();
         std::fs::remove_file(snapshot_file(dir.path(), "people")).expect("remove snapshot");
-        let duck = dir.path().join("recipe.json");
-        assert!(probe(&duck, &recipe).is_none());
+        let recipe_path = dir.path().join("recipe.json");
+        assert!(probe(&recipe_path, &recipe).is_none());
     }
 
     #[test]
     fn probe_misses_on_missing_companion_and_foreign_meta() {
         let dir = tempfile::tempdir().expect("tempdir");
         let recipe = recipe_with("SELECT 1");
-        let duck = dir.path().join("recipe.json");
-        assert!(probe(&duck, &recipe).is_none(), "no companion -> miss");
+        let recipe_path = dir.path().join("recipe.json");
+        assert!(
+            probe(&recipe_path, &recipe).is_none(),
+            "no companion -> miss"
+        );
         // A companion file that is not a DuckDB database at all.
         std::fs::write(dir.path().join(COMPANION_FILE_NAME), b"not a duckdb").expect("write");
-        assert!(probe(&duck, &recipe).is_none(), "corrupt file -> miss");
+        assert!(
+            probe(&recipe_path, &recipe).is_none(),
+            "corrupt file -> miss"
+        );
     }
 
     #[test]
     fn discard_removes_companion_and_wal() {
         let (dir, _) = tree_with_companion();
         std::fs::write(dir.path().join("analytics.duckdb.wal"), b"wal").expect("wal");
-        let duck = dir.path().join("recipe.json");
-        discard(&duck);
+        let recipe_path = dir.path().join("recipe.json");
+        discard(&recipe_path);
         assert!(!dir.path().join(COMPANION_FILE_NAME).exists());
         assert!(!dir.path().join("analytics.duckdb.wal").exists());
         assert!(
@@ -688,8 +700,8 @@ mod tests {
         // The meta the hit path restores is the settled shape verbatim: the
         // one registered result + its membership.
         let (dir, recipe) = tree_with_companion();
-        let duck = dir.path().join("recipe.json");
-        let ws = probe(&duck, &recipe).expect("hit");
+        let recipe_path = dir.path().join("recipe.json");
+        let ws = probe(&recipe_path, &recipe).expect("hit");
         assert_eq!(ws.descriptors.len(), 1);
         assert_eq!(ws.descriptors[0].reference_name, "result_1");
         assert_eq!(ws.results, vec!["result_1".to_string()]);

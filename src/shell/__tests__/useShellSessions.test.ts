@@ -672,7 +672,7 @@ describe("useShellSessions", () => {
   });
 
   it("openPersisted refreshes the persisted list on success (open-is-unarchive lands, #1403)", async () => {
-    // open_duck is the open-is-unarchive path (ADR-0127 Decision 4): resuming
+    // open_recipe is the open-is-unarchive path (ADR-0127 Decision 4): resuming
     // an archived recipe removes its sidecar key server-side -- a DISK-side
     // metadata change no open-set merge mirrors -- so only a re-scan lands
     // the row back in the sidebar's main list (the search dialog's archived

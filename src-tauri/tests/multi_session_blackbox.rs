@@ -208,7 +208,7 @@ fn close_with_inflight_ask_discards_turn_not_in_thread_or_recipe() {
     // persisted to the recipe. A prior successful turn survives in both.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
+    let recipe_path = dir.path().join("recipe.json");
 
     let cancel = Arc::new(CancelToken::new());
     let provider = FakeProvider::new()
@@ -225,7 +225,8 @@ fn close_with_inflight_ask_discards_turn_not_in_thread_or_recipe() {
     // Bind to a recipe.json + run the successful turn (recipe now holds 1 turn).
     {
         let mut s = handle.session_lock().unwrap();
-        s.bind_recipe(duck.clone(), "测试".into()).expect("bind");
+        s.bind_recipe(recipe_path.clone(), "测试".into())
+            .expect("bind");
         let outcome = s.ask("好查询");
         assert!(
             matches!(outcome, TurnOutcome::Materialized { .. }),
@@ -273,7 +274,8 @@ fn close_with_inflight_ask_discards_turn_not_in_thread_or_recipe() {
     // The on-disk transcript also excludes the cancelled turn -- the prior
     // turn's auto-persist is the last write, and close_session writes nothing
     // extra (the cancelled turn's discard happens BEFORE record_turn / persist).
-    let loaded = toptopduck_lib::persistence::read_session(&duck).expect("read session back");
+    let loaded =
+        toptopduck_lib::persistence::read_session(&recipe_path).expect("read session back");
     let turn_rows = loaded
         .transcript
         .iter()
@@ -302,7 +304,7 @@ fn close_with_inflight_ask_discards_turn_not_in_thread_or_recipe() {
 
 /// Bind a fresh session to a recipe.json path so it acquires the canonical single-
 /// writer key, then return the id. The key is held until the session drops.
-fn bound_session(store: &SessionStore, duck: &std::path::Path) -> SessionId {
+fn bound_session(store: &SessionStore, recipe_path: &std::path::Path) -> SessionId {
     let cancel = Arc::new(CancelToken::new());
     let provider =
         FakeProvider::new().scripted_tool_turn_seq("好查询", productive("SELECT 1 AS n"));
@@ -311,7 +313,7 @@ fn bound_session(store: &SessionStore, duck: &std::path::Path) -> SessionId {
         .expect("create");
     let handle = store.get(&id).expect("handle");
     let mut s = handle.session_lock().unwrap();
-    s.bind_recipe(duck.to_path_buf(), "测试".into())
+    s.bind_recipe(recipe_path.to_path_buf(), "测试".into())
         .expect("bind");
     drop(s);
     drop(handle);
@@ -326,10 +328,11 @@ fn close_wait_release_resolves_immediately_when_no_ask_in_flight() {
     // time recv_timeout returns Ok.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
-    let id = bound_session(&store, &duck);
+    let recipe_path = dir.path().join("recipe.json");
+    let id = bound_session(&store, &recipe_path);
 
-    let canonical = toptopduck_lib::persistence::canonicalize_recipe(&duck).expect("canonicalize");
+    let canonical =
+        toptopduck_lib::persistence::canonicalize_recipe(&recipe_path).expect("canonicalize");
     // Sanity: the session holds the key while alive.
     assert!(
         !toptopduck_lib::persistence::try_acquire(&canonical),
@@ -368,7 +371,7 @@ fn close_wait_release_waits_for_inflight_ask_then_releases_canonical_key() {
     // close (prior behavior), delete would race the ask and hit the gate.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
+    let recipe_path = dir.path().join("recipe.json");
 
     let cancel = Arc::new(CancelToken::new());
     let provider = FakeProvider::new()
@@ -385,7 +388,8 @@ fn close_wait_release_waits_for_inflight_ask_then_releases_canonical_key() {
     {
         let handle = store.get(&id).expect("handle");
         let mut s = handle.session_lock().unwrap();
-        s.bind_recipe(duck.clone(), "测试".into()).expect("bind");
+        s.bind_recipe(recipe_path.clone(), "测试".into())
+            .expect("bind");
         let outcome = s.ask("好查询");
         assert!(
             matches!(outcome, TurnOutcome::Materialized { .. }),
@@ -401,7 +405,8 @@ fn close_wait_release_waits_for_inflight_ask_then_releases_canonical_key() {
     });
     await_in_flight(&cancel, Duration::from_secs(2));
 
-    let canonical = toptopduck_lib::persistence::canonicalize_recipe(&duck).expect("canonicalize");
+    let canonical =
+        toptopduck_lib::persistence::canonicalize_recipe(&recipe_path).expect("canonicalize");
 
     // detach: mark closing + fire cancel + remove from map. Returns a handle
     // clone; take the signal receiver, then drop the clone. The ask thread's
@@ -445,8 +450,8 @@ fn close_wait_release_signal_does_not_fire_while_an_arc_clone_is_held() {
     // the mechanism level with a short window.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
-    let id = bound_session(&store, &duck);
+    let recipe_path = dir.path().join("recipe.json");
+    let id = bound_session(&store, &recipe_path);
 
     // Hold a clone that keeps the Session alive past detach (simulates an
     // in-flight ask whose provider ignores cancel, or any Arc leak).
@@ -486,7 +491,7 @@ fn pure_close_does_not_release_canonical_key_while_ask_in_flight() {
     // "close resolves == key released" is caught.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
+    let recipe_path = dir.path().join("recipe.json");
 
     let cancel = Arc::new(CancelToken::new());
     let provider = FakeProvider::new()
@@ -499,7 +504,8 @@ fn pure_close_does_not_release_canonical_key_while_ask_in_flight() {
     {
         let handle = store.get(&id).expect("handle");
         let mut s = handle.session_lock().unwrap();
-        s.bind_recipe(duck.clone(), "测试".into()).expect("bind");
+        s.bind_recipe(recipe_path.clone(), "测试".into())
+            .expect("bind");
         let _ = s.ask("好查询");
     }
 
@@ -510,7 +516,8 @@ fn pure_close_does_not_release_canonical_key_while_ask_in_flight() {
     });
     await_in_flight(&cancel, Duration::from_secs(2));
 
-    let canonical = toptopduck_lib::persistence::canonicalize_recipe(&duck).expect("canonicalize");
+    let canonical =
+        toptopduck_lib::persistence::canonicalize_recipe(&recipe_path).expect("canonicalize");
 
     // Pure close resolves immediately (map entry gone), but the canonical key
     // is STILL held by the in-flight ask's Arc clone.
@@ -538,8 +545,8 @@ fn take_drop_signal_returns_none_on_second_take_concurrent_close_wait_defense() 
     // re-arms a stale receiver" or "second take panics" is caught.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
-    let id = bound_session(&store, &duck);
+    let recipe_path = dir.path().join("recipe.json");
+    let id = bound_session(&store, &recipe_path);
 
     let detached = store.detach(&id).expect("detach");
     let first = detached
@@ -633,7 +640,7 @@ fn open_recipe_replaces_contents_in_place_other_sessions_unaffected() {
     // seam that still exercises Session::open_recipe end-to-end.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
+    let recipe_path = dir.path().join("a.json");
 
     // Producer session: bind + one source-free turn so the recipe.json recipe holds
     // result_1, then close it to release the registry key (held by the binding
@@ -647,7 +654,8 @@ fn open_recipe_replaces_contents_in_place_other_sessions_unaffected() {
     let handle_p = store.get(&producer).expect("handle producer");
     {
         let mut s = handle_p.session_lock().unwrap();
-        s.bind_recipe(duck.clone(), "P".into()).expect("bind");
+        s.bind_recipe(recipe_path.clone(), "P".into())
+            .expect("bind");
         let outcome = s.ask("建结果");
         assert!(
             matches!(outcome, TurnOutcome::Materialized { .. }),
@@ -677,7 +685,7 @@ fn open_recipe_replaces_contents_in_place_other_sessions_unaffected() {
     // source-issue / active-abandoned callbacks never fire: the recipe has no
     // sources and active is None.
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         handle_a.cancel_token(),
         Box::new(toptopduck_lib::UnwiredProvider),
         Default::default(),
@@ -730,7 +738,7 @@ fn close_after_resume_discards_inflight_turn_via_shared_closing_flag() {
     // private-field + accessor refactor guards; it had no integration coverage.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
+    let recipe_path = dir.path().join("recipe.json");
 
     // Producer: bind + one turn so the recipe.json recipe holds result_1, then close
     // to release the canonical-writer key so open_recipe can re-acquire the file.
@@ -743,7 +751,8 @@ fn close_after_resume_discards_inflight_turn_via_shared_closing_flag() {
     let handle_p = store.get(&producer).expect("handle producer");
     {
         let mut s = handle_p.session_lock().unwrap();
-        s.bind_recipe(duck.clone(), "测试".into()).expect("bind");
+        s.bind_recipe(recipe_path.clone(), "测试".into())
+            .expect("bind");
         let outcome = s.ask("建结果");
         assert!(
             matches!(outcome, TurnOutcome::Materialized { .. }),
@@ -775,7 +784,7 @@ fn close_after_resume_discards_inflight_turn_via_shared_closing_flag() {
     // CRITICAL step is re-attaching the handle's closing flag (and cancel
     // token) so a close / cancel after resume reaches the resumed session.
     let mut resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         handle.cancel_token(),
         Box::new(provider),
         Default::default(),
@@ -942,10 +951,10 @@ fn list_live_reports_bound_sessions_and_close_releases_the_key() {
     // other path could do either.
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck_a = dir.path().join("a.json");
-    let duck_b = dir.path().join("b.json");
-    let a = bound_session(&store, &duck_a);
-    let b = bound_session(&store, &duck_b);
+    let recipe_path_a = dir.path().join("a.json");
+    let recipe_path_b = dir.path().join("b.json");
+    let a = bound_session(&store, &recipe_path_a);
+    let b = bound_session(&store, &recipe_path_b);
 
     let rows = store.list_live().expect("list_live");
     assert_eq!(rows.len(), 2, "both live sessions are enumerated");
@@ -954,12 +963,12 @@ fn list_live_reports_bound_sessions_and_close_releases_the_key() {
     assert!(rows[0].session_id < rows[1].session_id);
     for row in &rows {
         assert!(!row.in_flight, "no turn is in flight");
-        let duck = if row.session_id == a {
-            &duck_a
+        let recipe_path = if row.session_id == a {
+            &recipe_path_a
         } else {
-            &duck_b
+            &recipe_path_b
         };
-        assert_eq!(row.recipe_path.as_deref(), Some(duck.as_path()));
+        assert_eq!(row.recipe_path.as_deref(), Some(recipe_path.as_path()));
         assert_eq!(row.session_name.as_deref(), Some("测试"));
     }
 
@@ -969,7 +978,7 @@ fn list_live_reports_bound_sessions_and_close_releases_the_key() {
     let rows = store.list_live().expect("list_live");
     assert_eq!(rows.len(), 1, "only the open session remains");
     assert_eq!(rows[0].session_id, a);
-    let canonical_b = canonicalize_recipe(&duck_b).expect("canonicalize");
+    let canonical_b = canonicalize_recipe(&recipe_path_b).expect("canonicalize");
     assert!(
         try_acquire(&canonical_b),
         "close released the single-writer key"
@@ -987,7 +996,7 @@ fn list_live_marks_an_in_flight_session_unadoptable() {
     // The lock-held fields degrade to None (the sweep never blocks on a turn).
     let store = SessionStore::new();
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
+    let recipe_path = dir.path().join("recipe.json");
 
     let cancel = Arc::new(CancelToken::new());
     let provider = FakeProvider::new()
@@ -999,7 +1008,8 @@ fn list_live_marks_an_in_flight_session_unadoptable() {
     let handle = store.get(&id).expect("handle");
     {
         let mut s = handle.session_lock().unwrap();
-        s.bind_recipe(duck.clone(), "测试".into()).expect("bind");
+        s.bind_recipe(recipe_path.clone(), "测试".into())
+            .expect("bind");
     }
 
     // Spawn the blocked ask, then sweep while it holds the session lock.

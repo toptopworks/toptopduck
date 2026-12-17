@@ -1,8 +1,8 @@
 //! list_sessions black-box (issue #76, ADR-0060/0061): drive the session-list
 //! derivation through the crate's public API only -- the same pure
 //! `list_session_metadata` the `list_sessions` Tauri command wraps (a directory
-//! scan of per-session recipes -- `recipe.json` first, the legacy `session.duck`
-//! accepted -- ADR-0089). Writes real
+//! scan of per-session recipes -- every `{uuid}/recipe.json` is listed, ADR-0089).
+//! Writes real
 //! `recipe.json` recipes via the invariant-validating `Recipe::build` + `save_atomic`,
 //! then asserts the LIST shape the cold-start sidebar consumes: every readable
 //! `recipe.json` is present, addressed by its file path (the stable key the frontend
@@ -57,7 +57,7 @@ fn write_recipe(dir: &std::path::Path, file: &str, session_name: &str, src: &str
 }
 
 #[test]
-fn list_sessions_addresses_each_readable_duck_by_path_and_skips_the_rest() {
+fn list_sessions_addresses_each_readable_recipe_by_path_and_skips_the_rest() {
     // AC #76 (ADR-0060/0061): list_sessions returns one SessionMetadata per
     // persisted recipe.json, each addressed by its file path (recipe_path = the path,
     // NOT a UUID -- the stable identity the frontend sidebar-keys on and passes

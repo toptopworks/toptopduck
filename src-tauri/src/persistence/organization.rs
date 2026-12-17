@@ -393,11 +393,11 @@ mod tests {
 
     #[test]
     fn session_dir_uuid_takes_the_parent_directory_name() {
-        // The sidecar key is the {uuid} directory (ADR-0089), not the duck
+        // The sidecar key is the {uuid} directory (ADR-0089), not the recipe
         // file name and not the full path.
         let sep = std::path::MAIN_SEPARATOR;
-        let duck = format!("C:{sep}sessions{sep}abc-123{sep}recipe.json");
-        assert_eq!(session_dir_uuid(&duck).as_deref(), Some("abc-123"));
+        let recipe_path = format!("C:{sep}sessions{sep}abc-123{sep}recipe.json");
+        assert_eq!(session_dir_uuid(&recipe_path).as_deref(), Some("abc-123"));
         assert_eq!(session_dir_uuid("recipe.json"), None);
     }
 }

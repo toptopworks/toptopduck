@@ -613,7 +613,7 @@ describe("SessionSearchDialog (ADR-0072, issue #252)", () => {
 
   it("Enter on an archived row resumes via onOpenPersisted (open-is-unarchive), never onActivate", () => {
     // An archived row is metadata-only (no sid), so activation rides the
-    // persisted-open path, whose open_duck contract unarchives on open
+    // persisted-open path, whose open_recipe contract unarchives on open
     // (ADR-0127 Decision 4) -- the row then re-lands in the main list on the
     // post-open refresh.
     const onActivate = vi.fn();
