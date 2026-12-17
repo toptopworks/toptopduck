@@ -1198,6 +1198,7 @@ fn stale_anchor_carries_reference_display_and_reason() {
             reference_name: "orders".into(),
             display_name: "Q3 订单".into(),
             reason: StaleReason::Replaced,
+            at_seq: None,
         },
         r#"{"reference_name":"orders","display_name":"Q3 订单","reason":"Replaced"}"#,
     );
@@ -1206,6 +1207,7 @@ fn stale_anchor_carries_reference_display_and_reason() {
             reference_name: "orders".into(),
             display_name: "Q3 订单".into(),
             reason: StaleReason::Deleted,
+            at_seq: None,
         },
         r#"{"reference_name":"orders","display_name":"Q3 订单","reason":"Deleted"}"#,
     );
@@ -1215,6 +1217,28 @@ fn stale_anchor_carries_reference_display_and_reason() {
         serde_json::from_str(r#"{"reference_name":"orders","display_name":"Q3 订单"}"#)
             .expect("legacy StaleAnchor without reason deserializes");
     assert_eq!(legacy.reason, StaleReason::Deleted);
+}
+
+#[test]
+fn stale_anchor_at_seq_is_optional_on_the_wire() {
+    // ADR-0163 D3/D8: anchors written before the split (and non-event
+    // invalidations) carry no `at_seq` -- omitted on the wire; a causal anchor
+    // carries the invalidating transcript event's seq.
+    use toptopduck_lib::{StaleAnchor, StaleReason};
+    assert_wire(
+        &StaleAnchor {
+            reference_name: "result_1".into(),
+            display_name: "result_1".into(),
+            reason: StaleReason::Discarded,
+            at_seq: Some(7),
+        },
+        r#"{"reference_name":"result_1","display_name":"result_1","reason":"Discarded","at_seq":7}"#,
+    );
+    let legacy: StaleAnchor = serde_json::from_str(
+        r#"{"reference_name":"orders","display_name":"orders","reason":"Replaced"}"#,
+    )
+    .expect("anchor without at_seq deserializes");
+    assert_eq!(legacy.at_seq, None);
 }
 
 #[test]
@@ -1229,9 +1253,44 @@ fn source_lifecycle_event_carries_kind_name_and_display() {
             kind: SourceLifecycleKind::Deleted,
             reference_name: "orders".into(),
             display_name: "Q3 订单".into(),
+            source: None,
         },
         r#"{"kind":"Deleted","reference_name":"orders","display_name":"Q3 订单"}"#,
     );
+}
+
+#[test]
+fn source_lifecycle_event_source_spec_is_optional_on_the_wire() {
+    // ADR-0163 D3/D8: the v8 writer fills the event's full source spec
+    // (`source: Some(SourceRef)`); migrated pre-v8 events omit it.
+    use toptopduck_lib::model::SourceRef;
+    use toptopduck_lib::{
+        RectifyProvenance, SourceKind, SourceLifecycleEvent, SourceLifecycleKind,
+    };
+    assert_wire(
+        &SourceLifecycleEvent {
+            kind: SourceLifecycleKind::Deleted,
+            reference_name: "orders".into(),
+            display_name: "Q3 订单".into(),
+            source: Some(SourceRef {
+                reference_name: "orders".into(),
+                display_name: "Q3 订单".into(),
+                source_path: "/data/orders.csv".into(),
+                relative_path: Some("data/orders.csv".into()),
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: "fp".into(),
+                reader: Some("read_csv_auto".into()),
+                source_kind: SourceKind::File,
+            }),
+        },
+        r#"{"kind":"Deleted","reference_name":"orders","display_name":"Q3 订单","source":{"reference_name":"orders","display_name":"Q3 订单","source_path":"/data/orders.csv","relative_path":"data/orders.csv","rectify":{"kind":"NotApplicable"},"fingerprint":"fp","reader":"read_csv_auto","source_kind":"file"}}"#,
+    );
+    // Pre-v8 migrated events carry no source spec (omitted on the wire).
+    let legacy: SourceLifecycleEvent = serde_json::from_str(
+        r#"{"kind":"Added","reference_name":"people","display_name":"people"}"#,
+    )
+    .expect("legacy event deserializes");
+    assert!(legacy.source.is_none());
 }
 
 #[test]
@@ -1270,8 +1329,24 @@ fn thread_entry_source_wraps_a_source_event_under_data() {
             kind: SourceLifecycleKind::Added,
             reference_name: "people".into(),
             display_name: "people".into(),
+            source: None,
         }),
         r#"{"entry":"Source","data":{"kind":"Added","reference_name":"people","display_name":"people"}}"#,
+    );
+}
+
+#[test]
+fn thread_entry_discard_wraps_the_discard_event_under_data() {
+    // ADR-0163 D3/D8: the non-rendered Discard entry crosses IPC with the same
+    // adjacently-tagged shape as SharedAttach.
+    use toptopduck_lib::model::DiscardEvent;
+    use toptopduck_lib::ThreadEntry;
+    assert_wire(
+        &ThreadEntry::Discard(DiscardEvent {
+            reference_name: "result_1".into(),
+            display_name: "结果一".into(),
+        }),
+        r#"{"entry":"Discard","data":{"reference_name":"result_1","display_name":"结果一"}}"#,
     );
 }
 

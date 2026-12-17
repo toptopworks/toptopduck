@@ -1530,7 +1530,8 @@ pub async fn remove_source(
 /// and its transitive downstream results. The descriptor, visible row, and
 /// physical table stay; tool references and the LLM window drop it, and GC
 /// may reclaim it later (ADR-0013). No source lifecycle event is appended --
-/// discard is not a source event. Typed refusals mirror `remove_source`:
+/// discard is not a source event; it appends the non-rendered `Discard`
+/// transcript event (ADR-0163 D3/D8). Typed refusals mirror `remove_source`:
 /// unknown name / non-result name ride [`SessionError::DiscardResult`].
 #[tauri::command]
 pub async fn discard_result(

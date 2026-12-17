@@ -808,6 +808,7 @@ mod tests {
                 kind: SourceLifecycleKind::Added,
                 reference_name: "src".into(),
                 display_name: "src".into(),
+                source: None,
             }),
             turn(&["C:/ws/report.pdf", "C:/ws/other.md"]),
         ];

@@ -256,6 +256,48 @@ impl RecipePersister {
         all
     }
 
+    /// The seq the next appended transcript row will occupy (ADR-0163 D4):
+    /// the committed `last_seq` plus the pending non-Skill timeline entries
+    /// plus one. Callers that need the causal `at_seq` BEFORE the event lands
+    /// (source cascades, discards) read this; the projection assigns the same
+    /// number once the entry is pushed.
+    pub(super) fn next_seq_after(&self, timeline: &[TimelineEntry]) -> u64 {
+        let committed = self.timeline_seq_map.len();
+        let pending = timeline
+            .iter()
+            .skip(committed)
+            .filter(|entry| !matches!(entry, TimelineEntry::Skill(_)))
+            .count() as u64;
+        self.last_seq + pending + 1
+    }
+
+    /// Project one working-set descriptor to its portable [`SourceRef`]
+    /// (ADR-0036 Decision 4 hybrid paths: `source_path` always absolute,
+    /// `relative_path` set when in the recipe directory subtree). Shared by
+    /// the recipe `sources` projection and the source lifecycle events that
+    /// snapshot the source spec (ADR-0163 D3/D8).
+    pub(super) fn source_ref_for(&self, d: &crate::model::DatasetDescriptor) -> SourceRef {
+        let duck_dir = self.recipe_path.as_deref().and_then(Path::parent);
+        let relative_path = duck_dir
+            .and_then(|dir| Path::new(&d.source_path).strip_prefix(dir).ok())
+            .map(|rel| {
+                rel.components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+        SourceRef {
+            reference_name: d.reference_name.clone(),
+            display_name: d.display_name.clone(),
+            source_path: d.source_path.clone(),
+            relative_path,
+            rectify: d.rectify.clone(),
+            fingerprint: d.fingerprint.clone(),
+            reader: self.source_readers.get(&d.reference_name).cloned(),
+            source_kind: d.source_kind,
+        }
+    }
+
     /// The shared projection behind `build_recipe` and `persist`: computes the
     /// recipe, any new transcript rows (stamped with `now_ts`), and the full
     /// timeline -> seq map.
@@ -302,6 +344,7 @@ impl RecipePersister {
                 }
                 TimelineEntry::Source(ev) => TranscriptEntry::Source(ev.clone()),
                 TimelineEntry::SharedAttach(ev) => TranscriptEntry::SharedAttach(ev.clone()),
+                TimelineEntry::Discard(ev) => TranscriptEntry::Discard(ev.clone()),
                 TimelineEntry::Skill(_) => unreachable!("handled above"),
             };
             new_lines.push(TranscriptLine::new(next_seq, now_ts, payload));
@@ -384,7 +427,6 @@ impl RecipePersister {
         working_set: &WorkingSet,
         timeline: &[TimelineEntry],
     ) -> Vec<SourceRef> {
-        let duck_dir = self.recipe_path.as_deref().and_then(Path::parent);
         // ADR-0141 D9: shared attaches ride the transcript events, never the
         // sources -- resume restores them from the workspace store.
         let shared_names: std::collections::HashSet<&str> = timeline
@@ -399,26 +441,7 @@ impl RecipePersister {
             .iter()
             .filter(|d| !working_set.is_result(&d.reference_name))
             .filter(|d| !shared_names.contains(&d.reference_name.as_str()))
-            .map(|d| {
-                let relative_path = duck_dir
-                    .and_then(|dir| Path::new(&d.source_path).strip_prefix(dir).ok())
-                    .map(|rel| {
-                        rel.components()
-                            .filter_map(|c| c.as_os_str().to_str())
-                            .collect::<Vec<_>>()
-                            .join("/")
-                    });
-                SourceRef {
-                    reference_name: d.reference_name.clone(),
-                    display_name: d.display_name.clone(),
-                    source_path: d.source_path.clone(),
-                    relative_path,
-                    rectify: d.rectify.clone(),
-                    fingerprint: d.fingerprint.clone(),
-                    reader: self.source_readers.get(&d.reference_name).cloned(),
-                    source_kind: d.source_kind,
-                }
-            })
+            .map(|d| self.source_ref_for(d))
             .collect()
     }
 
@@ -968,6 +991,7 @@ mod tests {
             kind: SourceLifecycleKind::Added,
             reference_name: reference_name.into(),
             display_name: reference_name.into(),
+            source: None,
         })
     }
 

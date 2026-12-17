@@ -534,6 +534,7 @@ impl<'a> Resumer<'a> {
                 }
                 TranscriptEntry::Source(ev) => Ok(TimelineEntry::Source(ev)),
                 TranscriptEntry::SharedAttach(ev) => Ok(TimelineEntry::SharedAttach(ev)),
+                TranscriptEntry::Discard(ev) => Ok(TimelineEntry::Discard(ev)),
             })
             .collect::<Result<Vec<_>, ResumeError>>()?;
         Ok((timeline, seqs))
@@ -1151,6 +1152,7 @@ impl super::Session {
                                 reference_name: src.reference_name.clone(),
                                 display_name: src.display_name.clone(),
                                 reason: StaleReason::Deleted,
+                                at_seq: None,
                             }),
                             source_kind: SourceKind::DirectoryView,
                         };
@@ -1521,6 +1523,7 @@ impl super::Session {
                     reference_name: d.reference_name.clone(),
                     display_name: d.display_name.clone(),
                     reason: StaleReason::Deleted,
+                    at_seq: None,
                 });
             }
             if results.contains(d.reference_name.as_str()) {
@@ -1761,6 +1764,7 @@ mod tests {
                         reference_name: anchor.into(),
                         display_name: anchor.into(),
                         reason: StaleReason::Deleted,
+                        at_seq: None,
                     }),
                 }],
                 body: None,
@@ -2859,6 +2863,7 @@ mod tests {
                     reference_name: "logs".into(),
                     display_name: "logs".into(),
                     reason: StaleReason::Deleted,
+                    at_seq: None,
                 }),
                 source_kind: SourceKind::DirectoryView,
             }],

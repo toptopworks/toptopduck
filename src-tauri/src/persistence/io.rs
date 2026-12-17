@@ -747,6 +747,7 @@ mod tests {
                 kind: crate::model::SourceLifecycleKind::Added,
                 reference_name: "people".into(),
                 display_name: "people".into(),
+                source: None,
             }),
         );
         write_transcript_atomic(&transcript_path_for(&path), &[line]).expect("save transcript");

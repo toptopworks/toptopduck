@@ -383,6 +383,14 @@ export interface SharedAttachEvent {
   fingerprint: string;
 }
 
+// A user result-discard event (ADR-0163 D3/D8): the discarded result's
+// reference name and its display label at discard time. Crosses IPC but renders
+// no thread row -- the same no-row posture as SharedAttach.
+export interface DiscardEvent {
+  reference_name: string;
+  display_name: string;
+}
+
 // One entry of the unified conversation timeline (ADR-0040/0086): a Turn
 // (question + outcome), a source lifecycle event, a skill lifecycle event,
 // OR a shared-dataset attach event. Adjacently-tagged (`{entry, data}`) so
@@ -390,9 +398,11 @@ export interface SharedAttachEvent {
 // conversation() command returns ThreadEntry[]. Only the Turn variant
 // enters the LLM window -- the backend filters source + skill events out
 // before assembly. The SharedAttach variant renders no row either
-// (recipe-round-trip only; consumers narrow positively and skip it).
+// (recipe-round-trip only; consumers narrow positively and skip it). The
+// Discard variant has the same no-row posture.
 export type ThreadEntry =
   | { entry: "Turn"; data: TurnRecord }
   | { entry: "Source"; data: SourceLifecycleEvent }
   | { entry: "Skill"; data: SkillLifecycleEvent }
-  | { entry: "SharedAttach"; data: SharedAttachEvent };
+  | { entry: "SharedAttach"; data: SharedAttachEvent }
+  | { entry: "Discard"; data: DiscardEvent };

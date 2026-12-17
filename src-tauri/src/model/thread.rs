@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::turn::TurnRecord;
+use super::SourceRef;
 
 /// Which kind of source lifecycle mutation produced an event (ADR-0040/0025).
 /// Mirrors the Rust enum as a bare variant string across IPC (like
@@ -43,6 +44,29 @@ pub enum SourceLifecycleKind {
 pub struct SourceLifecycleEvent {
     pub kind: SourceLifecycleKind,
     pub reference_name: String,
+    pub display_name: String,
+    /// The source's full specification at event time (ADR-0163 D3/D8): the
+    /// new source for `Added`, the taking-over source for `Replaced`, and the
+    /// last spec for `Deleted`. Lets a future branch rebuild the source set at
+    /// any historical turn after the descriptor is gone or swapped. The v8
+    /// writer always fills `Some`; pre-v8 migrated events honest-degrade to
+    /// `None` (omitted on the wire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceRef>,
+}
+
+/// A result-discard event (ADR-0163 D3/D8, ADR-0158): appended to the
+/// transcript when the user discards a materialized result, occupying a `seq`
+/// so the invalidation's causal position is recorded. Non-rendered (like
+/// [`SharedAttachEvent`]): it crosses IPC so the projection stays total, but
+/// no thread row renders and it never affects the replay chain or the LLM
+/// window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardEvent {
+    /// The discarded result's reference name (`result_N`).
+    pub reference_name: String,
+    /// The result's display label at discard time -- the same wording the
+    /// cascade's [`StaleAnchor`](crate::model::StaleAnchor) captures.
     pub display_name: String,
 }
 
@@ -143,6 +167,10 @@ pub enum ThreadEntry {
     /// not a user lifecycle action -- the same no-row posture as the
     /// pre-v7 skill events).
     SharedAttach(SharedAttachEvent),
+    /// A user result-discard event (ADR-0163 D3/D8): same non-rendered posture
+    /// as [`Self::SharedAttach`] -- crosses IPC so the projection stays total,
+    /// renders no thread row, never enters the LLM window or the replay chain.
+    Discard(DiscardEvent),
 }
 
 /// A workspace shared dataset's attach record (ADR-0141 D9): first-class in

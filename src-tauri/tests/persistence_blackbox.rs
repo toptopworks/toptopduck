@@ -229,6 +229,7 @@ fn resume_restores_working_set_history_and_active() {
             ThreadEntry::Source(ev) => format!("<{}>", ev.reference_name),
             ThreadEntry::Skill(ev) => format!("[{}]", ev.name),
             ThreadEntry::SharedAttach(ev) => format!("{{share {}}}", ev.reference_name),
+            ThreadEntry::Discard(ev) => format!("{{discard {}}}", ev.reference_name),
         })
         .collect();
     let before_result_count = session
@@ -263,6 +264,7 @@ fn resume_restores_working_set_history_and_active() {
             ThreadEntry::Source(ev) => format!("<{}>", ev.reference_name),
             ThreadEntry::Skill(ev) => format!("[{}]", ev.name),
             ThreadEntry::SharedAttach(ev) => format!("{{share {}}}", ev.reference_name),
+            ThreadEntry::Discard(ev) => format!("{{discard {}}}", ev.reference_name),
         })
         .collect();
     assert_eq!(
@@ -3342,6 +3344,161 @@ fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
     assert_save_atomic_left_no_residue(&duck);
 }
 
+/// ADR-0163 D3/D8: every new source lifecycle event snapshots the source spec
+/// (`source: Some(SourceRef)`): Added = the new source, Replaced = the
+/// taking-over source, Deleted = the last spec at delete time. The stale
+/// cascade anchors carry the invalidating event's transcript `seq`, and the
+/// whole pair round-trips through reopen.
+#[test]
+fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
+    use toptopduck_lib::persistence::read_recipe;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    use toptopduck_lib::{SourceLifecycleKind, StaleReason};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let people = fixture("people.csv");
+    let orders = fixture("orders.csv");
+
+    let provider = FakeProvider::new()
+        .scripted_tool_turn_seq(
+            "q1",
+            productive(r#"SELECT COUNT(*) AS n FROM "people".data"#),
+        )
+        .scripted_tool_turn_seq(
+            "q2",
+            productive(r#"SELECT COUNT(*) AS n FROM "people".data"#),
+        );
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    load_source(&mut session, &people);
+    session
+        .bind_recipe(duck.clone(), "spec-test".into())
+        .expect("bind");
+    assert!(matches!(
+        session.ask("q1"),
+        TurnOutcome::Materialized { .. }
+    ));
+    replace_source_loaded(&mut session, "people", &orders);
+    assert!(matches!(
+        session.ask("q2"),
+        TurnOutcome::Materialized { .. }
+    ));
+    session.remove_source("people").expect("remove people");
+
+    let transcript = session_transcript(&duck);
+    let source_lines: Vec<(u64, &toptopduck_lib::SourceLifecycleEvent)> = transcript
+        .iter()
+        .filter_map(|line| match &line.entry {
+            TranscriptEntry::Source(ev) => Some((line.seq, ev)),
+            _ => None,
+        })
+        .collect();
+
+    // Added: the original people source spec.
+    let (added_seq, added) = *source_lines
+        .iter()
+        .find(|(_, ev)| ev.kind == SourceLifecycleKind::Added)
+        .expect("Added event");
+    assert_eq!(added_seq, 1, "Added is the first transcript row");
+    let added_src = added
+        .source
+        .as_ref()
+        .expect("Added carries the new source's spec");
+    assert_eq!(added_src.reference_name, "people");
+    assert_eq!(added_src.display_name, "people");
+    assert_eq!(added_src.source_path, people.to_string_lossy());
+    assert_eq!(added_src.source_kind, SourceKind::File);
+    assert!(!added_src.fingerprint.is_empty());
+
+    // Replaced: the taking-over source's spec (the orders-backed snapshot).
+    let (replaced_seq, replaced) = *source_lines
+        .iter()
+        .find(|(_, ev)| ev.kind == SourceLifecycleKind::Replaced)
+        .expect("Replaced event");
+    let replaced_src = replaced
+        .source
+        .as_ref()
+        .expect("Replaced carries the taking-over source's spec");
+    assert_eq!(replaced_src.reference_name, "people");
+    assert_eq!(replaced_src.source_path, orders.to_string_lossy());
+    assert_ne!(replaced_src.fingerprint, added_src.fingerprint);
+
+    // Deleted: the last spec at delete time (same fields as the replaced one).
+    let (deleted_seq, deleted) = *source_lines
+        .iter()
+        .find(|(_, ev)| ev.kind == SourceLifecycleKind::Deleted)
+        .expect("Deleted event");
+    let deleted_src = deleted
+        .source
+        .as_ref()
+        .expect("Deleted carries the last source spec");
+    assert_eq!(deleted_src.reference_name, "people");
+    assert_eq!(deleted_src.display_name, "people");
+    assert_eq!(deleted_src.source_path, orders.to_string_lossy());
+    assert_eq!(deleted_src.fingerprint, replaced_src.fingerprint);
+    assert!(added_seq < replaced_seq && replaced_seq < deleted_seq);
+
+    // Cascade anchors point at the source event seq that caused them.
+    let recipe = read_recipe(&duck).expect("read recipe after remove");
+    let anchor = |name: &str| -> toptopduck_lib::StaleAnchor {
+        recipe
+            .turns
+            .iter()
+            .flat_map(|turn| turn.promotions.iter())
+            .find(|p| p.reference_name == name)
+            .and_then(|p| p.stale.clone())
+            .unwrap_or_else(|| panic!("{name} promotion stale anchor missing"))
+    };
+    let r1 = anchor("result_1");
+    assert_eq!(r1.reason, StaleReason::Replaced);
+    assert_eq!(
+        r1.at_seq,
+        Some(replaced_seq),
+        "result_1 was invalidated by the Replaced event"
+    );
+    let r2 = anchor("result_2");
+    assert_eq!(r2.reason, StaleReason::Deleted);
+    assert_eq!(
+        r2.at_seq,
+        Some(deleted_seq),
+        "result_2 was invalidated by the Deleted event"
+    );
+
+    // Round-trip: reopen rebuilds the same events with their specs attached,
+    // and the stale placeholders keep the causal seqs.
+    drop(session);
+    let (_events, cb) = collect_events();
+    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed_sources: Vec<_> = resumed
+        .conversation()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            ThreadEntry::Source(ev) => Some(ev),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resumed_sources.len(), 3, "Added + Replaced + Deleted");
+    assert_eq!(resumed_sources[0].source.as_ref(), Some(added_src));
+    assert_eq!(resumed_sources[1].source.as_ref(), Some(replaced_src));
+    assert_eq!(resumed_sources[2].source.as_ref(), Some(deleted_src));
+    assert_eq!(
+        resumed
+            .get("result_1")
+            .and_then(|d| d.stale)
+            .and_then(|a| a.at_seq),
+        Some(replaced_seq),
+        "result_1's at_seq survives the restart"
+    );
+    assert_eq!(
+        resumed
+            .get("result_2")
+            .and_then(|d| d.stale)
+            .and_then(|a| a.at_seq),
+        Some(deleted_seq),
+        "result_2's at_seq survives the restart"
+    );
+}
+
 /// AC5/AC6/AC7 (replace): cross-restart black-box. A session with a replaced
 /// source + a post-replace live result. Close + reopen: the dead turn
 /// (result_1, stale) is NOT replayed but stays in the timeline and working set
@@ -4104,11 +4261,15 @@ fn cancelled_in_flight_turn_writes_recipe_once_at_terminal_not_mid_flight() {
 
 #[test]
 fn discard_survives_the_restart_boundary() {
-    // Issue #1712: a discard is a working-set mutation even though it is not a
-    // source event. The recipe promotion reads `stale` from the live
-    // descriptor, so without the discard's `persist_if_bound` write the result
-    // would come back live on resume. This drives the real save/reopen
-    // boundary: bind, discard, drop, reopen.
+    // Issue #1712 / ADR-0163 D3/D8: a discard is a working-set mutation even
+    // though it is not a source event. Since #1822 the discard appends a
+    // non-rendered `Discard` transcript event (occupying a seq) through the
+    // unified commit protocol, and the recipe promotion's stale anchor carries
+    // that seq as `at_seq`. This drives the real save/reopen boundary: bind,
+    // discard, drop, reopen.
+    use toptopduck_lib::persistence::read_recipe;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+
     let dir = tempfile::tempdir().expect("tempdir");
     let duck = dir.path().join("discard.json");
     let csv = fixture("people.csv");
@@ -4128,6 +4289,37 @@ fn discard_survives_the_restart_boundary() {
     session.discard_result("result_1").expect("discard");
     drop(session);
 
+    // The Discard row landed in the transcript and took the next seq; the
+    // recipe's promotion anchor points at it.
+    let transcript = session_transcript(&duck);
+    let (discard_seq, discard_ev) = transcript
+        .iter()
+        .find_map(|line| match &line.entry {
+            TranscriptEntry::Discard(ev) => Some((line.seq, ev.clone())),
+            _ => None,
+        })
+        .expect("Discard event persisted to the transcript");
+    assert_eq!(discard_ev.reference_name, "result_1");
+    assert_eq!(discard_ev.display_name, "result_1");
+    let recipe = read_recipe(&duck).expect("read recipe");
+    assert_eq!(
+        recipe.last_seq, discard_seq,
+        "the Discard event is the last committed transcript row"
+    );
+    let persisted_anchor = recipe
+        .turns
+        .iter()
+        .flat_map(|turn| turn.promotions.iter())
+        .find(|p| p.reference_name == "result_1")
+        .and_then(|p| p.stale.clone())
+        .expect("result_1 promotion stale anchor persisted");
+    assert_eq!(persisted_anchor.reason, StaleReason::Discarded);
+    assert_eq!(
+        persisted_anchor.at_seq,
+        Some(discard_seq),
+        "the stale anchor points at the Discard event's seq"
+    );
+
     let (_events, cb) = collect_events();
     let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
     let result_1 = resumed
@@ -4138,9 +4330,23 @@ fn discard_survives_the_restart_boundary() {
         Some(StaleReason::Discarded),
         "the discard reason survived the restart"
     );
+    assert_eq!(
+        result_1.stale.as_ref().and_then(|a| a.at_seq),
+        Some(discard_seq),
+        "the causal seq survived the restart"
+    );
     assert!(
         resumed.active().is_none(),
         "a discarded result is never the default target"
+    );
+    // Non-rendered row: the Discard entry round-trips (same posture as a
+    // SharedAttach event), and the replay chain is unaffected -- the resumed
+    // session opened cleanly with the result still marked stale.
+    assert!(
+        resumed.conversation().iter().any(
+            |entry| matches!(entry, ThreadEntry::Discard(ev) if ev.reference_name == "result_1")
+        ),
+        "the Discard entry round-trips through resume"
     );
 }
 

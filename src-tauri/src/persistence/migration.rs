@@ -1756,6 +1756,72 @@ mod tests {
     }
 
     #[test]
+    fn v7_split_degrades_source_specs_and_at_seq_to_none() {
+        // ADR-0163 D5 / issue #1822: old v7 history carries neither the source
+        // event's full spec nor the stale anchor's causal seq -- the split
+        // leaves both absent (serde default -> None), honest degradation.
+        let v7 = serde_json::json!({
+            "format_version": 7,
+            "session_name": "legacy",
+            "sources": [{
+                "reference_name": "people",
+                "display_name": "people",
+                "source_path": "/data/people.csv",
+                "fingerprint": "fp",
+            }],
+            "history": [
+                {
+                    "entry": "Source",
+                    "data": {
+                        "kind": "Added", "reference_name": "people", "display_name": "people"
+                    },
+                },
+                {
+                    "entry": "Turn",
+                    "data": {
+                        "question": "q",
+                        "outcome": {
+                            "kind": "Materialized",
+                            "data": {
+                                "promotions": [{
+                                    "reference_name": "result_1",
+                                    "display_name": "result_1",
+                                    "sql": "SELECT 1",
+                                    "stale": {
+                                        "reference_name": "people",
+                                        "display_name": "people",
+                                        "reason": "Deleted",
+                                    },
+                                }],
+                                "body": "ok",
+                            },
+                        },
+                    },
+                },
+            ],
+        });
+        let (recipe, lines) = split_v7_to_v8(v7).expect("split");
+        match &lines[0].entry {
+            TranscriptEntry::Source(ev) => {
+                assert!(
+                    ev.source.is_none(),
+                    "migrated source events honest-degrade source=None"
+                );
+            }
+            other => panic!("expected Source row, got {other:?}"),
+        }
+        let anchor = recipe.turns[0].promotions[0]
+            .stale
+            .as_ref()
+            .expect("stale anchor preserved");
+        assert!(
+            anchor.at_seq.is_none(),
+            "migrated stale anchors honest-degrade at_seq=None"
+        );
+        assert_eq!(anchor.reason, crate::model::StaleReason::Deleted);
+    }
+
+    #[test]
     fn migrate_to_v7_from_v4_round_trips_through_recipe_deserialize() {
         // End-to-end: a synthetic v4 fixture migrates to v7 and splits. The
         // flat trace reads back as one round with no prose / thinking /

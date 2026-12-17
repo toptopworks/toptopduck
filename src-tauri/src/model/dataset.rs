@@ -194,6 +194,61 @@ pub struct LineageView {
     pub upstream: Vec<LineageNode>,
 }
 
+/// One source Dataset's portable reference (ADR-0034/0036/0042). Paths use
+/// the **hybrid representation** ADR-0036 §4 mandates: `source_path` is always
+/// absolute (the fallback resolver); `relative_path` is set when the source
+/// lives inside the `recipe.json` file's directory subtree (the primary resolver --
+/// it survives "move the folder" portability). Cross-volume / outside-subtree
+/// sources carry `relative_path = None`, and resume falls back to
+/// `source_path`. Both forms undergo fingerprint verification (ADR-0035).
+///
+/// The rectify choices are the user's explicit decisions (CSV/JSON/Parquet =
+/// N/A; Excel carries the user header/skip decisions, never the auto-tidy
+/// algorithm), and the fingerprint is the v2 source hash -- the hash of the
+/// file copy-in reads plus the reader fn spelling (issue #1507; resumed
+/// read-only, fixed by re-upload; a pre-v2 bare hash resumes through the
+/// algorithm-upgrade allow). The display label rides
+/// along so a user rename survives resume (ADR-0037 display-layer only -- the
+/// reference name is the stable identity SQL / the chain
+/// use).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub reference_name: String,
+    pub display_name: String,
+    /// Absolute filesystem path -- the always-present fallback resolver
+    /// (ADR-0036 §4). Older v1 recipes written before hybrid paths land here
+    /// and resume treats them as absolute-only.
+    pub source_path: String,
+    /// Path relative to the `recipe.json` file's directory, when the source lives in
+    /// that subtree (ADR-0036 §4). `None` when the source is outside the
+    /// subtree or on a different volume (where a relative path is not
+    /// expressible). Resume tries this first, then `source_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    #[serde(default)]
+    pub rectify: RectifyProvenance,
+    pub fingerprint: String,
+    /// The copy-in reader the registration-time SQL function named
+    /// (ADR-0137 D4): the normalized tabular spelling (`read_json_auto` /
+    /// `read_csv_auto` / `read_parquet`) for a programmatically registered
+    /// source, `None` for manual-ingest sources and legacy recipes. A
+    /// watermark-miss replay consults this BEFORE extension dispatch so a
+    /// function-name / extension mismatch re-reads with the reader that
+    /// produced the snapshot. The one corner that names no SQL fn: a
+    /// non-tabular call on a tool_output original records the staged
+    /// file's extension-dispatched reader (the #433 fallback posture).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<String>,
+    /// The static source-form axis (ADR-0156 D1): a copy-in file source vs
+    /// a reference-form directory dataset. Decides the resume split -- a
+    /// directory source rebuilds its view instead of re-reading a snapshot,
+    /// and probes skip the tree-snapshot check (no snapshot exists).
+    /// `#[serde(default)]` keeps older recipes deserializing to the copy-in
+    /// form.
+    #[serde(default)]
+    pub source_kind: SourceKind,
+}
+
 /// The descriptor of a loaded source Dataset: the artifact registered in the
 /// working set and surfaced to the UI (and, later, the LLM payload).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +391,15 @@ pub struct StaleAnchor {
     /// loading (reason was the only stale cause before the replace-cascade).
     #[serde(default)]
     pub reason: StaleReason,
+    /// The `seq` of the invalidating transcript event (ADR-0163 D3/D8): the
+    /// source lifecycle event for a delete/replace cascade, or the `Discard`
+    /// event for a user discard. Lets a future branch rebuild decide whether a
+    /// stale happened before or after the branch point. `None` on every anchor
+    /// written before ADR-0163 and on non-event invalidations (e.g. a
+    /// workspace shared-entry miss at resume); honest degradation, omitted on
+    /// the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_seq: Option<u64>,
 }
 
 /// Where a working-set entry came from (issue #1597): the read-face derivation
