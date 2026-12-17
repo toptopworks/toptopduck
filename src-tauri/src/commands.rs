@@ -2983,8 +2983,8 @@ pub fn get_sessions_dir(sessions_root: State<'_, SessionsRoot>) -> Result<String
 ///   rather than risk deleting an equivalent path's parent.
 /// - `starts_with(sessions_root)`: skip if the stale directory is outside the
 ///   managed sessions root (defense-in-depth, matches `delete_session`'s M2
-///   guard at `commands.rs:1377-1395` — an external `recipe.json` rebind must never
-///   trigger deletion of a user-chosen parent directory).
+///   under-root guard — an external `recipe.json` rebind must never trigger
+///   deletion of a user-chosen parent directory).
 fn cleanup_orphaned_session_dir(
     stale_recipe_path: Option<&Path>,
     resume_target: &Path,

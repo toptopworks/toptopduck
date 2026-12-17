@@ -26,13 +26,13 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager; // for AppHandle::path()
 
 /// The root directory of all managed sessions (ADR-0089, issue #452). Each
-/// session lives in a per-session subdirectory `{uuid}/recipe.json` (ADR-0136
-/// D5). Resolved
-/// at setup from `<Documents>/TOPTOPDuck/sessions/` (or the app-config
-/// `sessions_dir` override) and managed as Tauri state so every session-scoped
-/// command shares one path source. The inner [`RwLock`] lets
-/// `set_sessions_dir` swap the root at runtime without a restart — readers
-/// clone under the read lock, the setter writes under the write lock.
+/// session lives in a per-session subdirectory `{uuid}/recipe.json`
+/// (ADR-0136 D5). Resolved at setup from `<Documents>/TOPTOPDuck/sessions/`
+/// (or the app-config `sessions_dir` override) and managed as Tauri state so
+/// every session-scoped command shares one path source. The inner
+/// [`RwLock`] lets `set_sessions_dir` swap the root at runtime without a
+/// restart — readers clone under the read lock, the setter writes under the
+/// write lock.
 pub struct SessionsRoot(RwLock<PathBuf>);
 
 impl SessionsRoot {
@@ -216,13 +216,13 @@ pub fn list_session_metadata(paths: &[String]) -> Vec<SessionMetadata> {
 
 /// Scan a managed sessions directory (ADR-0089) for per-session subdirectories
 /// `{uuid}/recipe.json` (ADR-0136 D5). Returns one `SessionMetadata` per
-/// readable recipe,
-/// joined with the organization sidecar (ADR-0127): pinned rows first in
-/// sidecar array order, then the rest by mtime descending (most-recent first)
-/// so the sidebar's default ordering is immediately useful. Archived rows are
-/// trimmed server-side -- the tray and search consume this same response and
-/// never see them. A missing / unreadable directory yields an empty vec -- the
-/// app boots cleanly on a first launch with no sessions.
+/// readable recipe, joined with the organization sidecar (ADR-0127): pinned
+/// rows first in sidecar array order, then the rest by mtime descending
+/// (most-recent first) so the sidebar's default ordering is immediately
+/// useful. Archived rows are trimmed server-side -- the tray and search
+/// consume this same response and never see them. A missing / unreadable
+/// directory yields an empty vec -- the app boots cleanly on a first launch
+/// with no sessions.
 ///
 /// Each subdirectory that does not contain a readable recipe file is
 /// silently skipped (ADR-0017 honest-skip) -- it may be a partial / stale
@@ -563,6 +563,8 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let legacy_dir = root.path().join("uuid-legacy");
         std::fs::create_dir_all(&legacy_dir).expect("create session dir");
+        // Joined, not spelled out: #1828 bans the session.duck literal from
+        // source and tests, so the pin assembles the retired name.
         let retired_name = ["session", "duck"].join(".");
         save_atomic(
             &legacy_dir.join(&retired_name),
