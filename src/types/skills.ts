@@ -133,40 +133,12 @@ export type SkillError =
   | { kind: "ReadOnly"; data: string }
   | { kind: "FsFailure"; data: string };
 
-// Which kind of skill lifecycle mutation produced an event (ADR-0086, issue
-// #363; ADR-0110, issue #698). Straight-line machine of three transitions --
-// Mount, Activate, Unmount -- with unmount as the sole exit: Mounted into the
-// session's mounted (discoverable) set, optionally Activated from it into the
-// persistent activated subset (activated set ⊆ mounted set), and Unmounted
-// out of both in one cascade. A
-// content change is NOT a lifecycle event -- it is captured per-turn by each
-// SkillProvenance's content_hash. Mirrors the Rust SkillLifecycleKind as a
-// bare variant string.
-export type SkillLifecycleKind = "Mount" | "Unmount" | "Activate";
-
-// Who initiated a skill action: pre-v7 lifecycle events (ADR-0110 Decision 4
-// -- mount / unmount user-only, activation either actor) and v7 invocation
-// records (the user actor is the submit-time picker materialization, the
-// agent actor is the invoke_skill meta-tool) share the one union. Mirrors
-// the Rust SkillLifecycleActor as a bare variant string.
+// Who initiated a skill invocation (ADR-0110 Decision 4; dual-rolled by
+// ADR-0119 as the invocation record's actor): the user actor is the
+// submit-time picker materialization (ADR-0112 calibrated by ADR-0119), the
+// agent actor is the invoke_skill meta-tool. Mirrors the Rust
+// SkillLifecycleActor as a bare variant string.
 export type SkillLifecycleActor = "User" | "Agent";
-
-// A skill lifecycle event (ADR-0086, issue #363; ADR-0110, issue #698):
-// first-class timeline slot, never a turn. Carries only the spec `name`
-// (the stable identity) plus, for an Activate, the initiation actor -- the
-// prompt fragment lives in the registry and is looked up at
-// assembly time, never snapshotted into the timeline. Mirrors the Rust
-// SkillLifecycleEvent. The mounted and activated sets are folded from the
-// event sequence, never stored as snapshots.
-export interface SkillLifecycleEvent {
-  kind: SkillLifecycleKind;
-  // The skill's spec name (kebab-case identity, equal to the directory name).
-  name: string;
-  // The initiation actor, present IFF kind is "Activate" (mount / unmount
-  // are user-only by definition). `| null` per the project's no-skip
-  // convention -- the backend serializes None as JSON null.
-  actor: SkillLifecycleActor | null;
-}
 
 // One skill recorded on a turn's provenance (ADR-0086, issue #363). Mirrors
 // the Rust SkillProvenance. `content_hash` is the SHA-256 of the skill's

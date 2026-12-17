@@ -82,8 +82,8 @@ pub use crate::model::SourceRef;
 /// Older clients reading a v5 file hit the existing higher-version
 /// honest-refuse path (ADR-0036).
 ///
-/// v6 (ADR-0110, issue #698) adds the third skill lifecycle state:
-/// [`SkillLifecycleEvent`] gains the `Activate` variant and an actor mark
+/// v6 (ADR-0110, issue #698) adds the third legacy skill lifecycle state:
+/// the skill lifecycle event gains the `Activate` variant and an actor mark
 /// (`actor`, present iff `Activate`). The v5->v6 mapping is a no-op for every
 /// production recipe -- no v5 file can carry an `Activate` event, and the
 /// actor field deserializes as None when absent (`serde(default)`), so a v5

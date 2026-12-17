@@ -349,9 +349,8 @@ pub enum TurnRuntime {
 
 /// One skill invocation attached to a turn (ADR-0119, issue #983): the body
 /// expanded once at the call site, pinned at invocation-time bytes. The unit
-/// of "which skills shaped this turn" -- unlike a skill lifecycle event it is
-/// a turn's input record (isomorphic to the question), never a standalone
-/// timeline slot.
+/// of "which skills shaped this turn" -- a turn's input record (isomorphic to
+/// the question), never a standalone timeline slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillInvocation {
     /// The skill's runtime `id` (ADR-0161 Decision 5) -- loose skills carry

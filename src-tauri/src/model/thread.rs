@@ -1,8 +1,7 @@
-//! Source/skill lifecycle events and the unified conversation timeline (issue
-//! #38, ADR-0040). A source or skill lifecycle event is a user-driven mutation
-//! of the working set's membership -- or, since ADR-0110, an agent-driven
-//! skill activation -- first-class in the thread, never a turn: it
-//! never enters the LLM turn window, never occupies an N=20 slot, and never
+//! Source lifecycle events and the unified conversation timeline (issue
+//! #38, ADR-0040). A source lifecycle event is a user-driven mutation
+//! of the working set's membership -- first-class in the thread, never a turn:
+//! it never enters the LLM turn window, never occupies an N=20 slot, and never
 //! advances result_N.
 
 use serde::{Deserialize, Serialize};
@@ -70,85 +69,25 @@ pub struct DiscardEvent {
     pub display_name: String,
 }
 
-/// Which kind of skill lifecycle mutation produced an event (ADR-0086, issue
-/// #363; ADR-0110, issue #698). The lifecycle is a straight-line machine of
-/// three transitions -- Mount, Activate, Unmount -- with unmount as the sole
-/// exit: a skill is Mounted into the session's mounted (discoverable) set,
-/// MAY be Activated from it into the persistent activated subset (activated
-/// set ⊆ mounted set), and is Unmounted out of both in one cascade. A skill
-/// CONTENT change is NOT a lifecycle
-/// event -- it is captured per-turn by each
-/// [`crate::model::SkillProvenance`]'s `content_hash`, so the
-/// timeline stays free of content churn (only membership changes are events).
-/// Mirrors the spec's three-kind identity (Mount/Unmount/Activate); the
-/// frontend narrows on the bare variant string.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SkillLifecycleKind {
-    /// A skill entered the session's mounted set. Subsequent turns assemble
-    /// with this skill's metadata until it is Unmounted or the session ends;
-    /// its body awaits Activation (ADR-0110 Decision 1).
-    Mount,
-    /// A skill left the session's mounted set -- and, by cascade, the
-    /// activated subset (an unmount is the SOLE exit for an activation;
-    /// ADR-0110 Decision 4). Subsequent turns no longer assemble with it;
-    /// the Unmount event itself stays in the timeline for audit (both sets
-    /// are folded from the full event sequence).
-    Unmount,
-    /// A mounted skill was promoted into the session's activated subset
-    /// (ADR-0110 Decision 2): its body is persistently injected on every
-    /// subsequent turn until an Unmount cascades it out. Carries the
-    /// initiation actor ([`SkillLifecycleEvent::actor`]).
-    Activate,
-}
-
-/// Who initiated a skill action (ADR-0110 Decision 4; dual-rolled by
-/// ADR-0119 as the invocation record's actor). Pre-v7 lifecycle events:
-/// mount / unmount are user-only; activation was user- or agent-initiated
-/// (issue #698 recorded only the user actor; the agent channel rode
-/// #701). v7 invocation records: the user actor is the submit-time picker
-/// materialization (ADR-0112 calibrated by ADR-0119), the agent actor is
-/// the `invoke_skill` gateway meta-tool.
+/// Who initiated a skill invocation (ADR-0110 Decision 4; dual-rolled by
+/// ADR-0119 as the invocation record's actor). The user actor is the
+/// submit-time picker materialization (ADR-0112 calibrated by ADR-0119), the
+/// agent actor is the `invoke_skill` gateway meta-tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SkillLifecycleActor {
     User,
     Agent,
 }
 
-/// A skill lifecycle event (ADR-0086, issue #363; ADR-0110, issue #698):
-/// first-class in the thread, never a turn. Carries only the spec `name`
-/// (the skill's stable identity, equal to its directory name) plus, for an
-/// `Activate`, the initiation actor -- the prompt fragment lives in the
-/// registry and is looked up at assembly time, never snapshotted
-/// into the timeline (a skill's content evolution is captured per-turn by
-/// [`crate::model::SkillProvenance::content_hash`], not by
-/// lifecycle events). Isomorphic to [`SourceLifecycleEvent`]: always visible,
-/// occupies a timeline slot, but never enters the LLM window or advances
-/// `result_N`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillLifecycleEvent {
-    pub kind: SkillLifecycleKind,
-    /// The skill's spec `name` (kebab-case identity, ADR-0086 Decision 2).
-    pub name: String,
-    /// The initiation actor, present IFF `kind` is `Activate` (mount /
-    /// unmount are user-only by definition, so they carry None and serialize
-    /// as JSON null -- the project's no-skip convention). `serde(default)`
-    /// keeps v5 recipes (recorded before the field existed) deserializing:
-    /// they contain no `Activate` events, so None is the honest value for
-    /// every event they do carry.
-    #[serde(default)]
-    pub actor: Option<SkillLifecycleActor>,
-}
-
 /// One entry of the unified conversation timeline (ADR-0040 / ADR-0086): either
-/// a Turn (question + outcome, ADR-0028/0039), a source lifecycle event, or a
-/// skill lifecycle event. All three occupy a timeline slot in the data; only
-/// the Turn variant enters the LLM turn window, and the frontend renders rows
-/// for turns and source events only -- a legacy skill event from a migrated
-/// pre-v7 file persists in the data unseen (ADR-0119 Decision 2). Adjacently-tagged
+/// a Turn (question + outcome, ADR-0028/0039), a source lifecycle event, a
+/// shared-dataset attach, or a result-discard event. All occupy a timeline
+/// slot in the data; only the Turn variant enters the LLM turn window, and the
+/// frontend renders rows for turns and source events only. Adjacently-tagged
 /// (`#[serde(tag = "entry", content = "data")]`) so the frontend narrows on
 /// `entry` uniformly. The conversation() command returns `Vec<ThreadEntry>`; the
 /// window assembler receives only the turns (filtered by the session before
-/// assembly), so source and skill events never reach the provider payload.
+/// assembly), so source events never reach the provider payload.
 // A deliberately un-boxed Turn arm (the same stance as TimelineEntry): the
 // record grew with the artifact manifest (ADR-0124) past the variant-size
 // lint, but the thread holds one entry per turn and serialization moves it
@@ -160,12 +99,10 @@ pub struct SkillLifecycleEvent {
 pub enum ThreadEntry {
     Turn(TurnRecord),
     Source(SourceLifecycleEvent),
-    Skill(SkillLifecycleEvent),
     /// A workspace shared dataset attached lazily mid-session (ADR-0141 D9).
     /// Recipe-round-trip only: it crosses IPC so the projection stays total,
     /// but the thread renders no row for it (the attach is agent-triggered,
-    /// not a user lifecycle action -- the same no-row posture as the
-    /// pre-v7 skill events).
+    /// not a user lifecycle action).
     SharedAttach(SharedAttachEvent),
     /// A user result-discard event (ADR-0163 D3/D8): same non-rendered posture
     /// as [`Self::SharedAttach`] -- crosses IPC so the projection stays total,

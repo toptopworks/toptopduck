@@ -221,18 +221,6 @@ describe("lifecycleVisualRows (fold segmentation, issue #737)", () => {
     ).toEqual(["marker", "marker", "turn", "marker", "marker"]);
   });
 
-  it("renders no row for a skill event (ADR-0119 Decision 2)", () => {
-    // A migrated pre-v7 file's legacy skill events simply leave the line --
-    // invocation records ride the turn now, so the timeline's skill species
-    // is retired.
-    const entries: ThreadEntry[] = [
-      srcNamed("a"),
-      { entry: "Skill", data: { kind: "Mount", name: "pdf-tools", actor: null } },
-      turn,
-    ];
-    expect(lifecycleVisualRows(entries).map((r) => r.row)).toEqual(["marker", "turn"]);
-  });
-
   it("sums invalidation counts onto the fold; an Added never contributes", () => {
     // Even a stale map keyed for an Added (impossible via StaleReason, but
     // the input is just a map) must not leak into the fold: the aggregation

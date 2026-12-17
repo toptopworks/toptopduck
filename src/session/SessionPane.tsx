@@ -1115,14 +1115,13 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
   // a turn's question lights up a chip only when it explicitly names a dataset.
   // Stale datasets are excluded -- they cannot be the target of a new question.
   const datasetLabels = s.datasets.filter((d) => !d.stale);
-  // Skill registry keyed by spec name (ADR-0086, issue #366): the thread rail's
-  // Skill lifecycle markers look up their name here to flag a name the
-  // registry no longer carries (resume drift). The read rides the one
+  // Skill registry keyed by id (ADR-0086, issue #366): the turn card's drift
+  // badge compares each invocation/provenance skill's pinned content_hash
+  // against the registry's current hash (ADR-0119). The read rides the one
   // registry seam -- the registry is process-global (not per-session), so
   // every pane shares one IPC round-trip. A failed / loading read leaves the
-  // projection undefined, so the markers render the verb + name from the
-  // event alone (no drift warning) -- the timeline stays readable while the
-  // registry resolves.
+  // projection undefined, so the drift check degrades to no badge -- the
+  // timeline stays readable while the registry resolves.
   const { skillIndex, error: skillRegistryError } = useSkillsRegistry();
   // Observable honest-degrade: listSkills never rejects in practice, but a
   // transport failure would otherwise leave the rail silently enriched-less

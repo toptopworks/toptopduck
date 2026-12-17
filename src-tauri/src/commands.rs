@@ -1150,7 +1150,7 @@ pub fn get_workspace_extraction_status(
 /// in-flight ask's clone drops after its discard).
 ///
 /// ADR-0089 Decision 6: if the timeline is completely empty (no turns, no
-/// source lifecycle events, no skill lifecycle events), the per-session
+/// source lifecycle events), the per-session
 /// directory is deleted so empty sessions do not linger as sidebar entries.
 /// Uses `try_lock` so the close never blocks on an in-flight ask (ADR-0055).
 /// Returns `true` when cleanup happened, `false` for a normal close or when

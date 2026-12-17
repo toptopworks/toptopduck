@@ -328,9 +328,8 @@ export function userInvocationNames(record: TurnRecord): string[] {
 // boundary fixtures from the number itself instead of restating a literal.
 export const LIFECYCLE_FOLD_THRESHOLD = 3;
 
-// Issue #737: one collapsed same-kind group. The species union retired with
-// the timeline's skill species (ADR-0119 Decision 2) -- only source events
-// fold now. anchorIdx is the FIRST member's entry index -- the thread is
+// Issue #737: one collapsed same-kind group. Only source events fold.
+// anchorIdx is the FIRST member's entry index -- the thread is
 // append-only (ADR-0028/0040), so the index is a stable key for the
 // render-local expand state. memberIdxs carries every member for the jump
 // contract (a stale-chip target inside a collapsed group expands it first,
@@ -395,8 +394,7 @@ export function staleDerivativeCount(
 }
 
 // A standalone marker's segmentation identity is the kind alone (the
-// projector hands the fold only source entries; the skill species retired,
-// ADR-0119 Decision 2).
+// projector hands the fold only source entries).
 
 // Aggregate a fold group's disclosure count. Kept next to the projector so
 // the "which member contributes what" rule lives with the segmentation it
@@ -428,9 +426,8 @@ function buildFoldGroup(
 // Issue #737: project the timeline entries into the visual row model --
 // maximal same-kind source subsegments fold into one row at
 // LIFECYCLE_FOLD_THRESHOLD or more, everything below stays scatter. A Turn
-// ALWAYS breaks a segment, and a skill event renders NO row at all (ADR-0119
-// Decision 2: invocation records ride the turn; a migrated pre-v7 file's
-// legacy events simply leave the line). The thread is append-only
+// ALWAYS breaks a segment, and a non-Turn/non-Source entry renders NO row at
+// all. The thread is append-only
 // (ADR-0028/0040), so the projection recomputes cheaply on each render from
 // the entries alone -- no event carries fold state.
 export function lifecycleVisualRows(
