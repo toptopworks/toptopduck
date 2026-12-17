@@ -335,9 +335,10 @@ pub fn read_recipe_document(path: &Path) -> Result<RecipeDocument, LoadError> {
 }
 
 /// Parse-time structural validation shared by every read path: unique source
-/// reference names and unique `turns` `turn_seq` keys (a duplicated key would
-/// make the transcript join ambiguous). A hand-edited / corrupted recipe.json
-/// is external input, so both surface as honest parse errors.
+/// reference names, unique `turns` `turn_seq` keys (a duplicated key would
+/// make the transcript join ambiguous), and unique promotion `reference_name`
+/// across `turns`. A hand-edited / corrupted recipe.json is external input,
+/// so all three surface as honest parse errors.
 fn validate_recipe(recipe: &Recipe) -> Result<(), LoadError> {
     let mut seen = HashSet::new();
     for src in &recipe.sources {

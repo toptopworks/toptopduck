@@ -36,8 +36,8 @@ use crate::persistence::recipe::{
 };
 use crate::persistence::registry::{canonicalize_recipe, release, try_acquire};
 use crate::persistence::transcript::{
-    append_transcript_lines, transcript_path_for, truncate_transcript, unix_ms_now,
-    write_transcript_atomic, TranscriptEntry, TranscriptLine,
+    append_transcript_lines, transcript_matches_cursor, transcript_path_for, truncate_transcript,
+    unix_ms_now, write_transcript_atomic, TranscriptEntry, TranscriptLine,
 };
 use crate::persistence::{save_atomic, SaveError};
 use crate::workingset::WorkingSet;
@@ -279,8 +279,10 @@ impl RecipePersister {
         for entry in timeline.iter().skip(committed_cursor) {
             if matches!(entry, TimelineEntry::Skill(_)) {
                 // Legacy Skill events have no transcript row (ADR-0163 D6);
-                // a live writer no longer produces them, but keep the cursor
-                // aligned if a resumed pre-v7 entry ever slips through.
+                // no live or resumed path can produce one today (resumed
+                // timelines rebuild from TranscriptEntry, which has no Skill
+                // variant) -- the None keeps this projection total and the
+                // cursor aligned regardless.
                 seqs.push(None);
                 continue;
             }
@@ -507,12 +509,23 @@ impl RecipePersister {
         let projection = self.project(working_set, timeline, config, unix_ms_now());
         let transcript_path = transcript_path_for(&path);
 
-        if self.needs_full_write || self.legacy_layout {
-            // Full-layout path: fresh bind / save-as-new / keep-mine, or the
-            // v7 lazy upgrade. Transcript lands atomically first (temp +
-            // rename), then the recipe -- a crash between the two leaves the
-            // prior recipe intact and an orphan transcript overwritten on the
-            // next upgrade.
+        // Transcript external-change guard: before any append, the on-disk
+        // file must still match the committed cursor. Appending onto a file
+        // that was deleted / truncated / replaced / externally appended to
+        // while the session was open would land committed rows at wrong
+        // offsets and brick the next open (read_transcript's line-number
+        // check) -- the full-layout rewrite from the in-memory mirror is the
+        // self-heal the single-file flow had for the same trigger.
+        let transcript_damaged = !projection.new_lines.is_empty()
+            && !transcript_matches_cursor(&transcript_path, self.committed_bytes, self.tail_dirty);
+
+        if self.needs_full_write || self.legacy_layout || transcript_damaged {
+            // Full-layout path: fresh bind / save-as-new / keep-mine, the v7
+            // lazy upgrade, or the transcript-damage self-heal above.
+            // Transcript lands atomically first (temp + rename), then the
+            // recipe -- a crash between the two leaves the prior recipe
+            // intact and an orphan transcript overwritten on the next
+            // upgrade.
             let mut lines: Vec<TranscriptLine> = self.transcript.clone();
             lines.extend(projection.new_lines.iter().cloned());
             let written_len =

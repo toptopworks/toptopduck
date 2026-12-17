@@ -925,6 +925,13 @@ pub enum RecipeError {
     /// always corrupt and must not silently reach the replay chain (one turn
     /// would shadow the other on resume).
     DuplicateResultReference { reference_name: String },
+    /// Two `turns` entries share a `turn_seq` (the parse-time
+    /// `validate_recipe` mirror: a duplicated key makes the transcript join
+    /// ambiguous).
+    DuplicateTurnSeq { turn_seq: u64 },
+    /// Two `sources` share a `reference_name` (the parse-time
+    /// `validate_recipe` mirror).
+    DuplicateSourceName { reference_name: String },
 }
 
 impl std::fmt::Display for RecipeError {
@@ -934,6 +941,13 @@ impl std::fmt::Display for RecipeError {
                 f,
                 "turns 中存在重复的 Materialized 引用名「{reference_name}」（result_N 不可复用）"
             ),
+            Self::DuplicateTurnSeq { turn_seq } => write!(
+                f,
+                "turns 中存在重复的 turn_seq「{turn_seq}」（transcript join 会产生歧义）"
+            ),
+            Self::DuplicateSourceName { reference_name } => {
+                write!(f, "sources 中存在重复的引用名「{reference_name}」")
+            }
         }
     }
 }
@@ -954,7 +968,10 @@ impl Recipe {
     /// choosing it, and pinning it here removes the last field a struct
     /// literal could otherwise mis-set.
     ///
-    /// Validated:
+    /// Validated (the full mirror of parse-time `validate_recipe`):
+    /// - Every source's `reference_name` is unique.
+    /// - Every `turns` `turn_seq` is unique (a duplicated key would make the
+    ///   transcript join ambiguous).
     /// - Every promotion's `reference_name` across `turns` is unique
     ///   (ADR-0022 result_N never-reused), stale promotions included.
     pub fn build(
@@ -962,8 +979,22 @@ impl Recipe {
         sources: Vec<SourceRef>,
         turns: Vec<RecipeTurnPromotions>,
     ) -> Result<Recipe, RecipeError> {
+        let mut seen_sources: HashSet<&str> = HashSet::new();
+        for src in &sources {
+            if !seen_sources.insert(src.reference_name.as_str()) {
+                return Err(RecipeError::DuplicateSourceName {
+                    reference_name: src.reference_name.clone(),
+                });
+            }
+        }
+        let mut seen_seqs: HashSet<u64> = HashSet::new();
         let mut seen_results: HashSet<String> = HashSet::new();
         for turn in &turns {
+            if !seen_seqs.insert(turn.turn_seq) {
+                return Err(RecipeError::DuplicateTurnSeq {
+                    turn_seq: turn.turn_seq,
+                });
+            }
             for promotion in &turn.promotions {
                 if !seen_results.insert(promotion.reference_name.clone()) {
                     return Err(RecipeError::DuplicateResultReference {
@@ -1627,8 +1658,35 @@ mod tests {
             ],
         )
         .unwrap_err();
-        let RecipeError::DuplicateResultReference { reference_name } = err;
+        let RecipeError::DuplicateResultReference { reference_name } = err else {
+            panic!("expected DuplicateResultReference")
+        };
         assert_eq!(reference_name, "result_1");
+    }
+
+    /// Parse-time mirror coverage: build also refuses duplicate source names
+    /// and duplicate turn_seq keys (validate_recipe rejects both on read; a
+    /// recipe the reader would reject must be unrepresentable from the write
+    /// side too).
+    #[test]
+    fn build_refuses_duplicate_sources_and_turn_seqs() {
+        let dup_sources = vec![csv_source("people", "fp1"), csv_source("people", "fp2")];
+        let err = Recipe::build("dup".into(), dup_sources, vec![]).unwrap_err();
+        let RecipeError::DuplicateSourceName { reference_name } = err else {
+            panic!("expected DuplicateSourceName, got {err:?}")
+        };
+        assert_eq!(reference_name, "people");
+
+        let dup_seqs = vec![
+            turn_promotions(1, vec![live_promotion("result_1", "SELECT 1")]),
+            turn_promotions(1, vec![live_promotion("result_2", "SELECT 2")]),
+        ];
+        let err =
+            Recipe::build("dup".into(), vec![csv_source("people", "fp")], dup_seqs).unwrap_err();
+        let RecipeError::DuplicateTurnSeq { turn_seq } = err else {
+            panic!("expected DuplicateTurnSeq, got {err:?}")
+        };
+        assert_eq!(turn_seq, 1);
     }
 
     /// The accessor returns the same value the field holds -- pins that build

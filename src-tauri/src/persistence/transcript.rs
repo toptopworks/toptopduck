@@ -221,12 +221,14 @@ pub struct LoadedTranscript {
 ///   events yet); otherwise an honest [`TranscriptError::Missing`].
 /// - Lines are parsed only until `last_seq` rows are collected; everything
 ///   after that point is an uncommitted tail and ignored (even if it is a
-///   truncated or garbled partial line).
-/// - Within the committed prefix: parse errors, non-contiguous `seq`, or a
-///   premature EOF are honest errors.
+///   truncated or garbled partial line) -- the tail bytes are never UTF-8
+///   decoded at all, so a torn multi-byte character there cannot fail the
+///   read (ADR-0163 D4).
+/// - Within the committed prefix: decode, parse, or `seq`-contiguity errors
+///   and a premature EOF are honest errors.
 pub fn read_transcript(path: &Path, last_seq: u64) -> Result<LoadedTranscript, TranscriptError> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if last_seq == 0 {
                 return Ok(LoadedTranscript {
@@ -246,15 +248,17 @@ pub fn read_transcript(path: &Path, last_seq: u64) -> Result<LoadedTranscript, T
     let mut offset: usize = 0;
     let mut has_uncommitted_tail = false;
 
-    for chunk in text.split_inclusive('\n') {
+    for chunk in bytes.split_inclusive(|b| *b == b'\n') {
         if lines.len() as u64 == last_seq {
-            has_uncommitted_tail = offset < text.len();
+            has_uncommitted_tail = offset < bytes.len();
             break;
         }
         let line_no = lines.len() + 1;
-        let without_nl = chunk.strip_suffix('\n').unwrap_or(chunk);
-        let without_cr = without_nl.strip_suffix('\r').unwrap_or(without_nl);
-        let line: TranscriptLine = serde_json::from_str(without_cr)
+        let without_nl = chunk.strip_suffix(b"\n").unwrap_or(chunk);
+        let without_cr = without_nl.strip_suffix(b"\r").unwrap_or(without_nl);
+        let text = std::str::from_utf8(without_cr)
+            .map_err(|e| TranscriptError::Parse(format!("line {line_no}: {e}")))?;
+        let line: TranscriptLine = serde_json::from_str(text)
             .map_err(|e| TranscriptError::Parse(format!("line {line_no}: {e}")))?;
         if line.seq != line_no as u64 {
             return Err(TranscriptError::Corrupt(format!(
@@ -338,6 +342,30 @@ pub fn truncate_transcript(path: &Path, committed_bytes: u64) -> Result<(), Stri
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && committed_bytes == 0 => Ok(()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Whether the on-disk transcript still agrees with the writer's committed
+/// cursor. A clean cursor expects exactly `committed_bytes` on disk; a
+/// `tail_dirty` cursor tolerates extra uncommitted bytes (its own failed
+/// append or a resume-adopted tail -- the next append truncates them first).
+/// Anything else -- file deleted, truncated, replaced, externally appended
+/// to, or unreadable -- means the append offset can no longer be trusted,
+/// and the caller must rewrite the whole transcript from its in-memory
+/// mirror instead of appending (the transcript counterpart of the recipe
+/// external-change check, ADR-0035 Decision 3).
+pub fn transcript_matches_cursor(path: &Path, committed_bytes: u64, tail_dirty: bool) -> bool {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            let len = meta.len();
+            if tail_dirty {
+                len >= committed_bytes
+            } else {
+                len == committed_bytes
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => committed_bytes == 0,
+        Err(_) => false,
     }
 }
 
@@ -452,6 +480,31 @@ mod tests {
         let loaded = read_transcript(&path, 2).expect("read");
         assert_eq!(loaded.lines, lines);
         assert!(!loaded.has_uncommitted_tail);
+    }
+
+    #[test]
+    fn read_ignores_a_tail_of_undecodable_bytes() {
+        // ADR-0163 D4: the uncommitted tail is never decoded. An append torn
+        // mid-write through a multi-byte character (power loss between
+        // write_all and sync_all) must not fail the read of the intact
+        // committed prefix -- the tail bytes are skipped, not interpreted.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("transcript.jsonl");
+        let committed = vec![TranscriptLine::new(1, None, source_event("people"))];
+        let committed_text = serialize_lines(&committed).expect("serialize");
+        // 0xE6 0x97 is a torn 3-byte UTF-8 sequence (one continuation short).
+        let mut bytes = committed_text.into_bytes();
+        bytes.extend_from_slice(&[0xE6, 0x97]);
+        fs::write(&path, &bytes).expect("seed torn tail");
+
+        let loaded = read_transcript(&path, 1).expect("committed prefix still opens");
+        assert_eq!(loaded.lines, committed);
+        assert!(loaded.has_uncommitted_tail);
+        assert_eq!(
+            loaded.committed_bytes as usize,
+            bytes.len() - 2,
+            "truncation point is the end of the committed row, before the torn bytes"
+        );
     }
 
     #[test]

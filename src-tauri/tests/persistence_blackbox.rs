@@ -76,9 +76,12 @@ fn replace_source_loaded(session: &mut Session, reference_name: &str, path: &Pat
     }
 }
 
-/// AC4 evidence (issue #52, extended by ADR-0163): source ops, turn
-/// finalization, and transcript appends ride the atomic temp+rename path. After
-/// a successful rewrite neither `.tmp` lingers and the bind dir holds exactly
+/// AC4 evidence (issue #52, extended by ADR-0163): every recipe rewrite
+/// (source ops, turn finalization, header edits) rides the atomic
+/// temp+rename path, and full-layout transcript writes do too -- only
+/// incremental transcript appends are an in-place append + fsync (ADR-0163
+/// D4's crash-tail design). After a successful rewrite neither `.tmp`
+/// lingers and the bind dir holds exactly
 /// the session pair (`recipe.json` + `transcript.jsonl`; ADR-0163 D1). A black
 /// box cannot name the code path, but this pins its observable signature -- a
 /// regression introducing a second non-atomic write would leave a temp residue
@@ -201,18 +204,6 @@ fn session_transcript(duck: &Path) -> Vec<toptopduck_lib::persistence::transcrip
     toptopduck_lib::persistence::read_session(duck)
         .expect("read persisted session")
         .transcript
-}
-
-/// The persisted transcript's Turn rows as `(seq, turn)` pairs.
-fn session_turns(duck: &Path) -> Vec<(u64, toptopduck_lib::persistence::recipe::RecipeTurn)> {
-    use toptopduck_lib::persistence::transcript::TranscriptEntry;
-    session_transcript(duck)
-        .into_iter()
-        .filter_map(|line| match line.entry {
-            TranscriptEntry::Turn(t) => Some((line.seq, t)),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -1560,7 +1551,8 @@ fn resume_handles_each_source_independently_multi_source() {
 fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
     // AC6: replay reaches turn K whose SQL fails -> turn K is rendered as
     // Failed (ADR-0028 outcome C), replay STOPS at K, and the K-1 results
-    // already materialized stay in the working set. Turns after K are dropped.
+    // already materialized stay in the working set. Turns after K render as
+    // Failed-not-attempted.
     let dir = tempfile::tempdir().expect("tempdir");
     let duck = dir.path().join("s.json");
     let people_p = plant_people(dir.path());
@@ -3582,7 +3574,8 @@ fn resume_does_not_call_the_cloud_llm() {
 /// T4 (issue #55): a `recipe.json` whose productive SQL references a nonexistent
 /// relation breaks replay at that turn. The turn renders as `Failed`
 /// (ADR-0028 outcome C), prior results stay in the working set, and later
-/// turns are dropped -- the honest partial state, not a silent gap.
+/// turns render as Failed-not-attempted -- the honest partial state, not a
+/// silent gap.
 #[test]
 fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
     use toptopduck_lib::persistence::recipe::{RecipePromotion, RecipeTurnPromotions};
@@ -3632,8 +3625,8 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
             },
         ),
         // A third turn whose SQL WOULD succeed if replayed -- pins that
-        // turns after the break (K+1..) are dropped, not silently skipped
-        // then recovered.
+        // turns after the break (K+1..) render Failed-not-attempted, not
+        // silently skipped then recovered.
         RecipeTurn::without_audit(
             "after-break",
             RecipeOutcome::Materialized {
@@ -4265,6 +4258,167 @@ fn v7_lazy_upgrade_overwrites_an_orphan_transcript() {
     match &loaded.transcript[0].entry {
         TranscriptEntry::Turn(t) => assert_eq!(t.question, "旧问"),
         other => panic!("expected migrated Turn, got {other:?}"),
+    }
+}
+
+#[test]
+fn externally_deleted_transcript_self_heals_on_next_append() {
+    use toptopduck_lib::persistence::read_session;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let provider = FakeProvider::new()
+        .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
+        .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()));
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "原名".into())
+        .expect("bind");
+    let _ = session.ask("第一问");
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
+
+    // An external actor deletes the transcript while the session is open.
+    // The next append must NOT recreate the file at offset 0 with seq 2 on
+    // line 1 (that bricks every later open); it falls back to the
+    // full-layout rewrite from the in-memory mirror.
+    fs::remove_file(&transcript_path).expect("external delete");
+    let _ = session.ask("第二问");
+
+    let loaded = read_session(&duck).expect("pair still opens after the self-heal");
+    assert_eq!(loaded.recipe.last_seq, 2);
+    assert_eq!(loaded.transcript.len(), 2);
+    assert_eq!(loaded.transcript[0].seq, 1);
+    assert_eq!(loaded.transcript[1].seq, 2);
+}
+
+#[test]
+fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_seq() {
+    // Pins the append-before-recipe commit order (ADR-0163 D4): when the
+    // post-append recipe rewrite fails, the appended row is already on disk
+    // -- with the order swapped, no transcript bytes would land. The orphaned
+    // row is an uncommitted tail: the next successful terminal write
+    // truncates it and lands both pending rows exactly once.
+    use toptopduck_lib::persistence::read_session;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let provider = FakeProvider::new()
+        .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
+        .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()))
+        .scripted_tool_turn("第三问", ToolTurnReply::Text("第三答".into()));
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "原名".into())
+        .expect("bind");
+    let _ = session.ask("第一问");
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let committed_len = fs::metadata(&transcript_path).unwrap().len();
+    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
+
+    // Recipe unwritable -> the terminal write fails AFTER the append.
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        let mut perms = fs::metadata(&duck).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&duck, perms).unwrap();
+    }
+    let _ = session.ask("第二问");
+    assert!(
+        fs::metadata(&transcript_path).unwrap().len() > committed_len,
+        "the append landed before the failed recipe save"
+    );
+    assert_eq!(
+        read_session(&duck).unwrap().recipe.last_seq,
+        1,
+        "the appended row stays uncommitted (recipe still declares one)"
+    );
+
+    // Restore writability (also lets tempdir cleanup delete the file) and
+    // write again: the tail is dropped, the seq is reused, and the pair
+    // holds exactly two committed rows.
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        let mut perms = fs::metadata(&duck).unwrap().permissions();
+        perms.set_readonly(false);
+        fs::set_permissions(&duck, perms).unwrap();
+    }
+    let _ = session.ask("第三问");
+    // The failed turn was never dropped from the timeline, so the recovery
+    // write commits BOTH pending rows: the tail was truncated first, then
+    // rows 2 and 3 appended exactly once (a skipped truncation would leave
+    // the stale tail interleaved and the read below would refuse).
+    let rows = session_transcript(&duck);
+    assert_eq!(rows.len(), 3, "tail truncated, not interleaved");
+    assert_eq!(rows[1].seq, 2);
+    assert_eq!(rows[2].seq, 3);
+    match (&rows[1].entry, &rows[2].entry) {
+        (TranscriptEntry::Turn(a), TranscriptEntry::Turn(b)) => {
+            assert_eq!(a.question, "第二问");
+            assert_eq!(b.question, "第三问");
+        }
+        other => panic!("expected Turns, got {other:?}"),
+    }
+    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 3);
+}
+
+#[test]
+fn failed_append_then_recovery_lands_exactly_the_committed_rows() {
+    // The other failure arm: the append itself fails (unwritable
+    // transcript). Nothing is committed for that turn and the next write
+    // lands clean -- no partial bytes, no seq gap.
+    use toptopduck_lib::persistence::read_session;
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let duck = dir.path().join("s.json");
+    let provider = FakeProvider::new()
+        .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
+        .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()))
+        .scripted_tool_turn("第三问", ToolTurnReply::Text("第三答".into()));
+    let mut session = Session::with_provider(Box::new(provider)).expect("session");
+    session
+        .bind_recipe(duck.clone(), "原名".into())
+        .expect("bind");
+    let _ = session.ask("第一问");
+    let transcript_path = duck.with_file_name("transcript.jsonl");
+    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
+
+    // Transcript unwritable -> the append fails, the turn is not committed.
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        let mut perms = fs::metadata(&transcript_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&transcript_path, perms).unwrap();
+    }
+    let _ = session.ask("第二问");
+    assert_eq!(
+        read_session(&duck).unwrap().recipe.last_seq,
+        1,
+        "the failed append committed nothing"
+    );
+
+    // Restore writability and write again: seq 2 lands exactly once.
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        let mut perms = fs::metadata(&transcript_path).unwrap().permissions();
+        perms.set_readonly(false);
+        fs::set_permissions(&transcript_path, perms).unwrap();
+    }
+    let _ = session.ask("第三问");
+    // Both pending turns commit on the recovery write: exactly three rows,
+    // seqs 1..3, no partial bytes from the failed append.
+    let rows = session_transcript(&duck);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].seq, 2);
+    assert_eq!(rows[2].seq, 3);
+    match (&rows[1].entry, &rows[2].entry) {
+        (TranscriptEntry::Turn(a), TranscriptEntry::Turn(b)) => {
+            assert_eq!(a.question, "第二问");
+            assert_eq!(b.question, "第三问");
+        }
+        other => panic!("expected Turns, got {other:?}"),
     }
 }
 

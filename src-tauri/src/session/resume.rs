@@ -972,7 +972,8 @@ impl super::Session {
         // persistence write (terminal event / header edit / cold rename)
         // lazily upgrades the layout (transcript atomically first, then
         // recipe.json as v8). A v8 session still runs the post-resume write
-        // (relinked paths, dropped sources, uncommitted-tail truncation).
+        // (relinked paths, dropped sources) -- header-only, so an uncommitted
+        // tail stays on disk untouched until the next append truncates it.
         session.persister.adopt_transcript_state(
             transcript,
             recipe_last_seq,
@@ -2234,6 +2235,44 @@ mod tests {
     // --- phase 4: rebuild_timeline ------------------------------------------
 
     #[test]
+    fn rebuild_drops_a_materialized_turn_whose_whole_chain_was_gc_d() {
+        // Read-side GC drop (ADR-0041 exception): the write side persists the
+        // transcript row while recipe.turns omits the chain (pinned on the
+        // write side); rebuild must drop the turn from the timeline instead
+        // of rendering a Materialized card with no result. A Materialized
+        // turn with an empty promotions vec produces exactly that on-disk
+        // shape through recipe_with (no recipe.turns entry is recorded).
+        let gc_turn = RecipeTurn::without_audit(
+            "gc问",
+            RecipeOutcome::Materialized {
+                promotions: Vec::new(),
+                body: Some("答".into()),
+                assumption: None,
+            },
+        );
+        let recipe = recipe_with(
+            vec![materialized_turn("result_1", "SELECT 1"), gc_turn],
+            Some("people"),
+        );
+        assert_eq!(
+            recipe.turns.len(),
+            1,
+            "fixture sanity: the GC'd turn has no recipe.turns entry"
+        );
+        let mut ws = WorkingSet::default();
+        ws.register_result(result_descriptor("result_1"));
+        let cancel = Arc::new(CancelToken::new());
+        let mut fake = FakeMaterializer::new(Vec::new());
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
+        let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
+        assert_eq!(timeline.len(), 1, "GC'd turn dropped from the timeline");
+        let TimelineEntry::Turn { record, .. } = &timeline[0] else {
+            panic!("expected Turn, got {:?}", timeline[0])
+        };
+        assert_eq!(record.question, "q_result_1");
+    }
+
+    #[test]
     fn rebuild_timeline_returns_full_history_when_no_break() {
         // No replay break -> the whole recipe.history is rebuilt; a Materialized
         // turn's descriptor comes from the working set (re-materialized by
@@ -2634,7 +2673,7 @@ mod tests {
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
         let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
-        // "result_99" is absent from recipe.history -> invariant violation.
+        // "result_99" is absent from the transcript rows -> invariant violation.
         let brk = ReplayBreak {
             reference_name: "result_99".into(),
             failure: TurnFailure::Execute {

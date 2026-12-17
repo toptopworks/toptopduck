@@ -221,7 +221,7 @@ fn user_invocation_body_in_prompt_and_provenance() {
 
     // The turn's provenance is the invocation records' name set, and the
     // record itself persists on the turn.
-    let turn = last_turn(&session).expect("at least one turn in the recipe");
+    let turn = last_turn(&session).expect("at least one turn in the transcript");
     assert_eq!(
         turn.provenance.skills,
         vec![SkillProvenance {
