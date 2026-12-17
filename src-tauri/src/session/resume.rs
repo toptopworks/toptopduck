@@ -42,12 +42,12 @@ use crate::model::{
     StaleAnchor, StaleReason, TraceEntryView, TraceRound, TurnFailure, TurnOutcome, TurnProvenance,
     TurnRecord, TurnRuntime,
 };
-use crate::persistence::read_recipe;
+use crate::persistence::read_session;
 use crate::persistence::recipe::{
-    Recipe, RecipeEntry, RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RecipeTurn,
-    RuntimeKind, SourceRef,
+    Recipe, RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RecipeTurn, RuntimeKind, SourceRef,
 };
 use crate::persistence::registry::{canonicalize_recipe, release, try_acquire};
+use crate::persistence::transcript::{TranscriptEntry, TranscriptLine};
 use crate::provider::Provider;
 use crate::workingset::WorkingSet;
 
@@ -182,6 +182,7 @@ pub(crate) struct Resumer<'a> {
     cancel: &'a Arc<CancelToken>,
     materializer: &'a mut dyn Materializer,
     recipe: &'a Recipe,
+    transcript: &'a [TranscriptLine],
 }
 
 impl<'a> Resumer<'a> {
@@ -189,11 +190,13 @@ impl<'a> Resumer<'a> {
         cancel: &'a Arc<CancelToken>,
         materializer: &'a mut dyn Materializer,
         recipe: &'a Recipe,
+        transcript: &'a [TranscriptLine],
     ) -> Self {
         Self {
             cancel,
             materializer,
             recipe,
+            transcript,
         }
     }
 
@@ -287,37 +290,70 @@ impl<'a> Resumer<'a> {
     }
 
     /// Resume phase 4 (ADR-0028/0039/0040, issue #49 AC6): rebuild the
-    /// conversation timeline from the recipe. The Materialized turns'
-    /// descriptors come from the working set (just re-built by replay,
-    /// display names restored); on a replay break the break turn renders as
-    /// `Failed` with the replay's reason (ADR-0028 outcome C) and every turn
-    /// strictly after it renders as `Failed` with an explicit not-attempted
-    /// detail -- the conversation degrades from the breakpoint on, and no
-    /// recorded entry is dropped (ADR-0035 Decision 2: display degrades from
-    /// the breakpoint on, the persisted history does not). viz is `None`
-    /// (ADR-0036 not persisted), so a reopened chart renders as a table
-    /// (ADR-0033).
+    /// conversation timeline from the transcript + recipe join (ADR-0163 D3).
+    /// Each transcript Turn row is joined to its recipe promotion chain by
+    /// `turn_seq`; a Materialized Turn row with no recorded chain (every
+    /// result_N was GC'd) cannot replay or render and is dropped. The
+    /// Materialized turns' descriptors come from the working set (just
+    /// re-built by replay, display names restored); on a replay break the
+    /// break turn renders as `Failed` with the replay's reason (ADR-0028
+    /// outcome C) and every turn strictly after it renders as `Failed` with an
+    /// explicit not-attempted detail -- the conversation degrades from the
+    /// breakpoint on, no recorded entry is dropped (ADR-0035 Decision 2).
+    /// viz is `None` (ADR-0036 not persisted), so a reopened chart renders as
+    /// a table (ADR-0033).
     ///
-    /// Returns the rebuilt timeline; `open_recipe` assigns it to `session.timeline`.
-    /// The rebuild is a 1:1 map over the full `recipe.history` (never
-    /// filtered), so the returned length IS `recipe.history.len()`. Each turn
-    /// entry carries its persisted
-    /// audit (trace + provenance) harvested verbatim from the recipe, so
-    /// alignment is structural (issue #325). Registers stale placeholders into
-    /// `working_set` as a pre-pass (ADR-0041 dead turns stay visible but carry
-    /// no backing data).
+    /// Returns the rebuilt timeline; `open_recipe` assigns it to
+    /// `session.timeline`. [`Self::rebuild_timeline_with_seqs`] additionally
+    /// returns the parallel timeline-index -> transcript `seq` map the
+    /// persister adopts as its committed prefix cursor.
+    #[cfg(test)]
     pub(super) fn rebuild_timeline(
         &self,
         working_set: &mut WorkingSet,
         break_at: Option<&ReplayBreak>,
     ) -> Result<Vec<TimelineEntry>, ResumeError> {
-        // Locate the break turn's history index (if any) to degrade from
-        // there. The productive_chain is the Materialized turns in timeline
-        // order, so turn K in that order maps to one history entry by
+        Ok(self.rebuild_timeline_with_seqs(working_set, break_at)?.0)
+    }
+
+    /// The join + rebuild core behind [`Self::rebuild_timeline`]: joins
+    /// transcript rows with the recipe's `turns` chains by `seq`, registers
+    /// stale placeholders, and returns `(timeline, seq_map)`.
+    pub(super) fn rebuild_timeline_with_seqs(
+        &self,
+        working_set: &mut WorkingSet,
+        break_at: Option<&ReplayBreak>,
+    ) -> Result<(Vec<TimelineEntry>, Vec<Option<u64>>), ResumeError> {
+        // Join transcript Turn rows with recipe `turns` by turn_seq (ADR-0163
+        // D3): the transcript outcome carries body/assumption only; the
+        // promotion chain (SQL, display name, stale anchor) comes from
+        // recipe.json. A Materialized turn with no recorded chain (every
+        // result_N GC'd) cannot replay or render -> drop it from the
+        // rebuilt timeline.
+        let mut joined: Vec<(u64, TranscriptEntry)> = Vec::with_capacity(self.transcript.len());
+        for line in self.transcript {
+            match &line.entry {
+                TranscriptEntry::Turn(turn) => {
+                    let mut turn = turn.clone();
+                    if let RecipeOutcome::Materialized { promotions, .. } = &mut turn.outcome {
+                        match self.recipe.promotions_for_turn(line.seq) {
+                            Some(chain) => *promotions = chain.to_vec(),
+                            None => continue,
+                        }
+                    }
+                    joined.push((line.seq, TranscriptEntry::Turn(turn)));
+                }
+                other => joined.push((line.seq, other.clone())),
+            }
+        }
+
+        // Locate the break turn's joined index (if any) to degrade from there.
+        // The productive_chain is the Materialized promotions in timeline
+        // order, so turn K in that order maps to one joined entry by
         // reference name.
         let break_idx = break_at.and_then(|brk| {
-            self.recipe.history.iter().position(|entry| match entry {
-                RecipeEntry::Turn(t) => matches!(
+            joined.iter().position(|(_, entry)| match entry {
+                TranscriptEntry::Turn(t) => matches!(
                     &t.outcome,
                     RecipeOutcome::Materialized { promotions, .. }
                         if promotions.iter().any(|p| p.reference_name == brk.reference_name)
@@ -326,26 +362,24 @@ impl<'a> Resumer<'a> {
             })
         });
         // Invariant: if break_at is Some, the break turn's reference_name MUST
-        // appear in recipe.history as a Materialized entry (the productive_chain
-        // and the history are two views of the same turn list). A None
+        // appear in the joined transcript as a Materialized turn. A None
         // break_idx with a Some break_at means the invariant is violated (a
-        // hand-edited recipe whose history lost the break turn, or a logic bug
-        // in replay). Surfacing as Replay rather than silently rendering the
-        // full timeline (which would hide the replay failure from the user) is
-        // the ADR-0035 honest answer.
+        // hand-edited recipe whose transcript lost the break turn, or a logic
+        // bug in replay). Surfacing as Replay rather than silently rendering
+        // the full timeline is the ADR-0035 honest answer.
         let end = match (break_at, break_idx) {
-            (None, _) => self.recipe.history.len(),
+            (None, _) => joined.len(),
             (Some(_), Some(idx)) => idx + 1,
             (Some(brk), None) => {
                 log::error!(
                     target: "toptopduck::session",
-                    "replay break reference {} not found in recipe history -- invariant violation",
+                    "replay break reference {} not found in transcript -- invariant violation",
                     brk.reference_name
                 );
                 return Err(ResumeError::Replay {
                     reference_name: brk.reference_name.clone(),
                     detail: format!(
-                        "重放断点「{}」在 history 中找不到对应条目（recipe 不一致）",
+                        "重放断点「{}」在 transcript 中找不到对应条目（recipe 不一致）",
                         brk.reference_name
                     ),
                 });
@@ -363,15 +397,14 @@ impl<'a> Resumer<'a> {
         // snapshot is applied after open_recipe returns), so stale
         // registrations visible during replay would reclaim at the default
         // under a user-configured higher cap.
-        register_stale_placeholders(working_set, self.recipe, end);
+        register_stale_placeholders(working_set, &joined, end);
 
-        let timeline = self
-            .recipe
-            .history
-            .iter()
+        let seqs: Vec<Option<u64>> = joined.iter().map(|(seq, _)| Some(*seq)).collect();
+        let timeline = joined
+            .into_iter()
             .enumerate()
-            .map(|(idx, entry)| match entry {
-                RecipeEntry::Turn(turn) => {
+            .map(|(idx, (_, entry))| match entry {
+                TranscriptEntry::Turn(turn) => {
                     // (outcome, preserved): a replay-degraded turn renders
                     // Failed but ALSO carries its original Materialized entry
                     // forward -- ADR-0035 Decision 2 calibration: display
@@ -405,9 +438,7 @@ impl<'a> Resumer<'a> {
                                 // the break was never attempted by this
                                 // replay. Degrade its display to Failed with
                                 // an explicit not-attempted detail and carry
-                                // the original entry forward -- the recorded
-                                // tail is never dropped, so the next resume
-                                // replays it once the break cause resolves.
+                                // the original entry forward.
                                 (
                                     TurnOutcome::Failed(TurnFailure::Execute {
                                         detail: format!(
@@ -421,12 +452,7 @@ impl<'a> Resumer<'a> {
                                 // Live turn: every promotion was re-materialized
                                 // by replay (or, for a stale promotion, a
                                 // placeholder was registered in the pre-pass
-                                // above -- ADR-0041 dead result). Look up each
-                                // descriptor in the working set; the chain rides
-                                // the outcome in promotion order (ADR-0084), so
-                                // the rebuilt history matches what the live turn
-                                // produced and the stale flag carries through to
-                                // the UI badge.
+                                // above -- ADR-0041 dead result).
                                 let mut rebuilt = Vec::with_capacity(promotions.len());
                                 for p in promotions {
                                     let dataset = working_set
@@ -481,29 +507,10 @@ impl<'a> Resumer<'a> {
                             outcome,
                             // ADR-0078 (issue #297; grouped per ADR-0103,
                             // issue #608): the display trace round-trips from
-                            // the recipe's persisted rounds -- the same bounded
-                            // shape the live turn emitted, so a resumed session
-                            // expands identical trace rows. Empty for v1-era
-                            // migrated turns (their RecipeTurn carries no
-                            // trace; the v2+ synthetic single-call trace does,
-                            // wrapped into one round by the v4->v5 step).
+                            // the transcript's persisted rounds.
                             trace: turn.trace.iter().map(TraceRound::from).collect(),
-                            // ADR-0103 (issue #608): the turn's timestamps
-                            // round-trip verbatim; a pre-v5 turn carries None
-                            // and renders without a timestamp (honest degrade,
-                            // never a synthetic one).
                             asked_at: turn.asked_at,
                             settled_at: turn.settled_at,
-                            // Issue #381 (skills) + ADR-0101 (attribution):
-                            // the IPC provenance mirrors the persisted pair --
-                            // skills (already the model::SkillProvenance
-                            // shape, a verbatim clone preserves each skill's
-                            // assembly-time content_hash for the frontend
-                            // drift check) and the runtime projection. A
-                            // persisted External turn without an adapter id
-                            // (pre-extension recording) projects to an
-                            // all-null External payload -- the thread's
-                            // "not recorded" degradation.
                             provenance: TurnProvenance {
                                 skills: turn.provenance.skills.clone(),
                                 runtime: turn.provenance.runtime.map(|kind| match kind {
@@ -514,38 +521,22 @@ impl<'a> Resumer<'a> {
                                     },
                                 }),
                             },
-                            // ADR-0119 (issue #983): the invocation records
-                            // round-trip verbatim -- the resume replays each
-                            // body into the window ahead of its turn's
-                            // question (the pinned bytes survive unchanged).
                             invocations: turn.invocations.clone(),
-                            // ADR-0124 (issue #1087): the artifact manifest
-                            // round-trips verbatim (settle-frozen; a turn
-                            // recorded before the field resumes empty).
                             artifacts: turn.artifacts.clone(),
-                            // ADR-0129 (issue #1270): the usage round-trips
-                            // verbatim (a turn recorded before the field, or
-                            // a fail-closed turn, resumes without one).
                             usage: turn.usage.clone(),
-                            // ADR-0130: same round-trip for the occupancy
-                            // reading (its own channel, hollow until a new
-                            // turn lands one).
                             occupancy: turn.occupancy,
                         },
-                        // ADR-0078 (issue #319): the persisted audit round-trips
-                        // verbatim from the recipe turn -- trace + provenance
-                        // are read back as-is so the next persist re-writes the
-                        // same values (no re-synthesis).
-                        audit: TurnAudit::from_recipe_turn(turn),
+                        // ADR-0078 (issue #319): the persisted audit
+                        // round-trips verbatim from the turn row.
+                        audit: TurnAudit::from_recipe_turn(&turn),
                         preserved,
                     })
                 }
-                RecipeEntry::Source(ev) => Ok(TimelineEntry::Source(ev.clone())),
-                RecipeEntry::Skill(ev) => Ok(TimelineEntry::Skill(ev.clone())),
-                RecipeEntry::SharedAttach(ev) => Ok(TimelineEntry::SharedAttach(ev.clone())),
+                TranscriptEntry::Source(ev) => Ok(TimelineEntry::Source(ev)),
+                TranscriptEntry::SharedAttach(ev) => Ok(TimelineEntry::SharedAttach(ev)),
             })
             .collect::<Result<Vec<_>, ResumeError>>()?;
-        Ok(timeline)
+        Ok((timeline, seqs))
     }
 }
 
@@ -619,9 +610,13 @@ impl From<&RecipeTraceRound> for TraceRound {
 /// Called ahead of the rebuild closure in [`Resumer::rebuild_timeline`] so that
 /// closure stays `&self`-ish over the working set (a `&mut` register inside
 /// the `&working_set` closure's get() would not borrow-check).
-fn register_stale_placeholders(working_set: &mut WorkingSet, recipe: &Recipe, end: usize) {
-    for entry in &recipe.history[..end] {
-        let RecipeEntry::Turn(turn) = entry else {
+fn register_stale_placeholders(
+    working_set: &mut WorkingSet,
+    entries: &[(u64, TranscriptEntry)],
+    end: usize,
+) {
+    for (_, entry) in &entries[..end] {
+        let TranscriptEntry::Turn(turn) = entry else {
             continue;
         };
         let RecipeOutcome::Materialized { promotions, .. } = &turn.outcome else {
@@ -657,28 +652,36 @@ fn register_stale_placeholders(working_set: &mut WorkingSet, recipe: &Recipe, en
     }
 }
 
-/// The highest result_N ever recorded in the recipe's history, plus one:
-/// every promotion a Materialized turn recorded counts -- live, stale, or
-/// one this resume degraded (its recorded entry rides the timeline
-/// verbatim). Feeds [`crate::workingset::WorkingSet::raise_result_floor`]
-/// so minting never reuses a recorded number (ADR-0022).
+/// The highest result_N ever recorded in the recipe's `turns`, plus one:
+/// every promotion a recorded chain carries counts -- live, stale, or one
+/// this resume degraded (its preserved original still carries the chain).
+/// Feeds [`crate::workingset::WorkingSet::raise_result_floor`] so minting
+/// never reuses a recorded number (ADR-0022).
 fn recorded_result_floor(recipe: &Recipe) -> u64 {
     recipe
-        .history
+        .turns
         .iter()
-        .filter_map(|entry| match entry {
-            RecipeEntry::Turn(turn) => match &turn.outcome {
-                RecipeOutcome::Materialized { promotions, .. } => promotions
-                    .iter()
-                    .filter_map(|p| p.reference_name.strip_prefix("result_"))
-                    .filter_map(|s| s.parse::<u64>().ok())
-                    .max(),
-                _ => None,
-            },
-            _ => None,
-        })
+        .flat_map(|turn| turn.promotions.iter())
+        .filter_map(|p| p.reference_name.strip_prefix("result_"))
+        .filter_map(|s| s.parse::<u64>().ok())
         .max()
         .map_or(1, |n| n + 1)
+}
+
+/// Fold the session-invoked skill names from the transcript turn invocation
+/// records (ADR-0119 Decision 4, issue #983): monotonic, first-invocation
+/// order. The transcript rows carry the invocation records verbatim, so this
+/// fold is the identity of the whole timeline.
+fn invoked_skills_from_transcript(transcript: &[TranscriptLine]) -> Vec<String> {
+    let mut invoked: Vec<String> = Vec::new();
+    for line in transcript {
+        if let TranscriptEntry::Turn(turn) = &line.entry {
+            for invocation in &turn.invocations {
+                crate::util::push_unique(&mut invoked, &invocation.id);
+            }
+        }
+    }
+    invoked
 }
 
 // --- Session resume entry point (ADR-0053 Decision 3) -----------------
@@ -756,7 +759,18 @@ impl super::Session {
         // SAME Arc<CancelToken>, so the next ask's begin_turn composes cleanly.
         let _guard = cancel.begin_turn();
 
-        let mut recipe = read_recipe(path).map_err(ResumeError::Load)?;
+        // Read the session pair (ADR-0163): recipe.json is the version
+        // authority; a v8 file also loads transcript.jsonl validated against
+        // `last_seq`, a pre-v8 file comes back in-memory split (legacy_v7)
+        // for the lazy upgrade on the phase-5 write.
+        let loaded = read_session(path).map_err(ResumeError::Load)?;
+        let legacy_v7 = loaded.legacy_v7;
+        let lazy_upgrade = loaded.lazy_upgrade;
+        let committed_bytes = loaded.committed_bytes;
+        let has_uncommitted_tail = loaded.has_uncommitted_tail;
+        let transcript = loaded.transcript;
+        let mut recipe = loaded.recipe;
+        let recipe_last_seq = recipe.last_seq;
         // Seed the external-change baseline from the file AS READ (ADR-0035 Decision 3,
         // issue #50): any external edit during the resume phases (re-ingest /
         // replay can take seconds) surfaces at the post-resume persist via the
@@ -822,7 +836,7 @@ impl super::Session {
         // probe against that handle fails the open -- a false miss that
         // forced the replay path and re-materialized result_N over tables
         // the companion already held.
-        session.restore_shared_attaches(&recipe.history);
+        session.restore_shared_attaches(&transcript);
 
         // Phase 1 (replay path only): re-read + verify each source
         // (interactive re-link / rebuild). recipe.sources[i] is updated in
@@ -845,7 +859,12 @@ impl super::Session {
             // begin -- recipe_path() takes &session, which the mutable
             // materializer borrow inside Resumer::new excludes.
             let snapshot_dir = session.snapshot_dir();
-            let mut resumer = Resumer::new(&session.cancel, &mut *session.materializer, &recipe);
+            let mut resumer = Resumer::new(
+                &session.cancel,
+                &mut *session.materializer,
+                &recipe,
+                &transcript,
+            );
             let replay_break = if restored {
                 None // ADR-0136 D3: the hit path IS phases 2-3, already done.
             } else {
@@ -886,19 +905,22 @@ impl super::Session {
             // rebuild_timeline returns the unified timeline (ThreadEntry +
             // audit paired per turn, issue #325) so alignment is structural
             // and no separate audit harvest is needed.
-            session.timeline =
-                resumer.rebuild_timeline(&mut session.working_set, replay_break.as_ref())?;
+            let (timeline, seq_map) = resumer
+                .rebuild_timeline_with_seqs(&mut session.working_set, replay_break.as_ref())?;
+            session.timeline = timeline;
+            // Record the committed prefix cursor: the rebuilt timeline rows
+            // map 1:1 onto committed transcript seqs, so the phase-5 persist
+            // (and later header writes) append no duplicate rows.
+            session.persister.adopt_timeline_seq_map(seq_map);
             // ADR-0119 (issue #983): the discovery snapshot restores from
             // the recipe header EXPLICITLY (Decision 3 -- persisted, not
             // folded; immutable within the session, so a resume never
-            // re-seeds it). A v6 file migrated to v7 carries the
-            // materialized mount fold; a v7-native file carries the
-            // creation-time set.
+            // re-seeds it).
             session.set_discovery_snapshot(recipe.discovery_snapshot.clone());
             // ADR-0119 Decision 4: the invoked set re-folds from the turn
             // invocation records -- monotonic by construction, so the fold
             // is the identity of the whole timeline.
-            session.invoked_skills = recipe.invoked_skills();
+            session.invoked_skills = invoked_skills_from_transcript(&transcript);
         }
 
         // ADR-0022 never-reuse waterline (issue #1328): seed the minting
@@ -936,15 +958,32 @@ impl super::Session {
         };
 
         // Phase 5: persist the post-resume state. adopt_resumed already set
-        // recipe_path + the baseline, so only the write remains. build_recipe
-        // reads the live working set, so relinked paths, dropped (rebuilt)
-        // sources, and the truncated timeline (failed turn at K) land in the
-        // persisted recipe. A failure is non-blocking -- the session is live;
-        // the banner surfaces the disk-vs-memory drift. The post-resume write
-        // runs the external-change hash check against the resume_baseline --
-        // if the file changed under us during resume, the write is suspended
-        // and pending_conflict is set (never a silent clobber).
-        session.persist_if_bound();
+        // recipe_path + the baseline; hand the persister the transcript rows
+        // and commit-boundary state now that the resume phases are done using
+        // them. build_recipe reads the live working set, so relinked paths,
+        // dropped (rebuilt) sources, and the truncated timeline (failed turn
+        // at K) land in the persisted recipe. A failure is non-blocking -- the
+        // session is live; the banner surfaces the disk-vs-memory drift. The
+        // post-resume write runs the external-change hash check against the
+        // resume_baseline -- if the file changed under us during resume, the
+        // write is suspended and pending_conflict is set (never a silent
+        // clobber). ADR-0163 D5: a legacy v7 file is NOT rewritten on open;
+        // the in-memory split lives only in memory and the next real
+        // persistence write (terminal event / header edit / cold rename)
+        // lazily upgrades the layout (transcript atomically first, then
+        // recipe.json as v8). A v8 session still runs the post-resume write
+        // (relinked paths, dropped sources) -- header-only, so an uncommitted
+        // tail stays on disk untouched until the next append truncates it.
+        session.persister.adopt_transcript_state(
+            transcript,
+            recipe_last_seq,
+            legacy_v7,
+            committed_bytes,
+            has_uncommitted_tail,
+        );
+        if !lazy_upgrade {
+            session.persist_if_bound();
+        }
 
         // Success -- the resumed Session owns the registry key now. Disarm the
         // guard so its Drop does NOT release the key; the Session's own Drop
@@ -1608,7 +1647,7 @@ mod tests {
     use crate::guardrail::{ExecError, ExecErrorKind};
     use crate::model::{CancelledReason, StaleAnchor, StaleReason, TextKind};
     use crate::persistence::recipe::{
-        RecipeEntry, RecipeOutcome, RecipePromotion, RecipeTurn, SourceRef, TurnTimestamps,
+        RecipeOutcome, RecipePromotion, RecipeTurn, RecipeTurnPromotions, SourceRef, TurnTimestamps,
     };
     use crate::session::engine::AdminEngine;
     use crate::session::materializer::{FakeMaterializer, RealMaterializer};
@@ -1650,9 +1689,11 @@ mod tests {
         }
     }
 
-    /// A live (non-stale) Materialized recipe entry producing `reference_name`.
-    fn materialized_turn(reference_name: &str, sql: &str) -> RecipeEntry {
-        RecipeEntry::Turn(RecipeTurn::without_audit(
+    /// A live (non-stale) Materialized turn producing `reference_name` (the
+    /// full in-memory turn shape: `recipe_with` splits its promotion chain
+    /// into the recipe and logs the stripped transcript row).
+    fn materialized_turn(reference_name: &str, sql: &str) -> RecipeTurn {
+        RecipeTurn::without_audit(
             format!("q_{reference_name}"),
             RecipeOutcome::Materialized {
                 promotions: vec![RecipePromotion {
@@ -1664,7 +1705,7 @@ mod tests {
                 body: None,
                 assumption: None,
             },
-        ))
+        )
     }
 
     /// Issue #883: the recipe-to-live mapping carries the cancel reason -- a
@@ -1674,10 +1715,7 @@ mod tests {
     #[test]
     fn rebuild_timeline_keeps_the_cancelled_reason_on_the_wire() {
         let cancelled = |reason: Option<CancelledReason>| {
-            RecipeEntry::Turn(RecipeTurn::without_audit(
-                "stalled".to_string(),
-                RecipeOutcome::Cancelled(reason),
-            ))
+            RecipeTurn::without_audit("stalled".to_string(), RecipeOutcome::Cancelled(reason))
         };
         let recipe = recipe_with(
             vec![
@@ -1689,7 +1727,7 @@ mod tests {
         let mut ws = WorkingSet::default();
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
         let reasons: Vec<Option<CancelledReason>> = timeline
             .iter()
@@ -1708,12 +1746,11 @@ mod tests {
         );
     }
 
-    /// A stale (cascade-invalidated) Materialized recipe entry -- the
-    /// ADR-0041 dead turn that `rebuild_timeline` must register a placeholder
-    /// for (absent from the productive chain, so phase 3 never re-materialized
-    /// its table).
-    fn stale_materialized_turn(reference_name: &str, sql: &str, anchor: &str) -> RecipeEntry {
-        RecipeEntry::Turn(RecipeTurn::without_audit(
+    /// A stale (cascade-invalidated) Materialized turn -- the ADR-0041 dead
+    /// turn that `rebuild_timeline` must register a placeholder for (absent
+    /// from the productive chain, so phase 3 never re-materialized its table).
+    fn stale_materialized_turn(reference_name: &str, sql: &str, anchor: &str) -> RecipeTurn {
+        RecipeTurn::without_audit(
             format!("q_{reference_name}"),
             RecipeOutcome::Materialized {
                 promotions: vec![RecipePromotion {
@@ -1729,14 +1766,51 @@ mod tests {
                 body: None,
                 assumption: None,
             },
-        ))
+        )
     }
 
-    /// Build a recipe with at most one source (`with_source`, if `Some`) + the
-    /// given history.
-    fn recipe_with(history: Vec<RecipeEntry>, with_source: Option<&str>) -> Recipe {
-        let sources = with_source.map(source_ref).into_iter().collect();
-        Recipe::build("test".into(), sources, history).expect("test recipe builds")
+    /// A test recipe + its transcript log (ADR-0163 pair): accepts full
+    /// in-memory turns, splits each Materialized promotion chain into the
+    /// recipe `turns` (keyed by transcript `seq`) and strips the logged row.
+    struct TestRecipe {
+        recipe: Recipe,
+        transcript: Vec<TranscriptLine>,
+    }
+
+    impl std::ops::Deref for TestRecipe {
+        type Target = Recipe;
+        fn deref(&self) -> &Recipe {
+            &self.recipe
+        }
+    }
+
+    /// Build a recipe + transcript pair with at most one source
+    /// (`with_source`, if `Some`) and the given turns (seq 1..N, ts None).
+    fn recipe_with(turns: Vec<RecipeTurn>, with_source: Option<&str>) -> TestRecipe {
+        let sources: Vec<SourceRef> = with_source.map(source_ref).into_iter().collect();
+        let mut transcript = Vec::with_capacity(turns.len());
+        let mut recipe_turns: Vec<RecipeTurnPromotions> = Vec::new();
+        for (i, turn) in turns.into_iter().enumerate() {
+            let seq = i as u64 + 1;
+            if let RecipeOutcome::Materialized { promotions, .. } = &turn.outcome {
+                if !promotions.is_empty() {
+                    recipe_turns.push(RecipeTurnPromotions {
+                        turn_seq: seq,
+                        promotions: promotions.clone(),
+                    });
+                }
+            }
+            transcript.push(TranscriptLine::new(
+                seq,
+                None,
+                TranscriptEntry::turn_from(turn),
+            ));
+        }
+        let last_seq = transcript.len() as u64;
+        let recipe = Recipe::build("test".into(), sources, recipe_turns)
+            .expect("test recipe builds")
+            .with_last_seq(last_seq);
+        TestRecipe { recipe, transcript }
     }
 
     #[test]
@@ -2031,7 +2105,7 @@ mod tests {
         let mut sources = HashMap::new();
         let mut refs = HashMap::new();
         let mut deps = inert_deps(&engine, &mut ws, &mut sources, &mut refs);
-        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let break_point = resumer.replay(&mut deps, &mut |_| {}).unwrap();
         assert!(break_point.is_none(), "whole chain succeeded -> no break");
         assert!(ws.get("result_1").is_some());
@@ -2063,7 +2137,7 @@ mod tests {
         let mut sources = HashMap::new();
         let mut refs = HashMap::new();
         let mut deps = inert_deps(&engine, &mut ws, &mut sources, &mut refs);
-        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let brk = resumer
             .replay(&mut deps, &mut |_| {})
             .unwrap()
@@ -2099,7 +2173,7 @@ mod tests {
         let mut sources = HashMap::new();
         let mut refs = HashMap::new();
         let mut deps = inert_deps(&engine, &mut ws, &mut sources, &mut refs);
-        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let brk = resumer.replay(&mut deps, &mut |_| {}).unwrap();
         assert!(brk.is_none(), "nothing to replay, no break: {brk:?}");
         assert!(
@@ -2126,7 +2200,7 @@ mod tests {
         // inert_deps pins temp_path to "."; a real materialize writes sandbox
         // files, so point the deps at a real temp dir instead.
         deps.temp_path = temp.path();
-        let mut resumer = Resumer::new(&cancel, &mut real, &recipe);
+        let mut resumer = Resumer::new(&cancel, &mut real, &recipe, &recipe.transcript);
         let brk = resumer.replay(&mut deps, &mut |_| {}).unwrap();
         assert!(brk.is_none(), "SELECT 1 replays cleanly: {brk:?}");
         assert!(
@@ -2152,13 +2226,51 @@ mod tests {
         let mut sources = HashMap::new();
         let mut refs = HashMap::new();
         let mut deps = inert_deps(&engine, &mut ws, &mut sources, &mut refs);
-        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let mut resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let err = resumer.replay(&mut deps, &mut |_| {}).unwrap_err();
         assert!(matches!(err, ResumeError::Cancelled), "got {err:?}");
         assert!(ws.get("result_1").is_none(), "materializer never ran");
     }
 
     // --- phase 4: rebuild_timeline ------------------------------------------
+
+    #[test]
+    fn rebuild_drops_a_materialized_turn_whose_whole_chain_was_gc_d() {
+        // Read-side GC drop (ADR-0041 exception): the write side persists the
+        // transcript row while recipe.turns omits the chain (pinned on the
+        // write side); rebuild must drop the turn from the timeline instead
+        // of rendering a Materialized card with no result. A Materialized
+        // turn with an empty promotions vec produces exactly that on-disk
+        // shape through recipe_with (no recipe.turns entry is recorded).
+        let gc_turn = RecipeTurn::without_audit(
+            "gc问",
+            RecipeOutcome::Materialized {
+                promotions: Vec::new(),
+                body: Some("答".into()),
+                assumption: None,
+            },
+        );
+        let recipe = recipe_with(
+            vec![materialized_turn("result_1", "SELECT 1"), gc_turn],
+            Some("people"),
+        );
+        assert_eq!(
+            recipe.turns.len(),
+            1,
+            "fixture sanity: the GC'd turn has no recipe.turns entry"
+        );
+        let mut ws = WorkingSet::default();
+        ws.register_result(result_descriptor("result_1"));
+        let cancel = Arc::new(CancelToken::new());
+        let mut fake = FakeMaterializer::new(Vec::new());
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
+        let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
+        assert_eq!(timeline.len(), 1, "GC'd turn dropped from the timeline");
+        let TimelineEntry::Turn { record, .. } = &timeline[0] else {
+            panic!("expected Turn, got {:?}", timeline[0])
+        };
+        assert_eq!(record.question, "q_result_1");
+    }
 
     #[test]
     fn rebuild_timeline_returns_full_history_when_no_break() {
@@ -2177,7 +2289,7 @@ mod tests {
         ws.register_result(result_descriptor("result_2"));
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
         assert_eq!(timeline.len(), 2);
         for entry in &timeline {
@@ -2199,7 +2311,7 @@ mod tests {
         // `body`, or a resumed conversation would silently lose its answer
         // text.
         let recipe = recipe_with(
-            vec![RecipeEntry::Turn(RecipeTurn::without_audit(
+            vec![RecipeTurn::without_audit(
                 "q",
                 RecipeOutcome::Materialized {
                     promotions: vec![RecipePromotion {
@@ -2211,14 +2323,14 @@ mod tests {
                     body: Some("## 报告\n\n统计完成。".into()),
                     assumption: None,
                 },
-            ))],
+            )],
             Some("people"),
         );
         let mut ws = WorkingSet::default();
         ws.register_result(result_descriptor("result_1"));
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
         let TimelineEntry::Turn { record, .. } = &timeline[0] else {
             panic!("expected Turn, got {:?}", timeline[0])
@@ -2248,11 +2360,11 @@ mod tests {
             path: "/sessions/abc/artifacts/report.pdf".into(),
             file_name: "report.pdf".into(),
         }];
-        let recipe = recipe_with(vec![RecipeEntry::Turn(turn)], None);
+        let recipe = recipe_with(vec![turn], None);
         let mut ws = WorkingSet::default();
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
         let TimelineEntry::Turn { record, .. } = &timeline[0] else {
             panic!("expected Turn, got {:?}", timeline[0])
@@ -2282,8 +2394,8 @@ mod tests {
             runtime: Option<RuntimeKind>,
             adapter_id: Option<&str>,
             adapter_display_name: Option<&str>,
-        ) -> RecipeEntry {
-            RecipeEntry::Turn(RecipeTurn::with_audit(
+        ) -> RecipeTurn {
+            RecipeTurn::with_audit(
                 "q",
                 RecipeOutcome::Textual {
                     text_kind: TextKind::Agent,
@@ -2298,7 +2410,7 @@ mod tests {
                     skills: Vec::new(),
                 },
                 TurnTimestamps::default(),
-            ))
+            )
         }
         let recipe = recipe_with(
             vec![
@@ -2317,7 +2429,7 @@ mod tests {
         let mut ws = WorkingSet::default();
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
         let runtimes: Vec<Option<TurnRuntime>> = timeline
             .iter()
@@ -2371,7 +2483,7 @@ mod tests {
         ws.register_result(result_descriptor("result_2"));
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let brk = ReplayBreak {
             reference_name: "result_2".into(),
             failure: TurnFailure::Execute {
@@ -2469,7 +2581,7 @@ mod tests {
         ws.register_result(result_descriptor("result_1"));
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let brk = ReplayBreak {
             reference_name: "result_2".into(),
             failure: TurnFailure::Execute {
@@ -2532,7 +2644,7 @@ mod tests {
         // placeholder carrying the stale anchor.
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
         let timeline = resumer.rebuild_timeline(&mut ws, None).unwrap();
         assert_eq!(timeline.len(), 2);
         let placeholder = ws
@@ -2560,8 +2672,8 @@ mod tests {
         ws.register_result(result_descriptor("result_1"));
         let cancel = Arc::new(CancelToken::new());
         let mut fake = FakeMaterializer::new(Vec::new());
-        let resumer = Resumer::new(&cancel, &mut fake, &recipe);
-        // "result_99" is absent from recipe.history -> invariant violation.
+        let resumer = Resumer::new(&cancel, &mut fake, &recipe, &recipe.transcript);
+        // "result_99" is absent from the transcript rows -> invariant violation.
         let brk = ReplayBreak {
             reference_name: "result_99".into(),
             failure: TurnFailure::Execute {

@@ -268,7 +268,6 @@ fn a_corrupt_companion_falls_back_to_full_replay_then_hits() {
 /// watermark even when the companion itself is intact.
 #[test]
 fn an_edited_chain_invalidates_the_watermark() {
-    use toptopduck_lib::persistence::recipe::{RecipeEntry, RecipeOutcome};
     use toptopduck_lib::persistence::{read_recipe, save_atomic};
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -276,11 +275,9 @@ fn an_edited_chain_invalidates_the_watermark() {
     let session = build_hit_session(&duck, &fixture("people.csv"));
     drop(session);
     let mut recipe = read_recipe(&duck).expect("read recipe");
-    for entry in &mut recipe.history {
-        if let RecipeEntry::Turn(t) = entry {
-            if let RecipeOutcome::Materialized { promotions, .. } = &mut t.outcome {
-                promotions[0].sql = format!("{} ", promotions[0].sql); // whitespace edits the chain
-            }
+    for turn in &mut recipe.turns {
+        if let Some(promotion) = turn.promotions.first_mut() {
+            promotion.sql = format!("{} ", promotion.sql); // whitespace edits the chain
         }
     }
     save_atomic(&duck, &recipe).expect("edit recipe");

@@ -2854,7 +2854,9 @@ pub async fn get_session_name(
 /// behavioral branch -- BlankName before canonicalize, the OpenConflict gate,
 /// and `release` on every post-acquire path -- lives here.
 fn rename_persisted_session_blocking(path: &Path, new_name: &str) -> Result<(), StoreCommandError> {
-    use crate::persistence::{canonicalize_recipe, read_recipe, release, save_atomic, try_acquire};
+    use crate::persistence::{
+        canonicalize_recipe, read_recipe_document, release, try_acquire, write_recipe_header,
+    };
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
         return Err(StoreCommandError::BlankName(RenameSessionError::EmptyName));
@@ -2867,10 +2869,16 @@ fn rename_persisted_session_blocking(path: &Path, new_name: &str) -> Result<(), 
         return Err(StoreCommandError::OpenConflict);
     }
     let outcome = (|| -> Result<(), StoreCommandError> {
-        let mut recipe =
-            read_recipe(path).map_err(|e| StoreCommandError::IoFailure(e.to_string()))?;
+        let doc =
+            read_recipe_document(path).map_err(|e| StoreCommandError::IoFailure(e.to_string()))?;
+        let mut recipe = doc.recipe;
         recipe.session_name = trimmed.to_string();
-        save_atomic(path, &recipe).map_err(|e| StoreCommandError::IoFailure(e.to_string()))
+        // ADR-0163 D4/D5: header-only edit -- a v8 document rewrites only
+        // recipe.json (no seq consumed, no transcript append); a pre-v8
+        // document lazily upgrades (migrated transcript atomically first,
+        // then recipe.json as v8).
+        write_recipe_header(path, &recipe, doc.legacy_transcript.as_deref())
+            .map_err(|e| StoreCommandError::IoFailure(e.to_string()))
     })();
     release(&canonical);
     outcome

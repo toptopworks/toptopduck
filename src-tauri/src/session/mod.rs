@@ -714,7 +714,7 @@ pub struct Session {
     source_notices: Vec<SourceNotice>,
     /// The session-INVOKED skill names (ADR-0119 Decision 4, issue #983): a
     /// live memoization of the timeline's turn-invocation fold
-    /// ([`crate::persistence::recipe::Recipe::invoked_skills`]) -- monotonic
+    /// (re-folded from the transcript at resume) -- monotonic
     /// by construction, nothing can un-invoke a past turn. Grown by
     /// `record_turn` (both actors' invocations land there) and re-folded at
     /// resume. The `read_skill_file` gate's eligibility base (its
@@ -751,6 +751,9 @@ pub(super) enum TimelineEntry {
     /// A source lifecycle event (ADR-0040): first-class timeline slot, not a turn.
     Source(SourceLifecycleEvent),
     /// A skill lifecycle event (ADR-0086): first-class timeline slot, not a turn.
+    /// Persistence stopped creating these entries in ADR-0163 D6 (v7 migration
+    /// drops them; full in-memory/IPC removal tracked by #1823).
+    #[allow(dead_code)]
     Skill(SkillLifecycleEvent),
     /// A workspace shared-dataset attach (ADR-0141 D9): recipe-round-trip slot
     /// (persist + resume restore); never a turn and never a rendered thread
@@ -852,9 +855,9 @@ impl TurnAudit {
     }
 
     /// The audit harvested from one persisted recipe turn (resume, ADR-0078):
-    /// a turn's trace + provenance round-trip verbatim from the recipe.json. Called
-    /// only for `RecipeEntry::Turn` -- source and skill lifecycle entries are
-    /// not turns and never produce a [`TurnAudit`].
+    /// a turn's trace + provenance round-trip verbatim from the transcript
+    /// turn row (`TranscriptEntry::Turn`) -- source / shared-attach entries
+    /// are not turns and never produce a [`TurnAudit`].
     fn from_recipe_turn(turn: &RecipeTurn) -> Self {
         Self {
             trace: turn.trace.clone(),
@@ -1721,6 +1724,17 @@ impl Session {
             .build_recipe(&self.working_set, &self.timeline, &self.runtime_facts)
     }
 
+    /// Build the session's effective transcript rows (committed +
+    /// projected-uncommitted; ADR-0163 D2/D4): the event-log half of the
+    /// persistence pair, mirroring [`Self::build_recipe`] for current state.
+    pub fn build_transcript(&self) -> Vec<crate::persistence::transcript::TranscriptLine> {
+        self.persister.build_transcript_lines(
+            &self.working_set,
+            &self.timeline,
+            &self.runtime_facts,
+        )
+    }
+
     /// Rewrite the recipe at the bound path (ADR-0034 atomic write). Facade
     /// delegate to [`RecipePersister::save_if_bound`](recipe_persister::RecipePersister::save_if_bound).
     /// Persist the recipe now (shared auto-write path). In addition to the
@@ -2057,6 +2071,7 @@ fn fold_skill_provenance(invocations: &[crate::model::SkillInvocation]) -> Vec<S
 #[cfg(test)]
 mod tests {
     use super::{clamp_settle, Session, TOOL_OUTPUT_DIR_NAME};
+    use crate::persistence::transcript::TranscriptEntry;
     use std::path::Path;
 
     use crate::model::{SourceKind, ThreadEntry, TurnFailure, TurnOutcome, TurnRuntime};
@@ -2064,7 +2079,6 @@ mod tests {
     use crate::provider::tool_calling::{ToolTurnMessage, ToolTurnReply, ToolUse};
     use crate::provider::ProviderError;
     use serde_json::json;
-    use tempfile::NamedTempFile;
 
     // Issue #617: the settle stamp reads the wall clock a second time after
     // the ask stamp, so a backward clock correction (NTP, a manual change)
@@ -2101,23 +2115,37 @@ mod tests {
         }])
     }
 
-    /// Find the first Materialized turn in a built recipe -- the shared
-    /// lookup the trace / provenance tests assert through (mirrors the
-    /// blackbox's helper of the same name).
+    /// Find the first Materialized turn row in a built transcript -- the
+    /// shared lookup the trace / provenance tests assert through (ADR-0163
+    /// moved the timeline to the transcript log).
     fn materialized_turn(
-        recipe: &crate::persistence::recipe::Recipe,
+        transcript: &[crate::persistence::transcript::TranscriptLine],
     ) -> &crate::persistence::recipe::RecipeTurn {
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-        recipe
-            .history
+        use crate::persistence::recipe::RecipeOutcome;
+        use crate::persistence::transcript::TranscriptEntry;
+        transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Materialized { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(t.outcome, RecipeOutcome::Materialized { .. }) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Materialized turn in history")
+            .expect("a Materialized turn in transcript")
+    }
+
+    /// Find the transcript turn row whose question matches.
+    fn turn_line<'a>(
+        transcript: &'a [crate::persistence::transcript::TranscriptLine],
+        question: &str,
+    ) -> &'a crate::persistence::transcript::TranscriptLine {
+        use crate::persistence::transcript::TranscriptEntry;
+        transcript
+            .iter()
+            .find(|line| matches!(&line.entry, TranscriptEntry::Turn(t) if t.question == question))
+            .unwrap_or_else(|| panic!("turn {question:?} in transcript"))
     }
 
     /// Ingest a one-row people.csv under a fresh tempdir with the scripted
@@ -2213,7 +2241,8 @@ mod tests {
             crate::persistence::RECIPE_FORMAT_VERSION
         );
         assert!(recipe.sources.is_empty(), "no sources");
-        assert!(recipe.history.is_empty(), "no turns/events");
+        assert!(recipe.turns.is_empty(), "no turns/events");
+        assert_eq!(recipe.last_seq, 0, "no committed transcript rows");
         assert!(recipe.session_name.is_empty(), "no name bound");
     }
 
@@ -2237,9 +2266,10 @@ mod tests {
             crate::persistence::RECIPE_FORMAT_VERSION
         );
         assert_eq!(recipe.session_name, "我的分析");
-        // Empty working set round-trips: no sources, no history.
+        // Empty working set round-trips: no sources, no turns.
         assert!(recipe.sources.is_empty());
-        assert!(recipe.history.is_empty());
+        assert!(recipe.turns.is_empty());
+        assert_eq!(recipe.last_seq, 0);
     }
 
     #[test]
@@ -2308,8 +2338,8 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("多少人");
 
-        let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
+        let transcript = session.build_transcript();
+        let turn = materialized_turn(&transcript);
         assert_eq!(turn.trace.len(), 1, "the loop's recorded single call");
         assert_eq!(turn.trace[0].calls[0].name, "materialize");
         assert_eq!(turn.trace[0].calls[0].operation_kind, OperationKind::Write);
@@ -2356,8 +2386,8 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("多少人");
 
-        let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
+        let transcript = session.build_transcript();
+        let turn = materialized_turn(&transcript);
         assert_eq!(
             turn.trace.len(),
             2,
@@ -2410,8 +2440,8 @@ mod tests {
             "the retry converges to a materialized turn"
         );
 
-        let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
+        let transcript = session.build_transcript();
+        let turn = materialized_turn(&transcript);
         assert_eq!(turn.trace.len(), 2, "the failed attempt is recorded too");
         assert!(
             !turn.trace[0].calls[0].success,
@@ -2519,8 +2549,6 @@ mod tests {
         // persists that call's trace entry too (the audit anchor for "how was
         // this answer produced"), not just Materialized turns. The record
         // seam retains the loop's trace for every outcome kind.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "看看数据",
             vec![
@@ -2531,17 +2559,21 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("看看数据");
 
-        let recipe = session.build_recipe();
-        let turn = recipe
-            .history
+        let transcript = session.build_transcript();
+        let turn = transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Textual { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(
+                        t.outcome,
+                        crate::persistence::recipe::RecipeOutcome::Textual { .. }
+                    ) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Textual turn in history");
+            .expect("a Textual turn in transcript");
         assert_eq!(turn.trace.len(), 1, "the explore call rode the turn");
         assert_eq!(turn.trace[0].calls[0].name, "explore");
     }
@@ -2555,8 +2587,6 @@ mod tests {
         //
         // Setup: two asks, cap=1. replace cascades result_1 stale; q2's
         // materialize trips the cap -> GC reclaims result_1 -> q1 dropped.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-
         let provider = FakeProvider::new()
             .scripted_tool_turn_seq(
                 "q1",
@@ -2631,26 +2661,22 @@ mod tests {
         );
 
         let recipe = session.build_recipe();
-        // q1 is gone: its sole promotion (result_1) was GC'd, so the turn
-        // cannot replay or render and is dropped from the recipe.
-        let q1_present = recipe
-            .history
-            .iter()
-            .any(|e| matches!(e, RecipeEntry::Turn(t) if t.question == "q1"));
-        assert!(!q1_present, "q1 dropped -- every promotion was GC'd");
-        // q2 survives: its promotion (result_2) is still active.
-        let q2 = recipe
-            .history
-            .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if t.question == "q2" => Some(t),
-                _ => None,
-            })
-            .expect("q2 retained -- result_2 is active");
+        let transcript = session.build_transcript();
+        // q1's sole promotion (result_1) was GC'd: its turn row stays in the
+        // append-only log, but recipe.json records no promotion chain for it,
+        // so resume drops it from the rebuilt timeline.
+        let q1_seq = turn_line(&transcript, "q1").seq;
         assert!(
-            matches!(q2.outcome, RecipeOutcome::Materialized { .. }),
-            "q2 is a Materialized turn"
+            recipe.promotions_for_turn(q1_seq).is_none(),
+            "q1 dropped -- every promotion was GC'd"
         );
+        // q2 survives: its promotion (result_2) is still active.
+        let q2_seq = turn_line(&transcript, "q2").seq;
+        let q2_promotions = recipe
+            .promotions_for_turn(q2_seq)
+            .expect("q2 retained -- result_2 is active");
+        assert_eq!(q2_promotions.len(), 1);
+        assert_eq!(q2_promotions[0].reference_name, "result_2");
     }
 
     #[test]
@@ -2663,8 +2689,6 @@ mod tests {
         // cascades both stale. q2 materializes result_3 -> count 3 > cap 2
         // -> GC reclaims only the oldest stale (result_1). q1 stays with
         // result_2 (stale) surviving.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-
         let provider = FakeProvider::new()
             .scripted_tool_turn_seq(
                 "q1",
@@ -2723,33 +2747,28 @@ mod tests {
         );
 
         let recipe = session.build_recipe();
+        let transcript = session.build_transcript();
         // q1 survives: result_2 (stale) is still registered, so the turn has
-        // one surviving promotion and is retained.
-        let q1 = recipe
-            .history
-            .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if t.question == "q1" => Some(t),
-                _ => None,
-            })
+        // one surviving promotion chain and is retained.
+        let q1_seq = turn_line(&transcript, "q1").seq;
+        let q1_promotions = recipe
+            .promotions_for_turn(q1_seq)
             .expect("q1 retained -- result_2 survived GC");
-        let surviving: Vec<&String> = match &q1.outcome {
-            RecipeOutcome::Materialized { promotions, .. } => {
-                promotions.iter().map(|p| &p.reference_name).collect()
-            }
-            other => panic!("expected q1 Materialized, got {other:?}"),
-        };
+        let surviving: Vec<&str> = q1_promotions
+            .iter()
+            .map(|p| p.reference_name.as_str())
+            .collect();
         assert_eq!(
             surviving,
-            vec![&"result_2".to_string()],
+            vec!["result_2"],
             "q1 keeps only result_2 (result_1 was GC'd)"
         );
         // q2 survives: result_3 is active.
-        let q2_present = recipe
-            .history
-            .iter()
-            .any(|e| matches!(e, RecipeEntry::Turn(t) if t.question == "q2"));
-        assert!(q2_present, "q2 retained -- result_3 is active");
+        let q2_seq = turn_line(&transcript, "q2").seq;
+        let q2_promotions = recipe
+            .promotions_for_turn(q2_seq)
+            .expect("q2 retained -- result_3 is active");
+        assert_eq!(q2_promotions[0].reference_name, "result_3");
     }
 
     #[test]
@@ -2760,7 +2779,7 @@ mod tests {
         // explore call (trace.len() == 1); this test pins the zero-call case
         // -- the empty-trace half of the audit-routing contract. The built-in
         // loop still ran (it answered), so provenance records BuiltIn.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome, RuntimeKind};
+        use crate::persistence::recipe::RuntimeKind;
 
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "你好",
@@ -2769,17 +2788,21 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("你好");
 
-        let recipe = session.build_recipe();
-        let turn = recipe
-            .history
+        let transcript = session.build_transcript();
+        let turn = transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Textual { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(
+                        t.outcome,
+                        crate::persistence::recipe::RecipeOutcome::Textual { .. }
+                    ) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Textual turn in history");
+            .expect("a Textual turn in transcript");
         assert!(
             turn.trace.is_empty(),
             "a no-tool turn carries an empty trace"
@@ -2805,8 +2828,8 @@ mod tests {
         use crate::approval::OperationKind;
         use crate::model::{TextKind, TurnOutcome, TurnRecord};
         use crate::persistence::recipe::{
-            RecipeEntry, RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RecipeTurn,
-            RuntimeKind, TurnProvenance as PersistedTurnProvenance, TurnTimestamps,
+            RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RecipeTurn, RuntimeKind,
+            TurnProvenance as PersistedTurnProvenance, TurnTimestamps,
         };
 
         // A recipe turn carrying data that must survive the round-trip.
@@ -2883,15 +2906,14 @@ mod tests {
             preserved: None,
         });
 
-        let recipe = session.build_recipe();
-        let turn = recipe
-            .history
+        let transcript = session.build_transcript();
+        let turn = transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) => Some(t),
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t) => Some(t),
                 _ => None,
             })
-            .expect("a turn in history");
+            .expect("a turn in transcript");
         assert_eq!(
             turn.trace,
             vec![RecipeTraceRound {
@@ -2916,7 +2938,7 @@ mod tests {
         // the kind and never an id.
         use super::PersistedTurnProvenance;
         use super::TimelineEntry;
-        use crate::persistence::recipe::{LastRuntime, RecipeEntry, RuntimeKind};
+        use crate::persistence::recipe::{LastRuntime, RuntimeKind};
 
         fn textual(body: &str) -> TurnOutcome {
             TurnOutcome::Textual {
@@ -3007,8 +3029,9 @@ mod tests {
         );
         // And the projection round-trips both into the recipe.json recipe shape.
         let recipe = session.build_recipe();
-        let mut turns = recipe.history.iter().filter_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t.provenance.clone()),
+        let transcript = session.build_transcript();
+        let mut turns = transcript.iter().filter_map(|line| match &line.entry {
+            TranscriptEntry::Turn(t) => Some(t.provenance.clone()),
             _ => None,
         });
         assert_eq!(
@@ -3307,19 +3330,13 @@ mod tests {
             !duck_dir.path().join("artifacts").exists(),
             "no materialization directory is ever created"
         );
-        // And the recipe persisted the same in-place manifest (the
-        // `recipe.json` is the reopen path).
-        let recipe = session.build_recipe();
-        let persisted = recipe
-            .history
-            .iter()
-            .find_map(|e| match e {
-                crate::persistence::recipe::RecipeEntry::Turn(t) if t.question == "生成网页" => {
-                    Some(t.artifacts.clone())
-                }
-                _ => None,
-            })
-            .expect("the persisted turn");
+        // And the transcript persisted the same in-place manifest (the
+        // `recipe.json` + `transcript.jsonl` pair is the reopen path).
+        let transcript = session.build_transcript();
+        let persisted = match &turn_line(&transcript, "生成网页").entry {
+            TranscriptEntry::Turn(t) => t.artifacts.clone(),
+            other => panic!("expected Turn row, got {other:?}"),
+        };
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].path, entry.artifacts[0].path);
     }
@@ -3599,15 +3616,15 @@ mod tests {
         assert!(name.ends_with('…'));
     }
 
-    /// Bind a session to a temp recipe.json file so record_turn's persist path is
-    /// Some. Returns (session, _recipe_file) — the caller holds the guard.
-    fn session_with_recipe(name: &str) -> (Session, NamedTempFile) {
-        let duck = NamedTempFile::new().expect("temp recipe.json");
+    /// Bind a session to a temp-dir recipe.json so record_turn's persist path
+    /// is Some. Returns (session, _dir) — the caller holds the guard so the
+    /// session's `recipe.json` + `transcript.jsonl` pair stays alive.
+    fn session_with_recipe(name: &str) -> (Session, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let duck = dir.path().join("recipe.json");
         let mut session = Session::new().expect("session");
-        session
-            .bind_recipe(duck.path().to_path_buf(), name.to_string())
-            .expect("bind");
-        (session, duck)
+        session.bind_recipe(duck, name.to_string()).expect("bind");
+        (session, dir)
     }
 
     #[test]
@@ -4077,13 +4094,15 @@ mod tests {
             "no dead-file copy is minted under assets/"
         );
         let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
-        let promoted_sql = match &turn.outcome {
-            crate::persistence::recipe::RecipeOutcome::Materialized { promotions, .. } => {
-                promotions[0].sql.clone()
-            }
-            other => panic!("recorded outcome must be Materialized, got {other:?}"),
-        };
+        let transcript = session.build_transcript();
+        assert!(
+            matches!(
+                materialized_turn(&transcript).outcome,
+                crate::persistence::recipe::RecipeOutcome::Materialized { .. }
+            ),
+            "the transcript turn is Materialized"
+        );
+        let promoted_sql = recipe.turns[0].promotions[0].sql.clone();
         assert_eq!(
             promoted_sql,
             format!(
@@ -4164,17 +4183,17 @@ mod tests {
             "the attach lands a timeline entry at settle"
         );
 
-        // The recipe carries the event in history and keeps the shared
+        // The transcript carries the event and the recipe keeps the shared
         // source out of recipe.sources (resume re-attaches from the store,
         // it never re-reads the original CSV path).
         let recipe = session.build_recipe();
+        let transcript = session.build_transcript();
         assert!(
-            recipe.history.iter().any(|e| matches!(
-                e,
-                crate::persistence::recipe::RecipeEntry::SharedAttach(ev)
-                    if ev.reference_name == "people"
+            transcript.iter().any(|line| matches!(
+                &line.entry,
+                TranscriptEntry::SharedAttach(ev) if ev.reference_name == "people"
             )),
-            "the event rides the persisted history"
+            "the event rides the persisted transcript"
         );
         assert!(
             recipe.sources.iter().all(|s| s.reference_name != "people"),

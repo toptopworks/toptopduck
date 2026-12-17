@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::Workbook;
 use serde_json::json;
-use toptopduck_lib::persistence::recipe::{RecipeEntry, RecipeOutcome};
 use toptopduck_lib::provider::tool_calling::{
     ToolTurnMessage, ToolTurnReply, ToolTurnRequest, ToolUse,
 };
@@ -1323,18 +1322,11 @@ fn discard_result_soft_invalidates_self_and_downstream() {
     // (`discard_survives_the_restart_boundary`).
     let recipe = session.build_recipe();
     let promotion = recipe
-        .history
+        .turns
         .iter()
-        .find_map(|entry| match entry {
-            RecipeEntry::Turn(turn) => match &turn.outcome {
-                RecipeOutcome::Materialized { promotions, .. } => {
-                    promotions.iter().find(|p| p.reference_name == "result_1")
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("result_1's promotion is in the recipe");
+        .flat_map(|turn| turn.promotions.iter())
+        .find(|p| p.reference_name == "result_1")
+        .expect("result_1's promotion is in recipe.turns");
     assert_eq!(
         promotion.stale.as_ref().map(|a| a.reason),
         Some(StaleReason::Discarded),

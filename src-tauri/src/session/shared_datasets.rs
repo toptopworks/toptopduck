@@ -464,7 +464,7 @@ impl super::Session {
     /// place under the held name.
     pub(super) fn restore_shared_attaches(
         &mut self,
-        history: &[crate::persistence::recipe::RecipeEntry],
+        transcript: &[crate::persistence::transcript::TranscriptLine],
     ) {
         let Some(workspace) = self.runtime_facts.workspace.clone() else {
             return;
@@ -481,10 +481,10 @@ impl super::Session {
         };
         let entry_by_name = |n: &str| entries.iter().find(|e| e.reference_name == n);
         let snapshot_dir = self.snapshot_dir();
-        let events: Vec<&SharedAttachEvent> = history
+        let events: Vec<&SharedAttachEvent> = transcript
             .iter()
-            .filter_map(|e| match e {
-                crate::persistence::recipe::RecipeEntry::SharedAttach(ev) => Some(ev),
+            .filter_map(|line| match &line.entry {
+                crate::persistence::transcript::TranscriptEntry::SharedAttach(ev) => Some(ev),
                 _ => None,
             })
             .collect();
@@ -589,6 +589,12 @@ impl super::Session {
 
 #[cfg(test)]
 mod tests {
+    use crate::persistence::transcript::{TranscriptEntry, TranscriptLine};
+
+    fn shared_attach(ev: SharedAttachEvent) -> TranscriptLine {
+        TranscriptLine::new(1, None, TranscriptEntry::SharedAttach(ev))
+    }
+
     use super::*;
 
     fn ws() -> (tempfile::TempDir, tempfile::TempDir) {
@@ -946,7 +952,7 @@ mod tests {
         ))
         .expect("session");
         session.set_workspace(std::fs::canonicalize(workspace.path()).expect("canonical"));
-        let matched = crate::persistence::recipe::RecipeEntry::SharedAttach(SharedAttachEvent {
+        let matched = shared_attach(SharedAttachEvent {
             reference_name: "people".into(),
             entry_name: "people".into(),
             fingerprint: entry.fingerprint,
@@ -954,7 +960,7 @@ mod tests {
         session.restore_shared_attaches(&[matched]);
         assert!(session.list().iter().any(|d| d.reference_name == "people"));
 
-        let mismatched = crate::persistence::recipe::RecipeEntry::SharedAttach(SharedAttachEvent {
+        let mismatched = shared_attach(SharedAttachEvent {
             reference_name: "orders".into(),
             entry_name: "orders".into(),
             fingerprint: "deadbeef".into(),
@@ -975,12 +981,11 @@ mod tests {
         let sales = sales_src.path().join("sales.csv");
         std::fs::write(&sales, "sku,n\nA,1\n").expect("write sales");
         datasets::add(workspace.path(), &sales).expect("add sales");
-        let live_mismatch =
-            crate::persistence::recipe::RecipeEntry::SharedAttach(SharedAttachEvent {
-                reference_name: "sales".into(),
-                entry_name: "sales".into(),
-                fingerprint: "deadbeef".into(),
-            });
+        let live_mismatch = shared_attach(SharedAttachEvent {
+            reference_name: "sales".into(),
+            entry_name: "sales".into(),
+            fingerprint: "deadbeef".into(),
+        });
         session.restore_shared_attaches(&[live_mismatch]);
         let sales_list = session.list();
         let sales_descriptor = sales_list
@@ -1018,13 +1023,11 @@ mod tests {
         session
             .working_set
             .register(attached_descriptor("base", &entry, None));
-        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
-            SharedAttachEvent {
-                reference_name: "people".into(),
-                entry_name: "people".into(),
-                fingerprint: entry.fingerprint.clone(),
-            },
-        )]);
+        session.restore_shared_attaches(&[shared_attach(SharedAttachEvent {
+            reference_name: "people".into(),
+            entry_name: "people".into(),
+            fingerprint: entry.fingerprint.clone(),
+        })]);
         let list = session.list();
         assert_eq!(
             list.iter().filter(|d| d.reference_name == "people").count(),
@@ -1039,13 +1042,11 @@ mod tests {
         );
         // A mismatch over the (now attached) name: the stale anchor lands in
         // place, still exactly one row.
-        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
-            SharedAttachEvent {
-                reference_name: "people".into(),
-                entry_name: "people".into(),
-                fingerprint: "deadbeef".into(),
-            },
-        )]);
+        session.restore_shared_attaches(&[shared_attach(SharedAttachEvent {
+            reference_name: "people".into(),
+            entry_name: "people".into(),
+            fingerprint: "deadbeef".into(),
+        })]);
         let list = session.list();
         assert_eq!(
             list.iter().filter(|d| d.reference_name == "people").count(),
@@ -1063,13 +1064,11 @@ mod tests {
         // stale anchor replaces in place, still exactly one row.
         let store = datasets::entry_file(workspace.path(), &entry).expect("store path");
         std::fs::remove_file(&store).expect("drop the store file");
-        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
-            SharedAttachEvent {
-                reference_name: "people".into(),
-                entry_name: "people".into(),
-                fingerprint: entry.fingerprint.clone(),
-            },
-        )]);
+        session.restore_shared_attaches(&[shared_attach(SharedAttachEvent {
+            reference_name: "people".into(),
+            entry_name: "people".into(),
+            fingerprint: entry.fingerprint.clone(),
+        })]);
         let list = session.list();
         assert_eq!(
             list.iter().filter(|d| d.reference_name == "people").count(),
@@ -1085,13 +1084,11 @@ mod tests {
         // The gone-entry arm over a held name: the manifest entry deleted --
         // the Deleted anchor replaces in place, still exactly one row.
         datasets::remove(workspace.path(), "people").expect("remove the entry");
-        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
-            SharedAttachEvent {
-                reference_name: "people".into(),
-                entry_name: "people".into(),
-                fingerprint: entry.fingerprint.clone(),
-            },
-        )]);
+        session.restore_shared_attaches(&[shared_attach(SharedAttachEvent {
+            reference_name: "people".into(),
+            entry_name: "people".into(),
+            fingerprint: entry.fingerprint.clone(),
+        })]);
         let list = session.list();
         assert_eq!(
             list.iter().filter(|d| d.reference_name == "people").count(),
@@ -1124,7 +1121,7 @@ mod tests {
         .expect("session");
         session.set_workspace(std::fs::canonicalize(workspace.path()).expect("canonical"));
         let event = |fingerprint: String| {
-            crate::persistence::recipe::RecipeEntry::SharedAttach(SharedAttachEvent {
+            shared_attach(SharedAttachEvent {
                 reference_name: "people".into(),
                 entry_name: "people".into(),
                 fingerprint,
@@ -1164,13 +1161,11 @@ mod tests {
             cards[0].sql_ref
         );
 
-        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
-            SharedAttachEvent {
-                reference_name: "people".into(),
-                entry_name: "people".into(),
-                fingerprint: entry.fingerprint,
-            },
-        )]);
+        session.restore_shared_attaches(&[shared_attach(SharedAttachEvent {
+            reference_name: "people".into(),
+            entry_name: "people".into(),
+            fingerprint: entry.fingerprint,
+        })]);
         let cards = session.shared_cards();
         assert!(cards.is_empty(), "attached entries ride the working set");
     }
@@ -1211,13 +1206,11 @@ mod tests {
         ))
         .expect("session");
         session.set_workspace(std::fs::canonicalize(workspace.path()).expect("canonical"));
-        session.restore_shared_attaches(&[crate::persistence::recipe::RecipeEntry::SharedAttach(
-            SharedAttachEvent {
-                reference_name: "people".into(),
-                entry_name: "people".into(),
-                fingerprint: entry.fingerprint,
-            },
-        )]);
+        session.restore_shared_attaches(&[shared_attach(SharedAttachEvent {
+            reference_name: "people".into(),
+            entry_name: "people".into(),
+            fingerprint: entry.fingerprint,
+        })]);
         datasets::rename(workspace.path(), "people", "Folks").expect("rename");
         let cards = session.shared_cards();
         assert!(cards.is_empty(), "still attached, no card");

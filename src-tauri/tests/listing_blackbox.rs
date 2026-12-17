@@ -17,8 +17,8 @@
 
 use toptopduck_lib::persistence::recipe::RecipePromotion;
 use toptopduck_lib::persistence::{
-    list_session_metadata, save_atomic, Recipe, RecipeEntry, RecipeOutcome, RecipePath, RecipeTurn,
-    SourceRef, RECIPE_FORMAT_VERSION,
+    list_session_metadata, save_atomic, Recipe, RecipePath, RecipeTurnPromotions, SourceRef,
+    RECIPE_FORMAT_VERSION,
 };
 use toptopduck_lib::{RectifyProvenance, SourceKind};
 
@@ -39,21 +39,18 @@ fn write_recipe(dir: &std::path::Path, file: &str, session_name: &str, src: &str
     let recipe = Recipe::build(
         session_name.into(),
         vec![source],
-        vec![RecipeEntry::Turn(RecipeTurn::without_audit(
-            "q",
-            RecipeOutcome::Materialized {
-                promotions: vec![RecipePromotion {
-                    reference_name: "result_1".into(),
-                    display_name: "result_1".into(),
-                    sql: "SELECT 1".into(),
-                    stale: None,
-                }],
-                body: None,
-                assumption: None,
-            },
-        ))],
+        vec![RecipeTurnPromotions {
+            turn_seq: 1,
+            promotions: vec![RecipePromotion {
+                reference_name: "result_1".into(),
+                display_name: "result_1".into(),
+                sql: "SELECT 1".into(),
+                stale: None,
+            }],
+        }],
     )
-    .expect("build");
+    .expect("build")
+    .with_last_seq(1);
     let path = dir.join(file);
     save_atomic(&path, &recipe).expect("save");
     path.to_string_lossy().into_owned()

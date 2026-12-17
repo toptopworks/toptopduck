@@ -25,7 +25,8 @@ use toptopduck_lib::cli_tools::config::{
 };
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::model::{SkillLifecycleActor, SkillProvenance, TurnPhase};
-use toptopduck_lib::persistence::recipe::{RecipeEntry, RuntimeKind};
+use toptopduck_lib::persistence::recipe::{RecipeTurn, RuntimeKind};
+use toptopduck_lib::persistence::transcript::TranscriptEntry;
 use toptopduck_lib::runtime::acp::adapter::{AdapterId, AdapterSpec};
 use toptopduck_lib::skills::{resolve_prompt_fragments, SkillPromptFragment};
 use toptopduck_lib::util::sha256_hex;
@@ -33,6 +34,19 @@ use toptopduck_lib::{
     ApprovalRequestBody, ApprovalResponse, ApprovalSink, ApprovalState, Session, TurnFailure,
     TurnInputs, TurnOutcome,
 };
+
+/// Last persisted turn row from the session's transcript projection (ADR-0163).
+fn last_persisted_turn(session: &Session) -> RecipeTurn {
+    session
+        .build_transcript()
+        .iter()
+        .rev()
+        .find_map(|line| match &line.entry {
+            TranscriptEntry::Turn(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("at least one turn in the transcript")
+}
 
 /// The fake-CLI adapter: the fixture binary (named `acp-fake-cli`) driven with
 /// no argv prefix -- it reads its scenario from `ACP_FAKE_SCENARIO`. A bespoke
@@ -320,16 +334,7 @@ fn external_gateway_renamed_call_settles_to_one_authoritative_row() {
         }
         other => panic!("gateway_rename must complete Textual, got {other:?}"),
     }
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     let rows: Vec<_> = last_turn
         .trace
         .iter()
@@ -485,16 +490,7 @@ fn external_cli_tool_call_routes_through_the_gateway() {
     // and the merge de-duplicates them at the wiring level -- a wiring
     // regression in the merge's echo accounting would persist two
     // rows for one call and fail this count.
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     let cli_rows: Vec<_> = last_turn
         .trace
         .iter()
@@ -799,16 +795,7 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
         "got {outcome:?}"
     );
 
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     // Two records through ONE channel: the user's submit-time
     // materialization, then the agent's mid-turn invoke_skill the gateway
     // served. The count and the actor assertions fail together under a
@@ -895,16 +882,7 @@ fn external_turn_records_invocation_set_provenance() {
         "got {outcome:?}"
     );
 
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     assert_eq!(
         last_turn.provenance.skills,
         vec![SkillProvenance {
@@ -1017,16 +995,7 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
         "got {outcome:?}"
     );
 
-    let recipe = resumed.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&resumed);
     assert!(
         last_turn.provenance.skills.is_empty(),
         "a resumed external turn with no invocations records no skill bodies"
