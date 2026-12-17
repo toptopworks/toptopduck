@@ -1,7 +1,7 @@
 //! Append-only session event log `transcript.jsonl` (ADR-0163 D2/D4).
 //!
 //! Each line is a self-describing event object:
-//! `{"seq": u64, "ts": Option<u64>, "entry": "Turn"|"Source"|"SharedAttach", "data": {...}}`
+//! `{"seq": u64, "ts": Option<u64>, "entry": "Turn"|"Source"|"SharedAttach"|"Discard", "data": {...}}`
 //! -- the existing adjacently-tagged PascalCase convention, `seq` monotonic
 //! from 1, and `ts` the write-time Unix ms (omitted when absent, e.g. v7
 //! migrated rows honest-degrade to `None`). There is no header, footer or
@@ -30,7 +30,7 @@ use serde::de::Error as DeError;
 use serde::ser::Error as SerError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::model::{SharedAttachEvent, SourceLifecycleEvent};
+use crate::model::{DiscardEvent, SharedAttachEvent, SourceLifecycleEvent};
 use crate::persistence::io::{write_str_atomic, WritePerms};
 use crate::persistence::recipe::{RecipeOutcome, RecipeTurn};
 
@@ -54,6 +54,7 @@ pub enum TranscriptEntry {
     Turn(RecipeTurn),
     Source(SourceLifecycleEvent),
     SharedAttach(SharedAttachEvent),
+    Discard(DiscardEvent),
 }
 
 impl Serialize for TranscriptEntry {
@@ -72,6 +73,7 @@ impl Serialize for TranscriptEntry {
             Turn(RecipeTurn),
             Source(&'a SourceLifecycleEvent),
             SharedAttach(&'a SharedAttachEvent),
+            Discard(&'a DiscardEvent),
         }
         match self {
             Self::Turn(turn) => {
@@ -83,6 +85,7 @@ impl Serialize for TranscriptEntry {
             }
             Self::Source(ev) => Wire::Source(ev).serialize(serializer),
             Self::SharedAttach(ev) => Wire::SharedAttach(ev).serialize(serializer),
+            Self::Discard(ev) => Wire::Discard(ev).serialize(serializer),
         }
     }
 }
@@ -388,6 +391,7 @@ mod tests {
             kind: SourceLifecycleKind::Added,
             reference_name: name.into(),
             display_name: name.into(),
+            source: None,
         })
     }
 
@@ -600,6 +604,25 @@ mod tests {
             Err(TranscriptError::Missing(_)) => {}
             other => panic!("expected missing error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn discard_line_uses_the_adjacently_tagged_shape_and_round_trips() {
+        let line = TranscriptLine::new(
+            3,
+            Some(9),
+            TranscriptEntry::Discard(DiscardEvent {
+                reference_name: "result_1".into(),
+                display_name: "结果一".into(),
+            }),
+        );
+        let value = serde_json::to_value(&line).expect("serialize");
+        assert_eq!(value["seq"], 3);
+        assert_eq!(value["entry"], "Discard");
+        assert_eq!(value["data"]["reference_name"], "result_1");
+        assert_eq!(value["data"]["display_name"], "结果一");
+        let back: TranscriptLine = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back, line);
     }
 
     #[test]

@@ -200,6 +200,7 @@ mod tests {
                 reference_name: "people".into(),
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
+                at_seq: None,
             }),
             source_kind: SourceKind::File,
         });

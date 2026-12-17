@@ -277,6 +277,7 @@ pub(crate) fn resolve_refs(
                     reference_name: record.entry_name.clone(),
                     display_name: record.entry_name.clone(),
                     reason: StaleReason::Deleted,
+                    at_seq: None,
                 };
                 let reach = working_set.retire_shared_source(&name, anchor);
                 log::info!(
@@ -309,6 +310,7 @@ pub(crate) fn resolve_refs(
                     reference_name: record.entry_name.clone(),
                     display_name: record.entry_name.clone(),
                     reason: StaleReason::Replaced,
+                    at_seq: None,
                 };
                 working_set.retire_shared_source(&name, anchor);
                 // retire marked the fresh descriptor stale -- undo that half:
@@ -539,6 +541,7 @@ impl super::Session {
                             reference_name: entry.reference_name.clone(),
                             display_name: entry.display_name.clone(),
                             reason: StaleReason::Replaced,
+                            at_seq: None,
                         };
                         land_descriptor(
                             &mut self.working_set,
@@ -558,6 +561,7 @@ impl super::Session {
                         } else {
                             StaleReason::Replaced
                         },
+                        at_seq: None,
                     };
                     land_descriptor(
                         &mut self.working_set,

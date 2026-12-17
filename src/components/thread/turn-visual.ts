@@ -228,8 +228,9 @@ export function findMentionedDataset(
 // invalidating event follows the turn; "nearest one" resolves same-source
 // repeated lifecycles. No event_id is stored (ADR-0047 YAGNI) -- the match is
 // derived from the existing thread. A discard (issue #1712) is NOT a source
-// event and appends no lifecycle entry, so it has no jump target by
-// construction. For the source-event reasons the anchor compares to
+// event -- it appends a non-rendered Discard transcript event (ADR-0163
+// D3/D8), so it has no source marker / jump target by construction. For the
+// source-event reasons the anchor compares to
 // entry.data.kind directly. Returns null when no event follows (resume /
 // stale-map inconsistency / discard); the caller renders the chip disabled
 // then.

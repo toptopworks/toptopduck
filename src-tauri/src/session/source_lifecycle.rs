@@ -28,9 +28,9 @@ use std::path::{Path, PathBuf};
 use crate::ingest;
 use crate::ingest::schema::{attach_sql, quote_ident};
 use crate::model::{
-    DatasetDescriptor, DeleteImpactEntry, DiscardImpactPreview, DiscardResultError, LoadError,
-    LoadOutcome, RectifyProvenance, RemoveSourceError, SourceKind, SourceLifecycleEvent,
-    SourceLifecycleKind, StaleAnchor, StaleReason,
+    DatasetDescriptor, DeleteImpactEntry, DiscardEvent, DiscardImpactPreview, DiscardResultError,
+    LoadError, LoadOutcome, RectifyProvenance, RemoveSourceError, SourceKind, SourceLifecycleEvent,
+    SourceLifecycleKind, SourceRef, StaleAnchor, StaleReason,
 };
 use crate::turn_window;
 
@@ -73,7 +73,7 @@ impl super::Session {
             return Err(RemoveSourceError::Materialized(reference_name.to_string()));
         }
 
-        self.commit_removal(reference_name, &descriptor.display_name);
+        self.commit_removal(&descriptor);
         Ok(())
     }
 
@@ -81,10 +81,13 @@ impl super::Session {
     /// the result and its transitive downstream results. The descriptor stays
     /// registered (the history row and the detail face remain), the physical
     /// table is not dropped, and no source lifecycle event is appended --
-    /// discard is not a source event. Because the result is still in the
-    /// `results` set and now stale, ADR-0013's GC may reclaim it later;
-    /// meanwhile `resolve_readable` refuses it as a tool target and
-    /// `stale_results` keeps it out of the LLM window.
+    /// discard is not a source event. Since ADR-0163 D3/D8 the discard itself
+    /// IS recorded: a non-rendered `Discard` transcript event takes the next
+    /// `seq` (through the unified commit protocol), and the discarded result +
+    /// transitive downstream carry that `seq` as their stale anchor's `at_seq`.
+    /// Because the result is still in the `results` set and now stale,
+    /// ADR-0013's GC may reclaim it later; meanwhile `resolve_readable` refuses
+    /// it as a tool target and `stale_results` keeps it out of the LLM window.
     pub fn discard_result(&mut self, reference_name: &str) -> Result<(), DiscardResultError> {
         let Some(descriptor) = self.working_set.get(reference_name).cloned() else {
             return Err(DiscardResultError::NotFound(reference_name.to_string()));
@@ -95,15 +98,28 @@ impl super::Session {
             ));
         }
 
+        // The Discard event lands first: it occupies the next transcript seq,
+        // and the cascade anchors point at it (ADR-0163 D3/D8).
+        let seq = self.persister.next_seq_after(&self.timeline);
+        self.timeline
+            .push(super::TimelineEntry::Discard(DiscardEvent {
+                reference_name: reference_name.to_string(),
+                display_name: descriptor.display_name.clone(),
+            }));
         let newly_stale = self.working_set.discard_result(
             reference_name,
             StaleAnchor {
                 reference_name: reference_name.to_string(),
                 display_name: descriptor.display_name.clone(),
                 reason: StaleReason::Discarded,
+                at_seq: Some(seq),
             },
         );
         if newly_stale.is_empty() {
+            // Nothing live to invalidate (already stale, no live downstream):
+            // roll back the uncommitted event so a repeated discard stays a
+            // no-op.
+            self.timeline.pop();
             return Ok(());
         }
         log::info!(
@@ -111,11 +127,10 @@ impl super::Session {
             "弃用结果「{reference_name}」级联失效：{}",
             newly_stale.join(", ")
         );
-        // Persist the stale anchors now (ADR-0034 atomic recipe write): a
-        // discard is a working-set mutation even though it is not a source
-        // event, and the recipe's promotion records read `stale` from the live
-        // descriptor. Without this write, a discard followed by a close would
-        // come back live on resume.
+        // Persist the Discard event + the stale anchors through the unified
+        // commit protocol (transcript append, then recipe rewrite): the recipe
+        // promotion records read `stale` from the live descriptor. Without this
+        // write, a discard followed by a close would come back live on resume.
         self.persist_if_bound();
         Ok(())
     }
@@ -162,18 +177,27 @@ impl super::Session {
     /// session temp dir is wiped on drop. The session Mutex serializes this
     /// against an in-flight turn; the frontend's shared `loading` flag adds the
     /// ADR-0040 execution-window UX guard, so no in-flight guard is needed here.
-    fn commit_removal(&mut self, reference_name: &str, display_name: &str) {
+    fn commit_removal(&mut self, descriptor: &DatasetDescriptor) {
+        let reference_name = descriptor.reference_name.as_str();
+        let display_name = descriptor.display_name.as_str();
+        // The Deleted event occupies the next transcript seq; capture its
+        // source spec BEFORE the snapshot release retires the reader entry
+        // (ADR-0163 D3/D8).
+        let seq = self.persister.next_seq_after(&self.timeline);
+        let source = self.persister.source_ref_for(descriptor);
         // Cascade stale (issue #40, ADR-0013/0025/0040): before the source
         // leaves the working set, transitively mark every result_N downstream
         // of it (direct + via chained results) as stale, each carrying this
-        // Deleted event's identity as its traceability anchor. Stale results
-        // stay registered (visible) -- only the source is removed below.
+        // Deleted event's identity + seq as its traceability anchor. Stale
+        // results stay registered (visible) -- only the source is removed
+        // below.
         let newly_stale = self.working_set.cascade_stale(
             reference_name,
             StaleAnchor {
                 reference_name: reference_name.to_string(),
                 display_name: display_name.to_string(),
                 reason: StaleReason::Deleted,
+                at_seq: Some(seq),
             },
         );
         if !newly_stale.is_empty() {
@@ -190,9 +214,9 @@ impl super::Session {
         // dir is wiped on drop.
         self.release_snapshot(reference_name);
 
-        // Append the Deleted event. The display label was captured by the
-        // caller, so the event still names what was removed.
-        self.append_source_event(SourceLifecycleKind::Deleted, reference_name, display_name);
+        // Append the Deleted event. The descriptor still carries the display
+        // label, so the event names what was removed.
+        self.append_source_event(SourceLifecycleKind::Deleted, source);
     }
 
     /// Re-upload a file onto an existing dataset's reference name (ADR-0042,
@@ -410,13 +434,16 @@ impl super::Session {
         // over), so the cascade keys correctly; a result already stale keeps
         // its first anchor (ADR-0041 终局死轮). Mirrors `commit_removal`'s
         // delete-cascade -- distinct in reason, and in that the source stays
-        // registered (the descriptor swap happens just below).
+        // registered (the descriptor swap happens just below). The Replaced
+        // event's transcript seq (ADR-0163 D3/D8) anchors the cascade.
+        let seq = self.persister.next_seq_after(&self.timeline);
         let newly_stale = self.working_set.cascade_stale(
             reference_name,
             StaleAnchor {
                 reference_name: reference_name.to_string(),
                 display_name: display_name.clone(),
                 reason: StaleReason::Replaced,
+                at_seq: Some(seq),
             },
         );
         if !newly_stale.is_empty() {
@@ -461,8 +488,10 @@ impl super::Session {
         // Append the Replaced source lifecycle event (ADR-0040, issue #41):
         // first-class in the thread (always visible, occupies a slot) but NOT a
         // turn -- never enters the LLM window or advances result_N. The display
-        // label was captured above so the event still names what was replaced.
-        self.append_source_event(SourceLifecycleKind::Replaced, reference_name, &display_name);
+        // label was captured above so the event still names what was replaced;
+        // the event carries the taking-over source's full spec (ADR-0163 D3).
+        let source = self.persister.source_ref_for(&updated);
+        self.append_source_event(SourceLifecycleKind::Replaced, source);
 
         LoadOutcome::Loaded(updated)
     }
@@ -497,26 +526,24 @@ impl super::Session {
         None
     }
 
-    /// Append a source lifecycle event (Added / Deleted / Replaced / Renamed) to
+    /// Append a source lifecycle event (Added / Deleted / Replaced) to
     /// the conversation thread and atomically persist the recipe (ADR-0034 /
-    /// ADR-0040).
+    /// ADR-0040). The event snapshots the source's full spec (ADR-0163 D3):
+    /// the caller passes the `SourceRef` captured at event time -- the new
+    /// source for Added/Replaced, the last spec for Deleted.
     ///
     /// `pub(super)`: callers span both this module (`commit_removal`,
     /// `replace_source`) and the add-path helpers in `session::ingest`
-    /// (`ingest_structured`, `commit_excel`), which record `Added` events. The
-    /// parent cannot reach a child-module private method, so the minimal
-    /// visibility that still names the boundary is `pub(super)`.
-    pub(super) fn append_source_event(
-        &mut self,
-        kind: SourceLifecycleKind,
-        reference_name: &str,
-        display_name: &str,
-    ) {
+    /// (`ingest_directory`, `ingest_structured`, `commit_excel`), which record
+    /// `Added` events. The parent cannot reach a child-module private method,
+    /// so the minimal visibility that still names the boundary is `pub(super)`.
+    pub(super) fn append_source_event(&mut self, kind: SourceLifecycleKind, source: SourceRef) {
         self.timeline
             .push(super::TimelineEntry::Source(SourceLifecycleEvent {
                 kind,
-                reference_name: reference_name.to_string(),
-                display_name: display_name.to_string(),
+                reference_name: source.reference_name.clone(),
+                display_name: source.display_name.clone(),
+                source: Some(source),
             }));
         // ADR-0034 / ADR-0040: a source lifecycle operation also lands its
         // terminal state to the recipe atomically (changing the current

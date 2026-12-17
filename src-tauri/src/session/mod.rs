@@ -759,6 +759,9 @@ pub(super) enum TimelineEntry {
     /// (persist + resume restore); never a turn and never a rendered thread
     /// row.
     SharedAttach(crate::model::SharedAttachEvent),
+    /// A user result-discard event (ADR-0163 D3/D8): transcript slot only --
+    /// never a turn, never a rendered thread row, never in the replay chain.
+    Discard(crate::model::DiscardEvent),
 }
 
 impl TimelineEntry {
@@ -772,6 +775,7 @@ impl TimelineEntry {
             TimelineEntry::Source(ev) => ThreadEntry::Source(ev.clone()),
             TimelineEntry::Skill(ev) => ThreadEntry::Skill(ev.clone()),
             TimelineEntry::SharedAttach(ev) => ThreadEntry::SharedAttach(ev.clone()),
+            TimelineEntry::Discard(ev) => ThreadEntry::Discard(ev.clone()),
         }
     }
 }
@@ -1877,7 +1881,8 @@ impl Session {
                 TimelineEntry::Turn { record, .. } => Some(record.clone()),
                 TimelineEntry::Source(_)
                 | TimelineEntry::Skill(_)
-                | TimelineEntry::SharedAttach(_) => None,
+                | TimelineEntry::SharedAttach(_)
+                | TimelineEntry::Discard(_) => None,
             })
             .collect()
     }
@@ -3887,6 +3892,7 @@ mod tests {
                 kind: crate::model::SourceLifecycleKind::Added,
                 reference_name: "people".into(),
                 display_name: "people".into(),
+                source: None,
             },
         ));
         // First turn: should still auto-name because no Turn entries exist.
@@ -4843,6 +4849,7 @@ mod tests {
             reference_name: "people".into(),
             display_name: "people".into(),
             reason: crate::model::StaleReason::Deleted,
+            at_seq: None,
         });
         session.working_set.register(stale);
 
@@ -4973,6 +4980,7 @@ mod tests {
             reference_name: "result_2".into(),
             display_name: "result_2".into(),
             reason: crate::model::StaleReason::Deleted,
+            at_seq: None,
         });
         session.working_set.register(stale);
         session.working_set.register(provenance_descriptor("live"));

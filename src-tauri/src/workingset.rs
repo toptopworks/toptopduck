@@ -1203,6 +1203,7 @@ mod tests {
             reference_name: "src".into(),
             display_name: "src".into(),
             reason: StaleReason::Deleted,
+            at_seq: None,
         }
     }
 
@@ -1583,6 +1584,7 @@ mod tests {
                 reference_name: "people".into(),
                 display_name: "people".into(),
                 reason: StaleReason::Deleted,
+                at_seq: None,
             },
         );
         ws.remove("people").expect("people registered");
@@ -1621,6 +1623,7 @@ mod tests {
                 reference_name: "people".into(),
                 display_name: "people".into(),
                 reason: StaleReason::Replaced,
+                at_seq: None,
             },
         );
         // The replacement swaps the descriptor but keeps the name
@@ -1686,6 +1689,7 @@ mod tests {
             reference_name: reference_name.into(),
             display_name: reference_name.into(),
             reason: StaleReason::Discarded,
+            at_seq: None,
         }
     }
 
