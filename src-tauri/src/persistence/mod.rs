@@ -41,8 +41,7 @@ pub use listing::{
 pub use migration::{migrate_to_v7, split_v7_to_v8, MigrationError};
 pub use recipe::{
     ProductiveTurn, Recipe, RecipeError, RecipeOutcome, RecipePromotion, RecipeTurn,
-    RecipeTurnPromotions, SourceRef, LEGACY_RECIPE_FILE_NAME, RECIPE_FILE_NAME,
-    RECIPE_FORMAT_VERSION,
+    RecipeTurnPromotions, SourceRef, RECIPE_FILE_NAME, RECIPE_FORMAT_VERSION,
 };
 pub use registry::{canonicalize_recipe, release, try_acquire};
 pub use transcript::{transcript_path_for, TranscriptEntry, TranscriptLine, TRANSCRIPT_FILE_NAME};

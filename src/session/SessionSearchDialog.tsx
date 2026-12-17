@@ -48,7 +48,7 @@ interface SessionSearchDialogProps {
   sessions: SessionMetadata[];
   /** The archived rows (#1403): matched with the same predicate, rendered as
    *  the bottom grayed section; activating a row rides the persisted-open
-   *  path, whose open_duck contract unarchives on open (ADR-0127 Decision 4). */
+   *  path, whose open_recipe contract unarchives on open (ADR-0127 Decision 4). */
   archivedSessions: SessionMetadata[];
   openSessions: OpenSession[];
   activeSessionId: string | null;

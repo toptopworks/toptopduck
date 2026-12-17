@@ -34,12 +34,12 @@ use toptopduck_lib::{
 /// pre-#49 `open_recipe` seam (any Missing/Drift/Abort aborts, which
 /// never fires when sources are intact).
 fn resume_defaults(
-    duck: &Path,
+    recipe_path: &Path,
     cancel: Arc<CancelToken>,
     on_progress: impl FnMut(ResumeEvent),
 ) -> Result<Session, ResumeError> {
     Session::open_recipe(
-        duck,
+        recipe_path,
         cancel,
         Box::new(UnwiredProvider),
         Default::default(),
@@ -87,11 +87,12 @@ fn replace_source_loaded(session: &mut Session, reference_name: &str, path: &Pat
 /// regression introducing a second non-atomic write would leave a temp residue
 /// or a different artifact. `TMP_SUFFIX` is `io.rs`-private, so the `.tmp`
 /// literal here is duplicated against that constant.
-fn assert_save_atomic_left_no_residue(duck: &Path) {
-    let dir = duck.parent().expect("duck has a parent");
+fn assert_save_atomic_left_no_residue(recipe_path: &Path) {
+    let dir = recipe_path.parent().expect("recipe has a parent");
     for name in [
-        duck.file_name()
-            .expect("duck has a file name")
+        recipe_path
+            .file_name()
+            .expect("recipe has a file name")
             .to_string_lossy()
             .into_owned(),
         "transcript.jsonl".to_string(),
@@ -109,9 +110,9 @@ fn assert_save_atomic_left_no_residue(duck: &Path) {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     artifacts.sort();
-    let expected = duck
+    let expected = recipe_path
         .file_name()
-        .expect("duck file name")
+        .expect("recipe file name")
         .to_string_lossy()
         .into_owned();
     let mut expected_artifacts = vec![expected, "transcript.jsonl".to_string()];
@@ -157,7 +158,7 @@ fn productive(sql: &str) -> Vec<Result<ToolTurnReply, ProviderError>> {
 /// no-result turn that must be statically rendered on resume, never re-asked).
 /// Returns the bound `recipe.json` path -- the caller drops the session to simulate
 /// close, then calls `Session::open_recipe` on the same path.
-fn build_session(duck: &Path) -> Session {
+fn build_session(recipe_path: &Path) -> Session {
     let csv = fixture("people.csv");
     let provider = FakeProvider::new()
         .scripted_tool_turn_seq(
@@ -184,7 +185,7 @@ fn build_session(duck: &Path) -> Session {
     // One no-result turn (refuse) -- occupies a thread slot, no result_N.
     let _ = session.ask("预测下个月");
     session
-        .bind_recipe(duck.to_path_buf(), "分析 A".into())
+        .bind_recipe(recipe_path.to_path_buf(), "分析 A".into())
         .expect("bind");
     session
 }
@@ -200,8 +201,10 @@ fn collect_events() -> (Rc<RefCell<Vec<ResumeEvent>>>, impl FnMut(ResumeEvent)) 
 
 /// Read the persisted v8 transcript rows (`transcript.jsonl`, validated
 /// against `recipe.json`'s `last_seq`; ADR-0163).
-fn session_transcript(duck: &Path) -> Vec<toptopduck_lib::persistence::transcript::TranscriptLine> {
-    toptopduck_lib::persistence::read_session(duck)
+fn session_transcript(
+    recipe_path: &Path,
+) -> Vec<toptopduck_lib::persistence::transcript::TranscriptLine> {
+    toptopduck_lib::persistence::read_session(recipe_path)
         .expect("read persisted session")
         .transcript
 }
@@ -212,8 +215,8 @@ fn resume_restores_working_set_history_and_active() {
     // the full history are equal before close and
     // after resume. This is the tracer bullet's central end-to-end seam.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
 
     let before_sources: Vec<(String, String)> = session
         .list()
@@ -240,7 +243,7 @@ fn resume_restores_working_set_history_and_active() {
     drop(session);
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     let after_sources: Vec<(String, String)> = resumed
         .list()
@@ -314,7 +317,7 @@ fn resume_after_a_partial_excel_confirmation_restores_only_the_checked_sheets() 
     // restores exactly the checked sheet and cannot resurrect the unticked
     // one.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let xlsx = dir.path().join("two.xlsx");
     let mut wb = Workbook::new();
     let people = wb.add_worksheet();
@@ -334,7 +337,7 @@ fn resume_after_a_partial_excel_confirmation_restores_only_the_checked_sheets() 
     // trigger the per-turn write).
     let mut session = Session::new().expect("session");
     session
-        .bind_recipe(duck.to_path_buf(), "分析 B".into())
+        .bind_recipe(recipe_path.to_path_buf(), "分析 B".into())
         .expect("bind");
     let guidance = match session.ingest(&xlsx) {
         LoadOutcome::NeedsGuidance(g) => g,
@@ -360,7 +363,8 @@ fn resume_after_a_partial_excel_confirmation_restores_only_the_checked_sheets() 
     session.persist_if_bound();
     drop(session);
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     let names: Vec<String> = resumed
         .list()
         .iter()
@@ -379,24 +383,29 @@ fn resume_after_a_partial_excel_confirmation_restores_only_the_checked_sheets() 
 #[test]
 fn resume_restores_the_header_last_runtime_and_the_rewrite_keeps_it() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
     // AC1: every executed turn stamped the header (the built-in loop records
     // `built_in`). Rewrite the stamp to an external id so the RESTORE half is
     // pinned on a value the built-in loop could never produce on its own.
-    let disk = fs::read_to_string(&duck).expect("read duck");
-    let mut v: serde_json::Value = serde_json::from_str(&disk).expect("duck json");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
+    let mut v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert_eq!(
         v["last_runtime"],
         json!({"kind": "built_in"}),
         "the executed turns stamped last_runtime"
     );
     v["last_runtime"] = json!({"kind": "external", "data": "gemini-cli"});
-    fs::write(&duck, serde_json::to_string_pretty(&v).expect("serialize")).expect("write duck");
+    fs::write(
+        &recipe_path,
+        serde_json::to_string_pretty(&v).expect("serialize"),
+    )
+    .expect("write recipe");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert_eq!(
         resumed.runtime_facts().last_runtime,
         Some(toptopduck_lib::persistence::recipe::LastRuntime::External(
@@ -409,8 +418,8 @@ fn resume_restores_the_header_last_runtime_and_the_rewrite_keeps_it() {
     // restored facts, so the persisted value is still there for the next
     // resume -- the degrade never destroys it.
     drop(resumed);
-    let disk = fs::read_to_string(&duck).expect("read duck");
-    let v: serde_json::Value = serde_json::from_str(&disk).expect("duck json");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
+    let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert_eq!(
         v["last_runtime"],
         json!({"kind": "external", "data": "gemini-cli"}),
@@ -425,14 +434,14 @@ fn resume_restores_the_header_workspace_binding() {
     // The pre-#1381 half (AC4): a header without the field resumes as None
     // with everything else unchanged.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
     // Half 1: a header carrying the field restores the binding, and the
     // post-resume rewrite keeps it for the next resume.
-    let disk = fs::read_to_string(&duck).expect("read duck");
-    let mut v: serde_json::Value = serde_json::from_str(&disk).expect("duck json");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
+    let mut v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert!(
         v.get("workspace").is_none(),
         "a session that never reached a disk-need moment persists no workspace"
@@ -440,17 +449,22 @@ fn resume_restores_the_header_workspace_binding() {
     let bound = dir.path().join("user-project");
     fs::create_dir(&bound).expect("seed workspace");
     v["workspace"] = json!(bound.to_string_lossy());
-    fs::write(&duck, serde_json::to_string_pretty(&v).expect("serialize")).expect("write duck");
+    fs::write(
+        &recipe_path,
+        serde_json::to_string_pretty(&v).expect("serialize"),
+    )
+    .expect("write recipe");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert_eq!(
         resumed.workspace(),
         Some(bound.as_path()),
         "the resumed Session restores the header's workspace binding"
     );
     drop(resumed);
-    let disk = fs::read_to_string(&duck).expect("read duck");
-    let v: serde_json::Value = serde_json::from_str(&disk).expect("duck json");
+    let disk = fs::read_to_string(&recipe_path).expect("read recipe");
+    let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert_eq!(
         v["workspace"],
         json!(bound.to_string_lossy().to_string()),
@@ -458,12 +472,17 @@ fn resume_restores_the_header_workspace_binding() {
     );
 
     // Half 2 (AC4): a pre-#1381 recipe (no workspace key) resumes as None.
-    let mut v: serde_json::Value = serde_json::from_str(&disk).expect("duck json");
+    let mut v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     v.as_object_mut()
         .expect("recipe object")
         .remove("workspace");
-    fs::write(&duck, serde_json::to_string_pretty(&v).expect("serialize")).expect("write duck");
-    let legacy = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    fs::write(
+        &recipe_path,
+        serde_json::to_string_pretty(&v).expect("serialize"),
+    )
+    .expect("write recipe");
+    let legacy =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert_eq!(legacy.workspace(), None, "a pre-#1381 recipe reads as None");
 }
 
@@ -475,7 +494,7 @@ fn resume_restores_invocation_semantics_state() {
     // round-trip verbatim so the window replays their bodies ahead of the
     // questions on the next ask.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("invoked.json");
+    let recipe_path = dir.path().join("invoked.json");
     let v7 = json!({
         "format_version": 7,
         "session_name": "invoked",
@@ -497,10 +516,10 @@ fn resume_restores_invocation_semantics_state() {
         "active": null,
         "discovery_snapshot": ["sql-coach", "pdf-tools"],
     });
-    fs::write(&duck, serde_json::to_string(&v7).unwrap()).unwrap();
+    fs::write(&recipe_path, serde_json::to_string(&v7).unwrap()).unwrap();
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // The snapshot restores from the header, exactly as persisted.
     assert_eq!(
@@ -539,7 +558,7 @@ fn open_recipe_accepts_a_v7_file_without_the_header_snapshot_key() {
     // resume still succeeds, the invoked fold still re-folds) went
     // unexercised.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("no-header-key.json");
+    let recipe_path = dir.path().join("no-header-key.json");
     let v7 = json!({
         "format_version": 7,
         "session_name": "no-header-key",
@@ -559,10 +578,10 @@ fn open_recipe_accepts_a_v7_file_without_the_header_snapshot_key() {
         }],
         "active": null,
     });
-    fs::write(&duck, serde_json::to_string(&v7).unwrap()).unwrap();
+    fs::write(&recipe_path, serde_json::to_string(&v7).unwrap()).unwrap();
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb)
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
         .expect("the missing header key degrades to the empty snapshot, not a load failure");
 
     assert!(
@@ -585,7 +604,7 @@ fn a_resumed_session_writes_the_header_snapshot_back_into_the_file() {
     // as empty (skip_serializing_if drops the key entirely) and the reopen
     // below would see the empty-snapshot default.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("snapshot-roundtrip.json");
+    let recipe_path = dir.path().join("snapshot-roundtrip.json");
     let v7 = json!({
         "format_version": 7,
         "session_name": "snapshot-roundtrip",
@@ -606,10 +625,11 @@ fn a_resumed_session_writes_the_header_snapshot_back_into_the_file() {
         "active": null,
         "discovery_snapshot": ["sql-coach", "pdf-tools"],
     });
-    fs::write(&duck, serde_json::to_string(&v7).unwrap()).unwrap();
+    fs::write(&recipe_path, serde_json::to_string(&v7).unwrap()).unwrap();
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("first resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("first resume");
     assert_eq!(
         resumed.discovery_snapshot().len(),
         2,
@@ -618,7 +638,7 @@ fn a_resumed_session_writes_the_header_snapshot_back_into_the_file() {
     drop(resumed);
 
     let (_events, cb) = collect_events();
-    let reopened = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("reopen");
+    let reopened = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("reopen");
     assert_eq!(
         reopened.discovery_snapshot(),
         vec!["sql-coach".to_string(), "pdf-tools".to_string()],
@@ -635,7 +655,7 @@ fn open_recipe_migrates_a_v6_file_to_v7_invocation_semantics() {
     // activated set retires (no v6 turn carries invocation records, so the
     // invoked fold starts empty).
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("v6.json");
+    let recipe_path = dir.path().join("v6.json");
     let v6 = json!({
         "format_version": 6,
         "session_name": "coexistence era",
@@ -648,10 +668,10 @@ fn open_recipe_migrates_a_v6_file_to_v7_invocation_semantics() {
         ],
         "active": null,
     });
-    fs::write(&duck, serde_json::to_string(&v6).unwrap()).unwrap();
+    fs::write(&recipe_path, serde_json::to_string(&v6).unwrap()).unwrap();
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // The mount fold materialized as the snapshot (pdf-tools unmounted out).
     assert_eq!(
@@ -691,7 +711,7 @@ fn a_v6_skill_entry_without_data_fails_to_open() {
     // envelope deserialization (LoadError::Parse), never a fold-side
     // hard error (LoadError::Migration).
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("v6-no-data.json");
+    let recipe_path = dir.path().join("v6-no-data.json");
     let v6 = json!({
         "format_version": 6,
         "session_name": "corrupt era",
@@ -702,10 +722,10 @@ fn a_v6_skill_entry_without_data_fails_to_open() {
         ],
         "active": null,
     });
-    fs::write(&duck, serde_json::to_string(&v6).unwrap()).unwrap();
+    fs::write(&recipe_path, serde_json::to_string(&v6).unwrap()).unwrap();
 
     let (_events, cb) = collect_events();
-    let err = match resume_defaults(&duck, Arc::new(CancelToken::new()), cb) {
+    let err = match resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb) {
         Ok(_) => panic!("a Skill entry without `data` must not open"),
         Err(err) => err,
     };
@@ -719,16 +739,16 @@ fn a_v6_skill_entry_without_data_fails_to_open() {
 }
 
 #[test]
-fn duck_file_carries_no_secrets_or_materialized_data() {
+fn recipe_file_carries_no_secrets_or_materialized_data() {
     // AC: the recipe.json is a recipe text; assert it carries no API key, no
     // materialized result columns / sample / row-count, and no viz spec
     // (ADR-0036 contents boundary + secrets-never).
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
-    let text = fs::read_to_string(&duck).expect("read recipe.json");
+    let text = fs::read_to_string(&recipe_path).expect("read recipe.json");
     assert!(!text.contains("api_key"), "no api_key field");
     assert!(!text.contains("sk-"), "no key-like token");
     assert!(!text.contains("columns"), "no materialized columns");
@@ -768,7 +788,7 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let provider = FakeProvider::new().scripted_tool_turn_seq(
         "多少人",
         vec![
@@ -781,12 +801,12 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
     load_source(&mut session, &fixture("people.csv"));
     let _ = session.ask("多少人");
     session
-        .bind_recipe(duck.to_path_buf(), "分析 A".into())
+        .bind_recipe(recipe_path.to_path_buf(), "分析 A".into())
         .expect("bind");
     drop(session);
 
     // The transcript.jsonl carries the real two-call trace + builtin provenance.
-    let persisted = read_session(&duck).expect("read persisted");
+    let persisted = read_session(&recipe_path).expect("read persisted");
     let turn = materialized_turn(&persisted.transcript);
     assert_eq!(
         turn.trace.len(),
@@ -854,8 +874,8 @@ fn resume_round_trips_the_real_multi_call_trace_and_builtin_provenance() {
     // Resume re-persists the harvested audit verbatim (phase 5's post-resume
     // write reads the session's per-turn audit, seeded from this very recipe).
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
-    let repersisted = read_session(&duck).expect("read re-persisted");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
+    let repersisted = read_session(&recipe_path).expect("read re-persisted");
     let turn = materialized_turn(&repersisted.transcript);
     assert_eq!(
         (
@@ -903,7 +923,7 @@ fn v6_recipe_without_body_key_reads_back_with_assumption_intact() {
     use toptopduck_lib::persistence::read_session;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let legacy = serde_json::json!({
         "format_version": 7,
         "session_name": "旧档",
@@ -931,9 +951,9 @@ fn v6_recipe_without_body_key_reads_back_with_assumption_intact() {
         !text.contains("\"body\""),
         "a None body leaves no key: {text}"
     );
-    fs::write(&duck, text).expect("write legacy v7");
+    fs::write(&recipe_path, text).expect("write legacy v7");
 
-    let loaded = read_session(&duck).expect("legacy shape migrates and parses");
+    let loaded = read_session(&recipe_path).expect("legacy shape migrates and parses");
     let toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(t) =
         &loaded.transcript[0].entry
     else {
@@ -970,12 +990,12 @@ fn resume_does_not_replay_no_result_turns() {
     // re-asked (ADR-0034). Concretely: the refuse body reappears verbatim in
     // the post-resume history, produced without any provider reply.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // The refuse turn's body must be present verbatim in the restored thread.
     let refuse_present = resumed.conversation().iter().any(|e| match e {
@@ -996,12 +1016,12 @@ fn resume_emits_visible_progress_events() {
     // verification and per replayed productive turn -- here: 1 source + 2
     // productive turns = 3 events, in source-then-replay order.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
     let (events, cb) = collect_events();
-    let _resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let _resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
     let events = events.borrow();
 
     let source_count = events
@@ -1045,8 +1065,8 @@ fn session_rename_persists_and_survives_resume() {
     // new name. The bound path is untouched (sidebar addressing stays stable),
     // and a blank name is rejected.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let mut session = build_session(&recipe_path);
     assert_eq!(session.session_name(), Some("分析 A"));
 
     // Blank / whitespace-only is rejected; the in-memory name is unchanged.
@@ -1059,7 +1079,8 @@ fn session_rename_persists_and_survives_resume() {
     drop(session);
 
     // The rename survived the restart boundary: resume reads the new header.
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert_eq!(resumed.session_name(), Some("季报分析"));
 }
 
@@ -1069,7 +1090,7 @@ fn rename_survives_resume_and_references_still_resolve() {
     // (SQL FROM / recipe chain) still resolve to the same
     // dataset (ADR-0037: reference name is stable, display name is renamable).
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = fixture("people.csv");
     let provider = FakeProvider::new().scripted_tool_turn_seq(
         "多少人",
@@ -1089,12 +1110,12 @@ fn rename_survives_resume_and_references_still_resolve() {
         .rename_display("result_1", "总人数")
         .expect("rename result");
     session
-        .bind_recipe(duck.clone(), "重命名分析".into())
+        .bind_recipe(recipe_path.clone(), "重命名分析".into())
         .expect("bind");
     drop(session);
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // Display labels survived resume.
     let people = resumed.get("people").expect("people present");
@@ -1122,7 +1143,7 @@ fn rename_survives_resume_and_references_still_resolve() {
 }
 
 #[test]
-fn resume_refuses_a_relative_path_that_escapes_the_duck_dir() {
+fn resume_refuses_a_relative_path_that_escapes_the_session_dir() {
     // Review H1 (path traversal): a hand-edited or externally-sourced recipe.json
     // whose relative_path escapes the recipe.json's directory would otherwise let a
     // malicious recipe pull arbitrary files (`~/.ssh/id_rsa`, `/etc/passwd`,
@@ -1137,7 +1158,7 @@ fn resume_refuses_a_relative_path_that_escapes_the_duck_dir() {
     // Put the recipe.json in a sub-dir so "../evil.csv" cleanly escapes it.
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).expect("mkdir");
-    let duck = sub.join("recipe.json");
+    let recipe_path = sub.join("recipe.json");
     // Plant a sibling file in the recipe.json dir's PARENT -- canonicalize resolves
     // it to the parent, which does NOT start with the recipe.json dir.
     let outside = dir.path().join("evil.csv");
@@ -1161,9 +1182,9 @@ fn resume_refuses_a_relative_path_that_escapes_the_duck_dir() {
         vec![],
     )
     .expect("build malicious recipe");
-    save_atomic(&duck, &malicious).expect("save");
+    save_atomic(&recipe_path, &malicious).expect("save");
 
-    let outcome = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {});
+    let outcome = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {});
     match outcome {
         Err(ResumeError::SourceMissing { detail, .. }) => {
             assert!(
@@ -1186,8 +1207,8 @@ fn resume_is_cancellable_mid_replay() {
     use toptopduck_lib::ResumeError;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("recipe.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("recipe.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
     let cancel = Arc::new(CancelToken::new());
@@ -1198,7 +1219,7 @@ fn resume_is_cancellable_mid_replay() {
     // of Resumer::replay -- before any SQL runs.
     let mut fired = false;
     let outcome = Session::open_recipe(
-        &duck,
+        &recipe_path,
         cancel,
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1225,11 +1246,11 @@ fn resume_is_cancellable_mid_replay() {
 // (AC7: the degradation path never calls a cloud LLM -- resume re-executes
 // stored SQL + asks the caller, not a model, for every decision).
 
-/// Build a single-source session bound to `duck` with the source at
+/// Build a single-source session bound to `recipe_path` with the source at
 /// `source_path` (a copy the test can move/modify between close and resume).
 /// The source file's stem MUST be `people` so the derived reference name is
 /// `people` (the scripted SQL names `"people".data`).
-fn build_single_source_session(duck: &Path, source_path: &Path) -> Session {
+fn build_single_source_session(recipe_path: &Path, source_path: &Path) -> Session {
     let provider = FakeProvider::new().scripted_tool_turn_seq(
         "多少人",
         productive("SELECT COUNT(*) AS n FROM \"people\".data"),
@@ -1238,7 +1259,7 @@ fn build_single_source_session(duck: &Path, source_path: &Path) -> Session {
     load_source(&mut session, source_path);
     let _ = session.ask("多少人");
     session
-        .bind_recipe(duck.to_path_buf(), "t".into())
+        .bind_recipe(recipe_path.to_path_buf(), "t".into())
         .expect("bind");
     session
 }
@@ -1258,9 +1279,9 @@ fn resume_relinks_a_missing_source_and_updates_recipe_path() {
     use toptopduck_lib::persistence::read_recipe;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let original = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &original);
+    let session = build_single_source_session(&recipe_path, &original);
     let people_fp = session.get("people").expect("people").fingerprint.clone();
     drop(session);
 
@@ -1272,7 +1293,7 @@ fn resume_relinks_a_missing_source_and_updates_recipe_path() {
     let issues = Rc::new(RefCell::new(Vec::<SourceIssue>::new()));
     let issues_for_cb = Rc::clone(&issues);
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1305,7 +1326,7 @@ fn resume_relinks_a_missing_source_and_updates_recipe_path() {
 
     // The persisted recipe now carries the NEW path (re-link survived a
     // hypothetical re-close). Read it back and check.
-    let persisted = read_recipe(&duck).expect("read persisted");
+    let persisted = read_recipe(&recipe_path).expect("read persisted");
     let src = persisted
         .sources
         .iter()
@@ -1324,18 +1345,18 @@ fn resume_abort_in_relink_dialog_stops_resume_and_leaves_recipe_untouched() {
     // AC2: user picks Abort in the re-link dialog -> session is NOT entered,
     // and the on-disk recipe is left byte-for-byte untouched ("原状保留").
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let original = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &original);
+    let session = build_single_source_session(&recipe_path, &original);
     drop(session);
 
-    let recipe_before = fs::read_to_string(&duck).expect("read recipe.json");
+    let recipe_before = fs::read_to_string(&recipe_path).expect("read recipe.json");
 
     // Move the source away, then Abort on the Missing issue.
     let moved = dir.path().join("moved.csv");
     fs::rename(&original, &moved).expect("move");
     let outcome = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1349,7 +1370,7 @@ fn resume_abort_in_relink_dialog_stops_resume_and_leaves_recipe_untouched() {
     }
 
     // The on-disk recipe is unchanged -- Abort does not persist partial state.
-    let recipe_after = fs::read_to_string(&duck).expect("read recipe.json after");
+    let recipe_after = fs::read_to_string(&recipe_path).expect("read recipe.json after");
     assert_eq!(
         recipe_before, recipe_after,
         "recipe untouched after Abort (AC2 原状保留)"
@@ -1362,9 +1383,9 @@ fn resume_reports_drift_without_silently_replaying() {
     // NEVER silently replays with the new data. User chooses Rebuild -> source
     // dropped, the chain's turn referencing it renders as Failed (not silent).
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let original = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &original);
+    let session = build_single_source_session(&recipe_path, &original);
     drop(session);
 
     // Replace the content in place (different fingerprint = drift).
@@ -1373,7 +1394,7 @@ fn resume_reports_drift_without_silently_replaying() {
     let drift_seen = Rc::new(RefCell::new(false));
     let drift_for_cb = Rc::clone(&drift_seen);
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1427,12 +1448,12 @@ fn resume_aborts_on_drift_without_replaying() {
     // byte-for-byte untouched. Mirrors AC2's Missing+Abort contract; the
     // Rebuild branch is covered by resume_reports_drift_without_silently_replaying.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let original = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &original);
+    let session = build_single_source_session(&recipe_path, &original);
     drop(session);
 
-    let recipe_before = fs::read_to_string(&duck).expect("read recipe.json");
+    let recipe_before = fs::read_to_string(&recipe_path).expect("read recipe.json");
 
     // Replace the content in place (different fingerprint = drift).
     fs::write(&original, "id,name,score\n9,Zoe,1.1\n").expect("write drifted content");
@@ -1440,7 +1461,7 @@ fn resume_aborts_on_drift_without_replaying() {
     let drift_seen = Rc::new(RefCell::new(false));
     let drift_for_cb = Rc::clone(&drift_seen);
     let outcome = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1467,7 +1488,7 @@ fn resume_aborts_on_drift_without_replaying() {
     );
 
     // The on-disk recipe is unchanged -- Abort does not persist partial state.
-    let recipe_after = fs::read_to_string(&duck).expect("read recipe.json after");
+    let recipe_after = fs::read_to_string(&recipe_path).expect("read recipe.json after");
     assert_eq!(
         recipe_before, recipe_after,
         "recipe untouched after Drift+Abort (AC3 中止原状保留)"
@@ -1480,7 +1501,7 @@ fn resume_handles_each_source_independently_multi_source() {
     // are intact. The missing source goes through re-link; the intact source
     // verifies normally. Each source is handled independently.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people_p = plant_people(dir.path());
     let orders_p = dir.path().join("orders.csv");
     fs::copy(fixture("orders.csv"), &orders_p).expect("copy orders.csv");
@@ -1500,7 +1521,7 @@ fn resume_handles_each_source_independently_multi_source() {
     let _ = session.ask("多少人"); // result_1 from people
     let _ = session.ask("多少单"); // result_2 from orders
     session
-        .bind_recipe(duck.clone(), "multi".into())
+        .bind_recipe(recipe_path.clone(), "multi".into())
         .expect("bind");
     drop(session);
 
@@ -1512,7 +1533,7 @@ fn resume_handles_each_source_independently_multi_source() {
     let missing_seen = Rc::new(RefCell::new(0usize));
     let seen_for_cb = Rc::clone(&missing_seen);
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1549,7 +1570,7 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
     // already materialized stay in the working set. Turns after K render as
     // Failed-not-attempted.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people_p = plant_people(dir.path());
     let orders_p = dir.path().join("orders.csv");
     fs::copy(fixture("orders.csv"), &orders_p).expect("copy orders.csv");
@@ -1569,7 +1590,7 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
     let _ = session.ask("多少人"); // result_1 from people
     let _ = session.ask("多少单"); // result_2 from orders
     session
-        .bind_recipe(duck.clone(), "break".into())
+        .bind_recipe(recipe_path.clone(), "break".into())
         .expect("bind");
     drop(session);
 
@@ -1580,7 +1601,7 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
     fs::rename(&orders_p, &moved_orders).expect("move orders");
 
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -1641,7 +1662,7 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
     use toptopduck_lib::persistence::read_session;
     use toptopduck_lib::persistence::recipe::RecipeOutcome;
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
-    let rewritten = read_session(&duck).expect("read back the rewrite");
+    let rewritten = read_session(&recipe_path).expect("read back the rewrite");
     let break_line = rewritten
         .transcript
         .iter()
@@ -1678,20 +1699,20 @@ fn replay_failure_marks_turn_failed_and_preserves_prior_results() {
 /// error, never a silent second writer). Both the resume (`open_recipe`) and the
 /// save (`bind_recipe`) entry points enforce the gate.
 #[test]
-fn single_writer_rejects_opening_same_duck_twice() {
+fn single_writer_rejects_opening_same_recipe_twice() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let _session = build_session(&duck); // acquires the canonical path; held to end
+    let recipe_path = dir.path().join("a.json");
+    let _session = build_session(&recipe_path); // acquires the canonical path; held to end
 
     // open_recipe on the same path -> ResumeError::AlreadyOpen.
     let (_events, cb) = collect_events();
-    let err = resume_defaults(&duck, Arc::new(CancelToken::new()), cb)
+    let err = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
         .err()
         .expect("AlreadyOpen");
     match err {
         ResumeError::AlreadyOpen(p) => assert_eq!(
             p,
-            duck.canonicalize().expect("canonicalize duck"),
+            recipe_path.canonicalize().expect("canonicalize recipe"),
             "AlreadyOpen carries the canonical path so the UI can name the file"
         ),
         other => panic!("open_recipe should refuse a duplicate opener, got {other:?}"),
@@ -1700,12 +1721,12 @@ fn single_writer_rejects_opening_same_duck_twice() {
     // bind_recipe on the same path from a SECOND session -> SaveError::AlreadyOpen.
     let mut second = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
     let err = second
-        .bind_recipe(duck.clone(), "第二份".into())
+        .bind_recipe(recipe_path.clone(), "第二份".into())
         .unwrap_err();
     match err {
         SaveError::AlreadyOpen(p) => assert_eq!(
             p,
-            duck.canonicalize().expect("canonicalize duck"),
+            recipe_path.canonicalize().expect("canonicalize recipe"),
             "AlreadyOpen carries the canonical path so the UI can name the file"
         ),
         other => panic!("bind_recipe should refuse a duplicate opener, got {other:?}"),
@@ -1722,14 +1743,14 @@ fn single_writer_rejects_opening_same_duck_twice() {
 /// AC2: different `recipe.json` paths coexist -- two sessions on two files in one
 /// process are NOT false-rejected.
 #[test]
-fn single_writer_allows_two_different_ducks_in_one_process() {
+fn single_writer_allows_two_different_recipes_in_one_process() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck_a = dir.path().join("a.json");
-    let duck_b = dir.path().join("b.json");
-    let session_a = build_session(&duck_a);
-    let session_b = build_session(&duck_b);
-    assert_eq!(session_a.recipe_path(), Some(duck_a.as_path()));
-    assert_eq!(session_b.recipe_path(), Some(duck_b.as_path()));
+    let recipe_path_a = dir.path().join("a.json");
+    let recipe_path_b = dir.path().join("b.json");
+    let session_a = build_session(&recipe_path_a);
+    let session_b = build_session(&recipe_path_b);
+    assert_eq!(session_a.recipe_path(), Some(recipe_path_a.as_path()));
+    assert_eq!(session_b.recipe_path(), Some(recipe_path_b.as_path()));
     // Both held simultaneously; neither was rejected.
 }
 
@@ -1740,13 +1761,13 @@ fn single_writer_allows_two_different_ducks_in_one_process() {
 #[test]
 fn single_writer_releases_on_drop_allowing_reopen() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let session = build_session(&recipe_path);
     drop(session); // registry key released
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("reopen");
-    assert_eq!(resumed.recipe_path(), Some(duck.as_path()));
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("reopen");
+    assert_eq!(resumed.recipe_path(), Some(recipe_path.as_path()));
 }
 
 /// Re-binding the SAME canonical path on the SAME session is an update (Save
@@ -1756,10 +1777,10 @@ fn single_writer_releases_on_drop_allowing_reopen() {
 #[test]
 fn single_writer_rebind_same_path_on_same_session_is_an_update() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
     session
-        .bind_recipe(duck.clone(), "改个名".into())
+        .bind_recipe(recipe_path.clone(), "改个名".into())
         .expect("re-bind same path on same session is an update");
     assert_eq!(session.session_name(), Some("改个名"));
 }
@@ -1771,16 +1792,16 @@ fn single_writer_rebind_same_path_on_same_session_is_an_update() {
 #[test]
 fn external_edit_suspends_next_write_and_surfaces_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
 
     // Simulate an external edit: another window / text editor / sync tool
     // changed the file's session_name after our baseline write. Keep it a
     // valid recipe so the reload test's open_recipe can parse it later.
-    let original = fs::read_to_string(&duck).expect("read baseline");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
     let external = original.replace("\"分析 A\"", "\"外部编辑\"");
     assert_ne!(external, original, "external edit must change the bytes");
-    fs::write(&duck, &external).expect("external write");
+    fs::write(&recipe_path, &external).expect("external write");
 
     // Trigger an auto-write by adding a source (append_source_event ->
     // persist_if_bound runs the hash check).
@@ -1790,14 +1811,14 @@ fn external_edit_suspends_next_write_and_surfaces_conflict() {
     let conflict: PendingConflict = session
         .take_pending_conflict()
         .expect("external edit must surface a conflict");
-    assert_eq!(conflict.path, duck);
+    assert_eq!(conflict.path, recipe_path);
     assert_ne!(
         conflict.expected_hash, conflict.found_hash,
         "the two hashes differ -- that IS the conflict"
     );
 
     // AC: the write was suspended -- the disk file is still the external edit.
-    let disk = fs::read_to_string(&duck).expect("read disk");
+    let disk = fs::read_to_string(&recipe_path).expect("read disk");
     assert!(
         disk.contains("外部编辑"),
         "disk must be unchanged (write suspended), got: {disk}"
@@ -1820,11 +1841,12 @@ fn external_edit_suspends_next_write_and_surfaces_conflict() {
 #[test]
 fn conflict_keep_mine_overwrites_disk_with_inmemory_state() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
 
-    let original = fs::read_to_string(&duck).expect("read baseline");
-    fs::write(&duck, original.replace("\"分析 A\"", "\"外部编辑\"")).expect("external write");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
+    fs::write(&recipe_path, original.replace("\"分析 A\"", "\"外部编辑\""))
+        .expect("external write");
 
     load_source(&mut session, &fixture("orders.csv"));
     let _conflict = session
@@ -1835,7 +1857,7 @@ fn conflict_keep_mine_overwrites_disk_with_inmemory_state() {
     session.conflict_keep_mine().expect("keep mine resolves");
 
     // Disk now reflects the in-memory recipe (the external edit is gone).
-    let disk = fs::read_to_string(&duck).expect("read disk");
+    let disk = fs::read_to_string(&recipe_path).expect("read disk");
     assert!(
         disk.contains("\"分析 A\""),
         "in-memory session_name on disk after keep_mine"
@@ -1867,30 +1889,31 @@ fn conflict_keep_mine_overwrites_disk_with_inmemory_state() {
 #[test]
 fn conflict_save_as_new_preserves_original_and_rebinds() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let new_duck = dir.path().join("saved.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let new_recipe_path = dir.path().join("saved.json");
+    let mut session = build_session(&recipe_path);
 
-    let original = fs::read_to_string(&duck).expect("read baseline");
-    fs::write(&duck, original.replace("\"分析 A\"", "\"外部编辑\"")).expect("external write");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
+    fs::write(&recipe_path, original.replace("\"分析 A\"", "\"外部编辑\""))
+        .expect("external write");
 
     load_source(&mut session, &fixture("orders.csv"));
     let _conflict = session.take_pending_conflict().expect("conflict");
 
     // Resolve: save as new.
     session
-        .conflict_save_as_new(new_duck.clone())
+        .conflict_save_as_new(new_recipe_path.clone())
         .expect("save as new resolves");
 
     // Original file is untouched (still the external edit).
-    let original_disk = fs::read_to_string(&duck).expect("read original");
+    let original_disk = fs::read_to_string(&recipe_path).expect("read original");
     assert!(
         original_disk.contains("外部编辑"),
         "original file preserved verbatim"
     );
 
     // New file carries the in-memory recipe.
-    let new_disk = fs::read_to_string(&new_duck).expect("read new");
+    let new_disk = fs::read_to_string(&new_recipe_path).expect("read new");
     assert!(
         new_disk.contains("\"分析 A\""),
         "new file has the in-memory session_name"
@@ -1898,18 +1921,18 @@ fn conflict_save_as_new_preserves_original_and_rebinds() {
     assert!(!new_disk.contains("外部编辑"));
 
     // Session re-bound to the new path; subsequent auto-writes land there.
-    assert_eq!(session.recipe_path(), Some(new_duck.as_path()));
+    assert_eq!(session.recipe_path(), Some(new_recipe_path.as_path()));
     assert!(
         session.take_pending_conflict().is_none(),
         "conflict cleared"
     );
     load_source(&mut session, &fixture("leading_zero.csv"));
-    let new_disk_after = fs::read_to_string(&new_duck).expect("read new again");
+    let new_disk_after = fs::read_to_string(&new_recipe_path).expect("read new again");
     assert!(
         new_disk_after.contains("leading_zero"),
         "follow-up auto-write targeted the new path"
     );
-    let original_after = fs::read_to_string(&duck).expect("read original again");
+    let original_after = fs::read_to_string(&recipe_path).expect("read original again");
     assert!(
         original_after.contains("外部编辑"),
         "original STILL untouched by the follow-up write"
@@ -1924,12 +1947,12 @@ fn conflict_save_as_new_preserves_original_and_rebinds() {
 #[test]
 fn conflict_reload_via_drop_and_reopen_adopts_disk_state() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
 
-    let original = fs::read_to_string(&duck).expect("read baseline");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
     let external = original.replace("\"分析 A\"", "\"外部版本\"");
-    fs::write(&duck, &external).expect("external write");
+    fs::write(&recipe_path, &external).expect("external write");
 
     load_source(&mut session, &fixture("orders.csv"));
     let _conflict = session.take_pending_conflict().expect("conflict");
@@ -1937,7 +1960,7 @@ fn conflict_reload_via_drop_and_reopen_adopts_disk_state() {
     // Resolve: reload = drop + reopen.
     drop(session);
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("reload");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("reload");
 
     // The resumed session carries the DISK state (external edit), not the
     // in-memory orders source that was never written.
@@ -1966,16 +1989,16 @@ fn conflict_reload_via_drop_and_reopen_adopts_disk_state() {
 #[test]
 fn peek_pending_conflict_is_non_consuming_and_survives_repeated_polls() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
 
     // A peek before any conflict is None and must not interfere with the
     // later detection.
     assert!(session.peek_pending_conflict().is_none());
 
-    let original = fs::read_to_string(&duck).expect("read baseline");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
     let external = original.replace("\"分析 A\"", "\"外部编辑\"");
-    fs::write(&duck, &external).expect("external write");
+    fs::write(&recipe_path, &external).expect("external write");
     load_source(&mut session, &fixture("orders.csv"));
 
     // Repeated peeks: same value every time, the conflict stays armed.
@@ -1983,7 +2006,7 @@ fn peek_pending_conflict_is_non_consuming_and_survives_repeated_polls() {
         let conflict = session
             .peek_pending_conflict()
             .expect("peek sees the conflict");
-        assert_eq!(conflict.path, duck);
+        assert_eq!(conflict.path, recipe_path);
         assert_ne!(
             conflict.expected_hash, conflict.found_hash,
             "the two hashes differ -- that IS the conflict"
@@ -2010,19 +2033,20 @@ fn peek_pending_conflict_is_non_consuming_and_survives_repeated_polls() {
 #[test]
 fn conflict_keep_mine_if_pending_is_a_noop_without_a_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
 
     // No conflict yet: the gated resolve is a None no-op (the disk keeps
     // the baseline recipe).
-    let before = fs::read_to_string(&duck).expect("read baseline");
+    let before = fs::read_to_string(&recipe_path).expect("read baseline");
     assert!(session.conflict_keep_mine_if_pending().is_none());
-    assert_eq!(fs::read_to_string(&duck).expect("read disk"), before);
+    assert_eq!(fs::read_to_string(&recipe_path).expect("read disk"), before);
 
     // Arm the conflict: external edit + a settle (the auto-write detects the
     // divergence and suspends).
-    let original = fs::read_to_string(&duck).expect("read baseline");
-    fs::write(&duck, original.replace("\"分析 A\"", "\"外部编辑\"")).expect("external write");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
+    fs::write(&recipe_path, original.replace("\"分析 A\"", "\"外部编辑\""))
+        .expect("external write");
     load_source(&mut session, &fixture("orders.csv"));
     assert!(session.peek_pending_conflict().is_some());
 
@@ -2030,11 +2054,11 @@ fn conflict_keep_mine_if_pending_is_a_noop_without_a_conflict() {
     // diverges -- the gated resolve must STILL no-op, keeping the external
     // edit on disk (the mutation core: an ungated resolve overwrites here).
     assert!(session.take_pending_conflict().is_some());
-    let diverged = fs::read_to_string(&duck).expect("read diverged");
+    let diverged = fs::read_to_string(&recipe_path).expect("read diverged");
     assert!(diverged.contains("外部编辑"));
     assert!(session.conflict_keep_mine_if_pending().is_none());
     assert_eq!(
-        fs::read_to_string(&duck).expect("read disk"),
+        fs::read_to_string(&recipe_path).expect("read disk"),
         diverged,
         "a stale keep-mine must not clobber the external edit"
     );
@@ -2047,7 +2071,7 @@ fn conflict_keep_mine_if_pending_is_a_noop_without_a_conflict() {
         .conflict_keep_mine_if_pending()
         .expect("gated resolve runs while a conflict is pending")
         .expect("keep mine resolves");
-    let disk = fs::read_to_string(&duck).expect("read disk");
+    let disk = fs::read_to_string(&recipe_path).expect("read disk");
     assert!(
         disk.contains("\"分析 A\""),
         "in-memory recipe on disk after the gated keep-mine"
@@ -2063,12 +2087,13 @@ fn conflict_keep_mine_if_pending_is_a_noop_without_a_conflict() {
 #[test]
 fn stable_file_across_resume_produces_no_false_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let session = build_session(&recipe_path);
     drop(session); // write the baseline recipe + release the registry
 
     let (_events, cb) = collect_events();
-    let mut resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let mut resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
     assert!(
         resumed.take_pending_conflict().is_none(),
         "no false conflict when the file is stable across resume"
@@ -2094,18 +2119,19 @@ fn stable_file_across_resume_produces_no_false_conflict() {
 #[test]
 fn conflict_save_as_new_releases_old_key_so_original_can_be_reopened() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let new_duck = dir.path().join("saved.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let new_recipe_path = dir.path().join("saved.json");
+    let mut session = build_session(&recipe_path);
 
-    let original = fs::read_to_string(&duck).expect("read baseline");
-    fs::write(&duck, original.replace("\"分析 A\"", "\"外部编辑\"")).expect("external write");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
+    fs::write(&recipe_path, original.replace("\"分析 A\"", "\"外部编辑\""))
+        .expect("external write");
 
     load_source(&mut session, &fixture("orders.csv"));
     let _conflict = session.take_pending_conflict().expect("conflict");
 
     session
-        .conflict_save_as_new(new_duck.clone())
+        .conflict_save_as_new(new_recipe_path.clone())
         .expect("save as new resolves");
 
     // The original file's registry key was released on the rebind -- once
@@ -2113,9 +2139,9 @@ fn conflict_save_as_new_releases_old_key_so_original_can_be_reopened() {
     // original. single-writer must NOT false-reject a path moved away from.
     drop(session);
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb)
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
         .expect("reopen original after save_as_new");
-    assert_eq!(resumed.recipe_path(), Some(duck.as_path()));
+    assert_eq!(resumed.recipe_path(), Some(recipe_path.as_path()));
     // The original was preserved verbatim by save_as_new -- resume carries
     // the externally-edited recipe, not the in-memory state that moved away.
     assert_eq!(resumed.session_name(), Some("外部编辑"));
@@ -2135,8 +2161,8 @@ fn conflict_save_as_new_releases_old_key_so_original_can_be_reopened() {
 #[test]
 fn external_edit_during_resume_surfaces_conflict_at_post_resume_persist() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let session = build_session(&recipe_path);
     drop(session); // write the baseline recipe + release the registry key
 
     // Inject an external edit on the first Source progress event -- the
@@ -2144,16 +2170,16 @@ fn external_edit_during_resume_surfaces_conflict_at_post_resume_persist() {
     // sees a hash divergence.
     let mut injected = false;
     let mut resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
         |ev| {
             if !injected {
                 if let ResumeEvent::Source { .. } = ev {
-                    let original = fs::read_to_string(&duck).expect("read baseline");
+                    let original = fs::read_to_string(&recipe_path).expect("read baseline");
                     let external = original.replace("\"分析 A\"", "\"外部版本\"");
-                    fs::write(&duck, &external).expect("external write during resume");
+                    fs::write(&recipe_path, &external).expect("external write during resume");
                     injected = true;
                 }
             }
@@ -2166,14 +2192,14 @@ fn external_edit_during_resume_surfaces_conflict_at_post_resume_persist() {
     let conflict = resumed
         .take_pending_conflict()
         .expect("resume-time external edit must surface a conflict");
-    assert_eq!(conflict.path, duck);
+    assert_eq!(conflict.path, recipe_path);
     assert_ne!(
         conflict.expected_hash, conflict.found_hash,
         "the two hashes differ -- that IS the conflict"
     );
 
     // The disk file is the external edit -- the post-resume write was suspended.
-    let disk = fs::read_to_string(&duck).expect("read disk");
+    let disk = fs::read_to_string(&recipe_path).expect("read disk");
     assert!(
         disk.contains("外部版本"),
         "disk carries the external edit, not the in-memory recipe: {disk}"
@@ -2188,25 +2214,25 @@ fn external_edit_during_resume_surfaces_conflict_at_post_resume_persist() {
 #[test]
 fn persist_if_bound_skips_detection_and_write_while_conflict_pending() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("a.json");
-    let mut session = build_session(&duck);
+    let recipe_path = dir.path().join("a.json");
+    let mut session = build_session(&recipe_path);
 
     // First external edit -> triggers persist_if_bound -> conflict surfaced.
     // The caller does NOT take it (mid-decision); the pending notice stays.
-    let original = fs::read_to_string(&duck).expect("read baseline");
+    let original = fs::read_to_string(&recipe_path).expect("read baseline");
     let first_edit = original.replace("\"分析 A\"", "\"外部编辑\"");
-    fs::write(&duck, &first_edit).expect("first external write");
+    fs::write(&recipe_path, &first_edit).expect("first external write");
     load_source(&mut session, &fixture("orders.csv"));
 
     // Second external edit + a second auto-write trigger. While the first
     // conflict is pending, persist_if_bound must skip detection AND the write.
     let second_edit = first_edit.replace("外部编辑", "再次外部编辑");
-    fs::write(&duck, &second_edit).expect("second external write");
+    fs::write(&recipe_path, &second_edit).expect("second external write");
     load_source(&mut session, &fixture("leading_zero.csv"));
 
     // The disk is still the second external edit -- NO auto-write landed while
     // the conflict was pending.
-    let disk = fs::read_to_string(&duck).expect("read disk");
+    let disk = fs::read_to_string(&recipe_path).expect("read disk");
     assert!(
         disk.contains("再次外部编辑"),
         "no write landed while conflict was pending: {disk}"
@@ -2221,7 +2247,7 @@ fn persist_if_bound_skips_detection_and_write_while_conflict_pending() {
     let conflict = session
         .take_pending_conflict()
         .expect("the first conflict is still pending");
-    assert_eq!(conflict.path, duck);
+    assert_eq!(conflict.path, recipe_path);
     // A second take is None (the first take cleared it).
     assert!(
         session.take_pending_conflict().is_none(),
@@ -2286,12 +2312,12 @@ fn open_recipe_migrates_a_lower_version_recipe_and_persists_current_shape() {
     use toptopduck_lib::persistence::{read_recipe, RECIPE_FORMAT_VERSION};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("v0.json");
+    let recipe_path = dir.path().join("v0.json");
     let csv = fixture("people.csv");
 
     // Build a real v1 session first to capture the post-rectify fingerprint of
     // people.csv under the same ingest path the v0 recipe will name.
-    let session = build_single_source_session(&duck, &csv);
+    let session = build_single_source_session(&recipe_path, &csv);
     let fingerprint = session.get("people").expect("people").fingerprint.clone();
     let csv_path = csv.to_string_lossy().to_string();
     drop(session);
@@ -2325,12 +2351,12 @@ fn open_recipe_migrates_a_lower_version_recipe_and_persists_current_shape() {
         }],
         "active": "people",
     });
-    fs::write(&duck, serde_json::to_string(&v0).unwrap()).expect("write v0");
+    fs::write(&recipe_path, serde_json::to_string(&v0).unwrap()).expect("write v0");
 
     // Resume: forward-migrate -> re-ingest (fingerprint match) -> replay ->
     // post-resume persist lands the migrated v1 shape.
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // The migrated display_name (filled from reference_name) survived into the
     // working set.
@@ -2343,10 +2369,10 @@ fn open_recipe_migrates_a_lower_version_recipe_and_persists_current_shape() {
 
     // The on-disk recipe.json is now the migrated v1 shape (read_recipe reads it
     // back at current version; the legacy outcome_kind field is gone).
-    let persisted = read_recipe(&duck).expect("read persisted");
+    let persisted = read_recipe(&recipe_path).expect("read persisted");
     assert_eq!(persisted.format_version(), RECIPE_FORMAT_VERSION);
     assert_eq!(persisted.sources[0].display_name, "people");
-    let disk = fs::read_to_string(&duck).expect("read disk");
+    let disk = fs::read_to_string(&recipe_path).expect("read disk");
     assert!(
         !disk.contains("outcome_kind"),
         "legacy outcome_kind gone after migration persisted: {disk}",
@@ -2356,11 +2382,12 @@ fn open_recipe_migrates_a_lower_version_recipe_and_persists_current_shape() {
     // normal atomic save -- it does NOT back up the original v0 bytes. The
     // recipe.json's directory holds exactly the rewritten file: no `.bak`, no `~`,
     // no shadow copy, no stale `.tmp` left by save_atomic.
-    let mut dir_entries: Vec<String> = fs::read_dir(duck.parent().expect("duck has parent"))
-        .expect("read dir")
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
+    let mut dir_entries: Vec<String> =
+        fs::read_dir(recipe_path.parent().expect("recipe has parent"))
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
     dir_entries.sort();
     // ADR-0136: the replay rebuilt the session INTO its tree -- beside the
     // rewritten recipe sit the companion (analytics.duckdb, WAL while the
@@ -2391,12 +2418,12 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
     use toptopduck_lib::persistence::{read_recipe, read_session, RECIPE_FORMAT_VERSION};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("v1.json");
+    let recipe_path = dir.path().join("v1.json");
     let csv = fixture("people.csv");
 
     // Capture the post-rectify fingerprint under the same ingest path the v1
     // recipe names, so phase 1 fingerprint verification passes on resume.
-    let session = build_single_source_session(&duck, &csv);
+    let session = build_single_source_session(&recipe_path, &csv);
     let fingerprint = session.get("people").expect("people").fingerprint.clone();
     let csv_path = csv.to_string_lossy().to_string();
     drop(session);
@@ -2447,12 +2474,12 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
         ],
         "active": "people",
     });
-    fs::write(&duck, serde_json::to_string(&v1).unwrap()).expect("write v1");
+    fs::write(&recipe_path, serde_json::to_string(&v1).unwrap()).expect("write v1");
 
     // Resume: forward-migrate v1->v2 -> re-ingest (fingerprint match) ->
     // replay BOTH productive turns in chain order.
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // AC2: the replayed working set matches what the v1 recipe would have
     // produced -- result_1 (COUNT) then result_2 (derived FROM result_1) both
@@ -2467,7 +2494,7 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
     // AC1/AC5: the on-disk recipe.json is now v2. Each Materialized turn carries the
     // synthesized single-call trace (the v2 display-part substructure); the
     // reconstructable fields are unchanged.
-    let persisted = read_session(&duck).expect("read persisted");
+    let persisted = read_session(&recipe_path).expect("read persisted");
     assert_eq!(persisted.recipe.format_version(), RECIPE_FORMAT_VERSION);
     let turns: Vec<_> = persisted
         .transcript
@@ -2502,12 +2529,12 @@ fn open_recipe_migrates_a_v1_recipe_to_v2_and_synthesizes_trace() {
     // double the trace. Drop the first session so its recipe.json lock releases
     // before the second resume tries to acquire.
     drop(resumed);
-    let persisted2 = read_recipe(&duck).expect("read v2 once");
-    fs::write(&duck, serde_json::to_string(&persisted2).unwrap()).expect("rewrite v2");
+    let persisted2 = read_recipe(&recipe_path).expect("read v2 once");
+    fs::write(&recipe_path, serde_json::to_string(&persisted2).unwrap()).expect("rewrite v2");
     let (_events2, cb2) = collect_events();
     let _resumed2 =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb2).expect("re-resume v2");
-    let persisted3 = read_session(&duck).expect("read twice");
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb2).expect("re-resume v2");
+    let persisted3 = read_session(&recipe_path).expect("read twice");
     assert_eq!(persisted3.recipe.format_version(), RECIPE_FORMAT_VERSION);
     let turns2: Vec<_> = persisted3
         .transcript
@@ -2540,12 +2567,12 @@ fn open_recipe_migrates_a_v4_real_recording_shape_into_one_round() {
     use toptopduck_lib::OperationKind;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("v4.json");
+    let recipe_path = dir.path().join("v4.json");
     let csv = fixture("people.csv");
 
     // Capture the post-rectify fingerprint under the same ingest path the v4
     // recipe names, so phase 1 fingerprint verification passes on resume.
-    let session = build_single_source_session(&duck, &csv);
+    let session = build_single_source_session(&recipe_path, &csv);
     let fingerprint = session.get("people").expect("people").fingerprint.clone();
     let csv_path = csv.to_string_lossy().to_string();
     drop(session);
@@ -2603,13 +2630,13 @@ fn open_recipe_migrates_a_v4_real_recording_shape_into_one_round() {
         }],
         "active": "people",
     });
-    fs::write(&duck, serde_json::to_string(&v4).unwrap()).expect("write v4");
+    fs::write(&recipe_path, serde_json::to_string(&v4).unwrap()).expect("write v4");
 
     // Resume: forward-migrate v4->v5 -> re-ingest (fingerprint match) -> the
     // Textual turn replays no SQL; the timeline rebuild reads the wrapped
     // trace.
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
 
     // The resumed conversation's turn carries the wrapped trace: ONE round,
     // no prose/thinking members, three calls in dispatch order with the
@@ -2646,7 +2673,7 @@ fn open_recipe_migrates_a_v4_real_recording_shape_into_one_round() {
 
     // The on-disk recipe.json re-persisted at v5: the wrapped round landed
     // verbatim, failure bit and excerpt and all.
-    let persisted = read_session(&duck).expect("read persisted");
+    let persisted = read_session(&recipe_path).expect("read persisted");
     assert_eq!(persisted.recipe.format_version(), RECIPE_FORMAT_VERSION);
     let toptopduck_lib::persistence::transcript::TranscriptEntry::Turn(t) =
         &persisted.transcript[0].entry
@@ -2685,12 +2712,12 @@ fn resume_resolves_relative_path_after_moving_the_folder() {
     fs::create_dir(&sub).expect("mkdir");
     let csv = sub.join("people.csv");
     fs::copy(fixture("people.csv"), &csv).expect("copy into subtree");
-    let duck = sub.join("s.json");
+    let recipe_path = sub.join("s.json");
 
-    let session = build_single_source_session(&duck, &csv);
+    let session = build_single_source_session(&recipe_path, &csv);
     // Precondition: in-subtree -> relative path recorded (boundary case where
     // BOTH a relative and an absolute representation are stored).
-    let persisted = read_recipe(&duck).expect("read");
+    let persisted = read_recipe(&recipe_path).expect("read");
     assert_eq!(
         persisted.sources[0].relative_path.as_deref(),
         Some("people.csv"),
@@ -2701,12 +2728,12 @@ fn resume_resolves_relative_path_after_moving_the_folder() {
     // Move the entire subtree (both recipe.json + source) to a sibling location.
     let moved = dir.path().join("moved");
     fs::rename(&sub, &moved).expect("move subtree");
-    let moved_duck = moved.join("s.json");
+    let moved_recipe_path = moved.join("s.json");
 
     // Resume on the moved recipe.json: resolve_source_path joins the relative path
     // against the recipe.json's NEW parent -> moved/people.csv exists -> match.
     let resumed =
-        resume_defaults(&moved_duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+        resume_defaults(&moved_recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert!(
         resumed.get("people").is_some(),
         "people resolved via relative path after the folder move",
@@ -2727,7 +2754,7 @@ fn resume_falls_back_to_absolute_when_relative_path_is_missing() {
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     // A real source whose absolute path is resolvable.
     let outside = dir.path().join("data.csv");
     fs::write(&outside, "name,score\nAda,9\n").expect("write source");
@@ -2756,9 +2783,10 @@ fn resume_falls_back_to_absolute_when_relative_path_is_missing() {
         vec![],
     )
     .expect("build boundary recipe");
-    save_atomic(&duck, &recipe).expect("save");
+    save_atomic(&recipe_path, &recipe).expect("save");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert!(
         resumed.get("data").is_some(),
         "absolute fallback resolved (relative candidate missing)",
@@ -2776,7 +2804,7 @@ fn resume_falls_back_to_extension_dispatch_for_an_unrecognized_reader() {
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let outside = dir.path().join("data.csv");
     fs::write(&outside, "name,score\nAda,9\n").expect("write source");
 
@@ -2801,9 +2829,10 @@ fn resume_falls_back_to_extension_dispatch_for_an_unrecognized_reader() {
         vec![],
     )
     .expect("build recipe");
-    save_atomic(&duck, &recipe).expect("save");
+    save_atomic(&recipe_path, &recipe).expect("save");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     let page = resumed
         .read_rows("data", 0, 10)
         .expect("the extension fallback reads the source");
@@ -2825,7 +2854,7 @@ fn resume_allows_a_pre_v2_fingerprint_as_an_algorithm_upgrade() {
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = dir.path().join("people.csv");
     fs::copy(fixture("people.csv"), &csv).expect("copy source");
 
@@ -2861,9 +2890,10 @@ fn resume_allows_a_pre_v2_fingerprint_as_an_algorithm_upgrade() {
         vec![],
     )
     .expect("build recipe");
-    save_atomic(&duck, &recipe).expect("save");
+    save_atomic(&recipe_path, &recipe).expect("save");
 
-    let mut resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let mut resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     let people = resumed.get("people").expect("people restored");
     assert_eq!(
         people.fingerprint, bare_fp,
@@ -2874,7 +2904,7 @@ fn resume_allows_a_pre_v2_fingerprint_as_an_algorithm_upgrade() {
     // rewrites the recipe) must keep the recorded fingerprint verbatim.
     load_source(&mut resumed, &fixture("orders.csv"));
     drop(resumed);
-    let persisted = toptopduck_lib::persistence::read_recipe(&duck).expect("read back");
+    let persisted = toptopduck_lib::persistence::read_recipe(&recipe_path).expect("read back");
     let people_ref = persisted
         .sources
         .iter()
@@ -2896,7 +2926,7 @@ fn resume_surfaces_drift_for_an_empty_fingerprint_recipe() {
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = dir.path().join("people.csv");
     fs::copy(fixture("people.csv"), &csv).expect("copy source");
 
@@ -2915,12 +2945,12 @@ fn resume_surfaces_drift_for_an_empty_fingerprint_recipe() {
         vec![],
     )
     .expect("build recipe");
-    save_atomic(&duck, &recipe).expect("save");
+    save_atomic(&recipe_path, &recipe).expect("save");
 
     let drift_seen = Rc::new(RefCell::new(false));
     let drift_for_cb = Rc::clone(&drift_seen);
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -2983,11 +3013,11 @@ fn resume_relinks_when_both_relative_and_absolute_paths_fail() {
     fs::create_dir(&sub).expect("mkdir");
     let csv = sub.join("people.csv");
     fs::copy(fixture("people.csv"), &csv).expect("copy into subtree");
-    let duck = sub.join("s.json");
+    let recipe_path = sub.join("s.json");
 
-    let session = build_single_source_session(&duck, &csv);
+    let session = build_single_source_session(&recipe_path, &csv);
     // Precondition: boundary case -> relative + absolute both stored.
-    let persisted = toptopduck_lib::persistence::read_recipe(&duck).expect("read");
+    let persisted = toptopduck_lib::persistence::read_recipe(&recipe_path).expect("read");
     assert!(
         persisted.sources[0].relative_path.is_some(),
         "precondition: relative path stored for in-subtree source",
@@ -3005,7 +3035,7 @@ fn resume_relinks_when_both_relative_and_absolute_paths_fail() {
     let missing_seen = Rc::new(RefCell::new(false));
     let seen_for_cb = Rc::clone(&missing_seen);
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -3048,7 +3078,7 @@ fn resume_prefers_relative_when_both_paths_stored_and_match_fingerprint() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).expect("mkdir");
-    let duck = sub.join("s.json");
+    let recipe_path = sub.join("s.json");
 
     // The real in-subtree source the relative path will resolve to.
     let real = sub.join("data.csv");
@@ -3082,9 +3112,10 @@ fn resume_prefers_relative_when_both_paths_stored_and_match_fingerprint() {
         vec![],
     )
     .expect("build boundary recipe");
-    save_atomic(&duck, &recipe).expect("save");
+    save_atomic(&recipe_path, &recipe).expect("save");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     let data = resumed.get("data").expect("data present via relative");
     // The fingerprint matches the REAL file, not the decoy -- proof the
     // resolver went through the relative path, not the absolute.
@@ -3106,7 +3137,7 @@ fn open_recipe_refuses_a_higher_format_version_with_upgrade_prompt() {
     use toptopduck_lib::persistence::{LoadError, RECIPE_FORMAT_VERSION};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("future.json");
+    let recipe_path = dir.path().join("future.json");
     let future = serde_json::json!({
         "format_version": RECIPE_FORMAT_VERSION + 1,
         "session_name": "from-the-future",
@@ -3114,9 +3145,9 @@ fn open_recipe_refuses_a_higher_format_version_with_upgrade_prompt() {
         "history": [],
         "active": null,
     });
-    fs::write(&duck, serde_json::to_string(&future).unwrap()).expect("write future");
+    fs::write(&recipe_path, serde_json::to_string(&future).unwrap()).expect("write future");
 
-    let outcome = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {});
+    let outcome = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {});
     let err = match outcome {
         Err(e) => e,
         Ok(_) => panic!("expected honest refuse, but resume succeeded"),
@@ -3148,21 +3179,21 @@ fn open_recipe_refuses_a_higher_format_version_with_upgrade_prompt() {
 /// source is in `sources` and an Added event is in the timeline. The rewrite
 /// goes through the same temp+rename path turns use (AC4).
 #[test]
-fn add_source_atomically_rewrites_duck_with_source_and_added_event() {
+fn add_source_atomically_rewrites_recipe_with_source_and_added_event() {
     use toptopduck_lib::persistence::read_recipe;
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
     use toptopduck_lib::SourceLifecycleKind;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = fixture("people.csv");
     let mut session = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
     load_source(&mut session, &csv);
     session
-        .bind_recipe(duck.clone(), "add-test".into())
+        .bind_recipe(recipe_path.clone(), "add-test".into())
         .expect("bind");
 
-    let before = read_recipe(&duck).expect("read before add");
+    let before = read_recipe(&recipe_path).expect("read before add");
     assert_eq!(
         before.sources.len(),
         1,
@@ -3172,13 +3203,13 @@ fn add_source_atomically_rewrites_duck_with_source_and_added_event() {
     // Add a second source -- append_source_event -> persist_if_bound rewrites.
     load_source(&mut session, &fixture("orders.csv"));
 
-    let after = read_recipe(&duck).expect("read after add");
+    let after = read_recipe(&recipe_path).expect("read after add");
     assert_eq!(after.sources.len(), 2, "sources grew by one on disk");
     assert!(
         after.sources.iter().any(|s| s.reference_name == "orders"),
         "orders landed in the recipe source set"
     );
-    let added_orders = session_transcript(&duck)
+    let added_orders = session_transcript(&recipe_path)
         .iter()
         .any(|line| match &line.entry {
             TranscriptEntry::Source(ev) => {
@@ -3197,20 +3228,20 @@ fn add_source_atomically_rewrites_duck_with_source_and_added_event() {
     // AC4: the rewrite rode the single `save_atomic` temp+rename path shared
     // with turn finalization -- no temp residue, no second artifact in the
     // bind dir. Bytes-changed alone would not catch a non-atomic second path.
-    assert_save_atomic_left_no_residue(&duck);
+    assert_save_atomic_left_no_residue(&recipe_path);
 }
 
 /// AC2: replacing a source atomically rewrites the recipe.json -- the source's
 /// fingerprint + path update, every dependent result_N's turn stays in the
 /// timeline marked stale (Replaced anchor), and a Replaced event appends.
 #[test]
-fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event() {
+fn replace_source_atomically_rewrites_recipe_with_stale_chain_and_replaced_event() {
     use toptopduck_lib::persistence::read_recipe;
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
     use toptopduck_lib::{SourceLifecycleKind, StaleReason};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people = fixture("people.csv");
     let orders = fixture("orders.csv");
 
@@ -3222,10 +3253,10 @@ fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event()
     load_source(&mut session, &people);
     let _ = session.ask("多少人"); // result_1 from people
     session
-        .bind_recipe(duck.clone(), "replace-test".into())
+        .bind_recipe(recipe_path.clone(), "replace-test".into())
         .expect("bind");
 
-    let people_fp_before = read_recipe(&duck)
+    let people_fp_before = read_recipe(&recipe_path)
         .expect("read before")
         .sources
         .iter()
@@ -3237,7 +3268,7 @@ fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event()
     // Replace people with orders -- cascade result_1 stale, triggers rewrite.
     replace_source_loaded(&mut session, "people", &orders);
 
-    let recipe = read_recipe(&duck).expect("read after replace");
+    let recipe = read_recipe(&recipe_path).expect("read after replace");
     let people_after = recipe
         .sources
         .iter()
@@ -3269,7 +3300,7 @@ fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event()
         "anchor names the invalidating source event"
     );
 
-    let replaced_event = session_transcript(&duck)
+    let replaced_event = session_transcript(&recipe_path)
         .iter()
         .any(|line| match &line.entry {
             TranscriptEntry::Source(ev) => {
@@ -3279,20 +3310,20 @@ fn replace_source_atomically_rewrites_duck_with_stale_chain_and_replaced_event()
         });
     assert!(replaced_event, "Replaced event for people appended");
     // AC4: the replace rewrite rode the single `save_atomic` path.
-    assert_save_atomic_left_no_residue(&duck);
+    assert_save_atomic_left_no_residue(&recipe_path);
 }
 
 /// AC3: removing a source atomically rewrites the recipe.json -- the source leaves
 /// `sources`, dependent result_N turns stay in the timeline marked stale
 /// (Deleted anchor), and a Deleted event appends.
 #[test]
-fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
+fn remove_source_atomically_rewrites_recipe_with_stale_chain_and_deleted_event() {
     use toptopduck_lib::persistence::read_recipe;
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
     use toptopduck_lib::{SourceLifecycleKind, StaleReason};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people = fixture("people.csv");
     let orders = fixture("orders.csv");
 
@@ -3305,13 +3336,13 @@ fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
     load_source(&mut session, &orders);
     let _ = session.ask("多少人"); // result_1 from people
     session
-        .bind_recipe(duck.clone(), "remove-test".into())
+        .bind_recipe(recipe_path.clone(), "remove-test".into())
         .expect("bind");
 
     // Remove people -- cascade result_1 stale, triggers rewrite.
     session.remove_source("people").expect("remove people");
 
-    let recipe = read_recipe(&duck).expect("read after remove");
+    let recipe = read_recipe(&recipe_path).expect("read after remove");
     assert!(
         recipe.sources.iter().all(|s| s.reference_name != "people"),
         "people removed from the source set"
@@ -3324,7 +3355,7 @@ fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
         .and_then(|p| p.stale.clone())
         .expect("result_1 promotion chain present and marked stale");
     assert_eq!(stale_anchor.reason, StaleReason::Deleted);
-    let deleted_event = session_transcript(&duck)
+    let deleted_event = session_transcript(&recipe_path)
         .iter()
         .any(|line| match &line.entry {
             TranscriptEntry::Source(ev) => {
@@ -3334,7 +3365,7 @@ fn remove_source_atomically_rewrites_duck_with_stale_chain_and_deleted_event() {
         });
     assert!(deleted_event, "Deleted event for people appended");
     // AC4: the remove rewrite rode the single `save_atomic` path.
-    assert_save_atomic_left_no_residue(&duck);
+    assert_save_atomic_left_no_residue(&recipe_path);
 }
 
 /// ADR-0163 D3/D8: every new source lifecycle event snapshots the source spec
@@ -3349,7 +3380,7 @@ fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
     use toptopduck_lib::{SourceLifecycleKind, StaleReason};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people = fixture("people.csv");
     let orders = fixture("orders.csv");
 
@@ -3365,7 +3396,7 @@ fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     load_source(&mut session, &people);
     session
-        .bind_recipe(duck.clone(), "spec-test".into())
+        .bind_recipe(recipe_path.clone(), "spec-test".into())
         .expect("bind");
     assert!(matches!(
         session.ask("q1"),
@@ -3378,7 +3409,7 @@ fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
     ));
     session.remove_source("people").expect("remove people");
 
-    let transcript = session_transcript(&duck);
+    let transcript = session_transcript(&recipe_path);
     let source_lines: Vec<(u64, &toptopduck_lib::SourceLifecycleEvent)> = transcript
         .iter()
         .filter_map(|line| match &line.entry {
@@ -3432,7 +3463,7 @@ fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
     assert!(added_seq < replaced_seq && replaced_seq < deleted_seq);
 
     // Cascade anchors point at the source event seq that caused them.
-    let recipe = read_recipe(&duck).expect("read recipe after remove");
+    let recipe = read_recipe(&recipe_path).expect("read recipe after remove");
     let anchor = |name: &str| -> toptopduck_lib::StaleAnchor {
         recipe
             .turns
@@ -3461,7 +3492,7 @@ fn source_lifecycle_events_carry_the_source_spec_and_cascade_at_seq() {
     // and the stale placeholders keep the causal seqs.
     drop(session);
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
     let resumed_sources: Vec<_> = resumed
         .conversation()
         .into_iter()
@@ -3507,7 +3538,7 @@ fn deleted_event_carries_the_recorded_reader_of_a_derived_source() {
     use toptopduck_lib::SourceLifecycleKind;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let sql = format!(
         "SELECT * FROM read_csv_auto('{}')",
         fixture("people.csv").to_string_lossy()
@@ -3515,7 +3546,7 @@ fn deleted_event_carries_the_recorded_reader_of_a_derived_source() {
     let provider = FakeProvider::new().scripted_tool_turn_seq("读档", productive(&sql));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "reader-pin".into())
+        .bind_recipe(recipe_path.clone(), "reader-pin".into())
         .expect("bind");
     let _ = session.ask("读档");
     assert!(
@@ -3527,7 +3558,7 @@ fn deleted_event_carries_the_recorded_reader_of_a_derived_source() {
         .remove_source("people")
         .expect("remove the derived source");
 
-    let transcript = session_transcript(&duck);
+    let transcript = session_transcript(&recipe_path);
     let deleted = transcript
         .iter()
         .filter_map(|line| match &line.entry {
@@ -3554,7 +3585,7 @@ fn resume_after_replace_excludes_stale_from_replay_but_keeps_marked_stale() {
     use toptopduck_lib::StaleReason;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people = fixture("people.csv");
     let orders = fixture("orders.csv");
 
@@ -3573,12 +3604,12 @@ fn resume_after_replace_excludes_stale_from_replay_but_keeps_marked_stale() {
     replace_source_loaded(&mut session, "people", &orders); // result_1 cascade stale (Replaced)
     let _ = session.ask("现在多少"); // result_2 from new people (orders data)
     session
-        .bind_recipe(duck.clone(), "stale-resume".into())
+        .bind_recipe(recipe_path.clone(), "stale-resume".into())
         .expect("bind");
     drop(session);
 
     let (events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
     let events = events.borrow();
 
     // AC5: replay chain excluded the stale turn -- only result_2 replayed.
@@ -3647,7 +3678,7 @@ fn resume_after_remove_excludes_stale_from_replay_but_keeps_marked_stale() {
     use toptopduck_lib::StaleReason;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let people = fixture("people.csv");
     let orders = fixture("orders.csv");
 
@@ -3667,12 +3698,12 @@ fn resume_after_remove_excludes_stale_from_replay_but_keeps_marked_stale() {
     let _ = session.ask("多少单"); // result_2 from orders
     session.remove_source("people").expect("remove people"); // result_1 stale (Deleted)
     session
-        .bind_recipe(duck.clone(), "stale-remove".into())
+        .bind_recipe(recipe_path.clone(), "stale-remove".into())
         .expect("bind");
     drop(session);
 
     let (events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
     let events = events.borrow();
 
     let replayed: Vec<&str> = events
@@ -3744,8 +3775,8 @@ impl Provider for CountingProvider {
 #[test]
 fn resume_does_not_call_the_cloud_llm() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck); // 2 productive + 1 textual turn
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path); // 2 productive + 1 textual turn
     drop(session);
 
     let counter = Arc::new(AtomicUsize::new(0));
@@ -3754,7 +3785,7 @@ fn resume_does_not_call_the_cloud_llm() {
     };
     let (_events, cb) = collect_events();
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(provider),
         Default::default(),
@@ -3788,7 +3819,7 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = fixture("people.csv");
 
     let mut probe = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
@@ -3875,10 +3906,12 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
     )
     .expect("build")
     .with_last_seq(transcript.len() as u64);
-    save_atomic(&duck, &recipe).expect("save");
-    write_transcript_atomic(&transcript_path_for(&duck), &transcript).expect("write transcript");
+    save_atomic(&recipe_path, &recipe).expect("save");
+    write_transcript_atomic(&transcript_path_for(&recipe_path), &transcript)
+        .expect("write transcript");
 
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), |_| {}).expect("resume");
+    let resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), |_| {}).expect("resume");
     assert!(
         resumed.get("result_1").is_some(),
         "result_1 (K-1) preserved after the break"
@@ -3910,9 +3943,9 @@ fn resume_renders_a_broken_sql_turn_as_failed_and_preserves_prior_results() {
 #[test]
 fn resume_drift_issue_reports_expected_and_found_in_correct_order() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let original = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &original);
+    let session = build_single_source_session(&recipe_path, &original);
     let people_fp = session.get("people").expect("people").fingerprint.clone();
     drop(session);
 
@@ -3932,7 +3965,7 @@ fn resume_drift_issue_reports_expected_and_found_in_correct_order() {
     let captured = Rc::new(RefCell::new(None::<SourceIssue>));
     let captured_for_cb = Rc::clone(&captured);
     let _ = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -3970,9 +4003,9 @@ fn resume_drift_issue_reports_expected_and_found_in_correct_order() {
 #[test]
 fn resume_missing_issue_carries_the_recorded_absolute_path() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let original = plant_people(dir.path());
-    let session = build_single_source_session(&duck, &original);
+    let session = build_single_source_session(&recipe_path, &original);
     drop(session);
 
     // Remove the source file entirely.
@@ -3981,7 +4014,7 @@ fn resume_missing_issue_carries_the_recorded_absolute_path() {
     let captured = Rc::new(RefCell::new(None::<SourceIssue>));
     let captured_for_cb = Rc::clone(&captured);
     let _ = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -4020,14 +4053,14 @@ fn resume_missing_issue_carries_the_recorded_absolute_path() {
 #[test]
 fn is_resuming_flag_is_true_during_open_recipe_and_cleared_after() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let session = build_session(&duck);
+    let recipe_path = dir.path().join("s.json");
+    let session = build_session(&recipe_path);
     drop(session);
 
     let flag_during = Rc::new(RefCell::new(None::<bool>));
     let flag_for_cb = Rc::clone(&flag_during);
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(UnwiredProvider),
         Default::default(),
@@ -4062,12 +4095,12 @@ fn is_resuming_flag_is_cleared_on_a_resume_error_exit() {
     let csv = fixture("people.csv");
     let local = dir.path().join("people.csv");
     fs::copy(&csv, &local).expect("copy people into tempdir");
-    let single_duck = dir.path().join("single.json");
-    let single = build_single_source_session(&single_duck, &local);
+    let single_recipe_path = dir.path().join("single.json");
+    let single = build_single_source_session(&single_recipe_path, &local);
     drop(single);
     fs::remove_file(&local).expect("remove local source");
 
-    match resume_defaults(&single_duck, Arc::new(CancelToken::new()), |_| {}) {
+    match resume_defaults(&single_recipe_path, Arc::new(CancelToken::new()), |_| {}) {
         Err(_) => {}
         Ok(_) => panic!("expected resume to fail (source removed)"),
     }
@@ -4149,7 +4182,7 @@ fn save_atomic_failure_leaves_existing_recipe_bytes_unchanged() {
     use toptopduck_lib::RectifyProvenance;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
 
     let make_recipe = |name: &str| {
         Recipe::build(
@@ -4169,25 +4202,25 @@ fn save_atomic_failure_leaves_existing_recipe_bytes_unchanged() {
         .expect("build")
     };
 
-    save_atomic(&duck, &make_recipe("first")).expect("save first");
-    let bytes_before = fs::read(&duck).expect("read before");
+    save_atomic(&recipe_path, &make_recipe("first")).expect("save first");
+    let bytes_before = fs::read(&recipe_path).expect("read before");
 
     // Make the target read-only -> the rename step cannot replace it.
-    let mut perms = fs::metadata(&duck).expect("metadata").permissions();
+    let mut perms = fs::metadata(&recipe_path).expect("metadata").permissions();
     perms.set_readonly(true);
-    fs::set_permissions(&duck, perms).expect("set readonly");
+    fs::set_permissions(&recipe_path, perms).expect("set readonly");
 
-    let err = save_atomic(&duck, &make_recipe("second")).unwrap_err();
+    let err = save_atomic(&recipe_path, &make_recipe("second")).unwrap_err();
     // Restore writability so tempdir cleanup can delete the file.
-    let mut perms = fs::metadata(&duck).expect("metadata").permissions();
+    let mut perms = fs::metadata(&recipe_path).expect("metadata").permissions();
     perms.set_readonly(false);
-    let _ = fs::set_permissions(&duck, perms);
+    let _ = fs::set_permissions(&recipe_path, perms);
 
     assert!(
         matches!(err, SaveError::Rename(_) | SaveError::Io(_)),
         "expected Rename (or Io) on a read-only target, got {err:?}"
     );
-    let bytes_after = fs::read(&duck).expect("read after");
+    let bytes_after = fs::read(&recipe_path).expect("read after");
     assert_eq!(
         bytes_before, bytes_after,
         "existing recipe bytes unchanged on a failed save"
@@ -4200,7 +4233,7 @@ fn save_atomic_failure_leaves_existing_recipe_bytes_unchanged() {
 /// from `record_turn` (after the provider returns), so no mid-flight write can
 /// occur. Verified by probing the file bytes mid-flight.
 struct WriteProbeProvider {
-    duck: PathBuf,
+    recipe_path: PathBuf,
     cancel: Arc<CancelToken>,
     /// Snapshot of the recipe bytes taken inside the first round-trip
     /// (mid-flight), before cancel fires -- stashed so the test can compare
@@ -4216,7 +4249,7 @@ impl Provider for WriteProbeProvider {
         // Mid-flight snapshot: persist_if_bound has NOT run yet (it runs in
         // record_turn, AFTER the loop returns), so this should equal the
         // pre-turn bytes.
-        if let Ok(bytes) = fs::read(&self.duck) {
+        if let Ok(bytes) = fs::read(&self.recipe_path) {
             *self.mid_flight.lock().expect("mid_flight poisoned") = Some(bytes);
         }
         // Block until cancel fires.
@@ -4232,13 +4265,13 @@ impl Provider for WriteProbeProvider {
 #[test]
 fn cancelled_in_flight_turn_writes_recipe_once_at_terminal_not_mid_flight() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let csv = fixture("people.csv");
 
     let cancel = Arc::new(CancelToken::new());
     let mid_flight: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
     let provider = WriteProbeProvider {
-        duck: duck.clone(),
+        recipe_path: recipe_path.clone(),
         cancel: Arc::clone(&cancel),
         mid_flight: Arc::clone(&mid_flight),
     };
@@ -4250,10 +4283,10 @@ fn cancelled_in_flight_turn_writes_recipe_once_at_terminal_not_mid_flight() {
     .expect("session");
     load_source(&mut session, &csv);
     session
-        .bind_recipe(duck.clone(), "in-flight".into())
+        .bind_recipe(recipe_path.clone(), "in-flight".into())
         .expect("bind");
 
-    let bytes_before = fs::read(&duck).expect("read before turn");
+    let bytes_before = fs::read(&recipe_path).expect("read before turn");
 
     // Fire cancel from a separate thread once the provider has ENTERED
     // generation (the mid-flight snapshot is captured) -- the ask thread
@@ -4297,7 +4330,7 @@ fn cancelled_in_flight_turn_writes_recipe_once_at_terminal_not_mid_flight() {
         "no recipe write during the in-flight provider call (persist_if_bound runs only at record_turn)"
     );
     // After the terminal Cancelled outcome, exactly ONE write landed.
-    let bytes_after = fs::read(&duck).expect("read after turn");
+    let bytes_after = fs::read(&recipe_path).expect("read after turn");
     assert_ne!(
         bytes_after, bytes_before,
         "terminal Cancelled outcome wrote the recipe exactly once"
@@ -4316,7 +4349,7 @@ fn discard_survives_the_restart_boundary() {
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("discard.json");
+    let recipe_path = dir.path().join("discard.json");
     let csv = fixture("people.csv");
     let provider = FakeProvider::new().scripted_tool_turn_seq(
         "count",
@@ -4329,14 +4362,14 @@ fn discard_survives_the_restart_boundary() {
         TurnOutcome::Materialized { .. }
     ));
     session
-        .bind_recipe(duck.to_path_buf(), "弃用".into())
+        .bind_recipe(recipe_path.to_path_buf(), "弃用".into())
         .expect("bind");
     session.discard_result("result_1").expect("discard");
     drop(session);
 
     // The Discard row landed in the transcript and took the next seq; the
     // recipe's promotion anchor points at it.
-    let transcript = session_transcript(&duck);
+    let transcript = session_transcript(&recipe_path);
     let (discard_seq, discard_ev) = transcript
         .iter()
         .find_map(|line| match &line.entry {
@@ -4346,7 +4379,7 @@ fn discard_survives_the_restart_boundary() {
         .expect("Discard event persisted to the transcript");
     assert_eq!(discard_ev.reference_name, "result_1");
     assert_eq!(discard_ev.display_name, "result_1");
-    let recipe = read_recipe(&duck).expect("read recipe");
+    let recipe = read_recipe(&recipe_path).expect("read recipe");
     assert_eq!(
         recipe.last_seq, discard_seq,
         "the Discard event is the last committed transcript row"
@@ -4366,7 +4399,7 @@ fn discard_survives_the_restart_boundary() {
     );
 
     let (_events, cb) = collect_events();
-    let resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("resume");
+    let resumed = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("resume");
     let result_1 = resumed
         .get("result_1")
         .expect("the discarded result stays registered as a stale placeholder");
@@ -4426,12 +4459,13 @@ fn open_v7_does_not_rewrite_until_next_write_and_upgrades_lazily() {
     use toptopduck_lib::persistence::{read_session, RECIPE_FORMAT_VERSION};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("legacy.json");
+    let recipe_path = dir.path().join("legacy.json");
     let original = serde_json::to_string_pretty(&legacy_v7_document()).unwrap();
-    fs::write(&duck, &original).expect("write v7");
+    fs::write(&recipe_path, &original).expect("write v7");
 
     let (_events, cb) = collect_events();
-    let mut resumed = resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("v7 opens");
+    let mut resumed =
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("v7 opens");
     assert_eq!(
         resumed.conversation().len(),
         1,
@@ -4442,8 +4476,8 @@ fn open_v7_does_not_rewrite_until_next_write_and_upgrades_lazily() {
         ThreadEntry::Turn(t) if t.question == "旧问"
     ));
     // Opening must not rewrite the single-file recipe nor create a transcript.
-    assert_eq!(fs::read_to_string(&duck).unwrap(), original);
-    let transcript_path = duck.with_file_name("transcript.jsonl");
+    assert_eq!(fs::read_to_string(&recipe_path).unwrap(), original);
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
     assert!(
         !transcript_path.exists(),
         "open never writes transcript.jsonl"
@@ -4452,7 +4486,7 @@ fn open_v7_does_not_rewrite_until_next_write_and_upgrades_lazily() {
     // The next persistence write (a header rename) lazily upgrades the layout:
     // transcript.jsonl atomically first, then recipe.json as v8.
     resumed.rename("新名字").expect("rename persists");
-    let loaded = read_session(&duck).expect("upgraded v8 pair reads");
+    let loaded = read_session(&recipe_path).expect("upgraded v8 pair reads");
     assert_eq!(loaded.recipe.format_version(), RECIPE_FORMAT_VERSION);
     assert_eq!(loaded.recipe.session_name, "新名字");
     assert_eq!(loaded.recipe.last_seq, 1);
@@ -4474,11 +4508,15 @@ fn v7_lazy_upgrade_overwrites_an_orphan_transcript() {
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("legacy.json");
-    fs::write(&duck, serde_json::to_string(&legacy_v7_document()).unwrap()).expect("write v7");
+    let recipe_path = dir.path().join("legacy.json");
+    fs::write(
+        &recipe_path,
+        serde_json::to_string(&legacy_v7_document()).unwrap(),
+    )
+    .expect("write v7");
     // An upgrade crashed between writing transcript.jsonl and rewriting
     // recipe.json: the old v7 recipe is intact beside an orphan transcript.
-    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
     fs::write(
         &transcript_path,
         "{\"seq\":1,\"entry\":\"Turn\",\"data\":{\"question\":\"orphan\"}}\n",
@@ -4487,7 +4525,7 @@ fn v7_lazy_upgrade_overwrites_an_orphan_transcript() {
 
     let (_events, cb) = collect_events();
     let mut resumed =
-        resume_defaults(&duck, Arc::new(CancelToken::new()), cb).expect("v7 still opens");
+        resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb).expect("v7 still opens");
     // The legitimate v7 content wins; the orphan was never read.
     let questions: Vec<String> = resumed
         .conversation()
@@ -4502,7 +4540,7 @@ fn v7_lazy_upgrade_overwrites_an_orphan_transcript() {
     // The next write overwrites the orphan transcript atomically and lands
     // recipe.json v8.
     resumed.rename("升级").expect("rename persists");
-    let loaded = read_session(&duck).expect("pair reads");
+    let loaded = read_session(&recipe_path).expect("pair reads");
     assert_eq!(loaded.recipe.session_name, "升级");
     assert_eq!(loaded.recipe.last_seq, 1);
     assert_eq!(loaded.transcript.len(), 1);
@@ -4517,17 +4555,17 @@ fn externally_deleted_transcript_self_heals_on_next_append() {
     use toptopduck_lib::persistence::read_session;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let provider = FakeProvider::new()
         .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
         .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "原名".into())
+        .bind_recipe(recipe_path.clone(), "原名".into())
         .expect("bind");
     let _ = session.ask("第一问");
-    let transcript_path = duck.with_file_name("transcript.jsonl");
-    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
+    assert_eq!(read_session(&recipe_path).unwrap().recipe.last_seq, 1);
 
     // An external actor deletes the transcript while the session is open.
     // The next append must NOT recreate the file at offset 0 with seq 2 on
@@ -4536,7 +4574,7 @@ fn externally_deleted_transcript_self_heals_on_next_append() {
     fs::remove_file(&transcript_path).expect("external delete");
     let _ = session.ask("第二问");
 
-    let loaded = read_session(&duck).expect("pair still opens after the self-heal");
+    let loaded = read_session(&recipe_path).expect("pair still opens after the self-heal");
     assert_eq!(loaded.recipe.last_seq, 2);
     assert_eq!(loaded.transcript.len(), 2);
     assert_eq!(loaded.transcript[0].seq, 1);
@@ -4554,25 +4592,25 @@ fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_se
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let provider = FakeProvider::new()
         .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
         .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()))
         .scripted_tool_turn("第三问", ToolTurnReply::Text("第三答".into()));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "原名".into())
+        .bind_recipe(recipe_path.clone(), "原名".into())
         .expect("bind");
     let _ = session.ask("第一问");
-    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
     let committed_len = fs::metadata(&transcript_path).unwrap().len();
-    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
+    assert_eq!(read_session(&recipe_path).unwrap().recipe.last_seq, 1);
 
     // Block the recipe's atomic rewrite at its temp-file step -- a directory
     // squatting on the `.tmp` path fails file creation on every platform
     // (a read-only target only refuses the rename on Windows; POSIX would
     // happily replace it). The terminal write fails AFTER the append.
-    let tmp_path = duck.with_file_name("s.json.tmp");
+    let tmp_path = recipe_path.with_file_name("s.json.tmp");
     fs::create_dir(&tmp_path).expect("squat on the temp path");
     let _ = session.ask("第二问");
     assert!(
@@ -4580,7 +4618,7 @@ fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_se
         "the append landed before the failed recipe save"
     );
     assert_eq!(
-        read_session(&duck).unwrap().recipe.last_seq,
+        read_session(&recipe_path).unwrap().recipe.last_seq,
         1,
         "the appended row stays uncommitted (recipe still declares one)"
     );
@@ -4593,7 +4631,7 @@ fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_se
     // write commits BOTH pending rows: the tail was truncated first, then
     // rows 2 and 3 appended exactly once (a skipped truncation would leave
     // the stale tail interleaved and the read below would refuse).
-    let rows = session_transcript(&duck);
+    let rows = session_transcript(&recipe_path);
     assert_eq!(rows.len(), 3, "tail truncated, not interleaved");
     assert_eq!(rows[1].seq, 2);
     assert_eq!(rows[2].seq, 3);
@@ -4604,7 +4642,7 @@ fn failed_recipe_save_after_append_leaves_the_row_uncommitted_then_reuses_the_se
         }
         other => panic!("expected Turns, got {other:?}"),
     }
-    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 3);
+    assert_eq!(read_session(&recipe_path).unwrap().recipe.last_seq, 3);
 }
 
 #[test]
@@ -4616,18 +4654,18 @@ fn failed_append_then_recovery_lands_exactly_the_committed_rows() {
     use toptopduck_lib::persistence::transcript::TranscriptEntry;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let provider = FakeProvider::new()
         .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
         .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()))
         .scripted_tool_turn("第三问", ToolTurnReply::Text("第三答".into()));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "原名".into())
+        .bind_recipe(recipe_path.clone(), "原名".into())
         .expect("bind");
     let _ = session.ask("第一问");
-    let transcript_path = duck.with_file_name("transcript.jsonl");
-    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 1);
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
+    assert_eq!(read_session(&recipe_path).unwrap().recipe.last_seq, 1);
 
     // Transcript unwritable -> the append fails, the turn is not committed.
     #[allow(clippy::permissions_set_readonly_false)]
@@ -4638,7 +4676,7 @@ fn failed_append_then_recovery_lands_exactly_the_committed_rows() {
     }
     let _ = session.ask("第二问");
     assert_eq!(
-        read_session(&duck).unwrap().recipe.last_seq,
+        read_session(&recipe_path).unwrap().recipe.last_seq,
         1,
         "the failed append committed nothing"
     );
@@ -4653,7 +4691,7 @@ fn failed_append_then_recovery_lands_exactly_the_committed_rows() {
     let _ = session.ask("第三问");
     // Both pending turns commit on the recovery write: exactly three rows,
     // seqs 1..3, no partial bytes from the failed append.
-    let rows = session_transcript(&duck);
+    let rows = session_transcript(&recipe_path);
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[1].seq, 2);
     assert_eq!(rows[2].seq, 3);
@@ -4671,21 +4709,21 @@ fn terminal_events_append_transcript_and_header_edits_only_rewrite_recipe() {
     use toptopduck_lib::persistence::read_session;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
+    let recipe_path = dir.path().join("s.json");
     let provider = FakeProvider::new()
         .scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()))
         .scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "原名".into())
+        .bind_recipe(recipe_path.clone(), "原名".into())
         .expect("bind");
-    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
     assert!(transcript_path.exists(), "bind lays down the v8 pair");
-    assert_eq!(read_session(&duck).unwrap().recipe.last_seq, 0);
+    assert_eq!(read_session(&recipe_path).unwrap().recipe.last_seq, 0);
 
     let _ = session.ask("第一问");
     let first_transcript = fs::read_to_string(&transcript_path).expect("read transcript");
-    let loaded1 = read_session(&duck).expect("read after turn");
+    let loaded1 = read_session(&recipe_path).expect("read after turn");
     assert_eq!(loaded1.recipe.last_seq, 1);
     assert_eq!(loaded1.transcript.len(), 1);
     assert_eq!(loaded1.transcript[0].seq, 1);
@@ -4702,12 +4740,12 @@ fn terminal_events_append_transcript_and_header_edits_only_rewrite_recipe() {
         first_transcript,
         "header-only write leaves transcript.jsonl byte-identical"
     );
-    let loaded_header = read_session(&duck).expect("read after header edit");
+    let loaded_header = read_session(&recipe_path).expect("read after header edit");
     assert_eq!(loaded_header.recipe.session_name, "改名");
     assert_eq!(loaded_header.recipe.last_seq, 1);
 
     let _ = session.ask("第二问");
-    let loaded2 = read_session(&duck).expect("read after second turn");
+    let loaded2 = read_session(&recipe_path).expect("read after second turn");
     assert_eq!(loaded2.recipe.last_seq, 2);
     assert_eq!(loaded2.transcript.len(), 2);
     assert_eq!(loaded2.transcript[1].seq, 2);
@@ -4719,13 +4757,13 @@ fn uncommitted_transcript_tail_is_ignored_and_truncated_before_next_write() {
     use toptopduck_lib::persistence::read_session;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let recipe_path = dir.path().join("s.json");
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
     let first_provider =
         FakeProvider::new().scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()));
     let mut session = Session::with_provider(Box::new(first_provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "原名".into())
+        .bind_recipe(recipe_path.clone(), "原名".into())
         .expect("bind");
     let _ = session.ask("第一问");
     drop(session);
@@ -4742,7 +4780,7 @@ fn uncommitted_transcript_tail_is_ignored_and_truncated_before_next_write() {
     let second_provider =
         FakeProvider::new().scripted_tool_turn("第二问", ToolTurnReply::Text("第二答".into()));
     let mut reopened = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(second_provider),
         Default::default(),
@@ -4764,7 +4802,7 @@ fn uncommitted_transcript_tail_is_ignored_and_truncated_before_next_write() {
     // The next terminal event truncates the uncommitted tail before appending
     // and reuses seq 2 without duplicating.
     let _ = reopened.ask("第二问");
-    let loaded = read_session(&duck).expect("read pair");
+    let loaded = read_session(&recipe_path).expect("read pair");
     assert_eq!(loaded.recipe.last_seq, 2);
     assert_eq!(loaded.transcript.len(), 2);
     assert_eq!(loaded.transcript[1].seq, 2);
@@ -4781,13 +4819,13 @@ fn uncommitted_transcript_tail_is_ignored_and_truncated_before_next_write() {
 #[test]
 fn corrupt_committed_transcript_line_refuses_reopen() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("s.json");
-    let transcript_path = duck.with_file_name("transcript.jsonl");
+    let recipe_path = dir.path().join("s.json");
+    let transcript_path = recipe_path.with_file_name("transcript.jsonl");
     let provider =
         FakeProvider::new().scripted_tool_turn("第一问", ToolTurnReply::Text("第一答".into()));
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session
-        .bind_recipe(duck.clone(), "原名".into())
+        .bind_recipe(recipe_path.clone(), "原名".into())
         .expect("bind");
     let _ = session.ask("第一问");
     drop(session);
@@ -4799,7 +4837,7 @@ fn corrupt_committed_transcript_line_refuses_reopen() {
     )
     .expect("corrupt transcript");
     let (_events, cb) = collect_events();
-    let err = resume_defaults(&duck, Arc::new(CancelToken::new()), cb)
+    let err = resume_defaults(&recipe_path, Arc::new(CancelToken::new()), cb)
         .err()
         .expect("a corrupt committed line must refuse the open");
     assert!(

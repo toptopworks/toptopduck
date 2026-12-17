@@ -2281,13 +2281,13 @@ mod tests {
         // covered by the black-box suite, whose fixture lives outside the
         // recipe.json tempdir and resumes through the absolute fallback.
         let dir = tempfile::tempdir().expect("tempdir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let in_subtree = dir.path().join("data.csv");
         std::fs::write(&in_subtree, "name,score\nAda,9\n").expect("write csv");
 
         let mut session = Session::new().expect("session");
         session
-            .bind_recipe(duck.clone(), "混合路径".into())
+            .bind_recipe(recipe_path.clone(), "混合路径".into())
             .expect("bind");
         let reference_name = match session.ingest(&in_subtree) {
             crate::model::LoadOutcome::Loaded(d) => d.reference_name,
@@ -3289,7 +3289,7 @@ mod tests {
     /// manifest.
     #[test]
     fn present_files_turn_references_declared_hits_in_place() {
-        let duck_dir = tempfile::tempdir().expect("duck dir");
+        let session_dir = tempfile::tempdir().expect("session dir");
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "生成网页",
             vec![
@@ -3303,7 +3303,7 @@ mod tests {
         );
         let mut session = Session::with_provider(Box::new(provider)).expect("session");
         session
-            .bind_recipe(duck_dir.path().join("recipe.json"), "s".into())
+            .bind_recipe(session_dir.path().join("recipe.json"), "s".into())
             .expect("bind");
         let report = session.temp_path.join("page.html");
         std::fs::write(&report, "<html/>").expect("write temp report");
@@ -3327,7 +3327,7 @@ mod tests {
             "the referenced file is there"
         );
         assert!(
-            !duck_dir.path().join("artifacts").exists(),
+            !session_dir.path().join("artifacts").exists(),
             "no materialization directory is ever created"
         );
         // And the transcript persisted the same in-place manifest (the
@@ -3349,7 +3349,7 @@ mod tests {
     /// pins the workspace-less fallback leg (the temp basis).
     #[test]
     fn present_files_turn_references_workspace_hits_under_the_workspace_base() {
-        let duck_dir = tempfile::tempdir().expect("duck dir");
+        let session_dir = tempfile::tempdir().expect("session dir");
         let workspace_dir = tempfile::tempdir().expect("workspace dir");
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "生成网页",
@@ -3370,7 +3370,7 @@ mod tests {
                 .expect("canonical workspace"),
         );
         session
-            .bind_recipe(duck_dir.path().join("recipe.json"), "s".into())
+            .bind_recipe(session_dir.path().join("recipe.json"), "s".into())
             .expect("bind");
         // The deliverable lives in the workspace; a same-named decoy in the
         // temp dir must NOT win the resolution (the base is the workspace,
@@ -3621,15 +3621,17 @@ mod tests {
     /// session's `recipe.json` + `transcript.jsonl` pair stays alive.
     fn session_with_recipe(name: &str) -> (Session, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck, name.to_string()).expect("bind");
+        session
+            .bind_recipe(recipe_path, name.to_string())
+            .expect("bind");
         (session, dir)
     }
 
     #[test]
     fn record_turn_auto_names_on_first_turn() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         assert_eq!(session.session_name(), Some(""));
 
         // Simulate a terminal turn reaching record_turn.
@@ -3747,7 +3749,7 @@ mod tests {
 
     #[test]
     fn record_turn_does_not_overwrite_on_second_turn() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         session.record_turn(
             "first question",
             TurnOutcome::Textual {
@@ -3789,7 +3791,7 @@ mod tests {
 
     #[test]
     fn record_turn_auto_name_truncates_long_question() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         let long_question = "a very long question that exceeds the session name cap".to_string();
         session.record_turn(
             &long_question,
@@ -3817,7 +3819,7 @@ mod tests {
 
     #[test]
     fn record_turn_first_turn_overwrites_then_subsequent_turns_preserve_rename() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         // User renames before the first turn.
         session.rename("My Analysis").expect("rename");
         assert_eq!(session.session_name(), Some("My Analysis"));
@@ -3880,7 +3882,7 @@ mod tests {
         // ADR-0089: source lifecycle events do not count as turns.
         // A session that loaded a source before its first question still
         // auto-names on that first question.
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         // Simulate a source lifecycle event in the timeline.
         session.timeline.push(super::TimelineEntry::Source(
             crate::model::SourceLifecycleEvent {
@@ -3921,7 +3923,7 @@ mod tests {
         // Materialized, not just Textual (no match on outcome before
         // set_session_name). This test pins that contract so a future
         // `match outcome` guard does not silently regress it.
-        let (mut session_a, _duck) = session_with_recipe("");
+        let (mut session_a, _session_dir) = session_with_recipe("");
         session_a.record_turn(
             "why did it break?",
             TurnOutcome::Failed(crate::model::TurnFailure::Execute {
@@ -3941,7 +3943,7 @@ mod tests {
             "Failed first turn still auto-names"
         );
 
-        let (mut session_b, _duck) = session_with_recipe("");
+        let (mut session_b, _session_dir) = session_with_recipe("");
         session_b.record_turn(
             "never finished",
             TurnOutcome::Cancelled(None),
@@ -4018,7 +4020,7 @@ mod tests {
         // at_seq read for that next event must count EVERY stranded kind:
         // a reintroduced species filter in the pending count (the retired
         // dual-formula coupling) would drift it.
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         session.timeline.push(super::TimelineEntry::Source(
             crate::model::SourceLifecycleEvent {
                 kind: crate::model::SourceLifecycleKind::Added,
@@ -4053,14 +4055,16 @@ mod tests {
         use crate::model::ThreadEntry;
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
 
         // Bind FIRST: the snapshot pipeline derives its tree destination
-        // from the bound duck path, and createSession binds from the start
+        // from the bound recipe path, and createSession binds from the start
         // (ADR-0089) -- an ask recorded before any binding has nowhere
         // durable to snapshot into.
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
 
         // The scripted SQL must name a path inside the session temp dir,
         // which only exists once the session is constructed.
@@ -4128,7 +4132,7 @@ mod tests {
         // pipeline's companion state -- result_1 restores whole without
         // ever replaying the (structurally dead) temp reference.
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4163,8 +4167,8 @@ mod tests {
         std::fs::write(&csv, "name,score\nAda,9\n").expect("write csv");
         crate::workspace::datasets::add(ws_dir.path(), &csv).expect("add shared");
 
-        let duck_dir = tempfile::tempdir().expect("session dir");
-        let duck = duck_dir.path().join("recipe.json");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let recipe_path = session_dir.path().join("recipe.json");
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "多少人",
             vec![
@@ -4177,7 +4181,7 @@ mod tests {
         let mut session = Session::with_provider(Box::new(provider)).expect("session");
         session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
         session
-            .bind_recipe(duck.clone(), "shared".into())
+            .bind_recipe(recipe_path.clone(), "shared".into())
             .expect("bind");
         let outcome = session.ask("多少人");
         assert!(
@@ -4217,7 +4221,7 @@ mod tests {
         // file and force a false miss -- see resume.rs), the restore
         // re-attaches by the triple, and no turn renders Failed.
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4251,14 +4255,16 @@ mod tests {
     #[test]
     fn a_legacy_assets_reference_replays_green_on_reopen() {
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         // What a pre-#1383 settle would have left: a dead file under assets/.
         let assets_csv = dir.path().join("assets").join("kline.csv");
         std::fs::create_dir_all(assets_csv.parent().expect("assets parent")).expect("dirs");
         std::fs::write(&assets_csv, "v\n1\n").expect("write assets copy");
 
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         let sql = format!(
             "SELECT COUNT(*) AS n FROM read_csv_auto('{}')",
             assets_csv.to_string_lossy()
@@ -4281,7 +4287,7 @@ mod tests {
         // must re-execute the stored assets-path SQL and stay green.
         std::fs::remove_file(dir.path().join("analytics.duckdb")).expect("drop companion");
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4313,7 +4319,7 @@ mod tests {
         use crate::session::{SourceIssue, SourceResolution};
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         // The copy exists for the live ask (the turn materializes off it),
         // then dies before the reopen.
         let assets_csv = dir.path().join("assets").join("kline.csv");
@@ -4327,7 +4333,9 @@ mod tests {
         .expect("write assets copy");
 
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         let sql = format!(
             "SELECT COUNT(*) AS n FROM read_csv_auto('{}')",
             assets_csv.to_string_lossy()
@@ -4349,7 +4357,7 @@ mod tests {
         std::fs::remove_file(dir.path().join("analytics.duckdb")).expect("drop companion");
         let issues = std::cell::RefCell::new(Vec::new());
         let outcome = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4367,7 +4375,7 @@ mod tests {
             issues.borrow()[0]
         );
         assert!(
-            duck.exists(),
+            recipe_path.exists(),
             "the on-disk recipe is untouched by the abort"
         );
     }
@@ -4407,14 +4415,14 @@ mod tests {
                 source_kind: SourceKind::File,
             });
 
-        let duck_dir = tempfile::tempdir().expect("duck dir");
-        let recipe_path = duck_dir.path().join("recipe.json");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let recipe_path = session_dir.path().join("recipe.json");
         session
             .bind_recipe(recipe_path.clone(), "t".into())
             .expect("bind_recipe");
 
         assert!(
-            !duck_dir.path().join("assets").exists(),
+            !session_dir.path().join("assets").exists(),
             "no assets/ minted beside the recipe"
         );
         let d = session.working_set.get("data").expect("data registered");
@@ -4448,9 +4456,11 @@ mod tests {
         use crate::session::{SourceIssue, SourceResolution};
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         // Stage + register the legacy shape: source_path inside
         // temp_path/derived/. No materialized turn runs, so no companion is
         // minted -- the reopen takes the watermark-miss leg.
@@ -4484,7 +4494,7 @@ mod tests {
 
         let issues = std::cell::RefCell::new(Vec::new());
         let outcome = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4502,7 +4512,7 @@ mod tests {
             issues.borrow()[0]
         );
         assert!(
-            duck.exists(),
+            recipe_path.exists(),
             "the on-disk recipe is untouched by the abort"
         );
     }
@@ -4520,10 +4530,12 @@ mod tests {
         use crate::provider::UnwiredProvider;
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
 
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         let csv = |name: &str, body: &str| {
             let p = session.temp_path.join(name);
             std::fs::write(&p, format!("v\n{body}\n")).expect("scratch csv");
@@ -4582,7 +4594,7 @@ mod tests {
         // result_3 are absent from the working set; only the ADR-0022
         // waterline keeps their numbers off the table).
         let mut s1 = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(FakeProvider::new().scripted_tool_turn_seq(
                 "再查",
@@ -4618,7 +4630,7 @@ mod tests {
         // the turn added between the resumes must survive it -- the recorded
         // history is never re-truncated (the recurring-shredder regression).
         let s2 = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(UnwiredProvider),
             Default::default(),
@@ -4642,7 +4654,7 @@ mod tests {
             .and_then(|_| std::fs::write(&k2, "v\n2\n"))
             .expect("restore");
         let s3 = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(UnwiredProvider),
             Default::default(),
@@ -4676,12 +4688,12 @@ mod tests {
         use crate::provider::UnwiredProvider;
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let assets = |name: &str| dir.path().join("assets").join(name);
 
         let mut session = Session::new().expect("session");
         session
-            .bind_recipe(duck.clone(), "hit".into())
+            .bind_recipe(recipe_path.clone(), "hit".into())
             .expect("bind");
         let k1 = session.temp_path.join("kline.csv");
         std::fs::write(&k1, "v\n1\n").expect("scratch csv");
@@ -4712,7 +4724,7 @@ mod tests {
         );
 
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(UnwiredProvider),
             Default::default(),

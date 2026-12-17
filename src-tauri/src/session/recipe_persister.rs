@@ -272,8 +272,8 @@ impl RecipePersister {
     /// the recipe `sources` projection and the source lifecycle events that
     /// snapshot the source spec (ADR-0163 D3/D8).
     pub(super) fn source_ref_for(&self, d: &crate::model::DatasetDescriptor) -> SourceRef {
-        let duck_dir = self.recipe_path.as_deref().and_then(Path::parent);
-        let relative_path = duck_dir
+        let session_dir = self.recipe_path.as_deref().and_then(Path::parent);
+        let relative_path = session_dir
             .and_then(|dir| Path::new(&d.source_path).strip_prefix(dir).ok())
             .map(|rel| {
                 rel.components()
@@ -1023,14 +1023,14 @@ mod tests {
     #[test]
     fn build_recipe_records_relative_path_for_in_subtree_source() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let csv = dir.path().join("data.csv");
 
         let mut ws = WorkingSet::default();
         ws.register(test_source("people", csv.to_str().unwrap()));
 
         let mut persister = RecipePersister::new();
-        persister.recipe_path = Some(duck);
+        persister.recipe_path = Some(recipe_path);
 
         let recipe =
             persister.build_recipe(&ws, &[], &crate::session::SessionRuntimeFacts::default());
@@ -1049,7 +1049,7 @@ mod tests {
     #[test]
     fn build_recipe_omits_relative_path_for_out_of_subtree_source() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         // A source in a DIFFERENT tempdir (outside the recipe.json subtree).
         let other_dir = tempfile::tempdir().expect("other tempdir");
         let csv = other_dir.path().join("outside.csv");
@@ -1058,7 +1058,7 @@ mod tests {
         ws.register(test_source("people", csv.to_str().unwrap()));
 
         let mut persister = RecipePersister::new();
-        persister.recipe_path = Some(duck);
+        persister.recipe_path = Some(recipe_path);
 
         let recipe =
             persister.build_recipe(&ws, &[], &crate::session::SessionRuntimeFacts::default());

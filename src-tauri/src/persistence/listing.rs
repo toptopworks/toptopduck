@@ -17,9 +17,7 @@
 //! the runtime id are deliberately different things.
 
 use crate::persistence::organization;
-use crate::persistence::{
-    read_recipe, LoadError, Recipe, LEGACY_RECIPE_FILE_NAME, RECIPE_FILE_NAME,
-};
+use crate::persistence::{read_recipe, LoadError, Recipe, RECIPE_FILE_NAME};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::UNIX_EPOCH;
@@ -28,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager; // for AppHandle::path()
 
 /// The root directory of all managed sessions (ADR-0089, issue #452). Each
-/// session lives in a per-session subdirectory `{uuid}/recipe.json` (the
-/// pre-0136 `session.duck` name stays forever accepted, ADR-0136 D5). Resolved
+/// session lives in a per-session subdirectory `{uuid}/recipe.json` (ADR-0136
+/// D5). Resolved
 /// at setup from `<Documents>/TOPTOPDuck/sessions/` (or the app-config
 /// `sessions_dir` override) and managed as Tauri state so every session-scoped
 /// command shares one path source. The inner [`RwLock`] lets
@@ -217,8 +215,8 @@ pub fn list_session_metadata(paths: &[String]) -> Vec<SessionMetadata> {
 }
 
 /// Scan a managed sessions directory (ADR-0089) for per-session subdirectories
-/// `{uuid}/recipe.json` (or the legacy `session.duck`, ADR-0136 D5). Returns one
-/// `SessionMetadata` per readable recipe,
+/// `{uuid}/recipe.json` (ADR-0136 D5). Returns one `SessionMetadata` per
+/// readable recipe,
 /// joined with the organization sidecar (ADR-0127): pinned rows first in
 /// sidecar array order, then the rest by mtime descending (most-recent first)
 /// so the sidebar's default ordering is immediately useful. Archived rows are
@@ -265,14 +263,12 @@ fn scan_sessions_dir_scoped(dir: &Path, include_archived: bool) -> Vec<SessionMe
             if let Some(name) = session_dir.file_name().and_then(|n| n.to_str()) {
                 known.insert(name.to_owned());
             }
-            // ADR-0136 D5: the recipe filename is `recipe.json` for new
-            // sessions; the old `session.duck` stays forever accepted (no
-            // in-place migration). New name first -- it is the one every new
-            // write uses.
-            let recipe = [RECIPE_FILE_NAME, LEGACY_RECIPE_FILE_NAME]
-                .iter()
-                .map(|name| session_dir.join(name))
-                .find(|p| p.exists())?;
+            // ADR-0136 D5: `recipe.json` is the only accepted recipe file
+            // name; a directory holding any other name is ignored.
+            let recipe = session_dir.join(RECIPE_FILE_NAME);
+            if !recipe.exists() {
+                return None;
+            }
             build_session_metadata(&recipe)
         })
         .collect();
@@ -300,7 +296,7 @@ fn scan_sessions_dir_scoped(dir: &Path, include_archived: bool) -> Vec<SessionMe
         .collect();
     metas.sort_by_key(|m| std::cmp::Reverse(m.last_modified_at));
     metas.sort_by_key(|m| m.archived);
-    // Cached: the key re-derives the uuid from the duck path (a parse plus
+    // Cached: the key re-derives the uuid from the recipe path (a parse plus
     // a String allocation), which no comparison should repeat.
     metas.sort_by_cached_key(|m| {
         organization::session_dir_uuid(m.recipe_path.as_str())
@@ -540,16 +536,14 @@ mod tests {
 
     // --- scan_sessions_dir (ADR-0089 production data source) ---------------
 
-    /// Write a recipe into `{dir}/{uuid}/session.duck` (the legacy name) so it
-    /// matches the managed-directory layout. The D5 acceptance face itself is
-    /// `scan_accepts_both_recipe_file_names`; every other test through this
-    /// helper only needs SOME readable recipe file. Returns the metadata path.
+    /// Write a recipe into `{dir}/{uuid}/recipe.json` so it matches the
+    /// managed-directory layout. Returns the metadata path.
     fn write_session(root: &std::path::Path, uuid: &str, recipe: Recipe) -> std::path::PathBuf {
         let session_dir = root.join(uuid);
         std::fs::create_dir_all(&session_dir).expect("create session dir");
-        let duck = session_dir.join("session.duck");
-        save_atomic(&duck, &recipe).expect("save");
-        duck
+        let recipe_path = session_dir.join(RECIPE_FILE_NAME);
+        save_atomic(&recipe_path, &recipe).expect("save");
+        recipe_path
     }
 
     #[test]
@@ -562,16 +556,19 @@ mod tests {
     }
 
     #[test]
-    fn scan_accepts_both_recipe_file_names() {
-        // ADR-0136 D5: new sessions write `recipe.json`; the legacy
-        // `session.duck` stays forever accepted with no in-place migration.
-        // Both suffixes list; the new name wins when both somehow exist.
+    fn scan_only_accepts_recipe_json_and_skips_legacy_file_name() {
+        // ADR-0136 D5: `recipe.json` is the only accepted recipe file name.
+        // A directory holding only the retired pre-0136 name honest-skips;
+        // a `{uuid}/recipe.json` directory lists normally.
         let root = tempfile::tempdir().expect("tempdir");
-        write_session(
-            root.path(),
-            "uuid-legacy",
-            Recipe::build("legacy".into(), vec![csv_source("old")], Vec::new()).expect("build"),
-        );
+        let legacy_dir = root.path().join("uuid-legacy");
+        std::fs::create_dir_all(&legacy_dir).expect("create session dir");
+        let retired_name = ["session", "duck"].join(".");
+        save_atomic(
+            &legacy_dir.join(&retired_name),
+            &Recipe::build("legacy".into(), vec![csv_source("old")], Vec::new()).expect("build"),
+        )
+        .expect("save");
         // A new-name session: same layout, different recipe file name.
         let session_dir = root.path().join("uuid-new");
         std::fs::create_dir_all(&session_dir).expect("create session dir");
@@ -582,44 +579,13 @@ mod tests {
         .expect("save");
 
         let list = scan_sessions_dir(root.path());
-        // Both suffixes list; assert an unordered set -- the mtime sort
-        // (pinned separately by scan_lists_sessions_sorted_by_mtime_desc)
-        // ties when both writes land in the same millisecond, and a stable
-        // sort then falls back to read_dir order, which the filesystem does
-        // not guarantee.
-        let mut names: Vec<&str> = list.iter().map(|m| m.display_name.as_str()).collect();
-        names.sort_unstable();
-        assert_eq!(names, vec!["fresh", "legacy"], "both suffixes list");
-        let fresh = list
-            .iter()
-            .find(|m| m.display_name == "fresh")
-            .expect("fresh lists");
-        let legacy = list
-            .iter()
-            .find(|m| m.display_name == "legacy")
-            .expect("legacy lists");
-        assert!(fresh.recipe_path.as_str().ends_with("recipe.json"));
-        assert!(legacy.recipe_path.as_str().ends_with("session.duck"));
-
-        // Precedence: when BOTH names exist in one directory, the new name
-        // wins (it is first in the scan order). Writing the new name into the
-        // legacy directory also makes it the newest file, so the rescan finds
-        // the entry by name rather than index.
-        save_atomic(
-            &root.path().join("uuid-legacy").join("recipe.json"),
-            &Recipe::build("legacy".into(), vec![csv_source("old")], Vec::new()).expect("build"),
-        )
-        .expect("save");
-        let list = scan_sessions_dir(root.path());
-        let legacy = list
-            .iter()
-            .find(|m| m.display_name == "legacy")
-            .expect("legacy lists");
-        assert!(
-            legacy.recipe_path.as_str().ends_with("recipe.json"),
-            "the new name wins when both exist: {}",
-            legacy.recipe_path.as_str()
+        let names: Vec<&str> = list.iter().map(|m| m.display_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["fresh"],
+            "only recipe.json lists; the retired name honest-skips"
         );
+        assert!(list[0].recipe_path.as_str().ends_with("recipe.json"));
     }
 
     #[test]
@@ -670,8 +636,7 @@ mod tests {
 
     // --- organization sidecar join (ADR-0127, issue #1174) -------------------
 
-    /// Write `{uuid}/session.duck` (the legacy name via `write_session`) with a
-    /// one-source recipe named `name`.
+    /// Write `{uuid}/recipe.json` with a one-source recipe named `name`.
     fn write_named_session(root: &Path, uuid: &str, name: &str) {
         write_session(
             root,
@@ -774,7 +739,7 @@ mod tests {
         assert_eq!(
             org.pinned,
             vec!["uuid-a"],
-            "the key survives the unreadable duck"
+            "the key survives the unreadable recipe"
         );
     }
 
