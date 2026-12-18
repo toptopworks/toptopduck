@@ -4,7 +4,7 @@
 
 <img src="src-tauri/icons/icon.png" width="160" />
 
-**Local-first AI data analysis agent for your desktop — your datasets stay on your machine; only what you send to your LLM leaves it.**
+**Local-first AI data analysis agent for your desktop — your data stays on your machine.**
 
 [![CI](https://github.com/toptopworks/toptopduck/actions/workflows/ci.yml/badge.svg)](https://github.com/toptopworks/toptopduck/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
@@ -22,38 +22,38 @@ English | [简体中文](./README.zh-CN.md)
 
 </div>
 
-TOPTOPDuck is a data analysis agent: ask questions in natural language, and the agent autonomously picks the right tools to get the job done. Built-in DuckDB SQL tools cover querying, cleaning, aggregation, and descriptive statistics. The toolbox extends through MCP servers, CLI tools (including auto-detected built-in ones), agent skills, and installable plugins. Sessions run on the built-in bring-your-own-key (BYOK) agent loop or on external CLI agents. Your datasets stay local — only the schema, a small sample, and the query go to the LLM you configure.
+TOPTOPDuck is a desktop data analysis agent. Ask a question in plain language and it chooses the tools it needs to answer. Built-in DuckDB SQL tools handle querying, cleaning, aggregation, and descriptive statistics; MCP servers, CLI tools (including built-in ones detected on your machine), skills, and plugins add anything else. Sessions run either on the built-in agent loop with your own LLM key (BYOK) or on an external CLI agent. Your data stays local — only the table schema, a small sample, and the question go to the LLM you configure.
 
 ## Features
 
 ### Analysis
 
-- **Built-in DuckDB SQL tools** — query, clean, aggregate, and run descriptive statistics; results can be materialized as named intermediate results with lineage.
-- **Directory datasets** — reference a directory's parquet files recursively as a dataset without copying; the definition tracks the directory's current contents.
-- **Vega-Lite charts** — schema-validated JSON specs rendered in the app.
-- **Deliverable artifacts** — HTML and Markdown previewed inline; PDF, DOCX, XLSX, and PPTX shown as cards and opened externally.
-- **Honest capability boundaries** — default capabilities are bounded by native DuckDB SQL; with no matching tool it says no and suggests in-scope alternatives instead of making things up.
-- **Offline by default** — DuckDB extensions ship bundled with the app and loading data requires no network; extension installs are opt-in (default: off).
+- **DuckDB SQL tools**: query, clean, aggregate, and summarize data. Results can be materialized as named intermediate results, with their derivation kept.
+- **Directory datasets**: treat a directory of parquet files as one dataset, read recursively and without copying. The dataset follows whatever is in the directory.
+- **Charts**: Vega-Lite JSON specs (schema-validated) render inside the app.
+- **Deliverable files**: HTML and Markdown preview inline; PDF, DOCX, XLSX, and PPTX appear as cards and open in external apps.
+- **Capability limits**: the default toolset stops at DuckDB SQL. When no configured tool can answer, the agent says so and suggests what it can do instead.
+- **Offline by default**: DuckDB extensions are bundled, so loading data needs no network. Installing new extensions is opt-in and off by default.
 
 ### Agent & runtimes
 
-- **A real analysis agent** — the agent chooses tools on its own per question: tabular analysis defaults to built-in DuckDB SQL; beyond DuckDB's reach it automatically reaches for configured external tools (MCP servers or CLI tools).
-- **Dual agent runtimes** — sessions run on the built-in BYOK agent loop or on an external CLI agent (Claude Code, Codex, Gemini CLI, Qwen Code, opencode, or custom ACP-compatible adapters); runtimes can be switched at any turn boundary.
-- **Sub-agent delegation** — the built-in runtime can delegate work to sub-agents defined as single Markdown files.
+- **Tool selection**: the agent picks tools per question. Tabular work goes to DuckDB SQL first; when a task needs more, it uses configured MCP servers or CLI tools.
+- **Two runtimes**: use the built-in BYOK loop or an external CLI agent (Claude Code, Codex, Gemini CLI, Qwen Code, opencode, or a custom ACP-compatible adapter). You can switch runtimes between turns.
+- **Sub-agents**: the built-in runtime can hand work to sub-agents, each defined in a single Markdown file.
 
 ### Extensibility
 
-- **MCP servers** — stdio, SSE, and HTTP transports; secret values live in the OS keychain and non-secret config in the app config.
-- **CLI tools** — user-registered definitions plus built-in ones auto-detected on PATH; executed directly via argv, never through a shell.
-- **Skills** — prompt bundles following the Agent Skills specification; picked with `/` (all) or `$` (skills) and loaded progressively (metadata always, body on invoke, companion files on demand); built-in skills ship with the app.
-- **Plugins** — install a local skill bundle or a public GitHub repository; a plugin packages skills and MCP servers as one distribution unit, with update, rollback, uninstall, and per-component enablement. A plugin marketplace is coming soon.
+- **MCP servers**: stdio, SSE, or HTTP. Secrets go to the OS keychain; the rest of the config stays in application settings.
+- **CLI tools**: register your own, or let the app pick up built-in ones found on your PATH. Commands run directly with argv, without a shell.
+- **Skills**: prompt bundles in the Agent Skills format. Open the picker with `/` for all skills or `$` for skills only; metadata is always loaded, the body loads on invoke, and companion files load on demand. A set of built-in skills ships with the app.
+- **Plugins**: install from a local bundle or a public GitHub repository. One plugin can package skills and MCP servers together, and you can update it, roll back, uninstall, or toggle components individually. A plugin marketplace is coming soon.
 
 ### Sessions & workspace
 
-- **Resumable sessions** — every session persists its recipe locally and replays it on reopen.
-- **Workspaces & `@` references** — each session binds an immutable working directory (user folder, recent workspace, or a named workspace); in the composer, `@` references datasets and workspace files or directories as plain text.
-- **Cross-session memory** — workspace-level and user-level memory stored as local Markdown files; memory injection is on by default, automatic extraction is off by default.
-- **Desktop integration** — tray residency, signed auto-update with an in-app update notes dialog, and an English / Simplified Chinese UI.
+- **Sessions**: saved locally and resumed later by replaying their recipe.
+- **Workspaces and `@` references**: each session has one fixed working directory (your chosen folder, a recent workspace, or a named workspace). In the composer, type `@` to reference a dataset or a workspace file or folder as plain text.
+- **Memory**: workspace and user memory are kept as local Markdown files. Memory is injected by default; automatic extraction is off unless you turn it on.
+- **Desktop behavior**: closing the window keeps the app in the system tray; updates are signed and include in-app release notes; the UI is available in English and Simplified Chinese.
 
 ## How the privacy boundary works
 
@@ -63,11 +63,11 @@ TOPTOPDuck is a data analysis agent: ask questions in natural language, and the 
 | DuckDB queries and results | Minimal sample rows (adjustable) |
 | Generated results and artifacts | Your natural-language question |
 
-LLM access is BYOK: you configure your own API profiles (Anthropic protocol or any OpenAI-compatible endpoint — DeepSeek, GLM, Qwen, Ollama, etc.), and keys are stored in the OS keychain.
+LLM access is BYOK: add your own API profiles — Anthropic protocol or any OpenAI-compatible endpoint such as DeepSeek, GLM, Qwen, or Ollama. Keys are stored in the OS keychain.
 
-- App-initiated network access is limited to the configured LLM endpoint and any MCP servers you enable.
-- External CLI runtimes and CLI tools run as separate third-party processes with their own network behavior.
-- DuckDB extension installs are opt-in (default: off).
+- The app itself only connects to the LLM endpoint you configure and any MCP servers you enable.
+- External CLI runtimes and CLI tools are separate third-party processes; their network activity is outside the app's control.
+- DuckDB extension installation is opt-in and off by default.
 
 ## Installation
 
@@ -91,21 +91,21 @@ npm run tauri build    # Build the desktop installer
 
 ## Quick Start
 
-1. Launch the app and open **Settings** — configure an API profile (Anthropic protocol or any OpenAI-compatible endpoint — DeepSeek, GLM, Qwen, Ollama, etc.); keys are stored in the OS keychain.
-2. Import a dataset — Excel, CSV, JSON, or Parquet. A directory of parquet files can be added as a directory dataset, and Excel imports ask you to confirm which sheets to include.
-3. Ask a question in natural language — the agent picks tools on its own and answers from your local data.
+1. Launch the app and open **Settings**. Add an API profile (Anthropic protocol or any OpenAI-compatible endpoint, such as DeepSeek, GLM, Qwen, or Ollama). Keys are stored in the OS keychain.
+2. Import a dataset: Excel, CSV, JSON, or Parquet. You can also add a folder of parquet files as a directory dataset. For Excel, confirm the sheets you want.
+3. Ask a question in natural language. The agent picks tools and answers from your local data.
 
 ### Extend (optional)
 
-In **Settings** you can install plugins, manage skills, enable automatic memory extraction, and pick an external CLI runtime if you use one.
+Settings also lets you install plugins, manage skills, turn on automatic memory extraction, and choose an external CLI runtime.
 
 ### Local tools (optional)
 
-Install any of these on your `PATH` and the app detects and registers them automatically as built-in CLI tools:
+If any of these are on your `PATH`, the app detects them and registers them as built-in CLI tools:
 
-- **Python** — run data cleaning and transformation scripts. No library ecosystem is bundled; packages install into the session directory without touching the global environment.
-- **pandoc** — convert documents between formats (Markdown, HTML, DOCX, PPTX, and more).
-- **office-cli** — process and generate Office documents.
+- **Python**: run data cleaning and transformation scripts. No libraries are bundled; packages install into the session directory and leave your global environment untouched.
+- **pandoc**: convert between document formats such as Markdown, HTML, DOCX, and PPTX.
+- **office-cli**: work with and generate Office documents.
 
 ## Available scripts
 
@@ -116,16 +116,10 @@ Install any of these on your `PATH` and the app detects and registers them autom
 | `npm run build` | Type check + frontend build |
 | `npm run tauri build` | Desktop installer |
 | `npm test` | Frontend tests (Vitest) |
-| `npm run lint` | Frontend lint (ESLint) |
-| `npm run format` | Frontend lint auto-fix |
-| `npm run i18n:check` | Locale parity check |
-| `npm run i18n:extract` | Extract UI strings to `src/locales/en-US.json` |
-| `npm run rust:test` | Rust tests (repo root, includes `crates/*` members and feature-gated test fixtures; builds and stages the `acp-bridge` sidecar first) |
-| `npm run rust:fmt:check` | Rust formatting check |
-| `npm run rust:clippy` | Rust lint across the workspace (`-D warnings`) |
-| `npm run check:all` | Full gate: build + lint + i18n check + design lint + frontend tests + Rust fmt / clippy / test |
-| `npm run knip` | Unused files and exports check |
-| `npm run jscpd` | Duplicate-code scan |
+| `npm run rust:test` | Rust tests (`acp-bridge` built first) |
+| `npm run check:all` | Full check: build, lint, i18n, all tests |
+
+`rust:test` covers all workspace members under `crates/*` and the feature-gated test fixtures; `check:all` also runs design lint and Rust fmt / clippy.
 
 ## Tech stack
 
@@ -141,8 +135,8 @@ Install any of these on your `PATH` and the app detects and registers them autom
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, branching, tests, and documentation links.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, branching, tests, and links to the architecture and design docs.
 
 ## License
 
-This project is licensed under the GNU Affero General Public License v3.0 — see [LICENSE](./LICENSE) for details.
+Released under the GNU Affero General Public License v3.0. See [LICENSE](./LICENSE).
