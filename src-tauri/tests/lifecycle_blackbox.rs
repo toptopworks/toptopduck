@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::Workbook;
 use serde_json::json;
-use toptopduck_lib::persistence::recipe::{RecipeEntry, RecipeOutcome};
 use toptopduck_lib::provider::tool_calling::{
     ToolTurnMessage, ToolTurnReply, ToolTurnRequest, ToolUse,
 };
@@ -1281,6 +1280,15 @@ fn discard_result_soft_invalidates_self_and_downstream() {
         "result_2 is the default before the discard"
     );
     let events_before = session.conversation().len();
+    let source_events_before = session
+        .conversation()
+        .iter()
+        .filter(|e| matches!(e, ThreadEntry::Source(_)))
+        .count();
+    let display_name = session
+        .get("result_1")
+        .map(|d| d.display_name.clone())
+        .expect("result_1 exists before discard");
 
     session
         .discard_result("result_1")
@@ -1296,17 +1304,40 @@ fn discard_result_soft_invalidates_self_and_downstream() {
         anchor.reference_name, "result_1",
         "the anchor points at the discarded result itself"
     );
+    assert!(
+        anchor.at_seq.is_some(),
+        "the discard anchor carries the Discard event's seq (ADR-0163 D3/D8)"
+    );
+    let downstream_anchor = session
+        .get("result_2")
+        .and_then(|d| d.stale.clone())
+        .expect("the downstream result is stale too");
+    assert_eq!(downstream_anchor.reason, StaleReason::Discarded);
     assert_eq!(
-        session
-            .get("result_2")
-            .and_then(|d| d.stale.as_ref().map(|a| a.reason)),
-        Some(StaleReason::Discarded),
-        "the downstream result is stale too"
+        downstream_anchor.at_seq, anchor.at_seq,
+        "the downstream cascade carries the same causal seq"
+    );
+    let entries_after = session.conversation();
+    assert_eq!(
+        entries_after
+            .iter()
+            .filter(|e| matches!(e, ThreadEntry::Source(_)))
+            .count(),
+        source_events_before,
+        "discard appends no source lifecycle event"
     );
     assert_eq!(
-        session.conversation().len(),
-        events_before,
-        "discard appends no source lifecycle event"
+        entries_after.len(),
+        events_before + 1,
+        "discard appends exactly the one non-rendered Discard event"
+    );
+    assert!(
+        matches!(
+            entries_after.last(),
+            Some(ThreadEntry::Discard(ev))
+                if ev.reference_name == "result_1" && ev.display_name == display_name
+        ),
+        "the Discard event names the discarded result with its discard-time label"
     );
     assert!(
         session.read_rows("result_1", 0, 10).is_ok(),
@@ -1323,22 +1354,31 @@ fn discard_result_soft_invalidates_self_and_downstream() {
     // (`discard_survives_the_restart_boundary`).
     let recipe = session.build_recipe();
     let promotion = recipe
-        .history
+        .turns
         .iter()
-        .find_map(|entry| match entry {
-            RecipeEntry::Turn(turn) => match &turn.outcome {
-                RecipeOutcome::Materialized { promotions, .. } => {
-                    promotions.iter().find(|p| p.reference_name == "result_1")
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("result_1's promotion is in the recipe");
+        .flat_map(|turn| turn.promotions.iter())
+        .find(|p| p.reference_name == "result_1")
+        .expect("result_1's promotion is in recipe.turns");
+    let persisted_anchor = promotion
+        .stale
+        .as_ref()
+        .expect("the discard is persisted on the promotion");
+    assert_eq!(persisted_anchor.reason, StaleReason::Discarded);
     assert_eq!(
-        promotion.stale.as_ref().map(|a| a.reason),
-        Some(StaleReason::Discarded),
-        "the discard is persisted on the promotion"
+        persisted_anchor.at_seq, anchor.at_seq,
+        "the persisted promotion carries the Discard event's seq"
+    );
+
+    // A repeated discard is a no-op: the rolled-back Discard event must not
+    // linger in the timeline as a second row.
+    let before_repeat = session.conversation().len();
+    session
+        .discard_result("result_1")
+        .expect("a repeated discard stays Ok");
+    assert_eq!(
+        session.conversation().len(),
+        before_repeat,
+        "a repeated discard appends no second Discard event"
     );
 }
 

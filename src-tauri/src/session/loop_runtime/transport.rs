@@ -21,7 +21,7 @@ use rig_core::http_client::{
 use rig_core::wasm_compat::WasmCompatSend;
 
 use crate::cancel::CancelToken;
-use crate::session::progress::ProgressClock;
+use crate::contracts::progress::ProgressClock;
 
 /// An SSE comment line opens with `:` -- the heartbeat shape the first-byte
 /// discrimination keys on.

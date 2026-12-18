@@ -5754,7 +5754,7 @@ checksum = "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db"
 
 [[package]]
 name = "toptopduck"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5774,6 +5774,7 @@ dependencies = [
  "libc",
  "log",
  "mockito",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rig-agent",
@@ -5786,6 +5787,7 @@ dependencies = [
  "sqlparser",
  "sys-locale",
  "system-configuration",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

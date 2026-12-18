@@ -25,7 +25,14 @@
 
 use serde_json::Value;
 
-use crate::persistence::recipe::RECIPE_FORMAT_VERSION;
+use crate::persistence::recipe::{Recipe, RECIPE_FORMAT_VERSION};
+use crate::persistence::transcript::{TranscriptEntry, TranscriptLine};
+
+/// The last single-file `recipe.json` format (ADR-0163 D5): v7 recipes are
+/// migrated through the per-version chain to this shape and then split in
+/// memory into the v8 `recipe.json` + `transcript.jsonl` pair by
+/// [`split_v7_to_v8`].
+pub const LAST_SINGLE_FILE_FORMAT_VERSION: u32 = 7;
 
 /// Why a migration failed. `NoTransform` is an honest parse error: a version
 /// sits between the file's and the current app's with no registered step, so
@@ -68,16 +75,16 @@ impl std::fmt::Display for MigrationError {
 }
 impl std::error::Error for MigrationError {}
 
-/// Step `value` from `from_version` up to [`RECIPE_FORMAT_VERSION`], applying
-/// each per-version transform in order and stamping `format_version` after
-/// each step. Returns the v-current JSON shape, ready to deserialize into
-/// `Recipe`. A `from_version >= RECIPE_FORMAT_VERSION` is a no-op (the caller
-/// routes higher versions to honest-refuse before reaching here, but the
-/// guard keeps the function self-contained).
-pub fn migrate_to_current(value: Value, from_version: u32) -> Result<Value, MigrationError> {
+/// Step `value` from `from_version` up to the last single-file format
+/// ([`LAST_SINGLE_FILE_FORMAT_VERSION`] = v7), applying each per-version
+/// transform in order and stamping `format_version` after each step. Returns
+/// the v7 JSON shape, which [`split_v7_to_v8`] then splits in memory into the
+/// v8 `recipe.json` + transcript rows (ADR-0163 D5). A `from_version >= 7` is
+/// a no-op.
+pub fn migrate_to_v7(value: Value, from_version: u32) -> Result<Value, MigrationError> {
     let mut current = value;
     let mut v = from_version;
-    while v < RECIPE_FORMAT_VERSION {
+    while v < LAST_SINGLE_FILE_FORMAT_VERSION {
         current = match v {
             0 => transforms::v0_to_v1(current)?,
             1 => transforms::v1_to_v2(current)?,
@@ -109,6 +116,149 @@ pub fn migrate_to_current(value: Value, from_version: u32) -> Result<Value, Migr
     Ok(current)
 }
 
+/// In-memory v7 -> v8 split (ADR-0163 D5): split a v7 single-file recipe's
+/// `history` into transcript rows (kept entries assigned `seq = 1..N` in
+/// original order, `ts = None`) and per-turn promotion chains (`turns`, keyed
+/// by the owning turn's `seq`), drop retired legacy `Skill` entries, remove
+/// `history`, and stamp v8 `format_version` / `last_seq`. Nothing is written
+/// to disk here -- lazy upgrade happens on the next persistence write.
+pub fn split_v7_to_v8(value: Value) -> Result<(Recipe, Vec<TranscriptLine>), MigrationError> {
+    let mut value = value;
+    let history = {
+        let root = value
+            .as_object_mut()
+            .ok_or_else(|| MigrationError::Field("recipe root is not an object".into()))?;
+        let history_val = root
+            .remove("history")
+            .ok_or_else(|| MigrationError::Field("history missing on a v7 recipe".into()))?;
+        match history_val {
+            Value::Array(history) => history,
+            _ => return Err(MigrationError::Field("history is not an array".into())),
+        }
+    };
+
+    let mut lines: Vec<TranscriptLine> = Vec::new();
+    let mut turns: Vec<Value> = Vec::new();
+    let mut seq: u64 = 0;
+
+    for (idx, entry) in history.into_iter().enumerate() {
+        let mut obj = match entry {
+            Value::Object(obj) => obj,
+            _ => {
+                return Err(MigrationError::Field(format!(
+                    "history[{idx}] is not an object"
+                )));
+            }
+        };
+        let kind = obj
+            .get("entry")
+            .and_then(Value::as_str)
+            .ok_or_else(|| MigrationError::Field(format!("history[{idx}] missing entry kind")))?
+            .to_string();
+        let data = obj
+            .remove("data")
+            .ok_or_else(|| MigrationError::Field(format!("history[{idx}] missing data")))?;
+        match kind.as_str() {
+            // ADR-0163 D6: legacy skill lifecycle events are dead data (no
+            // writer, no render, no fold) -- drop them at split time.
+            "Skill" => continue,
+            "Turn" => {
+                seq += 1;
+                let mut turn_data = match data {
+                    Value::Object(obj) => obj,
+                    _ => {
+                        return Err(MigrationError::Field(format!(
+                            "history[{idx}] Turn data is not an object"
+                        )));
+                    }
+                };
+                split_materialized_promotions(&mut turn_data, seq, &mut turns, idx)?;
+                let entry = TranscriptEntry::Turn(
+                    serde_json::from_value(Value::Object(turn_data))
+                        .map_err(|e| MigrationError::Field(format!("history[{idx}] Turn: {e}")))?,
+                );
+                lines.push(TranscriptLine::new(seq, None, entry));
+            }
+            "Source" => {
+                seq += 1;
+                let entry: crate::model::SourceLifecycleEvent = serde_json::from_value(data)
+                    .map_err(|e| MigrationError::Field(format!("history[{idx}] Source: {e}")))?;
+                lines.push(TranscriptLine::new(
+                    seq,
+                    None,
+                    TranscriptEntry::Source(entry),
+                ));
+            }
+            "SharedAttach" => {
+                seq += 1;
+                let entry: crate::model::SharedAttachEvent =
+                    serde_json::from_value(data).map_err(|e| {
+                        MigrationError::Field(format!("history[{idx}] SharedAttach: {e}"))
+                    })?;
+                lines.push(TranscriptLine::new(
+                    seq,
+                    None,
+                    TranscriptEntry::SharedAttach(entry),
+                ));
+            }
+            other => {
+                return Err(MigrationError::Field(format!(
+                    "history[{idx}] carries unknown entry kind {other:?}"
+                )));
+            }
+        }
+    }
+
+    let root = value
+        .as_object_mut()
+        .ok_or_else(|| MigrationError::Field("recipe root is not an object".into()))?;
+    root.insert(
+        "format_version".to_string(),
+        Value::from(RECIPE_FORMAT_VERSION),
+    );
+    root.insert("last_seq".to_string(), Value::from(seq));
+    root.insert("turns".to_string(), Value::Array(turns));
+    let recipe: Recipe = serde_json::from_value(value)
+        .map_err(|e| MigrationError::Field(format!("v7 recipe split: {e}")))?;
+    Ok((recipe, lines))
+}
+
+/// Move one v7 `Materialized` turn's `promotions` array out of its transcript
+/// `outcome` into the recipe `turns` list (ADR-0163 D3/D4): the transcript
+/// Turn row keeps only `body` / `assumption`. Non-Materialized outcomes and
+/// empty promotion lists contribute no `turns` entry.
+fn split_materialized_promotions(
+    turn_data: &mut serde_json::Map<String, Value>,
+    seq: u64,
+    turns: &mut Vec<Value>,
+    idx: usize,
+) -> Result<(), MigrationError> {
+    let Some(outcome) = turn_data.get_mut("outcome").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    if outcome.get("kind").and_then(Value::as_str) != Some("Materialized") {
+        return Ok(());
+    }
+    let Some(out_data) = outcome.get_mut("data").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let Some(promotions_val) = out_data.remove("promotions") else {
+        return Ok(());
+    };
+    let Value::Array(promotions) = promotions_val else {
+        return Err(MigrationError::Field(format!(
+            "history[{idx}] Materialized promotions is not an array"
+        )));
+    };
+    if !promotions.is_empty() {
+        turns.push(serde_json::json!({
+            "turn_seq": seq,
+            "promotions": promotions,
+        }));
+    }
+    Ok(())
+}
+
 mod transforms {
     use super::*;
 
@@ -122,7 +272,7 @@ mod transforms {
     ///    discriminator key from v0's `"outcome_kind"` to v1's `"kind"`.
     ///    Source-lifecycle entries have no `outcome` field and pass through.
     ///
-    /// Stamps no version itself -- [`migrate_to_current`] stamps after each
+    /// Stamps no version itself -- [`migrate_to_v7`] stamps after each
     /// step so the version always reflects the shape.
     pub fn v0_to_v1(mut value: Value) -> Result<Value, MigrationError> {
         // (1) add-field-with-default on sources.
@@ -200,7 +350,7 @@ mod transforms {
     /// resume replay semantics are identical before and after migration. No
     /// field is renamed or removed -- the transform only ADDS `trace`.
     ///
-    /// Stamps no version itself -- [`migrate_to_current`] stamps after each
+    /// Stamps no version itself -- [`migrate_to_v7`] stamps after each
     /// step so the version always reflects the shape.
     pub(super) fn v1_to_v2(mut value: Value) -> Result<Value, MigrationError> {
         if let Some(history) = value.get_mut("history").and_then(|h| h.as_array_mut()) {
@@ -219,7 +369,7 @@ mod transforms {
     /// defensive so the caller loop is a flat map.
     fn add_synthetic_trace_in_place(entry: &mut Value) {
         // A Turn entry's outcome lives at `data.outcome` (the adjacently-tagged
-        // RecipeEntry shape `{entry, data}`). Source entries have no outcome and
+        // history-entry shape `{entry, data}`). Source entries have no outcome and
         // a non-object `data` cannot carry one -- both skip.
         let Some(data_obj) = entry.get_mut("data").and_then(|d| d.as_object_mut()) else {
             return;
@@ -272,7 +422,7 @@ mod transforms {
     /// v2 result becomes the chain's sole (and primary) promotion, so resume
     /// replay re-materializes the same result_N.
     ///
-    /// Stamps no version itself -- [`migrate_to_current`] stamps after each
+    /// Stamps no version itself -- [`migrate_to_v7`] stamps after each
     /// step so the version always reflects the shape.
     pub(super) fn v2_to_v3(mut value: Value) -> Result<Value, MigrationError> {
         if let Some(history) = value.get_mut("history").and_then(|h| h.as_array_mut()) {
@@ -291,7 +441,7 @@ mod transforms {
     /// guess here. Per-entry so the caller loop is a flat map.
     fn wrap_materialized_promotions_in_place(entry: &mut Value) {
         // A Turn entry's outcome lives at `data.outcome` (the adjacently-tagged
-        // RecipeEntry shape `{entry, data}`). Source entries have no outcome.
+        // history-entry shape `{entry, data}`). Source entries have no outcome.
         let Some(outcome) = entry.get_mut("data").and_then(|d| d.get_mut("outcome")) else {
             return;
         };
@@ -329,7 +479,7 @@ mod transforms {
     /// baseline (the migration cannot retroactively compute a hash for the
     /// skill content at a past turn), so the stale-degrade check on resume
     /// never false-positives on migrated turns. Every other field is
-    /// untouched. The new `RecipeEntry::Skill` variant needs no migration
+    /// untouched. The `Skill` timeline event needs no migration
     /// work: a v3 recipe has no Skill entries (skill lifecycle lands with v4),
     /// so the timeline is unchanged.
     ///
@@ -341,7 +491,7 @@ mod transforms {
     /// for the day a v3 recipe with non-empty skills surfaces (a test fixture
     /// or a hand edit).
     ///
-    /// Stamps no version itself -- [`migrate_to_current`] stamps after each
+    /// Stamps no version itself -- [`migrate_to_v7`] stamps after each
     /// step so the version always reflects the shape.
     pub(super) fn v3_to_v4(mut value: Value) -> Result<Value, MigrationError> {
         if let Some(history) = value.get_mut("history").and_then(|h| h.as_array_mut()) {
@@ -362,7 +512,7 @@ mod transforms {
     /// guessing). Per-entry defensive so the caller loop stays a flat map.
     fn rewrite_provenance_skills_in_place(entry: &mut Value) {
         // A Turn entry's provenance lives at `data.provenance` (the
-        // adjacently-tagged RecipeEntry shape `{entry, data}`). Source / Skill
+        // adjacently-tagged history-entry shape `{entry, data}`). Source / Skill
         // entries have no provenance and skip.
         let Some(provenance) = entry.get_mut("data").and_then(|d| d.get_mut("provenance")) else {
             return;
@@ -403,7 +553,7 @@ mod transforms {
     /// (`#[serde(default)]` deserializes empty). Lossless for the call
     /// trajectory: every entry survives the wrap with its fields untouched.
     ///
-    /// Stamps no version itself -- [`migrate_to_current`] stamps after each
+    /// Stamps no version itself -- [`migrate_to_v7`] stamps after each
     /// step so the version always reflects the shape.
     pub(super) fn v4_to_v5(mut value: Value) -> Result<Value, MigrationError> {
         if let Some(history) = value.get_mut("history").and_then(|h| h.as_array_mut()) {
@@ -423,7 +573,7 @@ mod transforms {
     /// guessing). Per-entry defensive so the caller loop stays a flat map.
     fn wrap_flat_trace_into_round_in_place(entry: &mut Value) {
         // A Turn entry's trace lives at `data.trace` (the adjacently-tagged
-        // RecipeEntry shape `{entry, data}`); Source / Skill entries have no
+        // history-entry shape `{entry, data}`); Source / Skill entries have no
         // trace and skip.
         let Some(data_obj) = entry.get_mut("data").and_then(|d| d.as_object_mut()) else {
             return;
@@ -453,7 +603,7 @@ mod transforms {
     /// v6 -> v7 (ADR-0119 Decision 6, issue #983): the invocation-semantics
     /// breakpoint. Three moves, all header-level -- skill lifecycle events
     /// PASS THROUGH (the v7 struct still deserializes them; the legacy
-    /// channels keep writing through the coexistence period), the Mount/
+    /// channels kept writing until ADR-0163 D6 retired them), the Mount/
     /// Unmount fold MATERIALIZES as the explicit `discovery_snapshot` (the
     /// nearest honest value for a pre-snapshot file: the session's visible
     /// skill set), and the activated set RETIRES silently (its bodies never
@@ -645,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_to_current_stamps_version_after_stepping() {
+    fn migrate_to_v7_stamps_version_after_stepping() {
         // The pipeline stamps format_version after each step, so a v0 input
         // comes out carrying v1's version -- whatever the source file had.
         let v0 = serde_json::json!({
@@ -655,33 +805,36 @@ mod tests {
             "history": [],
             "active": null,
         });
-        let v1 = migrate_to_current(v0, 0).expect("migrate");
+        let v1 = migrate_to_v7(v0, 0).expect("migrate");
         assert_eq!(
-            v1["format_version"], RECIPE_FORMAT_VERSION,
+            v1["format_version"], LAST_SINGLE_FILE_FORMAT_VERSION,
             "stamped to current after migration",
         );
     }
 
     #[test]
-    fn migrate_to_current_is_a_noop_when_already_at_current() {
-        // from_version == current never enters the loop; the value returns
+    fn migrate_to_v7_is_a_noop_when_already_at_current() {
+        // from_version == v7 never enters the loop; the value returns
         // unchanged (including its original format_version).
         let v1 = serde_json::json!({
-            "format_version": RECIPE_FORMAT_VERSION,
+            "format_version": LAST_SINGLE_FILE_FORMAT_VERSION,
             "session_name": "x",
             "sources": [],
             "history": [],
             "active": null,
         });
-        let back = migrate_to_current(v1.clone(), RECIPE_FORMAT_VERSION).expect("migrate");
-        assert_eq!(back, v1, "no transform applied at current version");
+        let back = migrate_to_v7(v1.clone(), LAST_SINGLE_FILE_FORMAT_VERSION).expect("migrate");
+        assert_eq!(
+            back, v1,
+            "no transform applied at current single-file version"
+        );
     }
 
     #[test]
-    fn migrate_to_current_round_trips_through_recipe_deserialize() {
-        // End-to-end of the migration + typed deserialize: a synthetic v0
-        // fixture migrates to a shape the current Recipe struct accepts.
-        use crate::persistence::recipe::Recipe;
+    fn migrate_to_v7_round_trips_through_split_v8() {
+        // End-to-end of the migration + in-memory v7->v8 split: a synthetic
+        // v0 fixture migrates to v7 and splits into the v8 Recipe + transcript
+        // pair (ADR-0163 D5).
         let v0 = serde_json::json!({
             "format_version": 0,
             "session_name": "v0 分析",
@@ -697,16 +850,15 @@ mod tests {
             )],
             "active": "result_1",
         });
-        let v1 = migrate_to_current(v0, 0).expect("migrate");
-        let recipe: Recipe =
-            serde_json::from_value(v1).expect("migrated shape deserializes as v1 Recipe");
+        let v1 = migrate_to_v7(v0, 0).expect("migrate");
+        let (recipe, lines) = split_v7_to_v8(v1).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
         assert_eq!(recipe.sources[0].display_name, "people");
         assert_eq!(recipe.sources[0].reference_name, "people");
-        assert!(matches!(
-            recipe.history[0],
-            crate::persistence::recipe::RecipeEntry::Turn(_)
-        ));
+        assert_eq!(recipe.last_seq, 1);
+        assert!(matches!(&lines[0].entry, TranscriptEntry::Turn(_)));
+        assert_eq!(recipe.turns[0].turn_seq, 1);
+        assert_eq!(recipe.turns[0].promotions[0].reference_name, "result_1");
     }
 
     #[test]
@@ -726,19 +878,19 @@ mod tests {
             ],
             "active": null,
         });
-        let migrated = migrate_to_current(v5, 5).expect("migrate");
-        assert_eq!(migrated["format_version"], RECIPE_FORMAT_VERSION);
+        let migrated = migrate_to_v7(v5, 5).expect("migrate");
+        assert_eq!(migrated["format_version"], LAST_SINGLE_FILE_FORMAT_VERSION);
         // The entries are untouched -- no actor injected, no shape rewrite.
         assert_eq!(
             migrated["history"][0]["data"],
             serde_json::json!({ "kind": "Mount", "name": "sql-coach" }),
         );
-        let recipe: crate::persistence::recipe::Recipe =
-            serde_json::from_value(migrated).expect("v6 shape parses");
+        let (recipe, lines) = split_v7_to_v8(migrated).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
+        assert_eq!(recipe.last_seq, 0, "legacy Skill events are dropped");
         assert!(
-            recipe.invoked_skills().is_empty(),
-            "no pre-v7 turn carries invocations",
+            lines.is_empty(),
+            "no transcript rows survive Skill-only history"
         );
     }
 
@@ -762,22 +914,20 @@ mod tests {
             ],
             "active": null,
         });
-        let migrated = migrate_to_current(v6, 6).expect("migrate");
+        let migrated = migrate_to_v7(v6, 6).expect("migrate");
         assert_eq!(
             migrated["discovery_snapshot"],
             serde_json::json!(["sql-coach"]),
             "the mount fold (Mount in / Unmount out) materializes as the snapshot; \
              the Activate neither joins nor leaves it"
         );
-        // The events pass through untouched -- the v7 struct still reads them
-        // (legacy channels keep writing through the coexistence period).
+        // The events pass through untouched at the v7 step; the v7->v8 split
+        // then drops the retired legacy Skill rows (ADR-0163 D6).
         assert_eq!(migrated["history"].as_array().unwrap().len(), 4);
-        let recipe: crate::persistence::recipe::Recipe =
-            serde_json::from_value(migrated).expect("v7 shape parses");
+        let (recipe, lines) = split_v7_to_v8(migrated).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
         assert_eq!(recipe.discovery_snapshot, vec!["sql-coach".to_string()]);
-        // The invoked set starts empty -- no pre-v7 turn carries invocations.
-        assert!(recipe.invoked_skills().is_empty());
+        assert!(lines.is_empty(), "legacy Skill rows dropped by the split");
     }
 
     #[test]
@@ -795,7 +945,7 @@ mod tests {
             "active": null,
             "discovery_snapshot": ["pdf-tools"],
         });
-        let migrated = migrate_to_current(v6, 6).expect("migrate");
+        let migrated = migrate_to_v7(v6, 6).expect("migrate");
         assert_eq!(
             migrated["discovery_snapshot"],
             serde_json::json!(["pdf-tools"]),
@@ -814,7 +964,7 @@ mod tests {
             "history": { "not": "an array" },
             "active": null,
         });
-        let err = migrate_to_current(bad, 6).unwrap_err();
+        let err = migrate_to_v7(bad, 6).unwrap_err();
         assert!(matches!(err, MigrationError::Field(_)));
     }
 
@@ -862,13 +1012,13 @@ mod tests {
     }
 
     #[test]
-    fn migrate_to_current_refuses_a_non_object_root_instead_of_panicking() {
+    fn migrate_to_v7_refuses_a_non_object_root_instead_of_panicking() {
         // The pipeline stamps `format_version` after each step; a non-object
         // root (e.g. a bare array) cannot carry the field. The pub API
         // returns a typed `MigrationError::Field` instead of indexing into
         // the `Value` and panicking (ADR-0034 honest parse).
         let arr = serde_json::json!([1, 2, 3]);
-        let err = migrate_to_current(arr, 0).unwrap_err();
+        let err = migrate_to_v7(arr, 0).unwrap_err();
         // Lock the typed variant (issue #120): the pub-API contract is
         // "returns Field". The Display wording is Rust-log-only; the
         // transform-internal tests above still assert it.
@@ -1021,12 +1171,11 @@ mod tests {
     }
 
     #[test]
-    fn migrate_to_current_from_v1_round_trips_through_recipe_deserialize() {
-        // End-to-end: a synthetic v1 fixture migrates to v2 and deserializes
-        // as the current Recipe. The Materialized turn carries the synthesized
-        // trace (one materialize call); resume replay semantics are unchanged
-        // because the reconstructable fields are untouched.
-        use crate::persistence::recipe::Recipe;
+    fn migrate_to_v7_from_v1_round_trips_through_recipe_deserialize() {
+        // End-to-end: a synthetic v1 fixture migrates to v7 and splits into
+        // the v8 pair. The Materialized turn carries the synthesized trace
+        // (one materialize call) on its transcript row; the promotion chain
+        // lives in recipe.turns; replay semantics are unchanged.
         let v1 = serde_json::json!({
             "format_version": 1,
             "session_name": "v1 分析",
@@ -1039,13 +1188,11 @@ mod tests {
             "history": [v1_materialized_turn("多少人", "result_1", "SELECT 1")],
             "active": "people",
         });
-        let v2 = migrate_to_current(v1, 1).expect("migrate");
-        let recipe: Recipe =
-            serde_json::from_value(v2).expect("migrated shape deserializes as v2 Recipe");
+        let v2 = migrate_to_v7(v1, 1).expect("migrate");
+        let (recipe, lines) = split_v7_to_v8(v2).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
-        use crate::persistence::recipe::RecipeEntry;
-        let turn = match &recipe.history[0] {
-            RecipeEntry::Turn(t) => t,
+        let turn = match &lines[0].entry {
+            TranscriptEntry::Turn(t) => t,
             other => panic!("expected Turn, got {other:?}"),
         };
         assert_eq!(
@@ -1299,12 +1446,10 @@ mod tests {
     }
 
     #[test]
-    fn migrate_to_current_from_v2_round_trips_through_recipe_deserialize() {
-        // End-to-end: a synthetic v2 fixture migrates to the current version
-        // and deserializes as a v3 Recipe. The single v2 result becomes a
-        // one-element promotion chain; the replayable chain re-materializes
-        // the same result_N with the same SQL.
-        use crate::persistence::recipe::{Recipe, RecipeEntry};
+    fn migrate_to_v7_from_v2_round_trips_through_recipe_deserialize() {
+        // End-to-end: a synthetic v2 fixture migrates to v7 and splits into
+        // the v8 pair. The single v2 result becomes a one-element promotion
+        // chain in recipe.turns; the transcript turn keeps the synthetic trace.
         let v2 = serde_json::json!({
             "format_version": 2,
             "session_name": "v2 分析",
@@ -1317,12 +1462,11 @@ mod tests {
             "history": [v2_materialized_turn("多少人", "result_1", "SELECT 1")],
             "active": "people",
         });
-        let v3 = migrate_to_current(v2, 2).expect("migrate");
-        let recipe: Recipe =
-            serde_json::from_value(v3).expect("migrated shape deserializes as the current Recipe");
+        let v3 = migrate_to_v7(v2, 2).expect("migrate");
+        let (recipe, lines) = split_v7_to_v8(v3).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
-        match &recipe.history[0] {
-            RecipeEntry::Turn(t) => assert_eq!(
+        match &lines[0].entry {
+            TranscriptEntry::Turn(t) => assert_eq!(
                 t.trace.len(),
                 1,
                 "the v2 synthetic trace survives the v2->v3 step"
@@ -1444,12 +1588,10 @@ mod tests {
     }
 
     #[test]
-    fn migrate_to_current_from_v3_round_trips_through_recipe_deserialize() {
-        // End-to-end: a synthetic v3 fixture migrates to v4 and deserializes
-        // as the current Recipe. The skill array rewrites into typed objects
-        // with empty content_hash; a v3 recipe with no Skill entries folds to
-        // the empty mounted set.
-        use crate::persistence::recipe::{Recipe, RecipeEntry};
+    fn migrate_to_v7_from_v3_round_trips_through_recipe_deserialize() {
+        // End-to-end: a synthetic v3 fixture migrates to v7 and splits. The
+        // skill array rewrites into typed objects with empty content_hash on
+        // the transcript turn's provenance.
         let v3 = serde_json::json!({
             "format_version": 3,
             "session_name": "v3 分析",
@@ -1462,16 +1604,15 @@ mod tests {
             "history": [v3_turn_with_skills("多少人", &["sql-coach"])],
             "active": "people",
         });
-        let v4 = migrate_to_current(v3, 3).expect("migrate");
-        let recipe: Recipe =
-            serde_json::from_value(v4).expect("migrated shape deserializes as the current Recipe");
+        let v4 = migrate_to_v7(v3, 3).expect("migrate");
+        let (recipe, lines) = split_v7_to_v8(v4).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
-        let turn = match &recipe.history[0] {
-            RecipeEntry::Turn(t) => t,
+        let turn = match &lines[0].entry {
+            TranscriptEntry::Turn(t) => t,
             other => panic!("expected Turn, got {other:?}"),
         };
         assert_eq!(turn.provenance.skills.len(), 1);
-        assert_eq!(turn.provenance.skills[0].name, "sql-coach");
+        assert_eq!(turn.provenance.skills[0].id, "sql-coach");
         assert_eq!(
             turn.provenance.skills[0].content_hash, "",
             "migrated skills carry an empty hash (no baseline)",
@@ -1615,12 +1756,77 @@ mod tests {
     }
 
     #[test]
-    fn migrate_to_current_from_v4_round_trips_through_recipe_deserialize() {
-        // End-to-end: a synthetic v4 fixture migrates to v5 and deserializes
-        // as the current Recipe. The flat trace reads back as one round with
-        // no prose / thinking / timestamps -- the honest-degrade shape the
-        // chat projection renders without them.
-        use crate::persistence::recipe::{Recipe, RecipeEntry};
+    fn v7_split_degrades_source_specs_and_at_seq_to_none() {
+        // ADR-0163 D5 / issue #1822: old v7 history carries neither the source
+        // event's full spec nor the stale anchor's causal seq -- the split
+        // leaves both absent (serde default -> None), honest degradation.
+        let v7 = serde_json::json!({
+            "format_version": 7,
+            "session_name": "legacy",
+            "sources": [{
+                "reference_name": "people",
+                "display_name": "people",
+                "source_path": "/data/people.csv",
+                "fingerprint": "fp",
+            }],
+            "history": [
+                {
+                    "entry": "Source",
+                    "data": {
+                        "kind": "Added", "reference_name": "people", "display_name": "people"
+                    },
+                },
+                {
+                    "entry": "Turn",
+                    "data": {
+                        "question": "q",
+                        "outcome": {
+                            "kind": "Materialized",
+                            "data": {
+                                "promotions": [{
+                                    "reference_name": "result_1",
+                                    "display_name": "result_1",
+                                    "sql": "SELECT 1",
+                                    "stale": {
+                                        "reference_name": "people",
+                                        "display_name": "people",
+                                        "reason": "Deleted",
+                                    },
+                                }],
+                                "body": "ok",
+                            },
+                        },
+                    },
+                },
+            ],
+        });
+        let (recipe, lines) = split_v7_to_v8(v7).expect("split");
+        match &lines[0].entry {
+            TranscriptEntry::Source(ev) => {
+                assert!(
+                    ev.source.is_none(),
+                    "migrated source events honest-degrade source=None"
+                );
+            }
+            other => panic!("expected Source row, got {other:?}"),
+        }
+        let anchor = recipe.turns[0].promotions[0]
+            .stale
+            .as_ref()
+            .expect("stale anchor preserved");
+        assert!(
+            anchor.at_seq.is_none(),
+            "migrated stale anchors honest-degrade at_seq=None"
+        );
+        assert_eq!(anchor.reason, crate::model::StaleReason::Deleted);
+    }
+
+    #[test]
+    fn migrate_to_v7_from_v4_round_trips_through_recipe_deserialize() {
+        // End-to-end: a synthetic v4 fixture migrates to v7 and splits. The
+        // flat trace reads back as one round with no prose / thinking /
+        // timestamps -- the honest-degrade shape the chat projection renders
+        // without them.
         let v4 = serde_json::json!({
             "format_version": 4,
             "session_name": "v4 分析",
@@ -1639,12 +1845,11 @@ mod tests {
             )],
             "active": "people",
         });
-        let v5 = migrate_to_current(v4, 4).expect("migrate");
-        let recipe: Recipe =
-            serde_json::from_value(v5).expect("migrated shape deserializes as the current Recipe");
+        let v5 = migrate_to_v7(v4, 4).expect("migrate");
+        let (recipe, lines) = split_v7_to_v8(v5).expect("split");
         assert_eq!(recipe.format_version(), RECIPE_FORMAT_VERSION);
-        let turn = match &recipe.history[0] {
-            RecipeEntry::Turn(t) => t,
+        let turn = match &lines[0].entry {
+            TranscriptEntry::Turn(t) => t,
             other => panic!("expected Turn, got {other:?}"),
         };
         assert_eq!(turn.trace.len(), 1, "one round");

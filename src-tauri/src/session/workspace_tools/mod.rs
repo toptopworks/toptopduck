@@ -37,12 +37,12 @@ use crate::analysis_tools::definitions::get_str;
 use crate::approval::{
     ApprovalRequest, GateCancelled, GateOutcome, OperationKind, ParamValue, ToolKey,
 };
+use crate::contracts::loop_contract::{
+    truncate_trace_excerpt, TraceEntry, DENIED_BY_GATEWAY_CONTENT, TRACE_EXCERPT_MAX,
+};
 use crate::model::{TraceEntryView, TurnPhase};
 use crate::persistence::io::{write_str_atomic, WritePerms};
 use crate::provider::tool_calling::{ToolDefinition, ToolResult, ToolUse};
-use crate::session::loop_contract::{
-    truncate_trace_excerpt, TraceEntry, DENIED_BY_GATEWAY_CONTENT, TRACE_EXCERPT_MAX,
-};
 use crate::session::materializer::DispatchDeps;
 use crate::session::turn_dispatch::{DispatchProduct, GateCtx};
 

@@ -54,19 +54,20 @@ use rig_agent::completion::PromptError;
 use rig_core::completion::Message;
 use std::future::IntoFuture;
 
+use crate::analysis_tools::classify_call;
 use crate::cancel::CancelToken;
-use crate::mcp::aggregator::McpAggregator;
-use crate::model::TurnPhase;
-use crate::provider::tool_calling::ToolTurnRequest;
-use crate::session::loop_contract::{
+use crate::contracts::loop_contract::{
     derived_step_ceiling, retain_landed_rounds, truncate_trace_excerpt, LoopOutcome, Termination,
     TraceEntry, DEFAULT_NO_PROGRESS_CAP, DEFAULT_STEP_CAP, MAX_WINDOW_RESUMES, TRACE_EXCERPT_MAX,
     WINDOW_CONVERGENCE_NUDGE,
 };
+use crate::contracts::progress::{ProgressClock, TransportLiveness};
+use crate::mcp::aggregator::McpAggregator;
+use crate::model::TurnPhase;
+use crate::provider::tool_calling::ToolTurnRequest;
 use crate::session::materializer::{DispatchDeps, Materializer};
-use crate::session::progress::{ProgressClock, TransportLiveness};
 use crate::session::turn_dispatch::{
-    classify_call, dispatch_gated_call, panic_to_transient, CallFace, DispatchAbort, GateCtx,
+    dispatch_gated_call, panic_to_transient, CallFace, DispatchAbort, GateCtx,
 };
 
 use adapter::{DispatchOutcome, DispatchRequest, PhaseSink, SharedTurnState};
@@ -376,7 +377,7 @@ impl LoopRuntime {
                     if let Some(termination) = abort {
                         *state.aborted.lock().expect("aborted lock poisoned") = Some(termination);
                     }
-                    let (_, operation_kind, summary, _, _) = classify_call(&call);
+                    let (_, operation_kind, summary, summary_detail, _) = classify_call(&call);
                     channel
                         .completed
                         .lock()
@@ -389,7 +390,8 @@ impl LoopRuntime {
                                 summary,
                                 truncate_trace_excerpt(&refusal, TRACE_EXCERPT_MAX),
                             )
-                            .with_failure_detail(&refusal),
+                            .with_failure_detail(&refusal)
+                            .with_summary_detail(summary_detail),
                         );
                     channel.recorded_calls.fetch_add(1, Ordering::SeqCst);
                     let result = crate::provider::tool_calling::ToolResult {

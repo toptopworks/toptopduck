@@ -432,7 +432,12 @@ describe("configToWebJson", () => {
     const original: McpServerConfig = {
       id: "srv-1",
       display_name: "round-trip",
-      transport: { type: "stdio", command: "npx", args: ["-y", "pkg"] },
+      transport: {
+        type: "stdio",
+        command: "npx",
+        args: ["-y", "pkg"],
+        cwd: "/plugins/data-tools/versions/1.0.0/work",
+      },
       env: { LOG_LEVEL: "debug" },
       keychain_env_keys: ["API_KEY"],
       keychain_header_keys: [],
@@ -448,6 +453,9 @@ describe("configToWebJson", () => {
       type: "stdio",
       command: "npx",
       args: ["-y", "pkg"],
+      // A JSON-mode save must not clear an installed working directory
+      // (#1757): the serializer emits it, the parser restores it.
+      cwd: "/plugins/data-tools/versions/1.0.0/work",
     });
     expect(restored.env).toEqual({ LOG_LEVEL: "debug" });
     // API_KEY was blanked in JSON → normalizeJsonToConfig detects it as secret

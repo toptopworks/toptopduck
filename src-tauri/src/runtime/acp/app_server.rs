@@ -1,11 +1,11 @@
 //! The codex `app-server` diagnostic query (ADR-0096 D2/D3, issue #535).
 //!
-//! The CodexEventStream half of the probe: spawn `codex app-server` (the
+//! The codex app-server probe: spawn `codex app-server` (the
 //! official JSON-RPC-over-stdio process interface that drives codex's rich
 //! client), send `model/list`, and fold the per-model catalog into a
-//! [`ModelCatalogOutcome`]. This is a DIFFERENT wire surface from the turn
-//! path's `exec --json` event stream (ADR-0094) -- the probe only reads the
-//! catalog here, it never drives a turn.
+//! [`ModelCatalogOutcome`]. This is a different conversation on the SAME
+//! wire the turn path drives (ADR-0162) -- the probe only reads the catalog
+//! here, while `codex_app_server` drives turns.
 //!
 //! The app-server wire is codex's PRIVATE protocol, not a reusable
 //! stream-format surface: another non-ACP adapter brings its own wire

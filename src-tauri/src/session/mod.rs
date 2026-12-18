@@ -9,13 +9,12 @@ pub mod artifacts;
 mod companion;
 pub mod derived_source;
 pub(crate) mod engine;
+pub(crate) mod gateway;
 pub mod ingest;
 pub mod inline_materialize;
-pub mod loop_contract;
 pub mod loop_runtime;
 pub mod materializer;
-pub mod outcome_merge;
-pub(crate) mod progress;
+pub(crate) mod outcome_projection;
 pub mod recipe_persister;
 pub mod resume;
 mod rows_io;
@@ -42,10 +41,11 @@ use engine::AdminEngine;
 
 use crate::approval::{ApprovalRequestBody, ApprovalResponse, ApprovalSink, ApprovalState};
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::LoopRound;
 use crate::ingest::schema::quote_ident;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DatasetProvenance, DeleteImpactEntry, ExportRowsError,
-    RenameError, RowPage, RowReadError, SkillLifecycleEvent, SkillProvenance, SourceKind,
+    MentionDatasetRow, RenameError, RowPage, RowReadError, SkillProvenance, SourceKind,
     SourceLifecycleEvent, ThreadEntry, TraceRound, TurnOutcome, TurnProvenance, TurnRecord,
     TurnRuntime, WorkingSetRow,
 };
@@ -57,7 +57,6 @@ use crate::persistence::SaveError;
 use crate::provider::keychain::KeychainStore;
 use crate::provider::{Provider, UnwiredProvider};
 use crate::runtime::acp::adapter::AdapterSpec;
-use crate::session::loop_contract::LoopRound;
 use crate::session::materializer::{CachedDerivedRef, Materializer, RealMaterializer};
 use crate::session::store::ClosingFlag;
 use crate::turn_window;
@@ -488,7 +487,7 @@ pub struct SessionRuntimeFacts {
     /// a resume restores it. `None` for an external runtime's pair and for
     /// recipes persisted before the field.
     pub posture_endpoint: Option<String>,
-    pub cached_discovered: Option<crate::session::loop_contract::DiscoveredRuntime>,
+    pub cached_discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     pub last_runtime: Option<LastRuntime>,
     /// The session's workspace binding (ADR-0137, issue #1381): the canonical
     /// directory agent-authored processes work in, fixed at creation
@@ -574,9 +573,10 @@ pub struct Session {
     /// store-less Sessions (tests, non-command paths); the warn omits the
     /// attribution then.
     session_id: Option<SessionId>,
-    /// The conversation thread (ADR-0028/0039/0040): a unified timeline of turns
-    /// AND source/skill lifecycle events, in order. The source of truth the
-    /// frontend renders (via [`Self::conversation`]); the window assembler reads
+    /// The conversation thread (ADR-0028/0039/0040): a unified timeline of
+    /// turns AND non-turn events (source lifecycle, attach, discard), in
+    /// order. The source of truth the frontend renders (via
+    /// [`Self::conversation`]); the window assembler reads
     /// only the turns (via [`Self::turns`]), so non-turn events occupy a
     /// timeline slot and stay always-visible yet never enter the LLM turn window
     /// or advance result_N (ADR-0040). Each turn entry carries its persisted
@@ -686,7 +686,7 @@ pub struct Session {
     external_runtime: Option<AdapterSpec>,
     /// The last external turn's discovered model / thought-level catalog
     /// (ADR-0095). See [`Self::last_discovered_runtime`].
-    last_discovered_runtime: Option<crate::session::loop_contract::DiscoveredRuntime>,
+    last_discovered_runtime: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     /// The single source of truth for the session-level model / thought-level
     /// selections + the discovery cache (ADR-0095). Mirrored from the handle
     /// at each turn top (the same pattern as [`Self::external_runtime`]) and
@@ -704,9 +704,9 @@ pub struct Session {
     /// the enabled set at session creation, immutable within the session.
     /// Materialized once at creation (from the same seed computation the
     /// mount fold seeds from) and restored from the recipe header on resume;
-    /// the metadata index lists it wholesale every turn. The legacy mount /
-    /// activation folds stay live during the channel coexistence period --
-    /// this field is the new assembly source, not a mirror of either.
+    /// the metadata index lists it wholesale every turn. This field is the
+    /// sole assembly source -- the legacy folds retired with ADR-0163 D6
+    /// (the v6 migration still materializes that era's mount fold into it).
     discovery_snapshot: Vec<String>,
     /// Non-blocking source status notices collected on the resume watermark
     /// hit path (ADR-0136 D3): a source file that is missing or drifted does
@@ -715,7 +715,7 @@ pub struct Session {
     source_notices: Vec<SourceNotice>,
     /// The session-INVOKED skill names (ADR-0119 Decision 4, issue #983): a
     /// live memoization of the timeline's turn-invocation fold
-    /// ([`crate::persistence::recipe::Recipe::invoked_skills`]) -- monotonic
+    /// (re-folded from the transcript at resume) -- monotonic
     /// by construction, nothing can un-invoke a past turn. Grown by
     /// `record_turn` (both actors' invocations land there) and re-folded at
     /// resume. The `read_skill_file` gate's eligibility base (its
@@ -726,8 +726,8 @@ pub struct Session {
 /// One entry in the session's unified timeline (issue #325). Replaces the
 /// former pair of index-aligned `Vec<ThreadEntry>` + `Vec<TurnAudit>` so
 /// alignment is structural (compile-time): a turn entry CANNOT exist without
-/// its audit, and a non-turn entry (Source/Skill lifecycle) CANNOT carry
-/// audit data. The `TurnAudit::default()` sentinel is eliminated.
+/// its audit, and a non-turn entry (source lifecycle, attach, discard)
+/// CANNOT carry audit data. The `TurnAudit::default()` sentinel is eliminated.
 // A deliberately un-boxed variant: the Turn arm (record + round-grouped
 // audit) is large, but the timeline holds one entry per turn and each
 // projection clones it once per turn / active read (see `turns`'s clone
@@ -751,12 +751,13 @@ pub(super) enum TimelineEntry {
     },
     /// A source lifecycle event (ADR-0040): first-class timeline slot, not a turn.
     Source(SourceLifecycleEvent),
-    /// A skill lifecycle event (ADR-0086): first-class timeline slot, not a turn.
-    Skill(SkillLifecycleEvent),
     /// A workspace shared-dataset attach (ADR-0141 D9): recipe-round-trip slot
     /// (persist + resume restore); never a turn and never a rendered thread
     /// row.
     SharedAttach(crate::model::SharedAttachEvent),
+    /// A user result-discard event (ADR-0163 D3/D8): transcript slot only --
+    /// never a turn, never a rendered thread row, never in the replay chain.
+    Discard(crate::model::DiscardEvent),
 }
 
 impl TimelineEntry {
@@ -768,8 +769,8 @@ impl TimelineEntry {
         match self {
             TimelineEntry::Turn { record, .. } => ThreadEntry::Turn(record.clone()),
             TimelineEntry::Source(ev) => ThreadEntry::Source(ev.clone()),
-            TimelineEntry::Skill(ev) => ThreadEntry::Skill(ev.clone()),
             TimelineEntry::SharedAttach(ev) => ThreadEntry::SharedAttach(ev.clone()),
+            TimelineEntry::Discard(ev) => ThreadEntry::Discard(ev.clone()),
         }
     }
 }
@@ -853,9 +854,9 @@ impl TurnAudit {
     }
 
     /// The audit harvested from one persisted recipe turn (resume, ADR-0078):
-    /// a turn's trace + provenance round-trip verbatim from the recipe.json. Called
-    /// only for `RecipeEntry::Turn` -- source and skill lifecycle entries are
-    /// not turns and never produce a [`TurnAudit`].
+    /// a turn's trace + provenance round-trip verbatim from the transcript
+    /// turn row (`TranscriptEntry::Turn`) -- source / shared-attach entries
+    /// are not turns and never produce a [`TurnAudit`].
     fn from_recipe_turn(turn: &RecipeTurn) -> Self {
         Self {
             trace: turn.trace.clone(),
@@ -1009,7 +1010,7 @@ impl Session {
     /// idempotent.
     pub fn last_discovered_runtime(
         &self,
-    ) -> Option<crate::session::loop_contract::DiscoveredRuntime> {
+    ) -> Option<crate::contracts::loop_contract::DiscoveredRuntime> {
         self.last_discovered_runtime.clone()
     }
 
@@ -1023,7 +1024,7 @@ impl Session {
     /// (issue #530).
     pub fn set_last_discovered_runtime(
         &mut self,
-        discovered: crate::session::loop_contract::DiscoveredRuntime,
+        discovered: crate::contracts::loop_contract::DiscoveredRuntime,
     ) {
         self.runtime_facts.cached_discovered = Some(discovered.clone());
         self.last_discovered_runtime = Some(discovered);
@@ -1283,7 +1284,7 @@ impl Session {
     }
 
     /// Whether the timeline carries no content at all (ADR-0089 Decision 6):
-    /// no turns, no source lifecycle events, no skill lifecycle events. Used by
+    /// no turns, no source lifecycle, attach, or discard events. Used by
     /// `close_session` to decide whether to delete the per-session directory so
     /// empty sessions do not linger in the sidebar as "新会话" entries.
     pub fn is_timeline_empty(&self) -> bool {
@@ -1337,6 +1338,77 @@ impl Session {
                 }
             })
             .collect()
+    }
+
+    /// The composer `@` candidate list (ADR-0160 D3): non-stale working-set
+    /// rows with the active target first (then registration order), followed
+    /// by the bound workspace's shared entries not attached in this session
+    /// (alphabetical by display name). Each unmounted entry's alias is
+    /// pre-assigned into the sticky attach table -- the card-time dead-card
+    /// reservation (ADR-0141 D3) -- so the name the picker inserts is the name
+    /// the first SQL reference resolves to. The engine and workspace stay
+    /// untouched; a missing workspace or unreadable manifest just drops the
+    /// shared half (degraded, never a failed read -- the ADR-0160 D3
+    /// carve-out for unreadable manifests).
+    pub fn mention_datasets(&mut self) -> Vec<MentionDatasetRow> {
+        let active = self.active().map(|d| d.reference_name);
+        let rows = self.list_rows();
+        let mut out: Vec<MentionDatasetRow> = rows
+            .iter()
+            .filter(|r| r.descriptor.stale.is_none())
+            .map(|r| MentionDatasetRow {
+                reference_name: r.descriptor.reference_name.clone(),
+                display_name: r.descriptor.display_name.clone(),
+                provenance: r.provenance,
+                is_active: active.as_deref() == Some(r.descriptor.reference_name.as_str()),
+                file_missing: false,
+            })
+            .collect();
+        if let Some(pos) = out.iter().position(|r| r.is_active) {
+            let active_row = out.remove(pos);
+            out.insert(0, active_row);
+        }
+
+        let Some(workspace) = self.workspace().map(Path::to_path_buf) else {
+            return out;
+        };
+        let mounted: std::collections::HashSet<&str> = rows
+            .iter()
+            .filter_map(|r| r.shared_entry_name.as_deref())
+            .collect();
+        let mut shared: Vec<crate::workspace::ListedDataset> =
+            match crate::workspace::datasets::list(&workspace) {
+                Ok(list) => list
+                    .into_iter()
+                    .filter(|e| !mounted.contains(e.entry.reference_name.as_str()))
+                    .collect(),
+                Err(e) => {
+                    log::warn!(
+                        target: "toptopduck::session",
+                        "mention candidates degraded (manifest unreadable): {e}"
+                    );
+                    return out;
+                }
+            };
+        shared.sort_by(|a, b| {
+            a.entry
+                .display_name
+                .cmp(&b.entry.display_name)
+                .then_with(|| a.entry.reference_name.cmp(&b.entry.reference_name))
+        });
+        for entry in shared {
+            let name = self
+                .shared_attaches
+                .resolve_or_assign(&entry.entry.reference_name, &self.working_set);
+            out.push(MentionDatasetRow {
+                reference_name: name,
+                display_name: entry.entry.display_name,
+                provenance: DatasetProvenance::Shared,
+                is_active: false,
+                file_missing: entry.file_missing,
+            });
+        }
+        out
     }
 
     /// The delete-impact preview (issue #1063): the live results a source
@@ -1477,7 +1549,7 @@ impl Session {
     /// already decided the outcome, so this just persists + returns it. The turn
     /// is wrapped in a [`TimelineEntry::Turn`] carrying both the IPC-visible
     /// [`TurnRecord`] and the persisted [`TurnAudit`] (ADR-0078) so alignment
-    /// is structural (issue #325). Source/skill lifecycle events share the same
+    /// is structural (issue #325). Source lifecycle events share the same
     /// timeline (ADR-0040) but never enter the LLM window. `trace` is the agent
     /// loop's recorded call trajectory for this turn; it snapshots into the
     /// turn's persisted audit so [`Self::build_recipe`]'s whole-file rebuild
@@ -1530,7 +1602,7 @@ impl Session {
         // per name, first-invocation order) -- no second pass over the
         // records (issue #989 G).
         for p in &skills {
-            crate::util::push_unique(&mut self.invoked_skills, &p.name);
+            crate::util::push_unique(&mut self.invoked_skills, &p.id);
         }
         // ADR-0102 Decision 1 (issue #589): stamp the turn's executing runtime
         // into the recipe-header facts, so the per-terminal-turn persist below
@@ -1649,6 +1721,17 @@ impl Session {
     pub fn build_recipe(&self) -> Recipe {
         self.persister
             .build_recipe(&self.working_set, &self.timeline, &self.runtime_facts)
+    }
+
+    /// Build the session's effective transcript rows (committed +
+    /// projected-uncommitted; ADR-0163 D2/D4): the event-log half of the
+    /// persistence pair, mirroring [`Self::build_recipe`] for current state.
+    pub fn build_transcript(&self) -> Vec<crate::persistence::transcript::TranscriptLine> {
+        self.persister.build_transcript_lines(
+            &self.working_set,
+            &self.timeline,
+            &self.runtime_facts,
+        )
     }
 
     /// Rewrite the recipe at the bound path (ADR-0034 atomic write). Facade
@@ -1781,7 +1864,7 @@ impl Session {
     }
 
     /// The turn-only view of the timeline, cloned out for the window assembler
-    /// (ADR-0040): source + skill lifecycle events share the timeline but the
+    /// (ADR-0040): source lifecycle events share the timeline but the
     /// LLM payload is built from turns alone. A clone (not a borrow) so the
     /// slice the assembler reads is `&[TurnRecord]` unchanged -- the assembler
     /// and its tests stay event-agnostic. The clone is negligible (a small
@@ -1792,18 +1875,19 @@ impl Session {
             .filter_map(|entry| match entry {
                 TimelineEntry::Turn { record, .. } => Some(record.clone()),
                 TimelineEntry::Source(_)
-                | TimelineEntry::Skill(_)
-                | TimelineEntry::SharedAttach(_) => None,
+                | TimelineEntry::SharedAttach(_)
+                | TimelineEntry::Discard(_) => None,
             })
             .collect()
     }
 
     /// The conversation thread (ADR-0028/0039/0040): the unified timeline of
-    /// turns AND source/skill lifecycle events, projected to the IPC-visible
-    /// [`ThreadEntry`] form. The thread is the source of truth the frontend
+    /// turns AND non-turn events (source lifecycle, attach, discard),
+    /// projected to the IPC-visible [`ThreadEntry`] form. The thread is
+    /// the source of truth the frontend
     /// renders; the window assembler reads only the turns (via [`Self::turns`])
     /// to build the provider payload (ADR-0023 window + ADR-0039 summary).
-    /// Source/skill events are first-class here but never reach the window.
+    /// Source events are first-class here but never reach the window.
     /// The projection drops the persisted audit (ADR-0078) so the wire shape
     /// stays unchanged (issue #325).
     pub fn conversation(&self) -> Vec<ThreadEntry> {
@@ -1892,9 +1976,6 @@ impl Session {
     }
 }
 
-// The gateway/ACP outcome merge family lives in `outcome_merge` (#1106;
-// ADR-0085 trace merge, #299 slice 9c).
-
 /// Current Unix epoch time in milliseconds (ADR-0103, issue #608): the
 /// clock the turn's `asked_at` / `settled_at` timestamps read. Millisecond
 /// precision matches the timestamp grain the chat projection renders. A
@@ -1930,13 +2011,6 @@ fn clamp_settle(now: Option<u64>, asked: Option<u64>) -> Option<u64> {
 /// literal -- a rename caught by those tests failing loudly, the same
 /// drift guard `ENV_PORT` in `turn_runner` documents.
 pub(crate) const ACP_BRIDGE_BIN_ENV: &str = "TOPTOPDUCK_ACP_BRIDGE_BIN";
-
-/// The MCP server name advertised in the bridge descriptor (the CLI sees this
-/// as the MCP server's `name`). Load-bearing beyond trace clarity: the
-/// claude-code adapter's `--allowedTools` value and the ACP engine's gateway
-/// tool-name prefix both derive from it (issue #800) — literal copies guarded
-/// by tests.
-pub(crate) const GATEWAY_SERVER_NAME: &str = "toptopduck-gateway";
 
 /// A no-op [`ApprovalSink`] for the [`Session::ask`] facade (tests and other
 /// callers outside the command boundary). Built-in tools classify Allow at the
@@ -1983,10 +2057,10 @@ impl Drop for Session {
 fn fold_skill_provenance(invocations: &[crate::model::SkillInvocation]) -> Vec<SkillProvenance> {
     let mut skills: Vec<SkillProvenance> = Vec::new();
     for invocation in invocations {
-        match skills.iter_mut().find(|p| p.name == invocation.name) {
+        match skills.iter_mut().find(|p| p.id == invocation.id) {
             Some(existing) => existing.content_hash = invocation.content_hash.clone(),
             None => skills.push(SkillProvenance {
-                name: invocation.name.clone(),
+                id: invocation.id.clone(),
                 content_hash: invocation.content_hash.clone(),
             }),
         }
@@ -1997,6 +2071,7 @@ fn fold_skill_provenance(invocations: &[crate::model::SkillInvocation]) -> Vec<S
 #[cfg(test)]
 mod tests {
     use super::{clamp_settle, Session, TOOL_OUTPUT_DIR_NAME};
+    use crate::persistence::transcript::TranscriptEntry;
     use std::path::Path;
 
     use crate::model::{SourceKind, ThreadEntry, TurnFailure, TurnOutcome, TurnRuntime};
@@ -2004,7 +2079,6 @@ mod tests {
     use crate::provider::tool_calling::{ToolTurnMessage, ToolTurnReply, ToolUse};
     use crate::provider::ProviderError;
     use serde_json::json;
-    use tempfile::NamedTempFile;
 
     // Issue #617: the settle stamp reads the wall clock a second time after
     // the ask stamp, so a backward clock correction (NTP, a manual change)
@@ -2041,23 +2115,37 @@ mod tests {
         }])
     }
 
-    /// Find the first Materialized turn in a built recipe -- the shared
-    /// lookup the trace / provenance tests assert through (mirrors the
-    /// blackbox's helper of the same name).
+    /// Find the first Materialized turn row in a built transcript -- the
+    /// shared lookup the trace / provenance tests assert through (ADR-0163
+    /// moved the timeline to the transcript log).
     fn materialized_turn(
-        recipe: &crate::persistence::recipe::Recipe,
+        transcript: &[crate::persistence::transcript::TranscriptLine],
     ) -> &crate::persistence::recipe::RecipeTurn {
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-        recipe
-            .history
+        use crate::persistence::recipe::RecipeOutcome;
+        use crate::persistence::transcript::TranscriptEntry;
+        transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Materialized { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(t.outcome, RecipeOutcome::Materialized { .. }) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Materialized turn in history")
+            .expect("a Materialized turn in transcript")
+    }
+
+    /// Find the transcript turn row whose question matches.
+    fn turn_line<'a>(
+        transcript: &'a [crate::persistence::transcript::TranscriptLine],
+        question: &str,
+    ) -> &'a crate::persistence::transcript::TranscriptLine {
+        use crate::persistence::transcript::TranscriptEntry;
+        transcript
+            .iter()
+            .find(|line| matches!(&line.entry, TranscriptEntry::Turn(t) if t.question == question))
+            .unwrap_or_else(|| panic!("turn {question:?} in transcript"))
     }
 
     /// Ingest a one-row people.csv under a fresh tempdir with the scripted
@@ -2153,7 +2241,8 @@ mod tests {
             crate::persistence::RECIPE_FORMAT_VERSION
         );
         assert!(recipe.sources.is_empty(), "no sources");
-        assert!(recipe.history.is_empty(), "no turns/events");
+        assert!(recipe.turns.is_empty(), "no turns/events");
+        assert_eq!(recipe.last_seq, 0, "no committed transcript rows");
         assert!(recipe.session_name.is_empty(), "no name bound");
     }
 
@@ -2177,9 +2266,10 @@ mod tests {
             crate::persistence::RECIPE_FORMAT_VERSION
         );
         assert_eq!(recipe.session_name, "我的分析");
-        // Empty working set round-trips: no sources, no history.
+        // Empty working set round-trips: no sources, no turns.
         assert!(recipe.sources.is_empty());
-        assert!(recipe.history.is_empty());
+        assert!(recipe.turns.is_empty());
+        assert_eq!(recipe.last_seq, 0);
     }
 
     #[test]
@@ -2191,13 +2281,13 @@ mod tests {
         // covered by the black-box suite, whose fixture lives outside the
         // recipe.json tempdir and resumes through the absolute fallback.
         let dir = tempfile::tempdir().expect("tempdir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let in_subtree = dir.path().join("data.csv");
         std::fs::write(&in_subtree, "name,score\nAda,9\n").expect("write csv");
 
         let mut session = Session::new().expect("session");
         session
-            .bind_recipe(duck.clone(), "混合路径".into())
+            .bind_recipe(recipe_path.clone(), "混合路径".into())
             .expect("bind");
         let reference_name = match session.ingest(&in_subtree) {
             crate::model::LoadOutcome::Loaded(d) => d.reference_name,
@@ -2248,8 +2338,8 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("多少人");
 
-        let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
+        let transcript = session.build_transcript();
+        let turn = materialized_turn(&transcript);
         assert_eq!(turn.trace.len(), 1, "the loop's recorded single call");
         assert_eq!(turn.trace[0].calls[0].name, "materialize");
         assert_eq!(turn.trace[0].calls[0].operation_kind, OperationKind::Write);
@@ -2296,8 +2386,8 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("多少人");
 
-        let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
+        let transcript = session.build_transcript();
+        let turn = materialized_turn(&transcript);
         assert_eq!(
             turn.trace.len(),
             2,
@@ -2350,8 +2440,8 @@ mod tests {
             "the retry converges to a materialized turn"
         );
 
-        let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
+        let transcript = session.build_transcript();
+        let turn = materialized_turn(&transcript);
         assert_eq!(turn.trace.len(), 2, "the failed attempt is recorded too");
         assert!(
             !turn.trace[0].calls[0].success,
@@ -2459,8 +2549,6 @@ mod tests {
         // persists that call's trace entry too (the audit anchor for "how was
         // this answer produced"), not just Materialized turns. The record
         // seam retains the loop's trace for every outcome kind.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "看看数据",
             vec![
@@ -2471,17 +2559,21 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("看看数据");
 
-        let recipe = session.build_recipe();
-        let turn = recipe
-            .history
+        let transcript = session.build_transcript();
+        let turn = transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Textual { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(
+                        t.outcome,
+                        crate::persistence::recipe::RecipeOutcome::Textual { .. }
+                    ) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Textual turn in history");
+            .expect("a Textual turn in transcript");
         assert_eq!(turn.trace.len(), 1, "the explore call rode the turn");
         assert_eq!(turn.trace[0].calls[0].name, "explore");
     }
@@ -2495,8 +2587,6 @@ mod tests {
         //
         // Setup: two asks, cap=1. replace cascades result_1 stale; q2's
         // materialize trips the cap -> GC reclaims result_1 -> q1 dropped.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-
         let provider = FakeProvider::new()
             .scripted_tool_turn_seq(
                 "q1",
@@ -2571,26 +2661,22 @@ mod tests {
         );
 
         let recipe = session.build_recipe();
-        // q1 is gone: its sole promotion (result_1) was GC'd, so the turn
-        // cannot replay or render and is dropped from the recipe.
-        let q1_present = recipe
-            .history
-            .iter()
-            .any(|e| matches!(e, RecipeEntry::Turn(t) if t.question == "q1"));
-        assert!(!q1_present, "q1 dropped -- every promotion was GC'd");
-        // q2 survives: its promotion (result_2) is still active.
-        let q2 = recipe
-            .history
-            .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if t.question == "q2" => Some(t),
-                _ => None,
-            })
-            .expect("q2 retained -- result_2 is active");
+        let transcript = session.build_transcript();
+        // q1's sole promotion (result_1) was GC'd: its turn row stays in the
+        // append-only log, but recipe.json records no promotion chain for it,
+        // so resume drops it from the rebuilt timeline.
+        let q1_seq = turn_line(&transcript, "q1").seq;
         assert!(
-            matches!(q2.outcome, RecipeOutcome::Materialized { .. }),
-            "q2 is a Materialized turn"
+            recipe.promotions_for_turn(q1_seq).is_none(),
+            "q1 dropped -- every promotion was GC'd"
         );
+        // q2 survives: its promotion (result_2) is still active.
+        let q2_seq = turn_line(&transcript, "q2").seq;
+        let q2_promotions = recipe
+            .promotions_for_turn(q2_seq)
+            .expect("q2 retained -- result_2 is active");
+        assert_eq!(q2_promotions.len(), 1);
+        assert_eq!(q2_promotions[0].reference_name, "result_2");
     }
 
     #[test]
@@ -2603,8 +2689,6 @@ mod tests {
         // cascades both stale. q2 materializes result_3 -> count 3 > cap 2
         // -> GC reclaims only the oldest stale (result_1). q1 stays with
         // result_2 (stale) surviving.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome};
-
         let provider = FakeProvider::new()
             .scripted_tool_turn_seq(
                 "q1",
@@ -2663,33 +2747,28 @@ mod tests {
         );
 
         let recipe = session.build_recipe();
+        let transcript = session.build_transcript();
         // q1 survives: result_2 (stale) is still registered, so the turn has
-        // one surviving promotion and is retained.
-        let q1 = recipe
-            .history
-            .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if t.question == "q1" => Some(t),
-                _ => None,
-            })
+        // one surviving promotion chain and is retained.
+        let q1_seq = turn_line(&transcript, "q1").seq;
+        let q1_promotions = recipe
+            .promotions_for_turn(q1_seq)
             .expect("q1 retained -- result_2 survived GC");
-        let surviving: Vec<&String> = match &q1.outcome {
-            RecipeOutcome::Materialized { promotions, .. } => {
-                promotions.iter().map(|p| &p.reference_name).collect()
-            }
-            other => panic!("expected q1 Materialized, got {other:?}"),
-        };
+        let surviving: Vec<&str> = q1_promotions
+            .iter()
+            .map(|p| p.reference_name.as_str())
+            .collect();
         assert_eq!(
             surviving,
-            vec![&"result_2".to_string()],
+            vec!["result_2"],
             "q1 keeps only result_2 (result_1 was GC'd)"
         );
         // q2 survives: result_3 is active.
-        let q2_present = recipe
-            .history
-            .iter()
-            .any(|e| matches!(e, RecipeEntry::Turn(t) if t.question == "q2"));
-        assert!(q2_present, "q2 retained -- result_3 is active");
+        let q2_seq = turn_line(&transcript, "q2").seq;
+        let q2_promotions = recipe
+            .promotions_for_turn(q2_seq)
+            .expect("q2 retained -- result_3 is active");
+        assert_eq!(q2_promotions[0].reference_name, "result_3");
     }
 
     #[test]
@@ -2700,7 +2779,7 @@ mod tests {
         // explore call (trace.len() == 1); this test pins the zero-call case
         // -- the empty-trace half of the audit-routing contract. The built-in
         // loop still ran (it answered), so provenance records BuiltIn.
-        use crate::persistence::recipe::{RecipeEntry, RecipeOutcome, RuntimeKind};
+        use crate::persistence::recipe::RuntimeKind;
 
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "你好",
@@ -2709,17 +2788,21 @@ mod tests {
         let (mut session, _dir) = session_with_people(provider);
         let _ = session.ask("你好");
 
-        let recipe = session.build_recipe();
-        let turn = recipe
-            .history
+        let transcript = session.build_transcript();
+        let turn = transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) if matches!(t.outcome, RecipeOutcome::Textual { .. }) => {
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t)
+                    if matches!(
+                        t.outcome,
+                        crate::persistence::recipe::RecipeOutcome::Textual { .. }
+                    ) =>
+                {
                     Some(t)
                 }
                 _ => None,
             })
-            .expect("a Textual turn in history");
+            .expect("a Textual turn in transcript");
         assert!(
             turn.trace.is_empty(),
             "a no-tool turn carries an empty trace"
@@ -2745,8 +2828,8 @@ mod tests {
         use crate::approval::OperationKind;
         use crate::model::{TextKind, TurnOutcome, TurnRecord};
         use crate::persistence::recipe::{
-            RecipeEntry, RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RecipeTurn,
-            RuntimeKind, TurnProvenance as PersistedTurnProvenance, TurnTimestamps,
+            RecipeOutcome, RecipeTraceEntry, RecipeTraceRound, RecipeTurn, RuntimeKind,
+            TurnProvenance as PersistedTurnProvenance, TurnTimestamps,
         };
 
         // A recipe turn carrying data that must survive the round-trip.
@@ -2823,15 +2906,14 @@ mod tests {
             preserved: None,
         });
 
-        let recipe = session.build_recipe();
-        let turn = recipe
-            .history
+        let transcript = session.build_transcript();
+        let turn = transcript
             .iter()
-            .find_map(|e| match e {
-                RecipeEntry::Turn(t) => Some(t),
+            .find_map(|line| match &line.entry {
+                TranscriptEntry::Turn(t) => Some(t),
                 _ => None,
             })
-            .expect("a turn in history");
+            .expect("a turn in transcript");
         assert_eq!(
             turn.trace,
             vec![RecipeTraceRound {
@@ -2856,7 +2938,7 @@ mod tests {
         // the kind and never an id.
         use super::PersistedTurnProvenance;
         use super::TimelineEntry;
-        use crate::persistence::recipe::{LastRuntime, RecipeEntry, RuntimeKind};
+        use crate::persistence::recipe::{LastRuntime, RuntimeKind};
 
         fn textual(body: &str) -> TurnOutcome {
             TurnOutcome::Textual {
@@ -2947,8 +3029,9 @@ mod tests {
         );
         // And the projection round-trips both into the recipe.json recipe shape.
         let recipe = session.build_recipe();
-        let mut turns = recipe.history.iter().filter_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t.provenance.clone()),
+        let transcript = session.build_transcript();
+        let mut turns = transcript.iter().filter_map(|line| match &line.entry {
+            TranscriptEntry::Turn(t) => Some(t.provenance.clone()),
             _ => None,
         });
         assert_eq!(
@@ -3206,7 +3289,7 @@ mod tests {
     /// manifest.
     #[test]
     fn present_files_turn_references_declared_hits_in_place() {
-        let duck_dir = tempfile::tempdir().expect("duck dir");
+        let session_dir = tempfile::tempdir().expect("session dir");
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "生成网页",
             vec![
@@ -3220,7 +3303,7 @@ mod tests {
         );
         let mut session = Session::with_provider(Box::new(provider)).expect("session");
         session
-            .bind_recipe(duck_dir.path().join("recipe.json"), "s".into())
+            .bind_recipe(session_dir.path().join("recipe.json"), "s".into())
             .expect("bind");
         let report = session.temp_path.join("page.html");
         std::fs::write(&report, "<html/>").expect("write temp report");
@@ -3244,22 +3327,16 @@ mod tests {
             "the referenced file is there"
         );
         assert!(
-            !duck_dir.path().join("artifacts").exists(),
+            !session_dir.path().join("artifacts").exists(),
             "no materialization directory is ever created"
         );
-        // And the recipe persisted the same in-place manifest (the
-        // `recipe.json` is the reopen path).
-        let recipe = session.build_recipe();
-        let persisted = recipe
-            .history
-            .iter()
-            .find_map(|e| match e {
-                crate::persistence::recipe::RecipeEntry::Turn(t) if t.question == "生成网页" => {
-                    Some(t.artifacts.clone())
-                }
-                _ => None,
-            })
-            .expect("the persisted turn");
+        // And the transcript persisted the same in-place manifest (the
+        // `recipe.json` + `transcript.jsonl` pair is the reopen path).
+        let transcript = session.build_transcript();
+        let persisted = match &turn_line(&transcript, "生成网页").entry {
+            TranscriptEntry::Turn(t) => t.artifacts.clone(),
+            other => panic!("expected Turn row, got {other:?}"),
+        };
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].path, entry.artifacts[0].path);
     }
@@ -3272,7 +3349,7 @@ mod tests {
     /// pins the workspace-less fallback leg (the temp basis).
     #[test]
     fn present_files_turn_references_workspace_hits_under_the_workspace_base() {
-        let duck_dir = tempfile::tempdir().expect("duck dir");
+        let session_dir = tempfile::tempdir().expect("session dir");
         let workspace_dir = tempfile::tempdir().expect("workspace dir");
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "生成网页",
@@ -3293,7 +3370,7 @@ mod tests {
                 .expect("canonical workspace"),
         );
         session
-            .bind_recipe(duck_dir.path().join("recipe.json"), "s".into())
+            .bind_recipe(session_dir.path().join("recipe.json"), "s".into())
             .expect("bind");
         // The deliverable lives in the workspace; a same-named decoy in the
         // temp dir must NOT win the resolution (the base is the workspace,
@@ -3381,7 +3458,7 @@ mod tests {
     #[test]
     fn provenance_fold_dedupes_by_name_keeping_the_last_hash() {
         let invocation = |name: &str, hash: &str| crate::model::SkillInvocation {
-            name: name.to_string(),
+            id: name.to_string(),
             body: String::new(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: None,
@@ -3396,11 +3473,11 @@ mod tests {
             folded,
             vec![
                 crate::model::SkillProvenance {
-                    name: "sql-coach".to_string(),
+                    id: "sql-coach".to_string(),
                     content_hash: "hash-2".to_string(),
                 },
                 crate::model::SkillProvenance {
-                    name: "pdf-tools".to_string(),
+                    id: "pdf-tools".to_string(),
                     content_hash: "hash-3".to_string(),
                 },
             ],
@@ -3414,7 +3491,7 @@ mod tests {
     #[test]
     fn provenance_fold_includes_subagent_sourced_records() {
         let sub_record = crate::model::SkillInvocation {
-            name: "sql-coach".to_string(),
+            id: "sql-coach".to_string(),
             body: String::new(),
             actor: crate::model::SkillLifecycleActor::Agent,
             via_subagent: Some("analyst".to_string()),
@@ -3424,7 +3501,7 @@ mod tests {
         assert_eq!(
             folded,
             vec![crate::model::SkillProvenance {
-                name: "sql-coach".to_string(),
+                id: "sql-coach".to_string(),
                 content_hash: "hash-sub".to_string(),
             }],
             "a sub-sourced name joins the provenance name set"
@@ -3539,20 +3616,22 @@ mod tests {
         assert!(name.ends_with('…'));
     }
 
-    /// Bind a session to a temp recipe.json file so record_turn's persist path is
-    /// Some. Returns (session, _recipe_file) — the caller holds the guard.
-    fn session_with_recipe(name: &str) -> (Session, NamedTempFile) {
-        let duck = NamedTempFile::new().expect("temp recipe.json");
+    /// Bind a session to a temp-dir recipe.json so record_turn's persist path
+    /// is Some. Returns (session, _dir) — the caller holds the guard so the
+    /// session's `recipe.json` + `transcript.jsonl` pair stays alive.
+    fn session_with_recipe(name: &str) -> (Session, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recipe_path = dir.path().join("recipe.json");
         let mut session = Session::new().expect("session");
         session
-            .bind_recipe(duck.path().to_path_buf(), name.to_string())
+            .bind_recipe(recipe_path, name.to_string())
             .expect("bind");
-        (session, duck)
+        (session, dir)
     }
 
     #[test]
     fn record_turn_auto_names_on_first_turn() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         assert_eq!(session.session_name(), Some(""));
 
         // Simulate a terminal turn reaching record_turn.
@@ -3670,7 +3749,7 @@ mod tests {
 
     #[test]
     fn record_turn_does_not_overwrite_on_second_turn() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         session.record_turn(
             "first question",
             TurnOutcome::Textual {
@@ -3712,7 +3791,7 @@ mod tests {
 
     #[test]
     fn record_turn_auto_name_truncates_long_question() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         let long_question = "a very long question that exceeds the session name cap".to_string();
         session.record_turn(
             &long_question,
@@ -3740,7 +3819,7 @@ mod tests {
 
     #[test]
     fn record_turn_first_turn_overwrites_then_subsequent_turns_preserve_rename() {
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         // User renames before the first turn.
         session.rename("My Analysis").expect("rename");
         assert_eq!(session.session_name(), Some("My Analysis"));
@@ -3800,16 +3879,17 @@ mod tests {
 
     #[test]
     fn record_turn_auto_names_after_source_events() {
-        // ADR-0089: source/skill lifecycle events do not count as turns.
+        // ADR-0089: source lifecycle events do not count as turns.
         // A session that loaded a source before its first question still
         // auto-names on that first question.
-        let (mut session, _duck) = session_with_recipe("");
+        let (mut session, _session_dir) = session_with_recipe("");
         // Simulate a source lifecycle event in the timeline.
         session.timeline.push(super::TimelineEntry::Source(
             crate::model::SourceLifecycleEvent {
                 kind: crate::model::SourceLifecycleKind::Added,
                 reference_name: "people".into(),
                 display_name: "people".into(),
+                source: None,
             },
         ));
         // First turn: should still auto-name because no Turn entries exist.
@@ -3843,7 +3923,7 @@ mod tests {
         // Materialized, not just Textual (no match on outcome before
         // set_session_name). This test pins that contract so a future
         // `match outcome` guard does not silently regress it.
-        let (mut session_a, _duck) = session_with_recipe("");
+        let (mut session_a, _session_dir) = session_with_recipe("");
         session_a.record_turn(
             "why did it break?",
             TurnOutcome::Failed(crate::model::TurnFailure::Execute {
@@ -3863,7 +3943,7 @@ mod tests {
             "Failed first turn still auto-names"
         );
 
-        let (mut session_b, _duck) = session_with_recipe("");
+        let (mut session_b, _session_dir) = session_with_recipe("");
         session_b.record_turn(
             "never finished",
             TurnOutcome::Cancelled(None),
@@ -3932,24 +4012,33 @@ mod tests {
     }
 
     #[test]
-    fn is_timeline_empty_false_after_skill_event() {
-        // A skill lifecycle event occupies a timeline slot (ADR-0086, the
-        // third TimelineEntry variant). v7 sessions no longer write one
-        // (ADR-0119 Decision 2), but a migrated pre-v7 file still carries
-        // them -- the emptiness read must see them regardless.
-        use super::TimelineEntry;
-
-        let mut session = Session::with_provider(Box::new(FakeProvider::new())).expect("session");
+    fn next_seq_after_counts_every_stranded_entry_kind() {
+        // pending>0 occurs only when a failed persist leaves entries
+        // stranded in the timeline (seq advances after BOTH files land,
+        // ADR-0163 D4) -- the healthy path commits before the next event,
+        // so the stranded state is only reachable white-box. The anchor
+        // at_seq read for that next event must count EVERY stranded kind:
+        // a reintroduced species filter in the pending count (the retired
+        // dual-formula coupling) would drift it.
+        let (mut session, _session_dir) = session_with_recipe("");
+        session.timeline.push(super::TimelineEntry::Source(
+            crate::model::SourceLifecycleEvent {
+                kind: crate::model::SourceLifecycleKind::Added,
+                reference_name: "a.csv".to_string(),
+                display_name: "a.csv".to_string(),
+                source: None,
+            },
+        ));
         session
             .timeline
-            .push(TimelineEntry::Skill(crate::model::SkillLifecycleEvent {
-                kind: crate::model::SkillLifecycleKind::Mount,
-                name: "code-review".to_string(),
-                actor: None,
+            .push(super::TimelineEntry::Discard(crate::model::DiscardEvent {
+                reference_name: "result_1".to_string(),
+                display_name: "result 1".to_string(),
             }));
-        assert!(
-            !session.is_timeline_empty(),
-            "session with a skill lifecycle event is not empty"
+        assert_eq!(
+            session.persister.next_seq_after(&session.timeline),
+            3,
+            "last_seq 0 + both stranded entries + 1"
         );
     }
 
@@ -3966,14 +4055,16 @@ mod tests {
         use crate::model::ThreadEntry;
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
 
         // Bind FIRST: the snapshot pipeline derives its tree destination
-        // from the bound duck path, and createSession binds from the start
+        // from the bound recipe path, and createSession binds from the start
         // (ADR-0089) -- an ask recorded before any binding has nowhere
         // durable to snapshot into.
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
 
         // The scripted SQL must name a path inside the session temp dir,
         // which only exists once the session is constructed.
@@ -4017,13 +4108,15 @@ mod tests {
             "no dead-file copy is minted under assets/"
         );
         let recipe = session.build_recipe();
-        let turn = materialized_turn(&recipe);
-        let promoted_sql = match &turn.outcome {
-            crate::persistence::recipe::RecipeOutcome::Materialized { promotions, .. } => {
-                promotions[0].sql.clone()
-            }
-            other => panic!("recorded outcome must be Materialized, got {other:?}"),
-        };
+        let transcript = session.build_transcript();
+        assert!(
+            matches!(
+                materialized_turn(&transcript).outcome,
+                crate::persistence::recipe::RecipeOutcome::Materialized { .. }
+            ),
+            "the transcript turn is Materialized"
+        );
+        let promoted_sql = recipe.turns[0].promotions[0].sql.clone();
         assert_eq!(
             promoted_sql,
             format!(
@@ -4039,7 +4132,7 @@ mod tests {
         // pipeline's companion state -- result_1 restores whole without
         // ever replaying the (structurally dead) temp reference.
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4074,8 +4167,8 @@ mod tests {
         std::fs::write(&csv, "name,score\nAda,9\n").expect("write csv");
         crate::workspace::datasets::add(ws_dir.path(), &csv).expect("add shared");
 
-        let duck_dir = tempfile::tempdir().expect("session dir");
-        let duck = duck_dir.path().join("recipe.json");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let recipe_path = session_dir.path().join("recipe.json");
         let provider = FakeProvider::new().scripted_tool_turn_seq(
             "多少人",
             vec![
@@ -4088,7 +4181,7 @@ mod tests {
         let mut session = Session::with_provider(Box::new(provider)).expect("session");
         session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
         session
-            .bind_recipe(duck.clone(), "shared".into())
+            .bind_recipe(recipe_path.clone(), "shared".into())
             .expect("bind");
         let outcome = session.ask("多少人");
         assert!(
@@ -4104,17 +4197,17 @@ mod tests {
             "the attach lands a timeline entry at settle"
         );
 
-        // The recipe carries the event in history and keeps the shared
+        // The transcript carries the event and the recipe keeps the shared
         // source out of recipe.sources (resume re-attaches from the store,
         // it never re-reads the original CSV path).
         let recipe = session.build_recipe();
+        let transcript = session.build_transcript();
         assert!(
-            recipe.history.iter().any(|e| matches!(
-                e,
-                crate::persistence::recipe::RecipeEntry::SharedAttach(ev)
-                    if ev.reference_name == "people"
+            transcript.iter().any(|line| matches!(
+                &line.entry,
+                TranscriptEntry::SharedAttach(ev) if ev.reference_name == "people"
             )),
-            "the event rides the persisted history"
+            "the event rides the persisted transcript"
         );
         assert!(
             recipe.sources.iter().all(|s| s.reference_name != "people"),
@@ -4128,7 +4221,7 @@ mod tests {
         // file and force a false miss -- see resume.rs), the restore
         // re-attaches by the triple, and no turn renders Failed.
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4162,14 +4255,16 @@ mod tests {
     #[test]
     fn a_legacy_assets_reference_replays_green_on_reopen() {
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         // What a pre-#1383 settle would have left: a dead file under assets/.
         let assets_csv = dir.path().join("assets").join("kline.csv");
         std::fs::create_dir_all(assets_csv.parent().expect("assets parent")).expect("dirs");
         std::fs::write(&assets_csv, "v\n1\n").expect("write assets copy");
 
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         let sql = format!(
             "SELECT COUNT(*) AS n FROM read_csv_auto('{}')",
             assets_csv.to_string_lossy()
@@ -4192,7 +4287,7 @@ mod tests {
         // must re-execute the stored assets-path SQL and stay green.
         std::fs::remove_file(dir.path().join("analytics.duckdb")).expect("drop companion");
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4224,7 +4319,7 @@ mod tests {
         use crate::session::{SourceIssue, SourceResolution};
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         // The copy exists for the live ask (the turn materializes off it),
         // then dies before the reopen.
         let assets_csv = dir.path().join("assets").join("kline.csv");
@@ -4238,7 +4333,9 @@ mod tests {
         .expect("write assets copy");
 
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         let sql = format!(
             "SELECT COUNT(*) AS n FROM read_csv_auto('{}')",
             assets_csv.to_string_lossy()
@@ -4260,7 +4357,7 @@ mod tests {
         std::fs::remove_file(dir.path().join("analytics.duckdb")).expect("drop companion");
         let issues = std::cell::RefCell::new(Vec::new());
         let outcome = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4278,7 +4375,7 @@ mod tests {
             issues.borrow()[0]
         );
         assert!(
-            duck.exists(),
+            recipe_path.exists(),
             "the on-disk recipe is untouched by the abort"
         );
     }
@@ -4318,14 +4415,14 @@ mod tests {
                 source_kind: SourceKind::File,
             });
 
-        let duck_dir = tempfile::tempdir().expect("duck dir");
-        let recipe_path = duck_dir.path().join("recipe.json");
+        let session_dir = tempfile::tempdir().expect("session dir");
+        let recipe_path = session_dir.path().join("recipe.json");
         session
             .bind_recipe(recipe_path.clone(), "t".into())
             .expect("bind_recipe");
 
         assert!(
-            !duck_dir.path().join("assets").exists(),
+            !session_dir.path().join("assets").exists(),
             "no assets/ minted beside the recipe"
         );
         let d = session.working_set.get("data").expect("data registered");
@@ -4359,9 +4456,11 @@ mod tests {
         use crate::session::{SourceIssue, SourceResolution};
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         // Stage + register the legacy shape: source_path inside
         // temp_path/derived/. No materialized turn runs, so no companion is
         // minted -- the reopen takes the watermark-miss leg.
@@ -4395,7 +4494,7 @@ mod tests {
 
         let issues = std::cell::RefCell::new(Vec::new());
         let outcome = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(crate::provider::UnwiredProvider),
             Default::default(),
@@ -4413,7 +4512,7 @@ mod tests {
             issues.borrow()[0]
         );
         assert!(
-            duck.exists(),
+            recipe_path.exists(),
             "the on-disk recipe is untouched by the abort"
         );
     }
@@ -4431,10 +4530,12 @@ mod tests {
         use crate::provider::UnwiredProvider;
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
 
         let mut session = Session::new().expect("session");
-        session.bind_recipe(duck.clone(), "t".into()).expect("bind");
+        session
+            .bind_recipe(recipe_path.clone(), "t".into())
+            .expect("bind");
         let csv = |name: &str, body: &str| {
             let p = session.temp_path.join(name);
             std::fs::write(&p, format!("v\n{body}\n")).expect("scratch csv");
@@ -4493,7 +4594,7 @@ mod tests {
         // result_3 are absent from the working set; only the ADR-0022
         // waterline keeps their numbers off the table).
         let mut s1 = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(FakeProvider::new().scripted_tool_turn_seq(
                 "再查",
@@ -4529,7 +4630,7 @@ mod tests {
         // the turn added between the resumes must survive it -- the recorded
         // history is never re-truncated (the recurring-shredder regression).
         let s2 = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(UnwiredProvider),
             Default::default(),
@@ -4553,7 +4654,7 @@ mod tests {
             .and_then(|_| std::fs::write(&k2, "v\n2\n"))
             .expect("restore");
         let s3 = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(UnwiredProvider),
             Default::default(),
@@ -4587,12 +4688,12 @@ mod tests {
         use crate::provider::UnwiredProvider;
 
         let dir = tempfile::tempdir().expect("session dir");
-        let duck = dir.path().join("recipe.json");
+        let recipe_path = dir.path().join("recipe.json");
         let assets = |name: &str| dir.path().join("assets").join(name);
 
         let mut session = Session::new().expect("session");
         session
-            .bind_recipe(duck.clone(), "hit".into())
+            .bind_recipe(recipe_path.clone(), "hit".into())
             .expect("bind");
         let k1 = session.temp_path.join("kline.csv");
         std::fs::write(&k1, "v\n1\n").expect("scratch csv");
@@ -4623,7 +4724,7 @@ mod tests {
         );
 
         let resumed = Session::open_recipe(
-            &duck,
+            &recipe_path,
             std::sync::Arc::new(crate::cancel::CancelToken::new()),
             Box::new(UnwiredProvider),
             Default::default(),
@@ -4764,6 +4865,7 @@ mod tests {
             reference_name: "people".into(),
             display_name: "people".into(),
             reason: crate::model::StaleReason::Deleted,
+            at_seq: None,
         });
         session.working_set.register(stale);
 
@@ -4778,6 +4880,170 @@ mod tests {
             "stale never rewrites the origin"
         );
         assert_eq!(row.shared_entry_name.as_deref(), Some("people"));
+    }
+
+    /// ADR-0160 D3: the `@` candidate list puts the active target first, then
+    /// the working set in registration order, then the bound workspace's
+    /// unmounted shared entries by display name. A private name occupying a
+    /// manifest entry's name makes that entry's session alias de-conflict, and
+    /// the alias is pre-assigned into the attach table -- the dead-card
+    /// reservation, so the inserted name is the one SQL will resolve.
+    #[test]
+    fn mention_datasets_orders_rows_and_preassigns_shared_aliases() {
+        let ws_dir = tempfile::tempdir().expect("workspace");
+        let orders = ws_dir.path().join("orders.csv");
+        std::fs::write(&orders, "id\n1\n").expect("write orders");
+        crate::workspace::datasets::add(ws_dir.path(), &orders).expect("add orders");
+        let people = ws_dir.path().join("people.csv");
+        std::fs::write(&people, "name\nAda\n").expect("write people");
+        crate::workspace::datasets::add(ws_dir.path(), &people).expect("add people");
+        // Added last but alphabetically first: the shared half's order below
+        // is the display-name sort's, not the manifest insertion order's.
+        let alpha = ws_dir.path().join("alpha.csv");
+        std::fs::write(&alpha, "id\n1\n").expect("write alpha");
+        crate::workspace::datasets::add(ws_dir.path(), &alpha).expect("add alpha");
+
+        let mut session = Session::new().expect("session");
+        session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
+        // Private history already occupies "people" before the manifest
+        // entry ever existed, so the shared alias must de-conflict.
+        session
+            .working_set
+            .register(provenance_descriptor("people"));
+        session
+            .working_set
+            .register_result(provenance_descriptor("result_1"));
+        // Seed a materialized turn so `active()` resolves to result_1.
+        session.timeline.push(super::TimelineEntry::Turn {
+            record: crate::model::TurnRecord {
+                question: "q".into(),
+                outcome: crate::model::TurnOutcome::Materialized {
+                    promotions: vec![crate::model::Promotion {
+                        dataset: provenance_descriptor("result_1"),
+                        sql: String::new(),
+                    }],
+                    viz: None,
+                    body: None,
+                    assumption: None,
+                },
+                trace: vec![],
+                provenance: Default::default(),
+                asked_at: None,
+                settled_at: None,
+                invocations: vec![],
+                artifacts: vec![],
+                usage: None,
+                occupancy: None,
+            },
+            audit: super::TurnAudit {
+                trace: vec![],
+                usage: None,
+                occupancy: None,
+                provenance: Default::default(),
+            },
+            preserved: None,
+        });
+
+        let rows = session.mention_datasets();
+        let names: Vec<&str> = rows.iter().map(|r| r.reference_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["result_1", "people", "alpha", "orders", "people_2"]
+        );
+        assert!(rows[0].is_active, "the active target leads");
+        assert!(rows.iter().skip(1).all(|r| !r.is_active));
+
+        let shared = rows
+            .iter()
+            .find(|r| r.reference_name == "people_2")
+            .expect("the de-conflicted shared row");
+        assert_eq!(shared.provenance, crate::model::DatasetProvenance::Shared);
+        assert_eq!(shared.display_name, "people");
+        assert!(!shared.file_missing);
+        assert_eq!(
+            session
+                .shared_attaches
+                .record("people_2")
+                .map(|r| r.entry_name.as_str()),
+            Some("people"),
+            "the shown alias is pre-assigned (dead-card reservation)"
+        );
+        let orders_row = rows
+            .iter()
+            .find(|r| r.reference_name == "orders")
+            .expect("the unmounted shared row");
+        assert_eq!(
+            orders_row.provenance,
+            crate::model::DatasetProvenance::Shared
+        );
+        assert_eq!(orders_row.display_name, "orders");
+    }
+
+    /// Stale working-set rows are absent from the `@` list, and an unmounted
+    /// shared entry whose store file vanished stays listed with its
+    /// `file_missing` flag (ADR-0141 D8 -- flag, never hide).
+    #[test]
+    fn mention_datasets_drops_stale_rows_and_flags_missing_shared_files() {
+        let ws_dir = tempfile::tempdir().expect("workspace");
+        let orders = ws_dir.path().join("orders.csv");
+        std::fs::write(&orders, "id\n1\n").expect("write orders");
+        let entry = crate::workspace::datasets::add(ws_dir.path(), &orders).expect("add orders");
+
+        let mut session = Session::new().expect("session");
+        session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
+        let mut stale = provenance_descriptor("result_2");
+        stale.stale = Some(crate::model::StaleAnchor {
+            reference_name: "result_2".into(),
+            display_name: "result_2".into(),
+            reason: crate::model::StaleReason::Deleted,
+            at_seq: None,
+        });
+        session.working_set.register(stale);
+        session.working_set.register(provenance_descriptor("live"));
+
+        // Remove the store file behind the manifest entry.
+        let store = ws_dir
+            .path()
+            .join(".toptopduck")
+            .join("snapshots")
+            .join(format!("{}.duckdb", entry.fingerprint));
+        std::fs::remove_file(&store).expect("remove store file");
+
+        let rows = session.mention_datasets();
+        assert!(
+            rows.iter().all(|r| r.reference_name != "result_2"),
+            "stale rows never list"
+        );
+        let shared = rows
+            .iter()
+            .find(|r| r.reference_name == "orders")
+            .expect("missing-file shared row stays listed");
+        assert!(shared.file_missing, "the vanished store file is flagged");
+    }
+
+    /// ADR-0160 D3's degrade posture: an unreadable (corrupt) manifest drops
+    /// the shared half to a logged warning -- the working-set candidates
+    /// still list, and the read never fails.
+    #[test]
+    fn mention_datasets_degrades_to_working_set_on_corrupt_manifest() {
+        let ws_dir = tempfile::tempdir().expect("workspace");
+        let orders = ws_dir.path().join("orders.csv");
+        std::fs::write(&orders, "id\n1\n").expect("write orders");
+        crate::workspace::datasets::add(ws_dir.path(), &orders).expect("add orders");
+        let manifest = ws_dir.path().join(".toptopduck").join("datasets.json");
+        std::fs::write(&manifest, "{not json").expect("corrupt manifest");
+
+        let mut session = Session::new().expect("session");
+        session.set_workspace(std::fs::canonicalize(ws_dir.path()).expect("canonical"));
+        session.working_set.register(provenance_descriptor("live"));
+
+        let rows = session.mention_datasets();
+        let names: Vec<&str> = rows.iter().map(|r| r.reference_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["live"],
+            "a corrupt manifest degrades to the working-set half"
+        );
     }
 }
 

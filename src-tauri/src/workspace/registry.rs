@@ -46,10 +46,11 @@ pub struct WorkspaceRecord {
     /// Whether the user explicitly chose this workspace (issue #1392): a
     /// create-session binding, a named mint, or an existing-directory
     /// selection rides here as `true`; the lazy mint and a resume restore
-    /// leave it untouched. Only explicit records surface in the sidebar's
-    /// workspace section. Additive (serde default false, `false` never
-    /// serializes); the upgrade is one-way -- leaving the section is the
-    /// remove action's job, never an implicit demotion.
+    /// leave it untouched. Only explicit records surface in the listing
+    /// faces -- the sidebar's workspace section, the tray suffix, and the
+    /// session-creation picker. Additive (serde default false, `false`
+    /// never serializes); the upgrade is one-way -- leaving the section is
+    /// the remove action's job, never an implicit demotion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explicit: bool,
     /// Whether this workspace's memory layer is on (issue #1529): gates the

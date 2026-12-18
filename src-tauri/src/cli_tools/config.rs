@@ -347,7 +347,7 @@ pub(crate) fn is_reserved_name(name: &str) -> bool {
         || name == crate::session::artifacts::PRESENT_FILES
         || name == crate::mcp::meta_tools::META_LIST_SERVERS
         || name == crate::mcp::meta_tools::META_SEARCH_TOOLS
-        || name == crate::mcp::meta_tools::META_INVOKE
+        || name == crate::contracts::naming::META_INVOKE
         || name == crate::skills::invocation::INVOKE_SKILL
         || name == crate::skills::read::READ_SKILL_FILE
         || name == crate::skills::create::CREATE_SKILL

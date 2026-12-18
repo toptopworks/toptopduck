@@ -402,15 +402,15 @@ pub struct AppConfig {
     #[serde(default)]
     pub materialized_builtin_agents: BTreeSet<String>,
     /// The skill enablement axis (issue #961, ADR-0118 Decision 2): the
-    /// DISABLED skill-name set. Enablement is the default polarity -- absence
+    /// DISABLED skill-id set. Enablement is the default polarity -- absence
     /// means enabled, so existing skills (pre-#961 configs), newly created /
     /// imported skills, and hand-placed directories are all enabled with
     /// zero bookkeeping; the dormant-on-disable semantics match the MCP
-    /// servers' default-on axis. Dangling entries (a name whose directory is
+    /// servers' default-on axis. Dangling entries (an id whose directory is
     /// gone) are kept -- the seed and listing consumers intersect with the
-    /// registry scan, so a stale name is inert by construction (the
+    /// registry scan, so a stale id is inert by construction (the
     /// `last_model_postures` dangling-kept precedent) -- EXCEPT on a
-    /// same-name rebirth: the create / import / rename / delete composites
+    /// same-id rebirth: the create / import / rename / delete composites
     /// in `LiveProviderConfig` keep the set honest there (a reborn skill
     /// lands enabled, a renamed skill carries its disablement). Forward-compat: a
     /// pre-#961 file has no key, so serde(default) fills an empty set.

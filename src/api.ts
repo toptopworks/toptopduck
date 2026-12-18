@@ -12,6 +12,7 @@ import type {
   GuidanceRequest,
   LineageView,
   LoadOutcome,
+  MentionDatasetRow,
   RowPage,
   SheetGuidance,
   WorkingSetRow,
@@ -30,9 +31,18 @@ import type {
   SkillSource,
 } from "./types/skills";
 import type {
+  InstallReport,
+  PluginListing,
+  PluginMcpHostRead,
+  PluginPreview,
+  PluginUpdateCheck,
+  PluginUpdateOutcome,
+} from "./types/plugins";
+import type {
   ListedWorkspaceDataset,
   WorkspaceDatasetEntry,
 } from "./types/workspace-datasets";
+import type { WorkspaceReferenceRow } from "./types/workspace-reference";
 import type {
   ExtractionStatus,
   ListedMemorySection,
@@ -91,10 +101,11 @@ export interface CreateSessionReply {
 // One recent-workspace row from the registry's LRU view (ADR-0138, issue
 // #1384): the canonical path (the create_session binding value) + the
 // display label (the record's title, defaulting to the directory tail -- a
-// full path is never the display face). `explicit` marks the sidebar's
-// workspace-section members (issue #1392); `exists` lets the selector keep
-// its existence filter on the now-unfiltered listing. Mirrors
-// `commands::RecentWorkspace`.
+// full path is never the display face). `explicit` gates the three
+// user-facing surfaces that list registry records -- the sidebar's
+// workspace section, the tray suffix, and the session-creation picker
+// (issue #1392); `exists` lets the selector keep its existence filter on
+// the now-unfiltered listing. Mirrors `commands::RecentWorkspace`.
 export interface RecentWorkspace {
   path: string;
   label: string;
@@ -504,6 +515,28 @@ export async function discardGuidedRetention(sessionId: string): Promise<void> {
 // materialized result_N, read from the backend's runtime truth at list time.
 export async function listWorkingSet(sessionId: string): Promise<WorkingSetRow[]> {
   return invoke<WorkingSetRow[]>("list_working_set", { sessionId });
+}
+
+// The composer "@" picker's candidate list (ADR-0160 D3). Pre-assigns the
+// unmounted shared entries' session aliases (dead-card reservation) -- the
+// call is read-plus-reserve, not pure read.
+export async function listMentionDatasets(sessionId: string): Promise<MentionDatasetRow[]> {
+  return invoke<MentionDatasetRow[]>("list_mention_datasets", { sessionId });
+}
+
+// Composer "@" file-reference candidates (ADR-0160 D4): non-data files and
+// directories inside a workspace. `root` is the workspace root; an empty
+// `query` lists the root's direct children. The backend ranks and caps.
+export async function searchWorkspaceReferences(
+  root: string,
+  query: string,
+  limit: number,
+): Promise<WorkspaceReferenceRow[]> {
+  return invoke<WorkspaceReferenceRow[]>("search_workspace_references", {
+    root,
+    query,
+    limit,
+  });
 }
 
 export async function activeDataset(sessionId: string): Promise<DatasetDescriptor | null> {
@@ -1119,10 +1152,10 @@ export async function listSkills(): Promise<SkillListing> {
 // dormant (out of the new-session seed; the directory stays). Returns the
 // updated FULL app-config (the frontend-sync contract).
 export async function setSkillEnabled(
-  name: string,
+  id: string,
   enabled: boolean,
 ): Promise<AppConfig> {
-  return invoke<AppConfig>("set_skill_enabled", { name, enabled });
+  return invoke<AppConfig>("set_skill_enabled", { id, enabled });
 }
 
 // The skills registry root as an absolute path (<app_data_dir>/skills), for
@@ -1137,8 +1170,8 @@ export async function getSkillsDir(): Promise<string> {
 
 // Delete a skill. A local skill's directory is removed with all its contents;
 // a linked skill's LINK is removed without touching the external source.
-export async function deleteSkill(name: string): Promise<void> {
-  await invoke<void>("delete_skill", { name });
+export async function deleteSkill(id: string): Promise<void> {
+  await invoke<void>("delete_skill", { id });
 }
 
 // --- Agent definitions (issue #932, ADR-0117) --------------------------------
@@ -1228,6 +1261,120 @@ export async function importSkills(
   mode: ImportMode,
 ): Promise<ImportOutcome[]> {
   return invoke<ImportOutcome[]>("import_skills", { items, mode });
+}
+
+// --- Plugins (ADR-0161, issue #1754) ----------------------------------------
+//
+// The install record is the source of truth: the page lists records, previews
+// a local pure-skills directory before committing, then installs it. All
+// three commands are read-or-commit; the typed PluginError reject rides the
+// shared fmtError fold.
+
+/** List installed plugins plus the record-file / per-plugin load diagnosis. */
+export async function listPlugins(): Promise<PluginListing> {
+  return invoke<PluginListing>("list_plugins");
+}
+
+/** Flip one plugin's master switch (ADR-0161 Decision 13): a disabled plugin's
+ *  skills and MCP servers go dormant; component-level state is preserved.
+ *  Returns the fresh listing. */
+export async function setPluginEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<PluginListing> {
+  return invoke<PluginListing>("set_plugin_enabled", { id, enabled });
+}
+
+/** Preview a local plugin source (pure-skills directory or either manifest
+ *  layout) before installing: skills that will install, those skipped (with
+ *  the reason), declared-but-unsupported components, and same-name conflicts. */
+export async function previewPluginLocalDir(
+  sourceDir: string,
+): Promise<PluginPreview> {
+  return invoke<PluginPreview>("preview_plugin_local_dir", { sourceDir });
+}
+
+/** Install a local plugin source as one plugin. `name` seeds the slug; a slug
+ *  conflict, invalid name, or malformed manifest is a typed refusal the dialog
+ *  renders for a rename/repair. */
+export async function installPluginLocalDir(
+  sourceDir: string,
+  name: string,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<InstallReport> {
+  return invoke<InstallReport>("install_plugin_local_dir", {
+    sourceDir,
+    name,
+    envReads,
+  });
+}
+
+/** Preview a public GitHub repository source (issue #1756): the repository,
+ *  or a subdirectory / ref inside it, is fetched to a temporary directory and
+ *  scanned through the same consent pipeline as a local folder. */
+export async function previewPluginGithub(
+  url: string,
+  gitRef: string,
+  subdir: string,
+): Promise<PluginPreview> {
+  return invoke<PluginPreview>("preview_plugin_github", { url, gitRef, subdir });
+}
+
+/** Install a public GitHub repository source as one plugin; the record stores
+ *  the repository coordinates plus the resolved commit SHA, never the
+ *  temporary extraction path. */
+export async function installPluginGithub(
+  url: string,
+  gitRef: string,
+  subdir: string,
+  name: string,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<InstallReport> {
+  return invoke<InstallReport>("install_plugin_github", {
+    url,
+    gitRef,
+    subdir,
+    name,
+    envReads,
+  });
+}
+
+/** Re-fetch one installed plugin's source and report whether it changed
+ *  (ADR-0161 Decision 11, issue #1759). Read-only: an unreachable source
+ *  rejects while the active version keeps working. */
+export async function checkPluginUpdate(id: string): Promise<PluginUpdateCheck> {
+  return invoke<PluginUpdateCheck>("check_plugin_update", { id });
+}
+
+/** Apply a previewed update. `expectedDigest` pins the previewed candidate so
+ *  a moved source surfaces as `source_changed`; `consented` records the user's
+ *  review of the capability-surface diff. */
+export async function updatePlugin(
+  id: string,
+  expectedDigest: string,
+  consented: boolean,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<PluginUpdateOutcome> {
+  return invoke<PluginUpdateOutcome>("update_plugin", {
+    id,
+    expectedDigest,
+    consented,
+    envReads,
+  });
+}
+
+/** Switch one plugin back to its retained previous version (issue #1759).
+ *  Returns the fresh listing. */
+export async function rollbackPlugin(id: string): Promise<PluginListing> {
+  return invoke<PluginListing>("rollback_plugin", { id });
+}
+
+/** Hard-delete one plugin (ADR-0161 Decision 12, issue #1760): its files,
+ *  its MCP entries, and their keychain credentials. The record entry is
+ *  removed last, so a failure leaves the plugin listed and a retry resumes.
+ *  Returns the fresh listing. */
+export async function uninstallPlugin(id: string): Promise<PluginListing> {
+  return invoke<PluginListing>("uninstall_plugin", { id });
 }
 
 // --- Tiered tool approval (ADR-0080, issue #294) -------------------------
@@ -1595,4 +1742,49 @@ export async function onUpdateDownloadProgress(
   return listen<UpdateDownloadProgress>("update-download-progress", (e) =>
     cb(e.payload),
   );
+}
+
+/** Repair one plugin (issue #1761): rebuild a drifted record-owned MCP server
+ *  from its retained config, and re-materialize the recorded source when the
+ *  active version directory is unreadable. Returns the fresh listing. */
+export async function repairPlugin(id: string): Promise<PluginListing> {
+  return invoke<PluginListing>("repair_plugin", { id });
+}
+
+/** Back up `installed.json` and write an empty record (issue #1761). Plugin
+ *  directories and MCP entries / credentials cannot be attributed afterwards;
+ *  the settings page states that. Returns the fresh listing. */
+export async function resetPluginRecord(): Promise<PluginListing> {
+  return invoke<PluginListing>("reset_plugin_record");
+}
+
+/** Replace an installed plugin from a local folder (issue #1761): same record
+ *  identity and switches, new components. */
+export async function reinstallPluginLocalDir(
+  id: string,
+  sourceDir: string,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<InstallReport> {
+  return invoke<InstallReport>("reinstall_plugin_local_dir", {
+    id,
+    sourceDir,
+    envReads,
+  });
+}
+
+/** Replace an installed plugin from a public GitHub repository (issue #1761). */
+export async function reinstallPluginGithub(
+  id: string,
+  url: string,
+  gitRef: string,
+  subdir: string,
+  envReads: PluginMcpHostRead[] = [],
+): Promise<InstallReport> {
+  return invoke<InstallReport>("reinstall_plugin_github", {
+    id,
+    url,
+    gitRef,
+    subdir,
+    envReads,
+  });
 }

@@ -32,6 +32,7 @@ use crate::approval::{
     ApprovalRequestBody, ApprovalResponse, ApprovalSink, AuthMode, ParamValue, ToolKey,
 };
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::DiscoveredRuntime;
 use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use crate::mcp::McpClient;
 use crate::model::{
@@ -45,6 +46,10 @@ use crate::persistence::{
     default_sessions_root, scan_sessions_dir, scan_sessions_dir_including_archived,
     validate_sessions_dir, SaveError, SessionMetadata, SessionsRoot, RECIPE_FILE_NAME,
 };
+use crate::plugins::{
+    InstallReport, PluginError, PluginListing, PluginMcpHostRead, PluginPreview, PluginUpdateCheck,
+    PluginUpdateOutcome, PluginsRoot,
+};
 use crate::provider::live_config::{ActiveKeyError, LiveProviderConfig};
 use crate::runtime::acp::adapter::{
     detect_adapter, v1_adapters, AdapterId, AdapterSpec, StreamFormat,
@@ -55,7 +60,6 @@ use crate::runtime::acp::catalog_store::{
 use crate::runtime::acp::user_adapter_store::{
     is_valid_command_token, mint_user_adapter_id, UserAdapterRow, UserAdapterStore,
 };
-use crate::session::loop_contract::DiscoveredRuntime;
 use crate::session::store::{SessionError, SessionHandle, SessionId, SessionStore};
 use crate::session::{
     PosturePair, RenameSessionError, ResumeEvent, ResumeProgress, Session, SessionRuntimeFacts,
@@ -281,6 +285,7 @@ pub fn create_session(
     live: State<'_, LiveProviderConfig>,
     sessions_root: State<'_, SessionsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     user_store: State<'_, UserAdapterStore>,
     registry: State<'_, Arc<crate::workspace::WorkspaceRegistry>>,
     workspace: Option<String>,
@@ -322,8 +327,7 @@ pub fn create_session(
     // ADR-0089: per-session directory `{sessions_root}/{uuid}/`. The UUID
     // directory name is the stable identity; the fixed recipe filename is
     // `recipe.json` (ADR-0136 D5 -- the recipe is JSON text and real database
-    // files now live beside it; the old `session.duck` name stays
-    // forever-readable, no in-place migration).
+    // files live beside it).
     let session_dir = sessions_root.path().join(id.to_string());
     let recipe_path = session_dir.join(RECIPE_FILE_NAME);
 
@@ -358,7 +362,12 @@ pub fn create_session(
             // discoverable like any user skill unless disabled (ADR-0118
             // Decision 1).
             let cfg = live.load();
-            let seed = crate::skills::seed_from_config(&cfg, &live.cli_tools(), &skills_root.0);
+            let seed = crate::skills::seed_from_config(
+                &cfg,
+                &live.cli_tools(),
+                &skills_root.0,
+                &plugins_root.0,
+            );
             s.set_discovery_snapshot(seed);
             // #1446: the configured GC valve rides the same
             // construction-point snapshot as the engine defaults above --
@@ -432,9 +441,11 @@ pub fn create_session(
 /// One recent-workspace row for the session-creation selector (ADR-0138,
 /// issue #1384): the canonical path (the `create_session` binding value)
 /// and the display label (the record's title, defaulting to the directory
-/// tail -- a full path is never the display face). `explicit` marks the
-/// sidebar section's members (issue #1392); `exists` lets the frontend keep
-/// the selector's existence filter on the now-unfiltered listing.
+/// tail -- a full path is never the display face). `explicit` gates the
+/// three user-facing surfaces that list registry records -- the sidebar's
+/// workspace section, the tray suffix, and the session-creation picker
+/// (issue #1392); `exists` lets the frontend keep the selector's existence
+/// filter on the now-unfiltered listing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RecentWorkspace {
     pub path: String,
@@ -769,6 +780,23 @@ pub fn list_workspace_datasets(
     workspace: String,
 ) -> Result<Vec<crate::workspace::ListedDataset>, WorkspaceDatasetError> {
     crate::workspace::datasets::list(std::path::Path::new(&workspace)).map_err(Into::into)
+}
+
+/// Composer "@" file-reference candidates (ADR-0160 D4): non-data files and
+/// directories inside a workspace, ranked and capped. Read-only -- the walk
+/// writes nothing and follows no symlink. Runs off the async/UI thread
+/// because a large tree walk reads directory entries synchronously.
+#[tauri::command]
+pub async fn search_workspace_references(
+    root: String,
+    query: String,
+    limit: usize,
+) -> Result<Vec<crate::workspace::WorkspaceReferenceRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::references::search(std::path::Path::new(&root), &query, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Add a source file to the workspace store (ADR-0141 D2): runs the DuckDB
@@ -1121,7 +1149,7 @@ pub fn get_workspace_extraction_status(
 /// in-flight ask's clone drops after its discard).
 ///
 /// ADR-0089 Decision 6: if the timeline is completely empty (no turns, no
-/// source lifecycle events, no skill lifecycle events), the per-session
+/// source lifecycle, attach, or discard events), the per-session
 /// directory is deleted so empty sessions do not linger as sidebar entries.
 /// Uses `try_lock` so the close never blocks on an in-flight ask (ADR-0055).
 /// Returns `true` when cleanup happened, `false` for a normal close or when
@@ -1354,6 +1382,21 @@ pub async fn list_working_set(
     with_session_lock_off_thread(&handle, |s| Ok(s.list_rows())).await
 }
 
+/// The composer `@` picker's candidate list (ADR-0160 D3): the session's
+/// non-stale working-set rows (active first) plus the bound workspace's
+/// shared entries not attached here, each carrying its session-side
+/// authoritative name. Pre-assigns those names (the dead-card reservation),
+/// so this read face is not side-effect free -- the alias it shows is the
+/// alias the first SQL reference resolves to.
+#[tauri::command]
+pub async fn list_mention_datasets(
+    store: State<'_, Arc<SessionStore>>,
+    session_id: String,
+) -> Result<Vec<crate::model::MentionDatasetRow>, SessionError> {
+    let handle = resolve_session(&store, &session_id)?;
+    with_session_lock_off_thread(&handle, |s| Ok(s.mention_datasets())).await
+}
+
 #[tauri::command]
 pub async fn active_dataset(
     store: State<'_, Arc<SessionStore>>,
@@ -1486,7 +1529,8 @@ pub async fn remove_source(
 /// and its transitive downstream results. The descriptor, visible row, and
 /// physical table stay; tool references and the LLM window drop it, and GC
 /// may reclaim it later (ADR-0013). No source lifecycle event is appended --
-/// discard is not a source event. Typed refusals mirror `remove_source`:
+/// discard is not a source event; it appends the non-rendered `Discard`
+/// transcript event (ADR-0163 D3/D8). Typed refusals mirror `remove_source`:
 /// unknown name / non-result name ride [`SessionError::DiscardResult`].
 #[tauri::command]
 pub async fn discard_result(
@@ -1583,6 +1627,7 @@ pub async fn ask(
     store: State<'_, Arc<SessionStore>>,
     live: State<'_, LiveProviderConfig>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     agents_root: State<'_, crate::agents::AgentsRoot>,
     extraction: State<'_, Arc<crate::workspace::extract_runtime::ExtractionHub>>,
     session_id: String,
@@ -1629,11 +1674,18 @@ pub async fn ask(
     // read each server's secret env at spawn (ADR-0029 -- the value never
     // crosses IPC back out).
     let live = live.inner().clone();
-    // ADR-0106: the effective set is single-axis -- config-level enablement
-    // only (see [`LiveProviderConfig::enabled_mcp_servers`]). Fresh
-    // per-turn snapshot of the app-config file; a config edit between turns
-    // is reflected next turn.
-    let mcp_servers = live.enabled_mcp_servers();
+    // The plugins root is read below to close the plugin-level master switch
+    // over the effective MCP set, and moves beside the skills root into the
+    // turn's deps; clone it first.
+    let plugins_root = plugins_root.0.clone();
+    // ADR-0106: the effective set starts from config-level enablement (see
+    // [`LiveProviderConfig::enabled_mcp_servers`]) -- a fresh per-turn
+    // snapshot, so an edit between turns is reflected next turn. ADR-0161
+    // Decision 13 subtracts the MCP servers owned by a disabled plugin: the
+    // plugin master switch is absolute, applied here at the command boundary
+    // (the same seam as the skills enablement overlay).
+    let mcp_servers =
+        crate::plugins::filter_plugin_disabled_servers(&plugins_root, live.enabled_mcp_servers());
     // ADR-0059: build the side-channel `turn-progress` emit callback here at the
     // command boundary (the only layer allowed to hold a Tauri AppHandle,
     // ADR-0029) and inject it into the turn via Session::ask_with_phase. Each
@@ -1660,6 +1712,9 @@ pub async fn ask(
     // registry root is read below to resolve each mounted skill's SKILL.md body
     // + whole-file SHA-256 for prompt injection + provenance (issue #364).
     let skills_root = skills_root.0.clone();
+    // The plugins root (cloned above for the MCP gate) also rides beside the
+    // skills root (ADR-0161): per-turn skill resolution reads the install
+    // record for qualified ids.
     // Clone the agents-root path the same way (issue #933): the turn's
     // delegation assembly scans the agent-definitions registry under the
     // held session lock below, next to the skills + CLI reads.
@@ -1672,6 +1727,7 @@ pub async fn ask(
         live,
         mcp_servers,
         skills_root,
+        plugins_root,
         agents_root,
     };
     let outcome = tauri::async_runtime::spawn_blocking(move || {
@@ -2592,14 +2648,17 @@ pub async fn set_session_archived(
 
 /// Resolve a `recipe.json` path to its sidecar key (the `{uuid}` directory name,
 /// ADR-0089) after the under-root guard. Mirrors `delete_session`'s approach:
-/// canonicalize the duck (parent-dir fallback), require the parent directory
-/// to sit under the canonicalized sessions root. Every sidecar write that can
-/// ADD a key (pin / archive) goes through this guard; the open-is-unarchive
-/// path does not, but it only removes, so a key it fails to address is
-/// inert -- same posture as the unknown-uuid no-op.
-fn session_dir_uuid_under_root(root: &Path, duck: &str) -> Result<String, StoreCommandError> {
+/// canonicalize the recipe path (parent-dir fallback), require the parent
+/// directory to sit under the canonicalized sessions root. Every sidecar write
+/// that can ADD a key (pin / archive) goes through this guard; the
+/// open-is-unarchive path does not, but it only removes, so a key it fails to
+/// address is inert -- same posture as the unknown-uuid no-op.
+fn session_dir_uuid_under_root(
+    root: &Path,
+    recipe_path: &str,
+) -> Result<String, StoreCommandError> {
     use crate::persistence::canonicalize_recipe;
-    let trimmed = duck.trim();
+    let trimmed = recipe_path.trim();
     if trimmed.is_empty() {
         return Err(StoreCommandError::IoFailure(
             "empty session path; cannot resolve the sidecar key".into(),
@@ -2627,7 +2686,7 @@ fn session_dir_uuid_under_root(root: &Path, duck: &str) -> Result<String, StoreC
         )));
     }
     // The parent of the {uuid} dir is the root itself for a loose root-level
-    // duck -- the file_name then names the root, which is never a scan row's
+    // recipe -- the file_name then names the root, which is never a scan row's
     // key (rows key on the root's CHILD directory names), so the write is an
     // inert miss the next sweep prunes. No special case needed.
     session_dir
@@ -2645,14 +2704,14 @@ fn session_dir_uuid_under_root(root: &Path, duck: &str) -> Result<String, StoreC
 /// ADR-0127 Decision 4: open-is-unarchive. After a successful bind, an
 /// archived membership is contradictory ("active but invisible"), so the
 /// sidecar drops it in one write -- file-picker / OS-association entry
-/// points thereby auto-restore without the sidebar. Only ducks under the
-/// managed sessions root are sidecar business: an out-of-root duck is
+/// points thereby auto-restore without the sidebar. Only recipes under the
+/// managed sessions root are sidecar business: an out-of-root recipe is
 /// skipped, so a parent-name collision cannot cross-unarchive a managed
 /// session. Best-effort: the resume already succeeded, an
 /// organization-write failure only logs. Extracted so the wiring is testable
 /// without an AppHandle (the `rename_persisted_session_blocking` precedent).
-fn unarchive_after_open(sessions_root: &Path, duck: &Path) {
-    let uuid = match session_dir_uuid_under_root(sessions_root, &duck.to_string_lossy()) {
+fn unarchive_after_open(sessions_root: &Path, recipe_path: &Path) {
+    let uuid = match session_dir_uuid_under_root(sessions_root, &recipe_path.to_string_lossy()) {
         Ok(uuid) => uuid,
         Err(_) => return,
     };
@@ -2798,7 +2857,9 @@ pub async fn get_session_name(
 /// behavioral branch -- BlankName before canonicalize, the OpenConflict gate,
 /// and `release` on every post-acquire path -- lives here.
 fn rename_persisted_session_blocking(path: &Path, new_name: &str) -> Result<(), StoreCommandError> {
-    use crate::persistence::{canonicalize_recipe, read_recipe, release, save_atomic, try_acquire};
+    use crate::persistence::{
+        canonicalize_recipe, read_recipe_document, release, try_acquire, write_recipe_header,
+    };
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
         return Err(StoreCommandError::BlankName(RenameSessionError::EmptyName));
@@ -2811,10 +2872,16 @@ fn rename_persisted_session_blocking(path: &Path, new_name: &str) -> Result<(), 
         return Err(StoreCommandError::OpenConflict);
     }
     let outcome = (|| -> Result<(), StoreCommandError> {
-        let mut recipe =
-            read_recipe(path).map_err(|e| StoreCommandError::IoFailure(e.to_string()))?;
+        let doc =
+            read_recipe_document(path).map_err(|e| StoreCommandError::IoFailure(e.to_string()))?;
+        let mut recipe = doc.recipe;
         recipe.session_name = trimmed.to_string();
-        save_atomic(path, &recipe).map_err(|e| StoreCommandError::IoFailure(e.to_string()))
+        // ADR-0163 D4/D5: header-only edit -- a v8 document rewrites only
+        // recipe.json (no seq consumed, no transcript append); a pre-v8
+        // document lazily upgrades (migrated transcript atomically first,
+        // then recipe.json as v8).
+        write_recipe_header(path, &recipe, doc.legacy_transcript.as_deref())
+            .map_err(|e| StoreCommandError::IoFailure(e.to_string()))
     })();
     release(&canonical);
     outcome
@@ -2916,15 +2983,15 @@ pub fn get_sessions_dir(sessions_root: State<'_, SessionsRoot>) -> Result<String
 ///   rather than risk deleting an equivalent path's parent.
 /// - `starts_with(sessions_root)`: skip if the stale directory is outside the
 ///   managed sessions root (defense-in-depth, matches `delete_session`'s M2
-///   guard at `commands.rs:1377-1395` — an external `recipe.json` rebind must never
-///   trigger deletion of a user-chosen parent directory).
+///   under-root guard — an external `recipe.json` rebind must never trigger
+///   deletion of a user-chosen parent directory).
 fn cleanup_orphaned_session_dir(
-    stale_duck: Option<&Path>,
+    stale_recipe_path: Option<&Path>,
     resume_target: &Path,
     was_empty: bool,
     sessions_root: &Path,
 ) {
-    let Some(stale) = stale_duck else {
+    let Some(stale) = stale_recipe_path else {
         return;
     };
     if !was_empty {
@@ -3196,7 +3263,7 @@ pub async fn open_recipe(
         // open_recipe rebinds the session to `path` (the resume target),
         // orphaning that directory. Without cleanup, list_sessions surfaces a
         // phantom empty sidebar entry that multiplies on each click.
-        let stale_duck = s.recipe_path().map(|p| p.to_path_buf());
+        let stale_recipe_path = s.recipe_path().map(|p| p.to_path_buf());
         let stale_was_empty = s.is_timeline_empty();
         *s = new_session;
         // Release the session lock before filesystem cleanup.
@@ -3217,7 +3284,7 @@ pub async fn open_recipe(
         // cannot race a writer. Best-effort: a failure logs a warning (the
         // orphan is a cosmetic sidebar issue, not a correctness problem).
         cleanup_orphaned_session_dir(
-            stale_duck.as_deref(),
+            stale_recipe_path.as_deref(),
             &path,
             stale_was_empty,
             &sessions_root_path,
@@ -3618,7 +3685,7 @@ pub struct AdapterEntry {
     /// The adapter's stream format (ADR-0095): the composer's model /
     /// thought-level selectors render per format -- ACP adapters get
     /// dropdowns fed by handshake discovery; the non-ACP formats
-    /// (CodexEventStream / ClaudeStreamJson) get probe-cache-fed per-model
+    /// (CodexAppServer / ClaudeStreamJson) get probe-cache-fed per-model
     /// dropdowns once tested, read-only CLI-default labels before.
     /// `#[serde(default)]` so an older payload omitting the field degrades
     /// to the ACP surface.
@@ -3914,7 +3981,7 @@ pub fn list_user_adapters(
 /// Run the adapter diagnostic probe (ADR-0096, issues #534/#535): a session-
 /// agnostic, one-shot spawn of the detected CLI in its probe mode -> a
 /// per-format catalog query -> terminate. ACP adapters run the initialize +
-/// `session/new` handshake; CodexEventStream adapters (codex) run the
+/// `session/new` handshake; CodexAppServer adapters (codex) run the
 /// `app-server` `model/list` query; ClaudeStreamJson adapters (claude-code)
 /// run the stream-json control-plane `initialize` read (ADR-0097 Decision
 /// 5). The catalog result caches to the app-data sidecar (ADR-0096 D5).
@@ -3931,7 +3998,7 @@ pub fn list_user_adapters(
 /// every other typed IPC error): unknown id / not currently detected reject
 /// before any spawn; spawn + query failures carry the English technical
 /// detail for the fold. A codex `model/list` RPC error is NOT a refusal -- it
-/// degrades to a [`ProbeOk::CodexEventStream`] carrying `Unavailable`
+/// degrades to a [`ProbeOk::CodexAppServer`] carrying `Unavailable`
 /// (ADR-0096 D2); a claude-code control-plane error response degrades to a
 /// [`ProbeOk::ClaudeStreamJson`] carrying `Unavailable`, and a silent /
 /// EOF-ing claude child degrades to an EMPTY catalog (ADR-0097 Decision 5).
@@ -3971,13 +4038,13 @@ pub async fn probe_adapter(
             probe::handshake_with(stdin, stdout, stderr_tail, &spec, PROBE_TIMEOUT)
                 .map(|discovered| probe::ProbeOk::Acp { discovered })
         }
-        StreamFormat::CodexEventStream => crate::runtime::acp::app_server::query_catalog(
+        StreamFormat::CodexAppServer => crate::runtime::acp::app_server::query_catalog(
             stdin,
             stdout,
             stderr_tail,
             PROBE_TIMEOUT,
         )
-        .map(|outcome| probe::ProbeOk::CodexEventStream { outcome }),
+        .map(|outcome| probe::ProbeOk::CodexAppServer { outcome }),
         StreamFormat::ClaudeStreamJson => crate::runtime::acp::claude_control::query_catalog(
             stdin,
             stdout,
@@ -4741,15 +4808,255 @@ fn record_last_model_posture(
 #[tauri::command]
 pub fn list_skills(
     root: State<'_, SkillsRoot>,
+    plugins: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
 ) -> SkillListing {
     // The builtin mark comes from the app-config side table so a
     // materialized builtin skill reads `acquired: builtin` while a user's
     // pre-existing same-named skill keeps its own source (issue #677).
     // The enablement overlay (issue #961) rides the same config read: each
-    // row's `enabled` = NOT in the disabled-name set (default-on). Both read
-    // off ONE snapshot via the config-bound assembly helper.
-    crate::skills::list_with_enablement(&live.load(), &root.0)
+    // row's `enabled` = NOT in the disabled-name set (default-on), AND-ed
+    // with a plugin row's plugin-level switch (ADR-0161 Decision 13). Both
+    // registry roots feed the one snapshot via the config-bound helper.
+    crate::skills::list_with_enablement(&live.load(), &root.0, &plugins.0)
+}
+
+/// List installed plugins (ADR-0161 Decision 7). The install record is the
+/// authority: a corrupt / unsupported-version record yields `error` and no
+/// rows (with the repair path stated by the page), while a missing record is
+/// the valid empty install. Read-only -- cannot refuse.
+#[tauri::command]
+pub fn list_plugins(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+) -> PluginListing {
+    crate::plugins::list_plugins(&plugins.0, &live)
+}
+
+/// Flip one plugin's master switch (ADR-0161 Decision 13): a disabled
+/// plugin's skills go dormant -- they stay in the settings listing with the
+/// switch locked, leave the new-session seed, and are refused at the
+/// invocation gate -- and its MCP servers leave the turn's effective set.
+/// Component-level state is preserved untouched. Returns the fresh listing
+/// -- the record stays the authority.
+#[tauri::command]
+pub fn set_plugin_enabled(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    enabled: bool,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::set_plugin_enabled(&plugins.0, &id, enabled, &live)
+}
+
+/// Preview a local plugin source before installing (ADR-0161 Decision 9): a
+/// pure-skills directory or either manifest layout (issue #1755). The consent
+/// dialog lists the skills that will install, those that will be skipped
+/// (with the reason), the components the layout declares but this build does
+/// not import, and any same-name conflict. No writes.
+#[tauri::command]
+pub fn preview_plugin_local_dir(source_dir: String) -> Result<PluginPreview, PluginError> {
+    crate::plugins::preview_local_dir(std::path::Path::new(&source_dir))
+}
+
+/// Install a local plugin source as one plugin (ADR-0161 Decisions 3/7/8): a
+/// pure-skills directory or either manifest layout (issue #1755) --
+/// whole-package copy, staging validated before the record write. The
+/// user-confirmed name seeds the slug; a slug conflict, invalid name, or
+/// malformed manifest is a typed refusal the dialog renders.
+#[tauri::command]
+pub fn install_plugin_local_dir(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, crate::provider::live_config::LiveProviderConfig>,
+    source_dir: String,
+    name: String,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<InstallReport, PluginError> {
+    crate::plugins::install_local_dir(
+        &plugins.0,
+        std::path::Path::new(&source_dir),
+        Some(&name),
+        &live,
+        &env_reads,
+    )
+}
+
+/// Preview a public GitHub repository source (issue #1756): the repository
+/// (or a subdirectory / ref inside it) is fetched to a temporary directory and
+/// scanned through the same consent pipeline as a local folder. Async so the
+/// blocking fetch runs off the main thread.
+#[tauri::command]
+pub async fn preview_plugin_github(
+    url: String,
+    git_ref: String,
+    subdir: String,
+) -> Result<PluginPreview, PluginError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::preview_github(&url, &git_ref, &subdir)
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("GitHub preview task failed: {e}")))?
+}
+
+/// Install a public GitHub repository source as one plugin (issue #1756).
+/// The record stores the repository coordinates plus the resolved commit SHA;
+/// the temporary extraction directory never lands in it.
+#[tauri::command]
+pub async fn install_plugin_github(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, crate::provider::live_config::LiveProviderConfig>,
+    url: String,
+    git_ref: String,
+    subdir: String,
+    name: String,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<InstallReport, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::install_github(
+            &root,
+            &url,
+            &git_ref,
+            &subdir,
+            Some(&name),
+            &live,
+            &env_reads,
+        )
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("GitHub install task failed: {e}")))?
+}
+
+/// Re-fetch one installed plugin's source and report whether it changed
+/// (ADR-0161 Decision 11, issue #1759). Read-only: the active version keeps
+/// working when the source is unreachable. Async so a GitHub fetch runs off
+/// the main thread.
+#[tauri::command]
+pub async fn check_plugin_update(
+    plugins: State<'_, PluginsRoot>,
+    id: String,
+) -> Result<PluginUpdateCheck, PluginError> {
+    let root = plugins.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::plugins::check_update(&root, &id))
+        .await
+        .map_err(|e| PluginError::FileFailure(format!("plugin update check task failed: {e}")))?
+}
+
+/// Apply a previewed plugin update (ADR-0161 Decision 11, issue #1759).
+/// `expected_digest` pins the previewed candidate; `consented` records the
+/// user's review of the capability-surface diff. Neither a moved source nor a
+/// missing consent switches the active version.
+#[tauri::command]
+pub async fn update_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    expected_digest: String,
+    consented: bool,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<PluginUpdateOutcome, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::update_plugin(&root, &id, &expected_digest, consented, &env_reads, &live)
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("plugin update task failed: {e}")))?
+}
+
+/// Switch one plugin back to its retained previous version (ADR-0161
+/// Decision 11, issue #1759). The retained directory stays on disk; the
+/// `previous` slot then holds the version rolled away from.
+#[tauri::command]
+pub fn rollback_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::rollback_plugin(&plugins.0, &id, &live)
+}
+
+/// Hard-delete one plugin (ADR-0161 Decision 12, issue #1760): its directory,
+/// its record-owned MCP entries, and their keychain credentials. The record
+/// entry is removed last, so a failure leaves the plugin listed and a retry
+/// resumes the cleanup. Returns the fresh listing.
+#[tauri::command]
+pub fn uninstall_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::uninstall_plugin(&plugins.0, &id, &live)
+}
+
+/// Repair one plugin (issue #1761): reconcile its record-owned MCP servers
+/// from their retained configs, and re-materialize the recorded source when
+/// the active version directory is unreadable. Async so a GitHub re-fetch
+/// runs off the main thread.
+#[tauri::command]
+pub async fn repair_plugin(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+) -> Result<PluginListing, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::plugins::repair_plugin(&root, &id, &live))
+        .await
+        .map_err(|e| PluginError::FileFailure(format!("plugin repair task failed: {e}")))?
+}
+
+/// Back up the install record and start over (issue #1761): `installed.json`
+/// moves to `installed.json.bak` and an empty record is written. Plugin
+/// directories and MCP entries / credentials cannot be attributed once the
+/// record is gone; the settings page states that.
+#[tauri::command]
+pub fn reset_plugin_record(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+) -> Result<PluginListing, PluginError> {
+    crate::plugins::reset_record(&plugins.0, &live)
+}
+
+/// Replace an installed plugin from a local folder (issue #1761): same record
+/// id, slug, display name, enable state, and component switches; the new
+/// source's components and MCP servers replace the old ones.
+#[tauri::command]
+pub fn reinstall_plugin_local_dir(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    source_dir: String,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<InstallReport, PluginError> {
+    crate::plugins::reinstall_local_dir(
+        &plugins.0,
+        &id,
+        std::path::Path::new(&source_dir),
+        &live,
+        &env_reads,
+    )
+}
+
+/// Replace an installed plugin from a public GitHub repository (issue #1761).
+#[tauri::command]
+pub async fn reinstall_plugin_github(
+    plugins: State<'_, PluginsRoot>,
+    live: State<'_, LiveProviderConfig>,
+    id: String,
+    url: String,
+    git_ref: String,
+    subdir: String,
+    env_reads: Vec<PluginMcpHostRead>,
+) -> Result<InstallReport, PluginError> {
+    let root = plugins.0.clone();
+    let live = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::reinstall_github(&root, &id, &url, &git_ref, &subdir, &live, &env_reads)
+    })
+    .await
+    .map_err(|e| PluginError::FileFailure(format!("plugin reinstall task failed: {e}")))?
 }
 
 /// Set one skill's machine-level enablement (issue #961, ADR-0118 Decision
@@ -4760,10 +5067,10 @@ pub fn list_skills(
 #[tauri::command]
 pub fn set_skill_enabled(
     live: State<'_, LiveProviderConfig>,
-    name: String,
+    id: String,
     enabled: bool,
 ) -> Result<crate::app_config::AppConfig, crate::skills::SkillError> {
-    live.set_skill_enabled(&name, enabled)
+    live.set_skill_enabled(&id, enabled)
         .map_err(|e| crate::skills::SkillError::FsFailure(e.to_string()))
 }
 
@@ -4776,9 +5083,9 @@ pub fn set_skill_enabled(
 pub fn delete_skill(
     root: State<'_, SkillsRoot>,
     live: State<'_, LiveProviderConfig>,
-    name: String,
+    id: String,
 ) -> Result<(), SkillError> {
-    live.delete_skill(&root.0, &name)
+    live.delete_skill(&root.0, &id)
 }
 
 /// The skills registry root as an absolute path string, for the detail
@@ -4805,9 +5112,10 @@ pub fn get_skills_dir(root: State<'_, SkillsRoot>) -> Result<String, String> {
 pub fn list_agents(
     agents_root: State<'_, crate::agents::AgentsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
 ) -> crate::agents::AgentListing {
-    live.list_agents(&agents_root.0, &skills_root.0)
+    live.list_agents(&agents_root.0, &skills_root.0, &plugins_root.0)
 }
 
 /// The agents-definitions registry root as an absolute path string, for the
@@ -4827,6 +5135,7 @@ pub fn get_agents_dir(agents_root: State<'_, crate::agents::AgentsRoot>) -> Resu
 pub fn create_agent(
     agents_root: State<'_, crate::agents::AgentsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
     name: String,
     description: String,
@@ -4835,6 +5144,7 @@ pub fn create_agent(
     live.create_agent(
         &agents_root.0,
         &skills_root.0,
+        &plugins_root.0,
         &name,
         &description,
         &preamble,
@@ -4849,11 +5159,18 @@ pub fn create_agent(
 pub fn update_agent(
     agents_root: State<'_, crate::agents::AgentsRoot>,
     skills_root: State<'_, SkillsRoot>,
+    plugins_root: State<'_, PluginsRoot>,
     live: State<'_, LiveProviderConfig>,
     name: String,
     update: crate::agents::AgentUpdate,
 ) -> Result<crate::agents::AgentEntry, crate::agents::AgentError> {
-    live.update_agent(&agents_root.0, &skills_root.0, &name, update)
+    live.update_agent(
+        &agents_root.0,
+        &skills_root.0,
+        &plugins_root.0,
+        &name,
+        update,
+    )
 }
 
 /// Delete one agent definition file (issue #932): a user file is removed, a
@@ -4906,6 +5223,9 @@ pub fn list_skill_sources(
     let existing: std::collections::HashSet<String> = crate::skills::registry::list_skills(&root.0)
         .skills
         .iter()
+        // Discovery classifies an external source directory by its SPEC name
+        // (the import's filesystem identity), so this set stays the spec-name
+        // space even though runtime consumers key on `id`.
         .map(|s| s.name.clone())
         .collect();
     let candidates = build_skill_source_candidates(&app, &custom_paths);
@@ -4933,7 +5253,7 @@ pub fn import_skills(
     // warn (the import itself landed).
     for outcome in &outcomes {
         if let ImportOutcome::Imported(entry) = outcome {
-            if let Err(e) = live.set_skill_enabled(&entry.name, true) {
+            if let Err(e) = live.set_skill_enabled(&entry.id, true) {
                 log::warn!(
                     "imported skill `{}` but failed to clear a stale disabled entry \
                      (flip the switch in the Skills pane): {e}",
@@ -5199,22 +5519,25 @@ mod tests {
         );
     }
 
-    // ADR-0127 (issue #1174): the sidecar key guard. A duck under the managed
+    // ADR-0127 (issue #1174): the sidecar key guard. A recipe under the managed
     // root resolves to its {uuid} directory name; anything else refuses with
     // the StoreCommandError::IoFailure convention the other store commands use.
     #[test]
     fn session_dir_uuid_under_root_resolves_the_uuid_directory() {
         let root = tempfile::tempdir().expect("tempdir");
-        let duck = root.path().join("abc-123").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
-        let uuid = session_dir_uuid_under_root(root.path(), &duck.to_string_lossy())
-            .expect("under-root duck resolves");
+        let recipe_path = root.path().join("abc-123").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
+        let uuid = session_dir_uuid_under_root(root.path(), &recipe_path.to_string_lossy())
+            .expect("under-root recipe resolves");
         assert_eq!(uuid, "abc-123");
         // Whitespace is trimmed, mirroring delete_session's input posture.
         assert_eq!(
-            session_dir_uuid_under_root(root.path(), &format!("  {}  ", duck.to_string_lossy()))
-                .expect("trimmed path resolves"),
+            session_dir_uuid_under_root(
+                root.path(),
+                &format!("  {}  ", recipe_path.to_string_lossy())
+            )
+            .expect("trimmed path resolves"),
             "abc-123"
         );
     }
@@ -5223,11 +5546,11 @@ mod tests {
     fn session_dir_uuid_under_root_refuses_paths_outside_the_root() {
         let root = tempfile::tempdir().expect("tempdir");
         let outside = tempfile::tempdir().expect("tempdir");
-        let duck = outside.path().join("abc-123").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
-        let err = session_dir_uuid_under_root(root.path(), &duck.to_string_lossy())
-            .expect_err("an outside-root duck refuses");
+        let recipe_path = outside.path().join("abc-123").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
+        let err = session_dir_uuid_under_root(root.path(), &recipe_path.to_string_lossy())
+            .expect_err("an outside-root recipe refuses");
         assert!(
             matches!(err, StoreCommandError::IoFailure(_)),
             "typed as the store-command IO lane: {err:?}"
@@ -5268,9 +5591,9 @@ mod tests {
     #[test]
     fn unarchive_after_open_removes_archived_membership_under_the_root() {
         let root = tempfile::tempdir().expect("tempdir");
-        let duck = root.path().join("arch-1").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
+        let recipe_path = root.path().join("arch-1").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
         std::fs::create_dir_all(root.path().join("pin-1")).expect("mkdir pin-1");
         std::fs::write(
             root.path()
@@ -5278,7 +5601,7 @@ mod tests {
             r#"{"format":1,"pinned":["pin-1"],"archived":["arch-1"]}"#,
         )
         .expect("write sidecar");
-        unarchive_after_open(root.path(), &duck);
+        unarchive_after_open(root.path(), &recipe_path);
         let sidecar = std::fs::read_to_string(
             root.path()
                 .join(crate::persistence::organization::SIDECAR_NAME),
@@ -5295,8 +5618,8 @@ mod tests {
     }
 
     #[test]
-    fn unarchive_after_open_skips_out_of_root_ducks_and_non_members() {
-        // An out-of-root duck whose parent name collides with an archived
+    fn unarchive_after_open_skips_out_of_root_recipes_and_non_members() {
+        // An out-of-root recipe whose parent name collides with an archived
         // managed session's uuid must not cross-unarchive it; a non-member
         // under the root writes nothing at all.
         let managed = tempfile::tempdir().expect("tempdir");
@@ -5324,10 +5647,10 @@ mod tests {
             "no cross-root unarchive on a uuid collision: {sidecar}"
         );
         let quiet = tempfile::tempdir().expect("tempdir");
-        let duck = quiet.path().join("plain").join("recipe.json");
-        std::fs::create_dir_all(duck.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&duck, "").expect("write");
-        unarchive_after_open(quiet.path(), &duck);
+        let recipe_path = quiet.path().join("plain").join("recipe.json");
+        std::fs::create_dir_all(recipe_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&recipe_path, "").expect("write");
+        unarchive_after_open(quiet.path(), &recipe_path);
         assert!(
             !quiet
                 .path()
@@ -5441,8 +5764,8 @@ mod tests {
         })
         .expect("seed row");
         let entry = AdapterCatalogEntry {
-            probe_kind: crate::runtime::acp::catalog_store::ProbeKind::CodexEventStream,
-            outcome: CachedOutcome::CodexEventStream { models: Vec::new() },
+            probe_kind: crate::runtime::acp::catalog_store::ProbeKind::CodexAppServer,
+            outcome: CachedOutcome::CodexAppServer { models: Vec::new() },
             probed_at_millis: now_millis(),
         };
         catalog.store_entry("user:deadbeef", entry.clone());
@@ -6905,8 +7228,6 @@ mod tests {
         );
     }
 
-    // --- Skill lifecycle command wiring (issue #363, ADR-0086) -------------
-
     /// Blank name short-circuits to BlankName BEFORE canonicalize runs (issue
     /// #130). The path's parent does not exist, so a reorder that canonicalized
     /// first would surface IoFailure instead -- pinning the result as BlankName
@@ -7128,11 +7449,11 @@ mod tests {
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
         let stale_dir = make_stale_session(&root, "uuid-a");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         let resume_target = tmp.path().join("external.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
-        cleanup_orphaned_session_dir(Some(&stale_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&stale_recipe_path), &resume_target, true, &root);
         assert!(!stale_dir.exists(), "orphan dir should be deleted");
     }
 
@@ -7143,12 +7464,12 @@ mod tests {
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
         let stale_dir = make_stale_session(&root, "uuid-b");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         let resume_target = tmp.path().join("other.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
         cleanup_orphaned_session_dir(
-            Some(&stale_duck),
+            Some(&stale_recipe_path),
             &resume_target,
             false, // non-empty
             &root,
@@ -7163,11 +7484,11 @@ mod tests {
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
         let stale_dir = make_stale_session(&root, "uuid-c");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
 
         cleanup_orphaned_session_dir(
-            Some(&stale_duck),
-            &stale_duck, // same path
+            Some(&stale_recipe_path),
+            &stale_recipe_path, // same path
             true,
             &root,
         );
@@ -7182,12 +7503,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let external_dir = tmp.path().join("external-session");
         std::fs::create_dir_all(&external_dir).unwrap();
-        let external_duck = external_dir.join("recipe.json");
-        std::fs::write(&external_duck, b"{}").unwrap();
+        let external_recipe_path = external_dir.join("recipe.json");
+        std::fs::write(&external_recipe_path, b"{}").unwrap();
         let resume_target = tmp.path().join("other.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
-        cleanup_orphaned_session_dir(Some(&external_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&external_recipe_path), &resume_target, true, &root);
         assert!(
             external_dir.exists(),
             "dir outside sessions_root must not be deleted"
@@ -7195,12 +7516,12 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_skips_when_stale_duck_is_none() {
+    fn cleanup_skips_when_stale_recipe_path_is_none() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("sessions");
         std::fs::create_dir_all(&root).unwrap();
 
-        // No stale_duck path → pure no-op, must not panic.
+        // No stale recipe path → pure no-op, must not panic.
         cleanup_orphaned_session_dir(None, &tmp.path().join("resume.json"), true, &root);
     }
 
@@ -7212,14 +7533,14 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // Create then manually delete to simulate "already gone".
         let stale_dir = make_stale_session(&root, "uuid-d");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         std::fs::remove_dir_all(&stale_dir).unwrap();
         let resume_target = tmp.path().join("other.json");
         std::fs::write(&resume_target, b"{}").unwrap();
 
-        // stale_duck path still points to the gone dir; canonicalize of the
+        // stale recipe path still points to the gone dir; canonicalize of the
         // stale_dir will return NotFound → silent return.
-        cleanup_orphaned_session_dir(Some(&stale_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&stale_recipe_path), &resume_target, true, &root);
         // Should not panic — that's the assertion.
     }
 
@@ -7236,10 +7557,10 @@ mod tests {
         // Two sessions under the same root, different uuid dirs.
         let stale_dir = make_stale_session(&root, "uuid-e");
         let target_dir = make_stale_session(&root, "uuid-f");
-        let stale_duck = stale_dir.join("recipe.json");
+        let stale_recipe_path = stale_dir.join("recipe.json");
         let resume_target = target_dir.join("recipe.json");
 
-        cleanup_orphaned_session_dir(Some(&stale_duck), &resume_target, true, &root);
+        cleanup_orphaned_session_dir(Some(&stale_recipe_path), &resume_target, true, &root);
         assert!(!stale_dir.exists(), "stale orphan should be deleted");
         assert!(target_dir.exists(), "resume target dir must be preserved");
     }

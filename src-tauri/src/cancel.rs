@@ -68,7 +68,7 @@ pub struct CancelToken {
     /// drop. Lives here -- not in the engine's locals -- so the gateway,
     /// which serves bridge tool calls on its own thread with only the token
     /// in hand, can freeze the clock across the calls it executes.
-    progress: Mutex<Option<Arc<crate::session::progress::ProgressClock>>>,
+    progress: Mutex<Option<Arc<crate::contracts::progress::ProgressClock>>>,
 }
 
 impl Default for CancelToken {
@@ -106,12 +106,12 @@ impl CancelToken {
     /// Publish the turn's no-progress watchdog clock (ADR-0115). Called by
     /// the turn's engine right after arming; the gateway reads it via
     /// [`Self::progress_clock`] to freeze across the tool calls it serves.
-    pub(crate) fn set_progress_clock(&self, clock: Arc<crate::session::progress::ProgressClock>) {
+    pub(crate) fn set_progress_clock(&self, clock: Arc<crate::contracts::progress::ProgressClock>) {
         *self.progress.lock().expect("progress clock lock poisoned") = Some(clock);
     }
 
     /// The in-flight turn's no-progress clock, `None` between turns.
-    pub(crate) fn progress_clock(&self) -> Option<Arc<crate::session::progress::ProgressClock>> {
+    pub(crate) fn progress_clock(&self) -> Option<Arc<crate::contracts::progress::ProgressClock>> {
         self.progress
             .lock()
             .expect("progress clock lock poisoned")

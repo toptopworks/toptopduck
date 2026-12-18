@@ -1,9 +1,12 @@
 //! The skill wire model + Agent Skills spec validation (issue #362, ADR-0086).
 //!
 //! A skill is an [Agent Skills](https://agentskills.io/specification) directory:
-//! `<root>/<name>/SKILL.md` (YAML frontmatter + Markdown body). Identity IS the
-//! spec `name` -- kebab-case, at most 64 chars, equal to the directory name
-//! (ADR-0086 Decision 2); the app never mints a separate id. `acquired` is
+//! `<root>/<name>/SKILL.md` (YAML frontmatter + Markdown body). The spec `name`
+//! is the filesystem identity -- kebab-case, at most 64 chars, equal to the
+//! directory name (ADR-0086 Decision 2) -- while the runtime `id` is the key
+//! every consumer addresses (ADR-0161 Decision 5): loose and builtin rows
+//! carry `id == name`, a plugin skill carries `plugin-slug:skill-name`.
+//! `acquired` is
 //! DERIVED by the loader from the directory's filesystem nature (symlink /
 //! junction -> `linked`, real directory -> `local`); it is never stored in
 //! frontmatter.
@@ -40,6 +43,27 @@ pub enum Acquired {
     /// subtree is an app cache that re-aligns on the next scan); a
     /// same-named local directory shadows it (ADR-0121 Decision 5).
     Builtin,
+    /// A plugin skill (ADR-0161 Decision 5): a component materialized under
+    /// an installed plugin's active version directory and driven by the
+    /// install record (never by a bare registry scan). The row's runtime id
+    /// is `plugin-slug:skill-name`; `link_target` carries the component
+    /// directory (the detail dialog's open anchor).
+    Plugin,
+}
+
+/// The plugin a skill row belongs to (ADR-0161 Decisions 5 / 6): the listing
+/// badge's identity. Carried on the row so the settings pane renders the
+/// badge without a second lookup; `id` is the plugin record's opaque storage
+/// id, `slug` the runtime namespace.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillPluginRef {
+    pub id: String,
+    pub slug: String,
+    pub display_name: String,
+    /// The plugin-level master switch (ADR-0161 Decision 13). The row's own
+    /// `enabled` is already AND-ed with it; the settings switch reads this
+    /// half to stay writable-looking-but-gated while the plugin is off.
+    pub enabled: bool,
 }
 
 /// One registry skill as it crosses IPC (issue #362). The declaration face
@@ -53,6 +77,14 @@ pub enum Acquired {
 /// not optional.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkillEntry {
+    /// The runtime reference id (ADR-0161 Decision 5): the key every runtime
+    /// consumer -- invocation, prompt injection, the attachment read gate,
+    /// the enable axis, provenance -- addresses the skill by. Loose and
+    /// builtin rows carry `id == name` (the spec name IS their runtime
+    /// identity); a plugin skill carries `plugin-slug:skill-name`, leaving
+    /// `name` as the spec / directory identity that owns the filesystem
+    /// (`:` never enters a path).
+    pub id: String,
     /// The spec `name` -- identity, kebab-case, equal to the directory name.
     pub name: String,
     /// The spec `description` (required by the spec, <= 1024 chars).
@@ -68,8 +100,9 @@ pub struct SkillEntry {
     /// it verbatim).
     pub body: String,
     /// The resolved link target for `linked` skills; the reserved-subtree
-    /// directory (the reveal / fork anchor) for `builtin` rows; `null` for
-    /// `local`.
+    /// directory (the reveal / fork anchor) for `builtin` rows; the
+    /// component directory (the detail dialog's open anchor) for `plugin`
+    /// rows; `null` for `local`.
     pub link_target: Option<String>,
     /// The enablement axis read (issue #961, ADR-0118 Decision 2): enabled =
     /// in the session seed's reach + rendered normally in the settings pane;
@@ -94,6 +127,11 @@ pub struct SkillEntry {
     /// the app-side curation is invisible to this fork until it is deleted.
     /// Always `false` for builtin rows themselves.
     pub covers_builtin: bool,
+    /// The owning plugin when this row is a plugin component (ADR-0161
+    /// Decision 5): the settings rows render the plugin badge from it, and
+    /// delete / edit affordances are refused for plugin-owned rows. `null`
+    /// for loose / linked / builtin rows.
+    pub plugin: Option<SkillPluginRef>,
 }
 
 /// One spec-invalid skill directory the registry scan skipped, with the
@@ -124,7 +162,7 @@ pub struct SkippedSkill {
 /// The result of a registry scan (issue #373 / #375): the spec-valid skills
 /// plus the directories skipped for spec violations, and -- when the root
 /// itself could not be read -- the English technical reason. The `skills` list
-/// keeps its sorted semantics (by name); `ignored` is sorted by directory name
+/// keeps its sorted semantics (by runtime id); `ignored` is sorted by directory name
 /// for a stable listing. `ignored` may be empty; it never contains a directory
 /// that also appears in `skills` (a directory either loads or it does not).
 /// `root_error` is `None` for the common case (root readable or never created);
@@ -236,6 +274,19 @@ pub fn is_valid_skill_name(name: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         })
+}
+
+/// The runtime reference rule (ADR-0161 Decision 5): a loose spec name, or
+/// the plugin-qualified `plugin-slug:skill-name` form. Both segments follow
+/// the spec name rule; `:` never names a loose directory. The loose-only
+/// resolver keeps its stricter check -- this grammar governs surfaces that
+/// accept an id ahead of any plugin source (agent definition marks), so a
+/// qualified mark partition-dangles instead of being silently dropped.
+pub fn is_valid_skill_id(id: &str) -> bool {
+    match id.split_once(':') {
+        None => is_valid_skill_name(id),
+        Some((plugin, skill)) => is_valid_skill_name(plugin) && is_valid_skill_name(skill),
+    }
 }
 
 /// Validate a skill name, refusing with the reason detail on failure.
@@ -400,6 +451,12 @@ pub struct ImportItem {
 /// reaches the reject detail through `outcome.data`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", content = "data")]
+// The variant-size gap follows SkillEntry's growth (the plugin badge ref
+// widened the row past clippy's threshold). The outcome lives only in the
+// transient per-batch IPC result, so boxing the success row would buy one
+// allocation per imported skill for no hot-path gain; the wire shape is
+// unchanged either way.
+#[allow(clippy::large_enum_variant)]
 pub enum ImportOutcome {
     /// The skill was linked / copied into the registry; carries the entry read
     /// back from disk.
@@ -444,6 +501,26 @@ mod tests {
         }
         let too_long = "a".repeat(SKILL_NAME_MAX + 1);
         assert!(!is_valid_skill_name(&too_long));
+    }
+
+    /// ADR-0161 Decision 5: the runtime reference rule accepts the loose
+    /// spec name and the qualified `plugin-slug:skill-name` form, and rejects
+    /// a malformed qualification (empty / invalid segments, extra colons).
+    #[test]
+    fn runtime_id_rule_accepts_the_qualified_form() {
+        assert!(is_valid_skill_id("pdf-tools"));
+        assert!(is_valid_skill_id("data-tools:sql-coach"));
+        for bad in [
+            "",
+            "data-tools:",
+            ":sql-coach",
+            "data_tools:sql-coach",
+            "a:b:c",
+            "PDF:x",
+            "data-tools:SQL",
+        ] {
+            assert!(!is_valid_skill_id(bad), "`{bad}` should be rejected");
+        }
     }
 
     #[test]
@@ -495,6 +572,7 @@ mod tests {
     #[test]
     fn entry_wire_shape_round_trips() {
         let entry = SkillEntry {
+            id: "pdf-tools".into(),
             name: "pdf-tools".into(),
             description: "Work with PDF files.".into(),
             acquired: Acquired::Linked,
@@ -505,6 +583,7 @@ mod tests {
             enabled: true,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         let back: SkillEntry = serde_json::from_str(&json).unwrap();
@@ -520,6 +599,7 @@ mod tests {
     fn import_outcome_round_trips_both_arms() {
         // Imported arm: { kind: "imported", data: <SkillEntry> }.
         let entry = SkillEntry {
+            id: "pdf-tools".into(),
             name: "pdf-tools".into(),
             description: "Work with PDF files.".into(),
             acquired: Acquired::Linked,
@@ -530,6 +610,7 @@ mod tests {
             enabled: true,
             content_hash: "abc".into(),
             covers_builtin: false,
+            plugin: None,
         };
         let imported = ImportOutcome::Imported(entry.clone());
         let json = serde_json::to_value(&imported).unwrap();

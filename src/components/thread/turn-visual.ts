@@ -228,8 +228,9 @@ export function findMentionedDataset(
 // invalidating event follows the turn; "nearest one" resolves same-source
 // repeated lifecycles. No event_id is stored (ADR-0047 YAGNI) -- the match is
 // derived from the existing thread. A discard (issue #1712) is NOT a source
-// event and appends no lifecycle entry, so it has no jump target by
-// construction. For the source-event reasons the anchor compares to
+// event -- it appends a non-rendered Discard transcript event (ADR-0163
+// D3/D8), so it has no source marker / jump target by construction. For the
+// source-event reasons the anchor compares to
 // entry.data.kind directly. Returns null when no event follows (resume /
 // stale-map inconsistency / discard); the caller renders the chip disabled
 // then.
@@ -288,14 +289,14 @@ export function staleChipVerb(intl: IntlShape, reason: StaleReason): string {
 }
 
 // Issue #381 (provenance semantics per ADR-0119): the skills invoked on
-// this turn -- the invocation records' name set, either runtime -- whose
+// this turn -- the invocation records' id set, either runtime -- whose
 // content changed after this turn was recorded. Each provenance skill carries
-// its SKILL.md SHA-256 as pinned at the name's last invocation of the turn;
+// its SKILL.md SHA-256 as pinned at the id's last invocation of the turn;
 // the registry's current
 // SkillEntry.content_hash is the same hash recomputed at load. A mismatch
 // means the skill was edited after this answer -- the TurnCard surfaces a
 // drift badge so a reader can tell the answer may be stale. An empty
-// content_hash (v3->v4 migration, no baseline) never trips the check; a name
+// content_hash (v3->v4 migration, no baseline) never trips the check; an id
 // the registry no longer carries is not a content drift -- omitted here.
 export function selectDriftedSkills(
   record: TurnRecord,
@@ -304,21 +305,21 @@ export function selectDriftedSkills(
   return record.provenance.skills
     .filter((s) => {
       if (s.content_hash === "") return false;
-      const current = skillIndex?.get(s.name);
+      const current = skillIndex?.get(s.id);
       if (!current) return false;
       return current.content_hash !== s.content_hash;
     })
-    .map((s) => s.name);
+    .map((s) => s.id);
 }
 
-// ADR-0119 Decision 5: the names behind the question bubble's invocation
+// ADR-0119 Decision 5: the ids behind the question bubble's invocation
 // badges -- the turn's own records filtered to the USER actor (the agent's
 // invocations read on their trace rows). Shared by the settled TurnCard;
 // the live exchange renders the client-known staging instead.
 export function userInvocationNames(record: TurnRecord): string[] {
   return (record.invocations ?? [])
     .filter((invocation) => invocation.actor === "User")
-    .map((invocation) => invocation.name);
+    .map((invocation) => invocation.id);
 }
 
 // Issue #737: the fold threshold -- a maximal same-(species × kind)
@@ -327,9 +328,8 @@ export function userInvocationNames(record: TurnRecord): string[] {
 // boundary fixtures from the number itself instead of restating a literal.
 export const LIFECYCLE_FOLD_THRESHOLD = 3;
 
-// Issue #737: one collapsed same-kind group. The species union retired with
-// the timeline's skill species (ADR-0119 Decision 2) -- only source events
-// fold now. anchorIdx is the FIRST member's entry index -- the thread is
+// Issue #737: one collapsed same-kind group. Only source events fold.
+// anchorIdx is the FIRST member's entry index -- the thread is
 // append-only (ADR-0028/0040), so the index is a stable key for the
 // render-local expand state. memberIdxs carries every member for the jump
 // contract (a stale-chip target inside a collapsed group expands it first,
@@ -393,10 +393,6 @@ export function staleDerivativeCount(
   return staleCountsByKey?.get(staleKey(event.reference_name, event.kind)) ?? 0;
 }
 
-// A standalone marker's segmentation identity is the kind alone (the
-// projector hands the fold only source entries; the skill species retired,
-// ADR-0119 Decision 2).
-
 // Aggregate a fold group's disclosure count. Kept next to the projector so
 // the "which member contributes what" rule lives with the segmentation it
 // summarizes.
@@ -426,10 +422,10 @@ function buildFoldGroup(
 
 // Issue #737: project the timeline entries into the visual row model --
 // maximal same-kind source subsegments fold into one row at
-// LIFECYCLE_FOLD_THRESHOLD or more, everything below stays scatter. A Turn
-// ALWAYS breaks a segment, and a skill event renders NO row at all (ADR-0119
-// Decision 2: invocation records ride the turn; a migrated pre-v7 file's
-// legacy events simply leave the line). The thread is append-only
+// LIFECYCLE_FOLD_THRESHOLD or more, everything below stays scatter (a
+// standalone marker's segmentation identity is the kind alone). A Turn
+// ALWAYS breaks a segment, and a non-Turn/non-Source entry renders NO row at
+// all. The thread is append-only
 // (ADR-0028/0040), so the projection recomputes cheaply on each render from
 // the entries alone -- no event carries fold state.
 export function lifecycleVisualRows(
@@ -544,10 +540,13 @@ export function runtimeMarkerName(runtime: TurnRuntime | undefined): RuntimeMark
 // string, so the settle swap moves nothing.
 export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }>): string {
   // A Map keeps its insertion order, which over an append-only trace is
-  // the first-appearance order above.
+  // the first-appearance order above. The key is the rendered (clipped)
+  // label so distinct legacy command names sharing a prefix read as one
+  // counted entry instead of a run of identical-looking labels.
   const counts = new Map<string, number>();
   for (const call of calls) {
-    counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+    const label = foldToolName(call.name);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return [
     intl.formatMessage({
@@ -561,4 +560,17 @@ export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }
       ),
     ),
   ].join(" · ");
+}
+
+// A step-fold head is a one-glance summary line; an adapter that reports a
+// long title (or a legacy codex command row whose name is the whole script)
+// must not turn it into a wall of wrapped text. Collapse whitespace and cap
+// oversized names with an ellipsis.
+const FOLD_TOOL_NAME_MAX = 32;
+
+function foldToolName(name: string): string {
+  const compact = name.replace(/\s+/g, " ").trim();
+  const chars = Array.from(compact);
+  if (chars.length <= FOLD_TOOL_NAME_MAX) return compact;
+  return `${chars.slice(0, FOLD_TOOL_NAME_MAX - 1).join("")}…`;
 }

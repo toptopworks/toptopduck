@@ -523,6 +523,7 @@ mod tests {
                 reference_name: "dead".into(),
                 display_name: "dead".into(),
                 reason: StaleReason::Deleted,
+                at_seq: None,
             }),
         ));
 

@@ -73,13 +73,13 @@ use crate::agents::delegation::{
 };
 use crate::approval::OperationKind;
 use crate::cancel::CancelToken;
-use crate::model::TurnPhase;
-use crate::provider::tool_calling::ToolDefinition;
-use crate::session::loop_contract::{
+use crate::contracts::loop_contract::{
     retain_landed_rounds, truncate_trace_excerpt, LoopRound, Termination, TraceEntry,
     TRACE_EXCERPT_MAX,
 };
-use crate::session::progress::ProgressClock;
+use crate::contracts::progress::ProgressClock;
+use crate::model::TurnPhase;
+use crate::provider::tool_calling::ToolDefinition;
 use crate::util::is_latched;
 
 use super::adapter::{emit_phase, next_call_id, DispatchRequest, PhaseSink, SharedTurnState};

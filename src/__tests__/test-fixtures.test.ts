@@ -9,6 +9,7 @@ import { baseAppConfig, skillEntry } from "../test-fixtures";
 describe("test-fixtures factory contract (issue #967)", () => {
   it("mints a registry row with every wire default", () => {
     expect(skillEntry("pdf-tools")).toEqual({
+      id: "pdf-tools",
       name: "pdf-tools",
       description: "pdf-tools skill",
       acquired: "local",
@@ -19,6 +20,7 @@ describe("test-fixtures factory contract (issue #967)", () => {
       content_hash: "ab".repeat(32),
       enabled: true,
       covers_builtin: false,
+      plugin: null,
     });
   });
 

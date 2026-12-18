@@ -29,6 +29,11 @@ export function AcquiredLabel({ acquired }: { acquired: SkillAcquired }) {
       id="settings.skills.acquiredBuiltin"
       defaultMessage="system"
     />
+  ) : acquired === "plugin" ? (
+    <FormattedMessage
+      id="settings.skills.acquiredPlugin"
+      defaultMessage="plugin"
+    />
   ) : (
     <FormattedMessage
       id="settings.skills.acquiredLocal"
@@ -44,7 +49,7 @@ type SkillRowProps = {
   busy?: boolean;
   /** Flip the row's enablement axis (issue #961). */
   onToggleEnabled: (enabled: boolean) => void;
-  /** Open the row's read-only detail dialog (name + description + the
+  /** Open the row's read-only detail dialog (id + description + the
    *  SKILL.md path bar). */
   onOpen: () => void;
   /** Undefined on builtin rows (issue #677): the delete button then renders
@@ -60,6 +65,11 @@ export function SkillRow({
   onDelete,
 }: SkillRowProps) {
   const intl = useIntl();
+  // The plugin master switch (ADR-0161 Decision 13): while the owning plugin
+  // is off the component switch is locked -- `skill.enabled` is the AND of
+  // both layers, so a write here would change nothing visible. The
+  // component's own state is preserved and returns with the plugin.
+  const pluginDisabled = skill.plugin !== null && !skill.plugin.enabled;
   return (
     <div
       data-testid="skill-row"
@@ -87,10 +97,15 @@ export function SkillRow({
         className="min-w-0 flex-1 outline-none focus-visible:outline-ring focus-visible:outline-2 focus-visible:outline-offset-2"
       >
         <div className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{skill.name}</span>
+          <span className="truncate text-sm font-medium">{skill.id}</span>
           <NameBadge>
             <AcquiredLabel acquired={skill.acquired} />
           </NameBadge>
+          {pluginDisabled && (
+            <NameBadge>
+              <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
+            </NameBadge>
+          )}
           {skill.covers_builtin && (
             <NameBadge>
               <FormattedMessage
@@ -108,14 +123,14 @@ export function SkillRow({
         <Switch
           className="mr-1.5"
           checked={skill.enabled}
-          disabled={busy}
+          disabled={busy || pluginDisabled}
           onCheckedChange={onToggleEnabled}
           aria-label={intl.formatMessage(
             {
               id: "settings.skills.enabledLabel",
               defaultMessage: "Enable skill {name}",
             },
-            { name: skill.name },
+            { name: skill.id },
           )}
         />
         {/* The row-end delete renders in every state (disabled on builtin,
@@ -130,7 +145,7 @@ export function SkillRow({
               id: "settings.skills.deleteLabel",
               defaultMessage: "Delete skill {name}",
             },
-            { name: skill.name },
+            { name: skill.id },
           )}
           icon={Trash2}
           onClick={onDelete}

@@ -36,6 +36,7 @@ pub struct TurnDeps {
     pub live: LiveProviderConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub skills_root: PathBuf,
+    pub plugins_root: PathBuf,
     pub agents_root: PathBuf,
 }
 
@@ -97,6 +98,7 @@ impl SessionHandle {
         let assembled = assemble_turn_inputs(
             &s,
             &deps.skills_root,
+            &deps.plugins_root,
             &deps.agents_root,
             &deps.live,
             skill_invocations,
@@ -114,7 +116,7 @@ impl SessionHandle {
         // handle (lock-light reads for the selector). An ACP turn reports
         // the handshake catalog and a ClaudeStreamJson turn reports the
         // `system{init}` current model (ADR-0097 Decision 5 honest
-        // rendering); the built-in / CodexEventStream `None` means "no
+        // rendering); the built-in / CodexAppServer `None` means "no
         // discovery", so the mirror is skipped and the previous cache
         // survives (issue #530 made the None arm unrepresentable at the
         // setter).
@@ -149,12 +151,15 @@ struct AssembledTurnInputs<'a> {
     /// under the held session lock so the bodies + hashes pin the submit-time
     /// bytes.
     user_invocations: Vec<crate::model::SkillInvocation>,
-    /// The machine-level disabled skill names (ADR-0118 enable axis): the
+    /// The machine-level disabled skill ids (ADR-0118 enable axis): the
     /// `invoke_skill` gate reads them mid-turn.
     disabled_skills: Vec<String>,
     /// The registry root borrow (ADR-0111, issue #714): the turn's read
-    /// surface resolves skill names against it live, mid-turn.
+    /// surface resolves skill ids against it live, mid-turn.
     skills_root: &'a Path,
+    /// The plugins root borrow (ADR-0161): the qualified-id arm of the same
+    /// resolution reads the install record here.
+    plugins_root: &'a Path,
     /// The live-config handle (ADR-0122 Decision 1): the `create_skill`
     /// mint's composite needs the config write. Always `Some` from the
     /// command boundary; the turn-input view keeps the `None` escape for
@@ -172,7 +177,7 @@ struct AssembledTurnInputs<'a> {
 }
 
 /// Read the session's discovery snapshot (ADR-0119 Decision 3) and resolve
-/// its names into prompt fragments (name + description + verbatim body +
+/// its ids into prompt fragments (id + description + verbatim body +
 /// whole-file SHA-256) against the registry root, here at the entry's data
 /// boundary ([`TurnDeps`] carries the roots), so the session stays I/O-free
 /// for skill content (it consumes fragments, mirroring the mcp_servers
@@ -187,6 +192,7 @@ struct AssembledTurnInputs<'a> {
 fn assemble_turn_inputs<'a>(
     session: &Session,
     skills_root: &'a Path,
+    plugins_root: &'a Path,
     agents_root: &'a Path,
     live: &'a LiveProviderConfig,
     user_invocation_names: &[String],
@@ -195,19 +201,28 @@ fn assemble_turn_inputs<'a>(
     // discovery SNAPSHOT, not the legacy mount fold -- the index lists the
     // creation-time enabled set wholesale, every turn.
     let snapshot = session.discovery_snapshot();
-    let skills = resolve_prompt_fragments(skills_root, &snapshot);
-    let disabled_skills: Vec<String> = live.load().disabled_skills.iter().cloned().collect();
+    let skills = resolve_prompt_fragments(skills_root, plugins_root, &snapshot);
+    let mut disabled_skills: Vec<String> = live.load().disabled_skills.iter().cloned().collect();
+    // ADR-0161 Decision 13: the plugin master switch joins the invocation
+    // gate's disabled axis. The new-session seed already omits these ids, but
+    // a known id must not stay invocable after a mid-session plugin disable.
+    disabled_skills.extend(crate::plugins::disabled_plugin_skill_ids(plugins_root));
     // The enable axis gates BOTH invocation actors (ADR-0119 Decision 3), so
     // the user channel filters disabled names at materialization time.
-    let user_invocations =
-        session.materialize_user_invocations(user_invocation_names, skills_root, &disabled_skills);
+    let user_invocations = session.materialize_user_invocations(
+        user_invocation_names,
+        skills_root,
+        plugins_root,
+        &disabled_skills,
+    );
     let cli_tools = live.enabled_cli_tools();
-    let delegations = live.delegation_specs(agents_root, skills_root);
+    let delegations = live.delegation_specs(agents_root, skills_root, plugins_root);
     AssembledTurnInputs {
         skills,
         user_invocations,
         disabled_skills,
         skills_root,
+        plugins_root,
         live_config: Some(live),
         cli_tools,
         delegations,
@@ -226,6 +241,7 @@ impl AssembledTurnInputs<'_> {
             user_invocations: &self.user_invocations,
             disabled_skills: &self.disabled_skills,
             skills_root: self.skills_root,
+            plugins_root: self.plugins_root,
             live_config: self.live_config,
             cli_tools: &self.cli_tools,
             delegations: &self.delegations,
@@ -240,8 +256,8 @@ mod tests {
 
     use crate::approval::{ApprovalRequestBody, ApprovalResponse};
     use crate::cancel::CancelToken;
+    use crate::contracts::loop_contract::DiscoveredRuntime;
     use crate::provider::keychain::KeychainStore;
-    use crate::session::loop_contract::DiscoveredRuntime;
     use crate::session::store::SessionStore;
     use crate::session::{PosturePair, StampedPosture};
     use crate::{Provider, ProviderError, UnwiredProvider};
@@ -318,6 +334,7 @@ mod tests {
             live,
             mcp_servers: Vec::new(),
             skills_root: tmp.join("skills"),
+            plugins_root: tmp.join("plugins"),
             agents_root: tmp.join("agents"),
         }
     }
@@ -522,13 +539,20 @@ mod tests {
         // nothing, pinning the empty-family projection here too.
         let agents_tmp = tempfile::tempdir().unwrap();
         let staged = ["beta".to_string(), "gamma".to_string(), "beta".to_string()];
-        let assembled = assemble_turn_inputs(&session, &root, agents_tmp.path(), &live, &staged);
+        let assembled = assemble_turn_inputs(
+            &session,
+            &root,
+            std::path::Path::new(""),
+            agents_tmp.path(),
+            &live,
+            &staged,
+        );
         let inputs = assembled.turn_inputs(&[]);
 
         // The assembly's skill set is the discovery SNAPSHOT, wholesale --
         // neither the legacy mount fold (gamma absent) nor the activation
         // subset (beta absent).
-        let names: Vec<&str> = inputs.skills.iter().map(|f| f.name.as_str()).collect();
+        let names: Vec<&str> = inputs.skills.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(
             names,
             vec!["alpha", "beta"],
@@ -554,7 +578,7 @@ mod tests {
             "one enabled staged name materializes one record (duplicates collapse) and \
              the disabled stage lands the empty-body degrade (review Important 2, #991)"
         );
-        assert_eq!(inputs.user_invocations[0].name, "beta");
+        assert_eq!(inputs.user_invocations[0].id, "beta");
         assert_eq!(
             inputs.user_invocations[0].actor,
             crate::model::SkillLifecycleActor::User
@@ -566,7 +590,7 @@ mod tests {
         // The disabled stage's honest-degrade record: the name lands (the
         // badge reads the attempt), the body and hash stay empty -- nothing
         // enters the context, no drift anchor, no read surface.
-        assert_eq!(inputs.user_invocations[1].name, "gamma");
+        assert_eq!(inputs.user_invocations[1].id, "gamma");
         assert_eq!(inputs.user_invocations[1].body, "");
         assert_eq!(inputs.user_invocations[1].content_hash, "");
         assert_eq!(
@@ -597,7 +621,14 @@ You are a focused analyst.
         .expect("write agent definition");
         live.set_agent_enabled("analyst", true)
             .expect("enable analyst");
-        let assembled = assemble_turn_inputs(&session, &root, agents_tmp.path(), &live, &[]);
+        let assembled = assemble_turn_inputs(
+            &session,
+            &root,
+            std::path::Path::new(""),
+            agents_tmp.path(),
+            &live,
+            &[],
+        );
         let inputs = assembled.turn_inputs(&[]);
         // An empty staging projects zero user invocations; both wire
         // forms (absent, empty) converge on this slice upstream, at
@@ -618,7 +649,7 @@ You are a focused analyst.
         let alpha = inputs
             .skills
             .iter()
-            .find(|f| f.name == "alpha")
+            .find(|f| f.id == "alpha")
             .expect("alpha fragment");
         assert_eq!(alpha.description, "Alpha description.");
         assert_eq!(alpha.body, "Alpha body.\n");
@@ -629,7 +660,7 @@ You are a focused analyst.
         let beta = inputs
             .skills
             .iter()
-            .find(|f| f.name == "beta")
+            .find(|f| f.id == "beta")
             .expect("beta fragment");
         assert_eq!(beta.description, "Beta description.");
         assert_eq!(beta.body, "Beta body.\n");
@@ -644,5 +675,56 @@ You are a focused analyst.
         );
         assert_eq!(inputs.cli_tools[0].name, "pandoc-guide");
         assert!(inputs.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn a_disabled_plugins_skill_ids_join_the_turn_gate() {
+        // ADR-0161 Decision 13: the plugin master switch feeds the invocation
+        // gate's disabled axis. The new-session seed already omits these ids;
+        // the gate is what stops a known id from being served mid-session.
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_root = tmp.path().join("plugins");
+        std::fs::create_dir_all(&plugins_root).unwrap();
+        std::fs::write(
+            plugins_root.join("installed.json"),
+            serde_json::json!({
+                "format_version": 1,
+                "plugins": [{
+                    "id": "opaque",
+                    "slug": "data-tools",
+                    "display_name": "Data Tools",
+                    "source": { "kind": "local", "data": "/tmp/src" },
+                    "version": "0.1.0",
+                    "active_version": "0.1.0",
+                    "components": {
+                        "skills": [{ "name": "sql-coach", "description": "Coach SQL." }],
+                        "mcp_servers": []
+                    },
+                    "enabled": false
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write record");
+
+        let session = Session::with_provider(Box::new(crate::UnwiredProvider)).expect("session");
+        let live = LiveProviderConfig::new(KeychainStore::new(), tmp.path().join("config.json"));
+        let skills_root = tmp.path().join("skills");
+        let agents_root = tmp.path().join("agents");
+        let assembled = assemble_turn_inputs(
+            &session,
+            &skills_root,
+            &plugins_root,
+            &agents_root,
+            &live,
+            &[],
+        );
+        assert!(
+            assembled
+                .disabled_skills
+                .contains(&"data-tools:sql-coach".to_string()),
+            "the disabled plugin's component joins the gate: {:?}",
+            assembled.disabled_skills
+        );
     }
 }

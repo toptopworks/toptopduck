@@ -41,6 +41,8 @@ use crate::mcp::secrets::{get_mcp_header_secret, get_mcp_secret};
 use crate::mcp::McpClient;
 use crate::provider::keychain::KeychainStore;
 
+use crate::contracts::naming::{namespaced_name, parse_namespaced};
+
 /// The gateway's default per-call timeout (issue #889): the connect phase
 /// (initialize handshake + tools/list) shares ONE budget per server, and
 /// each `tools/call` gets its own, unless [`McpServerConfig::timeout_ms`]
@@ -66,18 +68,6 @@ const CANCEL_TEARDOWN_POLL: Duration = Duration::from_millis(25);
 /// it, at the caller's frame, the transport whose `Drop` re-kills
 /// idempotently) trades one transport for a bounded turn.
 const KILL_JOIN_GRACE: Duration = Duration::from_secs(5);
-
-/// The prefix marking a gateway-aggregated external tool name. The bridge /
-/// built-in LLM sees `mcp__<server_slug>__<tool>`; the gateway parses the
-/// prefix to route, then forwards the bare `<tool>` to the server. Pinned here
-/// so the trace filter (ADR-0085) + classify + parse all agree on the token.
-/// pub(crate): the gateway's spill arm (issue #1218) strips it so the
-/// spill stem names `<slug>__<tool>`, not the wire handle.
-pub(crate) const NAMESPACED_PREFIX: &str = "mcp__";
-
-/// The separator between the server slug and the server-native tool name
-/// within a namespaced name (`mcp__<slug>__<tool>`).
-const NAMESPACED_SEP: &str = "__";
 
 /// One connected external server + its (already-listed) tool entries kept in
 /// their server-native shape. The stored entries stay the raw server shape:
@@ -1126,41 +1116,6 @@ pub fn slugify(display_name: &str, id: &McpServerId) -> String {
     }
 }
 
-/// Compose the gateway handle for one server-native tool:
-/// `mcp__<server_slug>__<tool>`. This is a HANDLE, not an advertised name
-/// (ADR-0105): the search card's `tool` field and `mcp_invoke`'s addressing
-/// argument both carry this string verbatim, and routing parses it back
-/// apart.
-pub fn namespaced_name(slug: &str, tool: &str) -> String {
-    format!("{NAMESPACED_PREFIX}{slug}{NAMESPACED_SEP}{tool}")
-}
-
-/// Split a namespaced name into its non-empty `(slug, tool)` parts WITHOUT
-/// allocating -- `None` for any name that is not a well-formed handle. Both
-/// [`parse_namespaced`] and [`is_namespaced`] route through here so the shape
-/// rule lives once.
-fn namespaced_parts(name: &str) -> Option<(&str, &str)> {
-    let rest = name.strip_prefix(NAMESPACED_PREFIX)?;
-    let (slug, tool) = rest.split_once(NAMESPACED_SEP)?;
-    (!slug.is_empty() && !tool.is_empty()).then_some((slug, tool))
-}
-
-/// Parse a gateway-advertised name back into `(server_slug, server-native
-/// tool)`. Returns `None` if the name is not a namespaced MCP tool (the
-/// built-in tools, or a stray name) -- the gateway treats those as built-in
-/// dispatch candidates.
-pub fn parse_namespaced(name: &str) -> Option<(String, String)> {
-    namespaced_parts(name).map(|(slug, tool)| (slug.to_string(), tool.to_string()))
-}
-
-/// Non-allocating shape test for a namespaced MCP handle -- the guard /
-/// routing discriminator at the dispatch sites. [`parse_namespaced`]
-/// allocates the split pair; a site that only needs the shape (the pre-gate
-/// refusal guard, the route-by-name discriminator) pays no allocation for it.
-pub fn is_namespaced(name: &str) -> bool {
-    namespaced_parts(name).is_some()
-}
-
 /// Extract the first text block from a standard MCP `tools/call` envelope
 /// (ADR-0076, issue #301). Both dispatch faces reduce the envelope to a flat
 /// string via this helper, but in different roles whose asymmetry is
@@ -1376,45 +1331,6 @@ mod tests {
         assert_eq!(
             slugify(crate::approval::ToolKey::RESERVED_SPOOF_SERVER, &id),
             "builtin_spoof"
-        );
-    }
-
-    // --- namespaced name round-trip -----------------------------------------
-
-    #[test]
-    fn namespaced_name_round_trips_via_parse() {
-        let name = namespaced_name("github", "search");
-        assert_eq!(name, "mcp__github__search");
-        assert_eq!(
-            parse_namespaced(&name),
-            Some(("github".into(), "search".into()))
-        );
-    }
-
-    #[test]
-    fn parse_returns_none_for_bare_names() {
-        // Built-in tools + stray names are not namespaced -- the gateway treats
-        // them as built-in dispatch candidates.
-        assert_eq!(parse_namespaced("explore"), None);
-        assert_eq!(parse_namespaced("materialize"), None);
-        assert_eq!(parse_namespaced(""), None);
-    }
-
-    #[test]
-    fn parse_returns_none_for_empty_slug_or_tool() {
-        assert_eq!(parse_namespaced("mcp___search"), None);
-        assert_eq!(parse_namespaced("mcp__github__"), None);
-    }
-
-    #[test]
-    fn namespaced_separator_only_splits_once_at_first_double_underscore() {
-        // A server-native tool name that itself contains `__` must survive:
-        // splitn(2) keeps the tail verbatim so the server sees its real name.
-        let name = namespaced_name("github", "repo__search");
-        assert_eq!(name, "mcp__github__repo__search");
-        assert_eq!(
-            parse_namespaced(&name),
-            Some(("github".into(), "repo__search".into()))
         );
     }
 

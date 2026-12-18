@@ -104,7 +104,7 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
         recipe_path: "/x/persisted.json",
         display_name: "季报",
         last_modified_at: Date.now(),
-        source_summary: { first_source_name: "people", source_count: 1, turn_count: 2 },
+        source_summary: { first_source_name: "people", source_count: 1 },
         format_version: 1,
         pinned: false,
         archived: false,
@@ -147,7 +147,7 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
         recipe_path: "/x/persisted.json",
         display_name: "季报",
         last_modified_at: Date.now(),
-        source_summary: { first_source_name: "people", source_count: 1, turn_count: 1 },
+        source_summary: { first_source_name: "people", source_count: 1 },
         format_version: 1,
         pinned: false,
         archived: false,
@@ -155,9 +155,9 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
       },
     ]);
     // Hold openRecipe pending so resumeStatus stays visible for assertions.
-    let resolveOpenDuck: () => void = () => {};
+    let resolveOpenRecipe: () => void = () => {};
     vi.mocked(openRecipe).mockImplementation(
-      () => new Promise<void>((r) => { resolveOpenDuck = r; }),
+      () => new Promise<void>((r) => { resolveOpenRecipe = r; }),
     );
     vi.mocked(createSession).mockResolvedValue({ session_id: "sess-resume", recipe_path: "/sessions/sess-resume/recipe.json" });
 
@@ -214,7 +214,7 @@ describe("App resume + close-in-flight seams (issue #83)", () => {
     // Cleanup: let openRecipe resolve and AWAIT openPersisted finishing (invalidate
     // + registerOpen + setResumeStatus(null) + finally unlisten) so no orphan
     // resume-progress listener leaks into the next test.
-    resolveOpenDuck();
+    resolveOpenRecipe();
     await waitFor(() =>
       expect(screen.queryByText(/正在打开/)).not.toBeInTheDocument(),
     );

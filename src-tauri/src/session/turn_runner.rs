@@ -16,7 +16,7 @@
 //!
 //! The shape is an `impl super::Session` block, not the standalone TurnRunner
 //! struct ADR-0053 Decision 1 drew: that struct's roles evolved into the
-//! materializer / loop_runtime / outcome_merge species with the session
+//! materializer / loop_runtime / outcome_projection species with the session
 //! state borrowed per turn through `DispatchDeps` (Decision 2/4) -- the
 //! boundary, not the struct, is what this file holds.
 
@@ -25,6 +25,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::approval::{ApprovalSink, ApprovalState};
+use crate::contracts::loop_contract::{LoopOutcome, LoopRound};
+use crate::contracts::outcome::merge_outcomes;
+use crate::contracts::GATEWAY_SERVER_NAME;
 use crate::mcp::config::McpServerConfig;
 use crate::model::{TurnFailure, TurnOutcome, TurnPhase, TurnPhaseSink, TurnRecord, TurnRuntime};
 use crate::provider::keychain::KeychainStore;
@@ -32,16 +35,15 @@ use crate::provider::prompt::ResponseLocale;
 use crate::runtime::acp::adapter::{detect_adapter, AdapterSpec};
 use crate::runtime::acp::engine::{AcpEngine, AcpTurnInput};
 use crate::runtime::acp::wire::McpServer;
-use crate::runtime::gateway::server::{bind_gateway, serve_connection, GatewayCtx};
-use crate::session::loop_contract::{LoopOutcome, LoopRound};
+use crate::session::gateway::server::{bind_gateway, serve_connection, GatewayCtx};
 use crate::session::loop_runtime;
 use crate::session::materializer::DispatchDeps;
-use crate::session::outcome_merge::{merge_outcomes, turn_outcome_from_loop};
+use crate::session::outcome_projection::turn_outcome_from_loop;
 use crate::session::skills::SkillTurnState;
 use crate::skills::SkillPromptFragment;
 use crate::turn_window;
 
-use super::{now_epoch_ms, TimelineEntry, ACP_BRIDGE_BIN_ENV, GATEWAY_SERVER_NAME};
+use super::{now_epoch_ms, TimelineEntry, ACP_BRIDGE_BIN_ENV};
 
 /// The per-turn borrowed data inputs for [`super::Session::ask_with_phase`] (issue
 /// #378): the effective MCP servers, the keychain for secret env resolution,
@@ -85,6 +87,10 @@ pub struct TurnInputs<'a> {
     /// turn's data (the same "data passed in" posture as `skills`), keeping
     /// the session I/O-free for skill content.
     pub skills_root: &'a std::path::Path,
+    /// The plugins root (ADR-0161): the qualified-id arm of the same
+    /// resolution reads the install record here. Rides the turn's data with
+    /// `skills_root`.
+    pub plugins_root: &'a std::path::Path,
     /// The live-config handle (ADR-0122 Decision 1): the `create_skill`
     /// meta-tool's mint needs the config write (the stale-disabled-entry
     /// clear that lands a rebirth enabled) -- the one deliberate config
@@ -117,6 +123,7 @@ impl<'a> TurnInputs<'a> {
             user_invocations: &[],
             disabled_skills: &[],
             skills_root: std::path::Path::new(""),
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             cli_tools: &[],
             delegations: &[],
@@ -168,8 +175,8 @@ impl super::Session {
     }
 
     /// Whether the timeline already holds a recorded turn -- the auto-name
-    /// predicate (ADR-0089 Decision 4): source/skill lifecycle events do not
-    /// count as turns, so a session that loaded files or mounted skills
+    /// predicate (ADR-0089 Decision 4): source lifecycle events do not
+    /// count as turns, so a session that loaded files
     /// before its first question still auto-names on that first question.
     /// `pub(super)`: `record_turn` (the fallback namer, session/mod.rs)
     /// shares the one predicate.
@@ -502,6 +509,7 @@ impl super::Session {
                         invoked: skill_state.start_invoked,
                         disabled: inputs.disabled_skills,
                         root: inputs.skills_root,
+                        plugins_root: inputs.plugins_root,
                     };
                     // The creation channel's bundle (ADR-0122 Decision 1):
                     // the registry root + the live-config handle (the mint's
@@ -926,6 +934,7 @@ impl super::Session {
                 invoked: skill_state.start_invoked,
                 disabled: inputs.disabled_skills,
                 root: inputs.skills_root,
+                plugins_root: inputs.plugins_root,
             };
             // The creation channel's bundle (ADR-0122 Decision 1) -- the
             // same root + live-config pairing the built-in branch wires,
@@ -1109,7 +1118,7 @@ fn turn_start_invoked(
 ) -> Vec<String> {
     let mut invoked = session_fold.to_vec();
     for invocation in user_invocations {
-        crate::util::push_unique(&mut invoked, &invocation.name);
+        crate::util::push_unique(&mut invoked, &invocation.id);
     }
     invoked
 }

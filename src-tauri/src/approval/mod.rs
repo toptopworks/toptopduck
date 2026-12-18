@@ -36,11 +36,13 @@
 //!
 //! ACP `session/request_permission` (ADR-0081) is decided by a single
 //! [`classify`] call against an `auth_mode()` + `trust_list()` snapshot: an
-//! option the policy permits is selected, everything else is a reject the
-//! agent self-corrects from (ADR-0077). No interactive suspension rides ACP
-//! -- the card events the engine emits are best-effort notices of a raised +
-//! auto-decided permission; interactive confirmation is the app's own
-//! in-flow card.
+//! option the policy permits is selected immediately (`Allow`), while a
+//! [`Classification::NeedsApproval`] call parks on the same in-flow approval
+//! card via [`ApprovalState::park`] (ADR-0081 calibration, issue #1502). The
+//! engine's pump polls the parked slot without blocking its stream read and
+//! settles it through [`ApprovalState::settle_parked`] /
+//! [`ApprovalState::cancel_parked`] / [`ApprovalState::abandon_parked`]; the
+//! frontend's existing `respond_tool_approval` command answers it unchanged.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -577,6 +579,131 @@ impl ApprovalState {
         self.cv.notify_all();
     }
 
+    /// Install a non-blocking parked approval slot and emit the card's
+    /// `approval-request` (ADR-0081 calibration, issue #1502). Reuses the
+    /// same pending slot and [`Self::respond`] path as [`Self::gate`], so
+    /// the frontend's three-button card and `respond_tool_approval` command
+    /// answer a parked handshake unchanged. The returned [`ParkedApproval`]
+    /// carries the freshly minted UUID request id + the emitted body; the
+    /// caller polls [`Self::parked_state`] and settles via
+    /// [`Self::settle_parked`] / [`Self::cancel_parked`] /
+    /// [`Self::abandon_parked`].
+    ///
+    /// Returns [`ApprovalSlotBusy`] when another approval already owns the
+    /// single pending slot (a parked handshake never overwrites the first).
+    pub fn park(
+        &self,
+        mut body: ApprovalRequestBody,
+        sink: &dyn ApprovalSink,
+    ) -> Result<ParkedApproval, ApprovalSlotBusy> {
+        let request_id = uuid::Uuid::new_v4();
+        body.request_id = request_id.to_string();
+        {
+            let mut g = self.pending.lock().expect("pending lock poisoned");
+            if g.is_some() {
+                return Err(ApprovalSlotBusy);
+            }
+            // Same latch discipline as `gate`: clear stale latches before
+            // installing, never after (a cancel landing between install and
+            // clear would be lost). Only reached with an empty slot, so this
+            // cannot erase another gate's cancel signal.
+            self.interrupted.store(false, Ordering::SeqCst);
+            self.abandoned.store(false, Ordering::SeqCst);
+            *g = Some(Pending {
+                request_id,
+                call_id: None,
+                response: None,
+                param_values: Vec::new(),
+            });
+        }
+        sink.emit_request(&body);
+        Ok(ParkedApproval { request_id, body })
+    }
+
+    /// Poll a parked approval slot without taking it.
+    pub fn parked_state(&self, request_id: uuid::Uuid) -> ParkedState {
+        let g = self.pending.lock().expect("pending lock poisoned");
+        let Some(p) = g.as_ref() else {
+            return ParkedState::Interrupted;
+        };
+        if p.request_id != request_id {
+            return ParkedState::Interrupted;
+        }
+        // A durable answer beats an interrupt racing it (mirrors `gate`).
+        if let Some(resp) = p.response {
+            return ParkedState::Answered(resp);
+        }
+        if self.interrupted.load(Ordering::SeqCst) {
+            return ParkedState::Interrupted;
+        }
+        ParkedState::Pending
+    }
+
+    /// Take the parked slot matching `request_id`, then apply the answer:
+    /// emits `approval-resolved` with the actual response and escalates
+    /// `AlwaysAllow` into session trust (same [`Self::apply_response`] path
+    /// as the blocking gate). Returns `false` when the slot is already gone
+    /// (a settle racing a cancel / abandon) -- no second card event fires.
+    pub fn settle_parked(
+        &self,
+        request_id: uuid::Uuid,
+        key: &ToolKey,
+        body: &ApprovalRequestBody,
+        response: ApprovalResponse,
+        sink: &dyn ApprovalSink,
+    ) -> bool {
+        if self.take_parked_slot(request_id).is_none() {
+            return false;
+        }
+        self.apply_response(key, response, body, sink).is_ok()
+    }
+
+    /// Cancel a parked slot (user cancel / reset interrupt) with no answer:
+    /// emits `approval-resolved` as `Deny` (the blocking gate's cancel
+    /// semantics). Returns `false` when the slot is already gone.
+    pub fn cancel_parked(
+        &self,
+        request_id: uuid::Uuid,
+        body: &ApprovalRequestBody,
+        sink: &dyn ApprovalSink,
+    ) -> bool {
+        if self.take_parked_slot(request_id).is_none() {
+            return false;
+        }
+        sink.emit_resolved(body, ApprovalResponse::Deny);
+        true
+    }
+
+    /// Abandon a parked slot (upstream disconnect / EOF): emits
+    /// `approval-abandoned` -- nobody refused anything, so this is not a
+    /// denial (same terminal state as issue #1267). Returns `false` when the
+    /// slot is already gone.
+    pub fn abandon_parked(
+        &self,
+        request_id: uuid::Uuid,
+        body: &ApprovalRequestBody,
+        sink: &dyn ApprovalSink,
+    ) -> bool {
+        if self.take_parked_slot(request_id).is_none() {
+            return false;
+        }
+        sink.emit_abandoned(body);
+        true
+    }
+
+    /// Remove and return the pending slot only when it belongs to
+    /// `request_id` (a stale settle for a superseded/dead request is a no-op).
+    fn take_parked_slot(&self, request_id: uuid::Uuid) -> Option<Pending> {
+        let mut g = self.pending.lock().expect("pending lock poisoned");
+        let matches = g.as_ref().is_some_and(|p| p.request_id == request_id);
+        if !matches {
+            return None;
+        }
+        let taken = g.take();
+        self.cv.notify_all();
+        taken
+    }
+
     /// The parked gate's caller-side call id (issue #1267): `Some` only while
     /// a gate is suspended on a bridge-originated call (one carrying a call
     /// id). The fold layer aligns a terminal gateway echo against this before
@@ -863,6 +990,30 @@ pub enum RespondError {
     UnknownRequest,
     /// The pending request was already answered.
     AlreadyAnswered,
+}
+
+/// A parked (non-blocking) approval slot: the freshly minted UUID request id
+/// + the emitted card body. Returned by [`ApprovalState::park`].
+#[derive(Debug, Clone)]
+pub struct ParkedApproval {
+    pub request_id: uuid::Uuid,
+    pub body: ApprovalRequestBody,
+}
+
+/// [`ApprovalState::park`] could not install its pending slot because another
+/// approval is already parked (single-slot discipline, issue #1502).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalSlotBusy;
+
+/// State of a parked approval slot as observed by its owner's poll loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParkedState {
+    /// Still waiting on the user's answer.
+    Pending,
+    /// `respond_tool_approval` landed an answer; settle it.
+    Answered(ApprovalResponse),
+    /// Interrupted (reset/close) or the slot is gone; cancel it.
+    Interrupted,
 }
 
 /// Convenience alias for callers that hold the state behind an `Arc` (the
@@ -2012,5 +2163,128 @@ mod tests {
 
         writer.join().expect("writer");
         reader.join().expect("reader");
+    }
+
+    // --- parked (non-blocking) approval slots (issue #1502) ---------------
+
+    fn parked_body() -> ApprovalRequestBody {
+        ApprovalRequestBody {
+            request_id: "placeholder".into(),
+            server: "gemini-cli".into(),
+            tool: "bash ls".into(),
+            operation_kind: OperationKind::Execute,
+            summary: "bash ls".into(),
+            param_values: Vec::new(),
+            origin_agent: None,
+        }
+    }
+
+    #[test]
+    fn park_mints_uuid_emits_request_and_settle_escalates_trust() {
+        let state = ApprovalState::new();
+        let sink = RecordingSink::default();
+        let key = ToolKey::external("gemini-cli", "bash");
+        let parked = state.park(parked_body(), &sink).expect("slot free");
+        let recorded = sink.last_request().expect("request emitted");
+        assert_eq!(recorded.request_id, parked.request_id.to_string());
+        assert_eq!(state.parked_state(parked.request_id), ParkedState::Pending);
+        assert_eq!(sink.request_count(), 1);
+
+        state
+            .respond(parked.request_id, ApprovalResponse::AlwaysAllow)
+            .expect("respond ok");
+        assert_eq!(
+            state.parked_state(parked.request_id),
+            ParkedState::Answered(ApprovalResponse::AlwaysAllow)
+        );
+        assert!(state.settle_parked(
+            parked.request_id,
+            &key,
+            &recorded,
+            ApprovalResponse::AlwaysAllow,
+            &sink,
+        ));
+        assert!(
+            state.is_trusted(&key),
+            "AlwaysAllow escalates session trust"
+        );
+        assert_eq!(
+            sink.resolved.lock().unwrap().last().map(|(_, r)| *r),
+            Some(ApprovalResponse::AlwaysAllow)
+        );
+        assert_eq!(
+            state.parked_state(parked.request_id),
+            ParkedState::Interrupted,
+            "the slot is gone after settle"
+        );
+        assert!(
+            !state.settle_parked(
+                parked.request_id,
+                &key,
+                &recorded,
+                ApprovalResponse::AlwaysAllow,
+                &sink,
+            ),
+            "a second settle is a no-op"
+        );
+    }
+
+    #[test]
+    fn park_cancel_and_abandon_settle_distinct_terminal_states() {
+        let state = ApprovalState::new();
+        let sink = RecordingSink::default();
+        let parked = state.park(parked_body(), &sink).expect("slot free");
+        assert!(state.cancel_parked(parked.request_id, &parked.body, &sink));
+        let resolved = sink.resolved.lock().unwrap().clone();
+        assert_eq!(
+            resolved.last().map(|(_, r)| *r),
+            Some(ApprovalResponse::Deny),
+            "cancel settles resolved(Deny)"
+        );
+        assert_eq!(sink.abandoned_count(), 0);
+
+        let parked = state.park(parked_body(), &sink).expect("slot free again");
+        assert!(state.abandon_parked(parked.request_id, &parked.body, &sink));
+        assert_eq!(
+            sink.abandoned_count(),
+            1,
+            "abandon is its own terminal state"
+        );
+        assert_eq!(sink.resolved.lock().unwrap().len(), 1, "no Deny on abandon");
+        assert!(!state.abandon_parked(parked.request_id, &parked.body, &sink));
+    }
+
+    #[test]
+    fn park_refuses_to_overwrite_an_occupied_slot() {
+        let state = ApprovalState::new();
+        let sink = RecordingSink::default();
+        let first = state.park(parked_body(), &sink).expect("slot free");
+        assert_eq!(
+            state.park(parked_body(), &sink).unwrap_err(),
+            ApprovalSlotBusy
+        );
+        assert_eq!(
+            state.parked_state(first.request_id),
+            ParkedState::Pending,
+            "the first card stays valid"
+        );
+        assert_eq!(sink.request_count(), 1, "the busy park emits nothing");
+        state
+            .respond(first.request_id, ApprovalResponse::AllowOnce)
+            .expect("first still responds");
+    }
+
+    #[test]
+    fn reset_interrupts_a_parked_slot() {
+        let state = ApprovalState::new();
+        let sink = RecordingSink::default();
+        let parked = state.park(parked_body(), &sink).expect("slot free");
+        state.reset();
+        assert_eq!(
+            state.parked_state(parked.request_id),
+            ParkedState::Interrupted,
+            "reset wakes a parked handshake like the blocking gate"
+        );
+        assert!(state.cancel_parked(parked.request_id, &parked.body, &sink));
     }
 }

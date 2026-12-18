@@ -59,12 +59,21 @@ describe("skills registry pure projections", () => {
     expect(enabledRoster(listingOf([onSkill, offSkill]))).toEqual([onSkill]);
   });
 
-  it("stays an undefined index until an answer lands, then keys by spec name", () => {
+  it("stays an undefined index until an answer lands, then keys by runtime id", () => {
     expect(skillIndex(undefined)).toBeUndefined();
     const index = skillIndex(listingOf([onSkill, offSkill]));
     expect(index?.get("pdf-tools")).toBe(onSkill);
     expect(index?.get("vega-chart")).toBe(offSkill);
     expect(index?.get("nope")).toBeUndefined();
+  });
+
+  it("keys a plugin-shaped row by its qualified id, never the bare spec name", () => {
+    const pluginSkill = skillEntry("sql-coach", {
+      id: "data-tools:sql-coach",
+    });
+    const index = skillIndex(listingOf([pluginSkill]));
+    expect(index?.get("data-tools:sql-coach")).toBe(pluginSkill);
+    expect(index?.get("sql-coach")).toBeUndefined();
   });
 });
 
@@ -115,7 +124,7 @@ describe("useSkillsRegistry", () => {
     await waitFor(() => expect(result.current.listing).toBeDefined());
     act(() => {
       result.current.setSkillEnabledMutation.mutate({
-        name: "pdf-tools",
+        id: "pdf-tools",
         enabled: false,
       });
     });
@@ -135,7 +144,7 @@ describe("useSkillsRegistry", () => {
     await waitFor(() => expect(result.current.listing).toBeDefined());
     act(() => {
       result.current.setSkillEnabledMutation.mutate({
-        name: "pdf-tools",
+        id: "pdf-tools",
         enabled: false,
       });
     });

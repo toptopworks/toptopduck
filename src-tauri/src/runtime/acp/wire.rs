@@ -233,7 +233,7 @@ pub struct PromptParams {
 }
 
 /// `session/prompt` result. `stop_reason` is the agent's terminal verdict on
-/// this turn; the engine maps it onto [`crate::session::loop_contract::Termination`].
+/// this turn; the engine maps it onto [`crate::contracts::loop_contract::Termination`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptResult {
@@ -451,10 +451,9 @@ impl ToolKind {
 
 /// `session/request_permission` params. The agent asks the client to authorize a
 /// tool call. ADR-0081 maps this to the gateway policy via
-/// [`crate::approval::classify`]: the engine selects an auto-permitted
-/// option, or fail-fasts (rejects / cancels) when none is selectable -- ACP
-/// carries no interactive confirmation channel (that path is the MCP-side
-/// approval card, ADR-0080).
+/// [`crate::approval::classify`]: an auto-permitted option is selected
+/// immediately; a `NeedsApproval` call parks on the in-flow approval card
+/// (ADR-0081 calibration, issue #1502).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestPermissionParams {
@@ -470,12 +469,17 @@ pub struct RequestPermissionResult {
 }
 
 /// The tool-call descriptor a permission request carries. A subset of the full
-/// [`SessionUpdate::ToolCall`] shape -- only the fields the engine reads
-/// (title + kind + id) to derive a [`crate::approval::ToolKey`].
+/// [`SessionUpdate::ToolCall`] shape -- the fields the engine reads to derive a
+/// [`crate::approval::ToolKey`] + the card body. `name` is the ACP adapter's
+/// extension carrying the stable tool name (opencode sends it alongside a
+/// human/argument-shaped `title`); a missing `name` falls back to `title` /
+/// `tool_call_id` (issue #1502).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionToolCall {
     pub tool_call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,8 +512,9 @@ impl PermissionOptionKind {
     }
 }
 
-/// The client's answer to a permission request. Either the user (here: the
-/// gateway policy) selected an option, or the turn was cancelled.
+/// The client's answer to a permission request. Either an option was
+/// selected (the gateway policy auto-allows, or the user answered the parked
+/// card), or the turn was cancelled.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "type",
@@ -520,8 +525,8 @@ pub enum RequestPermissionOutcome {
     /// The turn was cancelled before an answer (the engine sends this on
     /// cancel / close).
     Cancelled,
-    /// An option was selected (the engine picks an auto-allowed option, or a
-    /// reject option on fail-fast).
+    /// An option was selected (the engine picks an auto-allowed option, or
+    /// the option matching the user's card answer).
     Selected { option_id: String },
 }
 
@@ -662,7 +667,7 @@ impl ToolCallContent {
                 }
             }
         }
-        crate::session::loop_contract::truncate_trace_excerpt(&buf, max)
+        crate::contracts::loop_contract::truncate_trace_excerpt(&buf, max)
     }
 }
 

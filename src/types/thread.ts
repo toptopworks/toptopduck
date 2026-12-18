@@ -6,7 +6,7 @@
 import type { OperationKind } from "./approval";
 import type { DatasetDescriptor } from "./dataset";
 import type { SourceLifecycleEvent } from "./lifecycle";
-import type { SkillLifecycleEvent, SkillLifecycleActor, SkillProvenance } from "./skills";
+import type { SkillLifecycleActor, SkillProvenance } from "./skills";
 
 // Which kind of textual response a turn produced (ADR-0009 textual branch,
 // evolved by ADR-0077/0081): a plain agent answer (the tool-calling
@@ -355,7 +355,9 @@ export interface TurnArtifact {
 // once at the call site, pinned at invocation-time bytes. Mirrors the Rust
 // model::SkillInvocation. Consumption rides #984.
 export interface SkillInvocation {
-  name: string;
+  // The skill's runtime id (ADR-0161 Decision 5); old records' `name` keys
+  // are read through the backend's serde alias.
+  id: string;
   body: string;
   // The one-enum-one-alias mirror (the Rust side reuses
   // model::SkillLifecycleActor for both roles): a future variant added to
@@ -374,23 +376,32 @@ export interface SkillInvocation {
 // A workspace shared dataset's attach record (ADR-0141 D9): the attach name
 // SQL references, the manifest entry's own name (may diverge under
 // de-conflict), and the fingerprint at attach time. Crosses IPC but renders
-// no thread row -- the same no-row posture as the skill events.
+// no thread row -- the same no-row posture as Discard.
 export interface SharedAttachEvent {
   reference_name: string;
   entry_name: string;
   fingerprint: string;
 }
 
+// A user result-discard event (ADR-0163 D3/D8): the discarded result's
+// reference name and its display label at discard time. Crosses IPC but renders
+// no thread row -- the same no-row posture as SharedAttach.
+export interface DiscardEvent {
+  reference_name: string;
+  display_name: string;
+}
+
 // One entry of the unified conversation timeline (ADR-0040/0086): a Turn
-// (question + outcome), a source lifecycle event, a skill lifecycle event,
-// OR a shared-dataset attach event. Adjacently-tagged (`{entry, data}`) so
+// (question + outcome), a source lifecycle event, a shared-dataset attach
+// event, or a result-discard event. Adjacently-tagged (`{entry, data}`) so
 // the frontend narrows on `entry`. Mirrors the Rust ThreadEntry; the
 // conversation() command returns ThreadEntry[]. Only the Turn variant
-// enters the LLM window -- the backend filters source + skill events out
-// before assembly. The SharedAttach variant renders no row either
-// (recipe-round-trip only; consumers narrow positively and skip it).
+// enters the LLM window -- the backend filters source events out before
+// assembly. The SharedAttach variant renders no row either
+// (recipe-round-trip only; consumers narrow positively and skip it). The
+// Discard variant has the same no-row posture.
 export type ThreadEntry =
   | { entry: "Turn"; data: TurnRecord }
   | { entry: "Source"; data: SourceLifecycleEvent }
-  | { entry: "Skill"; data: SkillLifecycleEvent }
-  | { entry: "SharedAttach"; data: SharedAttachEvent };
+  | { entry: "SharedAttach"; data: SharedAttachEvent }
+  | { entry: "Discard"; data: DiscardEvent };

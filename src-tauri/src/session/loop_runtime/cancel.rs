@@ -29,7 +29,7 @@ use rig_agent::agent::{
 use rig_agent::agent::CompletionCallEvent as CompletionCall;
 
 use crate::cancel::CancelToken;
-use crate::session::progress::ProgressClock;
+use crate::contracts::progress::ProgressClock;
 
 use super::adapter::SharedTurnState;
 

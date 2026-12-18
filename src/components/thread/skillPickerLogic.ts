@@ -83,16 +83,17 @@ export function clampHighlight(
   return Math.min(count - 1, Math.max(0, index + delta));
 }
 
-/** The name-or-description filter: the per-field OR over `name` and
- *  `description` stays here, while the match itself is the shared search
+/** The id-or-description filter: the per-field OR over the runtime `id`
+ *  and `description` stays here, while the match itself is the shared search
  *  matcher the mount list's search box also rides -- the two surfaces agree
- *  on what a query selects by construction (ADR-0112 Decision 5). */
-export function filterSkills<T extends { name: string; description: string }>(
+ *  on what a query selects by construction (ADR-0112 Decision 5). A plugin
+ *  skill's qualified id also matches its bare spec name as a substring. */
+export function filterSkills<T extends { id: string; description: string }>(
   skills: readonly T[],
   query: string,
 ): T[] {
   const matches = searchMatcher(query);
-  return skills.filter((s) => matches(s.name) || matches(s.description));
+  return skills.filter((s) => matches(s.id) || matches(s.description));
 }
 
 function charFor(mode: SkillPickerMode): string {
@@ -104,6 +105,6 @@ function charFor(mode: SkillPickerMode): string {
  *  in the textarea (the combobox pattern), so the id shape is contract --
  *  shared by the panel that renders the rows and the bar that names the
  *  active one. */
-export function skillPickerOptionId(panelId: string, index: number): string {
+export function pickerOptionId(panelId: string, index: number): string {
   return `${panelId}-option-${index}`;
 }

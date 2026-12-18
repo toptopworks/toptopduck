@@ -652,6 +652,7 @@ mod real_tests {
                 reference_name: "data".to_string(),
                 display_name: "data".to_string(),
                 reason: StaleReason::Deleted,
+                at_seq: None,
             },
         );
         assert!(
@@ -721,6 +722,7 @@ mod real_tests {
                 reference_name: "data".to_string(),
                 display_name: "data".to_string(),
                 reason: StaleReason::Deleted,
+                at_seq: None,
             },
         );
         assert!(

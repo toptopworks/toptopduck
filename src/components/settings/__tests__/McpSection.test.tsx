@@ -9,8 +9,9 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { McpSection } from "../McpSection";
 import { upsertMirror } from "../mcp-mirror";
 import { chooseOption, openSelect } from "./helpers";
-import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, probeMcpServer, upsertMcpServer } from "../../../api";
+import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, setMcpServerHeaderSecret, setMcpServerSecret, upsertMcpServer } from "../../../api";
 import type { AppConfig } from "../../../types/app-config";
+import type { PluginListing } from "../../../types/plugins";
 import type {
   DiscoveredServer,
   McpServerConfig,
@@ -24,6 +25,9 @@ vi.mock("../../../api", () => ({
   clearMcpServerSecret: vi.fn(),
   clearMcpServerHeaderSecret: vi.fn(),
   discoverMcpServers: vi.fn(),
+  // The pane reads the plugin listing to annotate plugin-installed servers
+  // (#1757); an empty listing leaves every row unannotated.
+  listPlugins: vi.fn(async () => ({ plugins: [], error: null })),
   probeMcpServer: vi.fn(),
   upsertMcpServer: vi.fn(),
   setMcpServerSecret: vi.fn(),
@@ -55,6 +59,45 @@ function makeProbeResult(overrides: Partial<McpProbeResult> = {}): McpProbeResul
 function makeAppConfig(servers: McpServerConfig[]): AppConfig {
   return baseAppConfig({ mcp_servers: { servers } });
 }
+
+/** A listing whose one plugin owns `srv-1` under the display name "Data
+ *  Tools": the #1757 ownership annotation the MCP rows read. */
+function ownedListing(): PluginListing {
+  return {
+    plugins: [
+      {
+        plugin: {
+          id: "p",
+          slug: "data-tools",
+          display_name: "Data Tools",
+          source: { kind: "local", data: "/tmp/x" },
+          version: "0.1.0",
+          active_version: "0.1.0",
+          components: {
+            skills: [],
+            mcp_servers: [
+              {
+                declared_name: "github",
+                server_id: "srv-1",
+                declaration: null,
+                resolved: null,
+              },
+            ],
+          },
+          enabled: true,
+          content_digest: "",
+          previous: null,
+        },
+        anomaly: null,
+      },
+    ],
+    error: null,
+  };
+}
+
+// The lock reason the greyed Edit / Delete carry on hover (#1785).
+const MANAGED_HINT =
+  "Installed by a plugin; manage it from the Plugins page.";
 
 // Empty-catalog English IntlProvider + QueryClient (retry: false) +
 // TooltipProvider (mirrors App ancestor — McpServerRow now uses Tooltip).
@@ -120,6 +163,302 @@ describe("upsertMirror (#659)", () => {
 describe("McpSection (issue #387)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
+  });
+
+  it("badges a plugin-installed server with the shared plugin chip (#1757)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+            enabled: true,
+            content_digest: "",
+            previous: null,
+          },
+          anomaly: null,
+        },
+      ],
+      error: null,
+    });
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+  });
+
+  it("locks edit and delete for a plugin-owned server (#1761)", async () => {
+    // Ownership consistency (ADR-0161 Decision 6): the plugin page is the only
+    // place that may replace an owned server; the MCP pane keeps the enable
+    // switch but not the edit / delete paths.
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+            enabled: true,
+            content_digest: "",
+            previous: null,
+          },
+          anomaly: null,
+        },
+      ],
+      error: null,
+    });
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+    // The locked Edit / Delete ride the #1015 hoverable-inert posture: the
+    // guidance tooltip keeps them hoverable, so the lock reads aria-disabled.
+    expect(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByRole("button", { name: "Delete server My Server" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByRole("switch", { name: "Toggle server My Server" }),
+    ).not.toBeDisabled();
+    // The collapsed row face stays clean: name, ownership chip, transport.
+    expect(screen.getByTestId("mcp-server-row-srv-1")).toHaveTextContent(
+      /^My ServerPluginstdio · \/bin\/mcp-server$/,
+    );
+    // The lock reason rides the hoverable-inert tooltip (#1015 posture):
+    // Radix opens on pointermove, delayDuration is 0 under the provider.
+    fireEvent.pointerMove(
+      screen.getByRole("button", { name: "Delete server My Server" }),
+      { pointerType: "mouse" },
+    );
+    expect(await screen.findByText(MANAGED_HINT)).toBeInTheDocument();
+  });
+
+  it("edits a plugin-owned server's credentials without touching its config (#1781)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+            enabled: true,
+            content_digest: "",
+            previous: null,
+          },
+          anomaly: null,
+        },
+      ],
+      error: null,
+    });
+    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
+    const onCommit = vi.fn();
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([
+          makeServer({ id: "srv-1", keychain_env_keys: ["API_KEY"] }),
+        ])}
+        onCommit={onCommit}
+      />,
+    );
+
+    await screen.findByText("Plugin");
+    // A stored credential slot re-enables the edit path, in credentials mode.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    );
+    expect(await screen.findByText("Edit stored credentials")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Variable value (row 1)"), {
+      target: { value: "sk-new" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() =>
+      expect(setMcpServerSecret).toHaveBeenCalledWith(
+        "srv-1",
+        "API_KEY",
+        "sk-new",
+      ),
+    );
+    // The plugin record stays the config authority: no upsert, no commit.
+    expect(upsertMcpServer).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("keeps a plugin-owned remote server locked while only its dormant env face holds credentials (#1781)", async () => {
+    // The editable face follows the transport: a remote row's env face is
+    // dormant (#901), so it alone must not open the credential editor.
+    vi.mocked(listPlugins).mockResolvedValue(ownedListing());
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([
+          makeServer({
+            transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+            keychain_env_keys: ["LEGACY_TOKEN"],
+          }),
+        ])}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Plugin")).toBeInTheDocument();
+    // Locked = the #1015 hoverable-inert posture (aria-disabled), since the
+    // grey Edit explains itself on hover.
+    const edit = screen.getByRole("button", { name: "Edit server My Server" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    fireEvent.pointerMove(edit, { pointerType: "mouse" });
+    expect(await screen.findByText(MANAGED_HINT)).toBeInTheDocument();
+  });
+
+  it("edits a plugin-owned remote server's header credentials without touching its config (#1781)", async () => {
+    vi.mocked(listPlugins).mockResolvedValue(ownedListing());
+    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
+    const onCommit = vi.fn();
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([
+          makeServer({
+            transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+            keychain_env_keys: ["LEGACY_TOKEN"],
+            keychain_header_keys: ["Authorization"],
+          }),
+        ])}
+        onCommit={onCommit}
+      />,
+    );
+    await screen.findByText("Plugin");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit server My Server" }),
+    );
+    expect(await screen.findByText("Edit stored credentials")).toBeInTheDocument();
+    // Only the header face is on screen; the dormant env face never shows.
+    expect(screen.getByText("Stored request-header credentials")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Stored environment credentials"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("URL")).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Header value (row 1)"), {
+      target: { value: "Bearer new" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() =>
+      expect(setMcpServerHeaderSecret).toHaveBeenCalledWith(
+        "srv-1",
+        "Authorization",
+        "Bearer new",
+      ),
+    );
+    // The dormant env credential never writes; the config never commits.
+    expect(setMcpServerSecret).not.toHaveBeenCalled();
+    expect(upsertMcpServer).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("shows a plugin-owned server as dormant while the owning plugin is off (#1758)", async () => {
+    // ADR-0161 Decision 13: the plugin master switch is absolute -- the row
+    // shows the effective state and the component switch is locked, while the
+    // component's own config flag stays untouched underneath.
+    vi.mocked(listPlugins).mockResolvedValue({
+      plugins: [
+        {
+          plugin: {
+            id: "p",
+            slug: "data-tools",
+            display_name: "Data Tools",
+            source: { kind: "local", data: "/tmp/x" },
+            version: "0.1.0",
+            active_version: "0.1.0",
+            components: {
+              skills: [],
+              mcp_servers: [
+                {
+                  declared_name: "github",
+                  server_id: "srv-1",
+                  declaration: null,
+                  resolved: null,
+                },
+              ],
+            },
+            enabled: false,
+            content_digest: "",
+            previous: null,
+          },
+          anomaly: null,
+        },
+      ],
+      error: null,
+    });
+    renderWithProviders(
+      <McpSection
+        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
+        onCommit={vi.fn()}
+      />,
+    );
+    // Plugin ownership reads first, then the dormant state it implies.
+    const pluginChip = await screen.findByText("Plugin");
+    const disabledChip = screen.getByText("Disabled");
+    const order = pluginChip.compareDocumentPosition(disabledChip);
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: "Toggle server My Server" }),
+    ).toBeDisabled();
+    // A dormant server has nothing to probe: Test gates with the switch.
+    expect(
+      screen.getByRole("button", { name: "Test server My Server" }),
+    ).toBeDisabled();
   });
 
   it("renders the empty state when no servers are configured", () => {
@@ -141,6 +480,48 @@ describe("McpSection (issue #387)", () => {
     expect(screen.getByText("GitHub MCP")).toBeInTheDocument();
     // Transport type + command on the second line, separated by "·".
     expect(screen.getByText(/stdio.*\/bin\/mcp-server/)).toBeInTheDocument();
+  });
+
+  it("shows the stdio command's args on the row face", () => {
+    const server = makeServer({
+      id: "srv-1",
+      transport: {
+        type: "stdio",
+        command: "npx",
+        args: ["-y", "firebase-tools", "mcp"],
+      },
+    });
+    renderWithProviders(
+      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
+    );
+
+    // The bare command alone ("npx") doesn't identify the server.
+    const subline = screen.getByText("stdio · npx -y firebase-tools mcp");
+    // The native title recovers the full line once truncation clips it.
+    expect(subline).toHaveAttribute(
+      "title",
+      "stdio · npx -y firebase-tools mcp",
+    );
+  });
+
+  it("keeps the url row's joined subline with its truncation title (#1797)", () => {
+    const server = makeServer({
+      id: "srv-1",
+      transport: {
+        type: "http",
+        url: "https://example.com/mcp",
+        headers: {},
+      },
+    });
+    renderWithProviders(
+      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
+    );
+
+    const subline = screen.getByText("http · https://example.com/mcp");
+    expect(subline).toHaveAttribute(
+      "title",
+      "http · https://example.com/mcp",
+    );
   });
 
   it("filters servers through the status select", () => {

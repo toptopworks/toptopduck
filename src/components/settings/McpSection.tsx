@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
@@ -21,10 +22,12 @@ import type {
 import {
   clearMcpServerSecret,
   clearMcpServerHeaderSecret,
+  listPlugins,
   probeMcpServer,
   upsertMcpServer,
 } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
+import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { cn } from "../../lib/utils";
 import {
   AlertDialog,
@@ -90,6 +93,8 @@ type DeleteTarget = {
 type FormTarget = {
   server: McpServerConfig;
   isEdit: boolean;
+  /** Plugin-owned server (#1781): config read-only, credentials editable. */
+  isCredentialsOnly?: boolean;
 };
 
 export function McpSection({
@@ -118,6 +123,34 @@ export function McpSection({
   const [importEpoch, setImportEpoch] = useState(0);
 
   const servers = appConfig.mcp_servers.servers;
+  // Plugin ownership annotation (ADR-0161 Decision 6, #1757): the owner lives
+  // in the plugin record's component list, never on McpServerConfig. The
+  // listing shares its cache with the plugins pane, so an install refreshes
+  // both. A listing failure leaves rows unannotated (their config still shows).
+  const { data: pluginListing } = useQuery({
+    queryKey: PLUGINS_QUERY_KEY,
+    queryFn: listPlugins,
+  });
+  // The owning plugin per server, with its master switch (ADR-0161 Decision
+  // 13): a server owned by a disabled plugin is dormant regardless of its own
+  // config flag -- the backend drops it from the turn's effective set, and the
+  // row shows the effective state with the component switch locked (its own
+  // state is preserved and returns when the plugin is re-enabled).
+  const owners = useMemo(() => {
+    const map = new Map<
+      string,
+      { displayName: string; pluginEnabled: boolean }
+    >();
+    for (const entry of pluginListing?.plugins ?? []) {
+      for (const server of entry.plugin.components.mcp_servers) {
+        map.set(server.server_id, {
+          displayName: entry.plugin.display_name,
+          pluginEnabled: entry.plugin.enabled,
+        });
+      }
+    }
+    return map;
+  }, [pluginListing]);
   const existingNames = useMemo(
     () => new Set(servers.map((s) => s.display_name)),
     [servers],
@@ -160,8 +193,8 @@ export function McpSection({
     });
   }
 
-  function handleEdit(server: McpServerConfig) {
-    setFormTarget({ server, isEdit: true });
+  function handleEdit(server: McpServerConfig, isCredentialsOnly: boolean) {
+    setFormTarget({ server, isEdit: true, isCredentialsOnly });
   }
 
   /** ADR-0106: the row-level enable toggle. One field edit over the SAME
@@ -182,10 +215,11 @@ export function McpSection({
     });
   }
 
-  /** Called by the form after upsert + secrets + probe complete. Syncs the
-   *  finalized config into React state, stores the probe result, and returns
-   *  to the list. Handles both onCommit rejection and resolve-to-error so
-   *  no failure path is silently swallowed (C3). */
+  /** Called by the form after its save — an upsert on a full save, none on
+   *  a credentials-only one — plus secrets and probe. Stores the probe
+   *  result and returns to the list; a full save also syncs the finalized
+   *  config into React state, handling both onCommit rejection and
+   *  resolve-to-error so no failure path is silently swallowed (C3). */
   async function handleFormSaved(
     finalized: McpServerConfig,
     probeResult: McpProbeResult,
@@ -197,15 +231,20 @@ export function McpSection({
     if (probeResult.connected) {
       setExpandedRows((prev) => new Set(prev).add(finalized.id));
     }
-    // Sync the finalized config into React state so the list shows the
-    // new/updated entry immediately. Both rejection and resolve-to-error
-    // are surfaced so the user knows the commit failed (C3). The mirror
-    // upserts in place — an edited row keeps its position (#659).
-    await runCommit(() =>
-      onCommit((cfg) =>
-        withMcpServers(cfg, upsertMirror(cfg.mcp_servers.servers, finalized)),
-      ),
-    );
+    // A credentials-only save (#1781) changed nothing in the config entry:
+    // the keychain write and the probe are the whole write. Committing the
+    // config back would only add a no-op file write.
+    if (formTarget?.isCredentialsOnly !== true) {
+      // Sync the finalized config into React state so the list shows the
+      // new/updated entry immediately. Both rejection and resolve-to-error
+      // are surfaced so the user knows the commit failed (C3). The mirror
+      // upserts in place — an edited row keeps its position (#659).
+      await runCommit(() =>
+        onCommit((cfg) =>
+          withMcpServers(cfg, upsertMirror(cfg.mcp_servers.servers, finalized)),
+        ),
+      );
+    }
     setFormTarget(null);
   }
 
@@ -352,6 +391,7 @@ export function McpSection({
           key={formTarget.server.id || "new"}
           initialServer={formTarget.server}
           isEdit={formTarget.isEdit}
+          isCredentialsOnly={formTarget.isCredentialsOnly}
           onSaved={(finalized, probeResult) =>
             void handleFormSaved(finalized, probeResult)}
           onCancel={() => setFormTarget(null)}
@@ -441,26 +481,31 @@ export function McpSection({
             />
           </div>
         ) : (
-          filteredServers.map((server) => (
-            <McpServerRow
-              key={server.id}
-              server={server}
-              probeState={probeStates[server.id] ?? { kind: "idle" }}
-              expanded={expandedRows.has(server.id)}
-              toggling={togglingId === server.id}
-              onToggleRow={() => toggleRow(server.id)}
-              onToggleEnabled={(next) => void handleToggleEnabled(server, next)}
-              onProbe={() => void handleProbe(server)}
-              onEdit={() => handleEdit(server)}
-              onDelete={() =>
-                setDeleteTarget({
-                  id: server.id,
-                  displayName: server.display_name,
-                  keychainEnvKeys: server.keychain_env_keys,
-                  keychainHeaderKeys: server.keychain_header_keys,
-                })}
-            />
-          ))
+          filteredServers.map((server) => {
+            const owner = owners.get(server.id);
+            return (
+              <McpServerRow
+                key={server.id}
+                server={server}
+                owner={owner?.displayName}
+                ownerDisabled={owner?.pluginEnabled === false}
+                probeState={probeStates[server.id] ?? { kind: "idle" }}
+                expanded={expandedRows.has(server.id)}
+                toggling={togglingId === server.id}
+                onToggleRow={() => toggleRow(server.id)}
+                onToggleEnabled={(next) => void handleToggleEnabled(server, next)}
+                onProbe={() => void handleProbe(server)}
+                onEdit={() => handleEdit(server, owner !== undefined)}
+                onDelete={() =>
+                  setDeleteTarget({
+                    id: server.id,
+                    displayName: server.display_name,
+                    keychainEnvKeys: server.keychain_env_keys,
+                    keychainHeaderKeys: server.keychain_header_keys,
+                  })}
+              />
+            );
+          })
         )}
       </SettingsCard>
 
@@ -539,6 +584,12 @@ export function McpSection({
 
 type McpServerRowProps = {
   server: McpServerConfig;
+  /** The owning plugin's display name, when a plugin installed this server. */
+  owner?: string;
+  /** The owning plugin's master switch is off (ADR-0161 Decision 13): the
+   *  server is dormant regardless of its own flag; the switch shows the
+   *  effective state and is locked. */
+  ownerDisabled: boolean;
   probeState: ProbeState;
   expanded: boolean;
   /** The row's enable-toggle write is in flight (ADR-0106): the switch is
@@ -556,6 +607,8 @@ type McpServerRowProps = {
 
 function McpServerRow({
   server,
+  owner,
+  ownerDisabled,
   probeState,
   expanded,
   toggling,
@@ -566,6 +619,33 @@ function McpServerRow({
   onDelete,
 }: McpServerRowProps) {
   const intl = useIntl();
+  // The effective state: the plugin master switch is absolute, so a component
+  // enabled on its own still reads dormant while its plugin is off.
+  const effectiveEnabled = server.enabled && !ownerDisabled;
+  // A plugin-owned server's config is the plugin record's; only its declared
+  // credential rows can be edited (#1781), and only when it has any. The
+  // editable face follows the transport, matching the form's env / header
+  // editor split: a remote row's env face is dormant, not editable.
+  const hasCredentials =
+    server.transport.type === "stdio"
+      ? server.keychain_env_keys.length > 0
+      : server.keychain_header_keys.length > 0;
+  const canEdit = owner === undefined || hasCredentials;
+  // One read feeds the two disabled-button tooltips: a plugin-owned row's grey
+  // Edit / Delete answers itself on hover (the #1015 hoverable-inert posture),
+  // replacing the explanation the row face used to carry permanently.
+  const managedHint = intl.formatMessage({
+    id: "settings.mcp.pluginManagedHint",
+    defaultMessage: "Installed by a plugin; manage it from the Plugins page.",
+  });
+  // The row's second line: transport kind + endpoint. A stdio command carries
+  // its args (the bare `npx` alone doesn't identify the server), and the whole
+  // line rides the native title so a truncation still recovers on hover.
+  const transportLine =
+    "url" in server.transport
+      ? server.transport.url
+      : [server.transport.command, ...server.transport.args].join(" ");
+  const subline = `${server.transport.type} · ${transportLine}`;
   return (
     <div
       data-testid={`mcp-server-row-${server.id}`}
@@ -586,13 +666,22 @@ function McpServerRow({
               className={cn(
                 "text-sm font-medium truncate",
                 // A disabled server is dormant (ADR-0106): the quieted name
-                // keeps the row's state legible at a glance.
-                !server.enabled && "text-muted-foreground",
+                // keeps the row's state legible at a glance. A plugin-disabled
+                // server is dormant even when its own flag is on.
+                !effectiveEnabled && "text-muted-foreground",
               )}
             >
               {server.display_name}
             </span>
-            {!server.enabled && (
+            {owner !== undefined && (
+              <NameBadge>
+                <FormattedMessage
+                  id="common.plugin"
+                  defaultMessage="Plugin"
+                />
+              </NameBadge>
+            )}
+            {!effectiveEnabled && (
               <NameBadge>
                 <FormattedMessage id="common.disabled" defaultMessage="Disabled" />
               </NameBadge>
@@ -609,12 +698,11 @@ function McpServerRow({
               </NameBadge>
             )}
           </div>
-          <div className="text-muted-foreground mt-1 truncate text-xs">
-            {server.transport.type}
-            {" · "}
-            {"url" in server.transport
-              ? server.transport.url
-              : server.transport.command}
+          <div
+            className="text-muted-foreground mt-1 truncate text-xs"
+            title={subline}
+          >
+            {subline}
           </div>
         </div>
 
@@ -625,8 +713,8 @@ function McpServerRow({
            * native switch semantics carry the state, no tooltip wrapper). */}
           <Switch
             className="mr-1.5"
-            checked={server.enabled}
-            disabled={toggling}
+            checked={effectiveEnabled}
+            disabled={toggling || ownerDisabled}
             onCheckedChange={onToggleEnabled}
             aria-label={intl.formatMessage(
               {
@@ -638,7 +726,9 @@ function McpServerRow({
           />
 
           <RowActionButton
-            disabled={toggling || probeState.kind === "testing"}
+            disabled={
+              toggling || ownerDisabled || probeState.kind === "testing"
+            }
             spinning={probeState.kind === "testing"}
             label={intl.formatMessage(
               {
@@ -652,7 +742,8 @@ function McpServerRow({
           />
 
           <RowActionButton
-            disabled={toggling}
+            disabled={toggling || !canEdit}
+            tooltip={!canEdit ? managedHint : undefined}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.editLabel",
@@ -666,7 +757,8 @@ function McpServerRow({
 
           <RowActionButton
             destructive
-            disabled={toggling}
+            disabled={toggling || owner !== undefined}
+            tooltip={owner !== undefined ? managedHint : undefined}
             label={intl.formatMessage(
               {
                 id: "settings.mcp.deleteLabel",

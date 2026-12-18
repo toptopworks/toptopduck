@@ -36,8 +36,7 @@ pub(crate) const META_LIST_SERVERS: &str = "mcp_list_servers";
 /// The `mcp_search_tools` tool name: catalog query returning tool cards.
 pub(crate) const META_SEARCH_TOOLS: &str = "mcp_search_tools";
 
-/// The `mcp_invoke` tool name: dispatch a backend tool call by handle.
-pub(crate) const META_INVOKE: &str = "mcp_invoke";
+use crate::contracts::naming::META_INVOKE;
 
 /// The maximum number of tool cards one `mcp_search_tools` call returns
 /// (ADR-0105 Decision 3: top-K = 10, the response advises narrowing the
@@ -311,7 +310,7 @@ pub(crate) fn resolve_meta_call<'a>(mcp: &McpAggregator, call: &'a ToolUse) -> M
         // name the surface never advertised. The guard matches EMITTED names
         // only -- the resolved fall-through above is the one path that may
         // carry a namespaced name past this arm.
-        _ if super::aggregator::is_namespaced(&call.name) => {
+        _ if crate::contracts::naming::is_namespaced(&call.name) => {
             MetaDispatch::Refused(direct_handle_failure(&call.name))
         }
         _ => MetaDispatch::Fallthrough(call),

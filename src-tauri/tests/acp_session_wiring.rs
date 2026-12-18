@@ -25,7 +25,8 @@ use toptopduck_lib::cli_tools::config::{
 };
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::model::{SkillLifecycleActor, SkillProvenance, TurnPhase};
-use toptopduck_lib::persistence::recipe::{RecipeEntry, RuntimeKind};
+use toptopduck_lib::persistence::recipe::{RecipeTurn, RuntimeKind};
+use toptopduck_lib::persistence::transcript::TranscriptEntry;
 use toptopduck_lib::runtime::acp::adapter::{AdapterId, AdapterSpec};
 use toptopduck_lib::skills::{resolve_prompt_fragments, SkillPromptFragment};
 use toptopduck_lib::util::sha256_hex;
@@ -33,6 +34,19 @@ use toptopduck_lib::{
     ApprovalRequestBody, ApprovalResponse, ApprovalSink, ApprovalState, Session, TurnFailure,
     TurnInputs, TurnOutcome,
 };
+
+/// Last persisted turn row from the session's transcript projection (ADR-0163).
+fn last_persisted_turn(session: &Session) -> RecipeTurn {
+    session
+        .build_transcript()
+        .iter()
+        .rev()
+        .find_map(|line| match &line.entry {
+            TranscriptEntry::Turn(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("at least one turn in the transcript")
+}
 
 /// The fake-CLI adapter: the fixture binary (named `acp-fake-cli`) driven with
 /// no argv prefix -- it reads its scenario from `ACP_FAKE_SCENARIO`. A bespoke
@@ -235,6 +249,7 @@ fn a_connect_phase_token_fire_bounds_the_external_turn_with_a_hung_server() {
             keychain: &keychain,
             skills: &[],
             skills_root: std::path::Path::new(""),
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -319,16 +334,7 @@ fn external_gateway_renamed_call_settles_to_one_authoritative_row() {
         }
         other => panic!("gateway_rename must complete Textual, got {other:?}"),
     }
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     let rows: Vec<_> = last_turn
         .trace
         .iter()
@@ -433,6 +439,7 @@ fn external_cli_tool_call_routes_through_the_gateway() {
         keychain: &keychain,
         skills: &[],
         skills_root: std::path::Path::new(""),
+        plugins_root: std::path::Path::new(""),
         live_config: None,
         user_invocations: &[],
         disabled_skills: &[],
@@ -483,16 +490,7 @@ fn external_cli_tool_call_routes_through_the_gateway() {
     // and the merge de-duplicates them at the wiring level -- a wiring
     // regression in the merge's echo accounting would persist two
     // rows for one call and fail this count.
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     let cli_rows: Vec<_> = last_turn
         .trace
         .iter()
@@ -564,6 +562,7 @@ fn run_turn_success_arc_names_grants_and_mirrors_back() {
         live,
         mcp_servers: Vec::new(),
         skills_root: cfg_dir.path().join("skills"),
+        plugins_root: cfg_dir.path().join("plugins"),
         agents_root: cfg_dir.path().join("agents"),
     };
 
@@ -766,8 +765,12 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
     // discriminating gap:
     // a detached-vec rebinding keeps this record (seeded in the real vec
     // before the turn starts) and drops only the agent's.
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     let outcome = session.ask_with_phase(
         "invoke the skill",
         &approval,
@@ -778,6 +781,7 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
             keychain: &keychain,
             skills: &[],
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -791,23 +795,14 @@ fn external_mid_turn_invoke_lands_on_the_turn() {
         "got {outcome:?}"
     );
 
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     // Two records through ONE channel: the user's submit-time
     // materialization, then the agent's mid-turn invoke_skill the gateway
     // served. The count and the actor assertions fail together under a
     // detached binding (the agent record lands nowhere observable).
     assert_eq!(last_turn.invocations.len(), 2, "both actors' records land");
     assert_eq!(last_turn.invocations[0].actor, SkillLifecycleActor::User);
-    assert_eq!(last_turn.invocations[1].name, "sql-coach");
+    assert_eq!(last_turn.invocations[1].id, "sql-coach");
     assert_eq!(last_turn.invocations[1].actor, SkillLifecycleActor::Agent);
     assert_eq!(last_turn.invocations[1].content_hash, sql_coach_hash);
 }
@@ -848,7 +843,8 @@ fn external_turn_records_invocation_set_provenance() {
     let (mut session, old_path, _guard) = external_session("text_reply");
     session.set_discovery_snapshot(vec!["sql-coach".to_string(), "pdf-tools".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
     assert_eq!(fragments.len(), 2);
 
     let approval = ApprovalState::new();
@@ -856,8 +852,12 @@ fn external_turn_records_invocation_set_provenance() {
     let keychain = common::keychain();
     // Only one of the two snapshot skills is invoked -- the convergence's
     // discriminating case (see the doc comment).
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     let outcome = session.ask_with_phase(
         "what is the answer?",
         &approval,
@@ -868,6 +868,7 @@ fn external_turn_records_invocation_set_provenance() {
             keychain: &keychain,
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -881,26 +882,17 @@ fn external_turn_records_invocation_set_provenance() {
         "got {outcome:?}"
     );
 
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&session);
     assert_eq!(
         last_turn.provenance.skills,
         vec![SkillProvenance {
-            name: "sql-coach".into(),
+            id: "sql-coach".into(),
             content_hash: sql_coach_hash,
         }],
         "the external turn records the INVOCATION set, not the full snapshot"
     );
     assert_eq!(last_turn.invocations.len(), 1);
-    assert_eq!(last_turn.invocations[0].name, "sql-coach");
+    assert_eq!(last_turn.invocations[0].id, "sql-coach");
     // ADR-0101: the turn-top snapshot must record the turn's real runtime --
     // the pre-#588 `TurnAudit::builtin` hardcoded BuiltIn here, mislabeling
     // every live external turn. The external turn names its driving adapter's
@@ -946,8 +938,8 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
         "Extract the tables first.\n",
     );
 
-    let duck_dir = tempfile::tempdir().unwrap();
-    let recipe_path = duck_dir.path().join("resume.json");
+    let session_dir = tempfile::tempdir().unwrap();
+    let recipe_path = session_dir.path().join("resume.json");
     let (mut session, old_path, _guard) = external_session("text_reply");
     session
         .bind_recipe(recipe_path.clone(), "resume".into())
@@ -970,8 +962,11 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
     );
 
     resumed.set_external_runtime(Some(fake_cli_adapter()));
-    let fragments: Vec<SkillPromptFragment> =
-        resolve_prompt_fragments(&skills_root, &resumed.discovery_snapshot());
+    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(
+        &skills_root,
+        std::path::Path::new(""),
+        &resumed.discovery_snapshot(),
+    );
     assert_eq!(fragments.len(), 2);
     let outcome = resumed.ask_with_phase(
         "what is the answer?",
@@ -983,6 +978,7 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -999,16 +995,7 @@ fn resumed_external_turn_without_invocations_records_empty_provenance() {
         "got {outcome:?}"
     );
 
-    let recipe = resumed.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("at least one turn in the recipe");
+    let last_turn = last_persisted_turn(&resumed);
     assert!(
         last_turn.provenance.skills.is_empty(),
         "a resumed external turn with no invocations records no skill bodies"
@@ -1049,12 +1036,17 @@ fn external_turn_prompt_carries_disclosure_not_full_text() {
     let (mut session, old_path, _guard) = external_session("prompt_echo");
     session.set_discovery_snapshot(vec!["sql-coach".to_string(), "pdf-tools".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
     assert_eq!(fragments.len(), 2);
 
     // The user invokes one of the two snapshot skills.
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     let keychain = common::keychain();
     let outcome = session.ask_with_phase(
         "what is the answer?",
@@ -1066,6 +1058,7 @@ fn external_turn_prompt_carries_disclosure_not_full_text() {
             keychain: &keychain,
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -1222,6 +1215,7 @@ fn external_cancel_unblocks_a_turn_parked_on_a_hung_mcp_call() {
         keychain: &keychain,
         skills: &[],
         skills_root: Path::new(""),
+        plugins_root: Path::new(""),
         live_config: None,
         user_invocations: &[],
         disabled_skills: &[],

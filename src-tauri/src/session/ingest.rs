@@ -122,11 +122,8 @@ impl super::Session {
             Err(e) => return LoadOutcome::Error(e),
         };
         // ADR-0040: the add rides the same lifecycle event as a file upload.
-        self.append_source_event(
-            SourceLifecycleKind::Added,
-            &descriptor.reference_name,
-            &descriptor.display_name,
-        );
+        let source = self.persister.source_ref_for(&descriptor);
+        self.append_source_event(SourceLifecycleKind::Added, source);
         LoadOutcome::Loaded(descriptor)
     }
 
@@ -345,12 +342,10 @@ impl super::Session {
         self.working_set.register(descriptor.clone());
         // ADR-0040: a successful add appends a source lifecycle event -- a
         // first-class thread entry that is NOT a turn (no question, no outcome),
-        // so it never enters the LLM window or advances result_N.
-        self.append_source_event(
-            SourceLifecycleKind::Added,
-            &descriptor.reference_name,
-            &descriptor.display_name,
-        );
+        // so it never enters the LLM window or advances result_N. The event
+        // carries the new source's full spec (ADR-0163 D3).
+        let source = self.persister.source_ref_for(&descriptor);
+        self.append_source_event(SourceLifecycleKind::Added, source);
         LoadOutcome::Loaded(descriptor)
     }
 
@@ -588,10 +583,10 @@ impl super::Session {
         for d in descriptors {
             // ADR-0040: each added sheet appends its own Add event, so a
             // multi-sheet workbook shows one event per sheet in the thread.
-            let reference_name = d.reference_name.clone();
-            let display_name = d.display_name.clone();
+            // The event carries the sheet's full source spec (ADR-0163 D3).
+            let source = self.persister.source_ref_for(&d);
             self.working_set.register(d);
-            self.append_source_event(SourceLifecycleKind::Added, &reference_name, &display_name);
+            self.append_source_event(SourceLifecycleKind::Added, source);
         }
         Ok(active)
     }

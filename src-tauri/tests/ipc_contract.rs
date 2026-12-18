@@ -528,6 +528,7 @@ fn skill_entry_serializes_with_snake_case_acquired() {
     use toptopduck_lib::{Acquired, SkillEntry};
     assert_wire(
         &SkillEntry {
+            id: "pdf-tools".into(),
             name: "pdf-tools".into(),
             description: "Work with PDF files.".into(),
             acquired: Acquired::Linked,
@@ -538,11 +539,13 @@ fn skill_entry_serializes_with_snake_case_acquired() {
             enabled: true,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         },
-        r#"{"name":"pdf-tools","description":"Work with PDF files.","acquired":"linked","license":null,"compatibility":null,"body":"Body.\n","link_target":"/src/pdf-tools","enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}"#,
+        r#"{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"linked","license":null,"compatibility":null,"body":"Body.\n","link_target":"/src/pdf-tools","enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}"#,
     );
     assert_wire(
         &SkillEntry {
+            id: "mine".into(),
             name: "mine".into(),
             description: "Authored in-app.".into(),
             acquired: Acquired::Local,
@@ -553,8 +556,242 @@ fn skill_entry_serializes_with_snake_case_acquired() {
             enabled: false,
             content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             covers_builtin: false,
+            plugin: None,
         },
-        r#"{"name":"mine","description":"Authored in-app.","acquired":"local","license":"MIT","compatibility":"requires network","body":"Body.\n","link_target":null,"enabled":false,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}"#,
+        r#"{"id":"mine","name":"mine","description":"Authored in-app.","acquired":"local","license":"MIT","compatibility":"requires network","body":"Body.\n","link_target":null,"enabled":false,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}"#,
+    );
+}
+
+#[test]
+fn github_source_wire_shape_is_pinned() {
+    // The github arm of PluginSource (issue #1756): the record persists
+    // these field names verbatim and `src/types/plugins.ts` mirrors them.
+    // The local arm rides the test above; this pins the github literal in
+    // its full and null forms so a rename fails the build before the TS
+    // side can drift.
+    use toptopduck_lib::plugins::{PluginGithubSource, PluginSource};
+
+    let full = PluginSource::Github(PluginGithubSource {
+        owner: "octocat".into(),
+        repo: "hello-world".into(),
+        git_ref: Some("main".into()),
+        subdir: Some("plugins/demo".into()),
+        commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
+    });
+    assert_wire(
+        &full,
+        r#"{"kind":"github","data":{"owner":"octocat","repo":"hello-world","git_ref":"main","subdir":"plugins/demo","commit":"7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"}}"#,
+    );
+
+    let default_branch = PluginSource::Github(PluginGithubSource {
+        owner: "octocat".into(),
+        repo: "hello-world".into(),
+        git_ref: None,
+        subdir: None,
+        commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
+    });
+    assert_wire(
+        &default_branch,
+        r#"{"kind":"github","data":{"owner":"octocat","repo":"hello-world","git_ref":null,"subdir":null,"commit":"7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"}}"#,
+    );
+}
+
+#[test]
+fn plugin_wire_shapes_pin_the_record_listing_preview_and_report() {
+    // The plugin commands' payload shapes (issue #1754): the record is the
+    // source of truth; the listing / preview / install report are the plugin
+    // page's projection of it. `src/types/plugins.ts` mirrors these literals
+    // -- a serde rename here fails the build before the TS side can drift.
+    use toptopduck_lib::plugins::{
+        InstallReport, PluginAnomaly, PluginComponents, PluginDiff, PluginDriftKind, PluginEntry,
+        PluginListing, PluginMcpComponent, PluginMcpConfigFace, PluginMcpConfigRequest,
+        PluginOwnershipDrift, PluginPreview, PluginPreviewMcpServer, PluginPreviewMcpTransport,
+        PluginPreviewSkill, PluginRecord, PluginRecordError, PluginSkillComponent, PluginSource,
+        PluginUnsupportedComponent, PluginUnsupportedKind, PluginUpdateCheck, PluginUpdateOutcome,
+        PluginVersionSnapshot, SkippedPluginSkill,
+    };
+    let record = PluginRecord {
+        id: "opaque".into(),
+        slug: "data-tools".into(),
+        display_name: "Data Tools".into(),
+        source: PluginSource::Local("/tmp/data-tools".into()),
+        version: "0.1.0".into(),
+        active_version: "0.1.0".into(),
+        components: PluginComponents {
+            skills: vec![PluginSkillComponent {
+                name: "sql-coach".into(),
+                description: "Coach SQL.".into(),
+                digest: String::new(),
+            }],
+            mcp_servers: vec![PluginMcpComponent {
+                declared_name: "github".into(),
+                server_id: toptopduck_lib::mcp::config::McpServerId("srv-1".into()),
+                declaration: None,
+                resolved: None,
+            }],
+        },
+        enabled: true,
+        content_digest: String::new(),
+        previous: None,
+    };
+    assert_wire(
+        &record,
+        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null}"#,
+    );
+    assert_wire(
+        &PluginListing {
+            plugins: vec![PluginEntry {
+                plugin: record.clone(),
+                anomaly: Some(PluginAnomaly {
+                    version_unreadable: Some("version directory is missing".into()),
+                    ownership_drift: vec![],
+                }),
+            }],
+            error: None,
+        },
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"anomaly":{"version_unreadable":"version directory is missing","ownership_drift":[]}}],"error":null}"#,
+    );
+    // Issue #1761: the record-level state and the structured ownership drift
+    // cross IPC as typed shapes -- serde renames here fail the build first.
+    assert_wire(
+        &PluginListing {
+            plugins: vec![PluginEntry {
+                plugin: record.clone(),
+                anomaly: Some(PluginAnomaly {
+                    version_unreadable: None,
+                    ownership_drift: vec![PluginOwnershipDrift {
+                        declared_name: "github".into(),
+                        kind: PluginDriftKind::Missing,
+                    }],
+                }),
+            }],
+            error: Some(PluginRecordError::Missing("record gone".into())),
+        },
+        r#"{"plugins":[{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"anomaly":{"version_unreadable":null,"ownership_drift":[{"declared_name":"github","kind":"missing"}]}}],"error":{"kind":"Missing","detail":"record gone"}}"#,
+    );
+    assert_wire(
+        &PluginPreview {
+            suggested_name: "plugin".into(),
+            slug: "plugin".into(),
+            slug_error: None,
+            skills: vec![
+                PluginPreviewSkill {
+                    dir: "sql".into(),
+                    name: Some("sql-coach".into()),
+                    description: Some("Coach SQL.".into()),
+                    skip_reason: None,
+                },
+                PluginPreviewSkill {
+                    dir: "bad".into(),
+                    name: None,
+                    description: None,
+                    skip_reason: Some("invalid frontmatter name".into()),
+                },
+            ],
+            mcp_servers: vec![PluginPreviewMcpServer {
+                name: "github".into(),
+                transport: PluginPreviewMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "srv".into()],
+                    cwd: Some("./work".into()),
+                },
+                config: vec![PluginMcpConfigRequest {
+                    server: "github".into(),
+                    face: PluginMcpConfigFace::Env,
+                    key: "GITHUB_TOKEN".into(),
+                    var: "GITHUB_TOKEN".into(),
+                    default: None,
+                    secret: true,
+                }],
+            }],
+            unsupported: vec![PluginUnsupportedComponent {
+                kind: PluginUnsupportedKind::Command,
+                name: "review".into(),
+            }],
+            conflicts: vec![],
+        },
+        r#"{"suggested_name":"plugin","slug":"plugin","slug_error":null,"skills":[{"dir":"sql","name":"sql-coach","description":"Coach SQL.","skip_reason":null},{"dir":"bad","name":null,"description":null,"skip_reason":"invalid frontmatter name"}],"mcp_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":"./work"},"config":[{"server":"github","face":"env","key":"GITHUB_TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}],"unsupported":[{"kind":"command","name":"review"}],"conflicts":[]}"#,
+    );
+    assert_wire(
+        &InstallReport {
+            plugin: record.clone(),
+            skipped: vec![SkippedPluginSkill {
+                dir: "bad".into(),
+                reason: "invalid frontmatter name".into(),
+            }],
+        },
+        r#"{"plugin":{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":null},"skipped":[{"dir":"bad","reason":"invalid frontmatter name"}]}"#,
+    );
+    // The update outcome carries its state as the tag; the applied / check
+    // payloads nest the pinned shapes above.
+    assert_wire(&PluginUpdateOutcome::NoUpdate, r#"{"outcome":"no_update"}"#);
+    // The update check pins in full (#1759): the diff's six lists, the digest
+    // the apply command pins, and the re-consent rows the dialog renders.
+    let update_check = PluginUpdateCheck {
+        plugin_id: "opaque".into(),
+        current_version: "1.0.0".into(),
+        new_version: "1.1.0".into(),
+        available: true,
+        requires_consent: true,
+        digest: "digest-v2".into(),
+        diff: PluginDiff {
+            skills_added: vec!["new-skill".into()],
+            skills_removed: vec!["old-skill".into()],
+            skills_changed: vec!["sql-coach".into()],
+            mcp_added: vec!["github".into()],
+            mcp_removed: vec![],
+            mcp_changed: vec![],
+        },
+        consent_servers: vec![PluginPreviewMcpServer {
+            name: "github".into(),
+            transport: PluginPreviewMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "srv".into()],
+                cwd: None,
+            },
+            config: vec![PluginMcpConfigRequest {
+                server: "github".into(),
+                face: PluginMcpConfigFace::Env,
+                key: "TOKEN".into(),
+                var: "GITHUB_TOKEN".into(),
+                default: None,
+                secret: true,
+            }],
+        }],
+    };
+    assert_wire(
+        &update_check,
+        r#"{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}]}"#,
+    );
+    assert_wire(
+        &PluginUpdateOutcome::SourceChanged {
+            check: update_check.clone(),
+        },
+        r#"{"outcome":"source_changed","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}]}}"#,
+    );
+    assert_wire(
+        &PluginUpdateOutcome::ConsentRequired {
+            check: update_check.clone(),
+        },
+        r#"{"outcome":"consent_required","check":{"plugin_id":"opaque","current_version":"1.0.0","new_version":"1.1.0","available":true,"requires_consent":true,"digest":"digest-v2","diff":{"skills_added":["new-skill"],"skills_removed":["old-skill"],"skills_changed":["sql-coach"],"mcp_added":["github"],"mcp_removed":[],"mcp_changed":[]},"consent_servers":[{"name":"github","transport":{"kind":"stdio","command":"npx","args":["-y","srv"],"cwd":null},"config":[{"server":"github","face":"env","key":"TOKEN","var":"GITHUB_TOKEN","default":null,"secret":true}]}]}}"#,
+    );
+    // A record carrying a retained previous snapshot pins the snapshot's four
+    // fields in place (rollback reads them without re-fetching the source).
+    let retained = PluginRecord {
+        previous: Some(PluginVersionSnapshot {
+            version: "0.9.0".into(),
+            dir: "0.9.0".into(),
+            content_digest: "old-digest".into(),
+            components: PluginComponents {
+                skills: vec![],
+                mcp_servers: vec![],
+            },
+        }),
+        ..record
+    };
+    assert_wire(
+        &retained,
+        r#"{"id":"opaque","slug":"data-tools","display_name":"Data Tools","source":{"kind":"local","data":"/tmp/data-tools"},"version":"0.1.0","active_version":"0.1.0","components":{"skills":[{"name":"sql-coach","description":"Coach SQL.","digest":""}],"mcp_servers":[{"declared_name":"github","server_id":"srv-1","declaration":null,"resolved":null}]},"enabled":true,"content_digest":"","previous":{"version":"0.9.0","dir":"0.9.0","content_digest":"old-digest","components":{"skills":[],"mcp_servers":[]}}}"#,
     );
 }
 
@@ -598,6 +835,7 @@ fn skill_listing_wraps_skills_and_ignored() {
     assert_wire(
         &SkillListing {
             skills: vec![SkillEntry {
+                id: "pdf-tools".into(),
                 name: "pdf-tools".into(),
                 description: "Work with PDF files.".into(),
                 acquired: Acquired::Local,
@@ -609,6 +847,7 @@ fn skill_listing_wraps_skills_and_ignored() {
                 content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                     .into(),
                 covers_builtin: false,
+                plugin: None,
             }],
             ignored: vec![SkippedSkill {
                 dir: "mismatch-dir".into(),
@@ -617,7 +856,7 @@ fn skill_listing_wraps_skills_and_ignored() {
             }],
             root_error: None,
         },
-        r#"{"skills":[{"name":"pdf-tools","description":"Work with PDF files.","acquired":"local","license":null,"compatibility":null,"body":"Body.\n","link_target":null,"enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false}],"ignored":[{"dir":"mismatch-dir","reason":"frontmatter name `other` does not match its directory name `mismatch-dir`"}],"root_error":null}"#,
+        r#"{"skills":[{"id":"pdf-tools","name":"pdf-tools","description":"Work with PDF files.","acquired":"local","license":null,"compatibility":null,"body":"Body.\n","link_target":null,"enabled":true,"content_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","covers_builtin":false,"plugin":null}],"ignored":[{"dir":"mismatch-dir","reason":"frontmatter name `other` does not match its directory name `mismatch-dir`"}],"root_error":null}"#,
     );
     assert_wire(
         &SkillListing {
@@ -959,6 +1198,7 @@ fn stale_anchor_carries_reference_display_and_reason() {
             reference_name: "orders".into(),
             display_name: "Q3 订单".into(),
             reason: StaleReason::Replaced,
+            at_seq: None,
         },
         r#"{"reference_name":"orders","display_name":"Q3 订单","reason":"Replaced"}"#,
     );
@@ -967,6 +1207,7 @@ fn stale_anchor_carries_reference_display_and_reason() {
             reference_name: "orders".into(),
             display_name: "Q3 订单".into(),
             reason: StaleReason::Deleted,
+            at_seq: None,
         },
         r#"{"reference_name":"orders","display_name":"Q3 订单","reason":"Deleted"}"#,
     );
@@ -976,6 +1217,28 @@ fn stale_anchor_carries_reference_display_and_reason() {
         serde_json::from_str(r#"{"reference_name":"orders","display_name":"Q3 订单"}"#)
             .expect("legacy StaleAnchor without reason deserializes");
     assert_eq!(legacy.reason, StaleReason::Deleted);
+}
+
+#[test]
+fn stale_anchor_at_seq_is_optional_on_the_wire() {
+    // ADR-0163 D3/D8: anchors written before the split (and non-event
+    // invalidations) carry no `at_seq` -- omitted on the wire; a causal anchor
+    // carries the invalidating transcript event's seq.
+    use toptopduck_lib::{StaleAnchor, StaleReason};
+    assert_wire(
+        &StaleAnchor {
+            reference_name: "result_1".into(),
+            display_name: "result_1".into(),
+            reason: StaleReason::Discarded,
+            at_seq: Some(7),
+        },
+        r#"{"reference_name":"result_1","display_name":"result_1","reason":"Discarded","at_seq":7}"#,
+    );
+    let legacy: StaleAnchor = serde_json::from_str(
+        r#"{"reference_name":"orders","display_name":"orders","reason":"Replaced"}"#,
+    )
+    .expect("anchor without at_seq deserializes");
+    assert_eq!(legacy.at_seq, None);
 }
 
 #[test]
@@ -990,9 +1253,44 @@ fn source_lifecycle_event_carries_kind_name_and_display() {
             kind: SourceLifecycleKind::Deleted,
             reference_name: "orders".into(),
             display_name: "Q3 订单".into(),
+            source: None,
         },
         r#"{"kind":"Deleted","reference_name":"orders","display_name":"Q3 订单"}"#,
     );
+}
+
+#[test]
+fn source_lifecycle_event_source_spec_is_optional_on_the_wire() {
+    // ADR-0163 D3/D8: the v8 writer fills the event's full source spec
+    // (`source: Some(SourceRef)`); migrated pre-v8 events omit it.
+    use toptopduck_lib::model::SourceRef;
+    use toptopduck_lib::{
+        RectifyProvenance, SourceKind, SourceLifecycleEvent, SourceLifecycleKind,
+    };
+    assert_wire(
+        &SourceLifecycleEvent {
+            kind: SourceLifecycleKind::Deleted,
+            reference_name: "orders".into(),
+            display_name: "Q3 订单".into(),
+            source: Some(SourceRef {
+                reference_name: "orders".into(),
+                display_name: "Q3 订单".into(),
+                source_path: "/data/orders.csv".into(),
+                relative_path: Some("data/orders.csv".into()),
+                rectify: RectifyProvenance::NotApplicable,
+                fingerprint: "fp".into(),
+                reader: Some("read_csv_auto".into()),
+                source_kind: SourceKind::File,
+            }),
+        },
+        r#"{"kind":"Deleted","reference_name":"orders","display_name":"Q3 订单","source":{"reference_name":"orders","display_name":"Q3 订单","source_path":"/data/orders.csv","relative_path":"data/orders.csv","rectify":{"kind":"NotApplicable"},"fingerprint":"fp","reader":"read_csv_auto","source_kind":"file"}}"#,
+    );
+    // Pre-v8 migrated events carry no source spec (omitted on the wire).
+    let legacy: SourceLifecycleEvent = serde_json::from_str(
+        r#"{"kind":"Added","reference_name":"people","display_name":"people"}"#,
+    )
+    .expect("legacy event deserializes");
+    assert!(legacy.source.is_none());
 }
 
 #[test]
@@ -1031,56 +1329,24 @@ fn thread_entry_source_wraps_a_source_event_under_data() {
             kind: SourceLifecycleKind::Added,
             reference_name: "people".into(),
             display_name: "people".into(),
+            source: None,
         }),
         r#"{"entry":"Source","data":{"kind":"Added","reference_name":"people","display_name":"people"}}"#,
     );
 }
 
 #[test]
-fn thread_entry_skill_wraps_a_lifecycle_event_with_the_actor_mark() {
-    // ADR-0086 (issue #363) / ADR-0110 (issue #698): the Skill entry wraps
-    // the lifecycle event under `data`; `actor` rides inline in declaration
-    // order -- explicit null on Mount / Unmount (the no-skip convention) and
-    // the bare variant string on an Activate. Pin the exact shape
-    // src/types/skills.ts mirrors as a REQUIRED `actor` field: a future
-    // skip_serializing_if would silently make it optional on the wire and
-    // break the TS mirror's non-optional contract. Both actor variants are
-    // pinned: the Agent half has no construction site until #701, so only
-    // this pin holds its serde spelling to the TS union.
-    use toptopduck_lib::model::{
-        SkillLifecycleActor, SkillLifecycleEvent, SkillLifecycleKind, ThreadEntry,
-    };
+fn thread_entry_discard_wraps_the_discard_event_under_data() {
+    // ADR-0163 D3/D8: the non-rendered Discard entry crosses IPC with the same
+    // adjacently-tagged shape as SharedAttach.
+    use toptopduck_lib::model::DiscardEvent;
+    use toptopduck_lib::ThreadEntry;
     assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Mount,
-            name: "sql-coach".into(),
-            actor: None,
+        &ThreadEntry::Discard(DiscardEvent {
+            reference_name: "result_1".into(),
+            display_name: "结果一".into(),
         }),
-        r#"{"entry":"Skill","data":{"kind":"Mount","name":"sql-coach","actor":null}}"#,
-    );
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Unmount,
-            name: "sql-coach".into(),
-            actor: None,
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Unmount","name":"sql-coach","actor":null}}"#,
-    );
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Activate,
-            name: "sql-coach".into(),
-            actor: Some(SkillLifecycleActor::User),
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Activate","name":"sql-coach","actor":"User"}}"#,
-    );
-    assert_wire(
-        &ThreadEntry::Skill(SkillLifecycleEvent {
-            kind: SkillLifecycleKind::Activate,
-            name: "sql-coach".into(),
-            actor: Some(SkillLifecycleActor::Agent),
-        }),
-        r#"{"entry":"Skill","data":{"kind":"Activate","name":"sql-coach","actor":"Agent"}}"#,
+        r#"{"entry":"Discard","data":{"reference_name":"result_1","display_name":"结果一"}}"#,
     );
 }
 
@@ -1544,17 +1810,15 @@ fn source_summary_serializes_flat_snake_case() {
         &SourceSummary {
             first_source_name: Some("orders".into()),
             source_count: 3,
-            turn_count: 5,
         },
-        r#"{"first_source_name":"orders","source_count":3,"turn_count":5}"#,
+        r#"{"first_source_name":"orders","source_count":3}"#,
     );
     assert_wire(
         &SourceSummary {
             first_source_name: None,
             source_count: 0,
-            turn_count: 0,
         },
-        r#"{"first_source_name":null,"source_count":0,"turn_count":0}"#,
+        r#"{"first_source_name":null,"source_count":0}"#,
     );
 }
 
@@ -1577,14 +1841,13 @@ fn session_metadata_serializes_flat_snake_case() {
             source_summary: SourceSummary {
                 first_source_name: Some("orders".into()),
                 source_count: 1,
-                turn_count: 2,
             },
             format_version: 1,
             pinned: false,
             archived: false,
             workspace: Some("/home/user/project".into()),
         },
-        r#"{"recipe_path":"/x/analysis.json","display_name":"analysis","last_modified_at":1700000000000,"source_summary":{"first_source_name":"orders","source_count":1,"turn_count":2},"format_version":1,"pinned":false,"archived":false,"workspace":"/home/user/project"}"#,
+        r#"{"recipe_path":"/x/analysis.json","display_name":"analysis","last_modified_at":1700000000000,"source_summary":{"first_source_name":"orders","source_count":1},"format_version":1,"pinned":false,"archived":false,"workspace":"/home/user/project"}"#,
     );
     assert_wire(
         &SessionMetadata {
@@ -1594,14 +1857,13 @@ fn session_metadata_serializes_flat_snake_case() {
             source_summary: SourceSummary {
                 first_source_name: None,
                 source_count: 0,
-                turn_count: 1,
             },
             format_version: 1,
             pinned: false,
             archived: false,
             workspace: None,
         },
-        r#"{"recipe_path":"/x/chat.json","display_name":"chat","last_modified_at":1700000000000,"source_summary":{"first_source_name":null,"source_count":0,"turn_count":1},"format_version":1,"pinned":false,"archived":false,"workspace":null}"#,
+        r#"{"recipe_path":"/x/chat.json","display_name":"chat","last_modified_at":1700000000000,"source_summary":{"first_source_name":null,"source_count":0},"format_version":1,"pinned":false,"archived":false,"workspace":null}"#,
     );
 }
 
@@ -1901,9 +2163,9 @@ fn adapter_entry_wire_shape() {
             display_name: "codex".into(),
             detected: false,
             binary_path: None,
-            stream_format: StreamFormat::CodexEventStream,
+            stream_format: StreamFormat::CodexAppServer,
         },
-        r#"{"id":"codex","display_name":"codex","detected":false,"binary_path":null,"stream_format":"codex_event_stream"}"#,
+        r#"{"id":"codex","display_name":"codex","detected":false,"binary_path":null,"stream_format":"codex_app_server"}"#,
     );
     // ADR-0097: the third format tag the frontend's per-format dispatch
     // narrows on (the rename retired the `json_event_stream` tag -- old
@@ -1953,7 +2215,7 @@ fn user_adapter_row_wire_shape() {
 #[test]
 fn session_model_config_wire_shape() {
     use toptopduck_lib::commands::SessionModelConfig;
-    use toptopduck_lib::session::loop_contract::DiscoveredRuntime;
+    use toptopduck_lib::contracts::loop_contract::DiscoveredRuntime;
     assert_wire(
         &SessionModelConfig {
             model: None,
@@ -2064,8 +2326,8 @@ where
 /// kind allowlist, but the success shape has no other guard).
 #[test]
 fn probe_ok_wire_shape() {
+    use toptopduck_lib::contracts::loop_contract::DiscoveredRuntime;
     use toptopduck_lib::runtime::acp::probe::{CatalogModel, ModelCatalogOutcome, ProbeOk};
-    use toptopduck_lib::session::loop_contract::DiscoveredRuntime;
     assert_wire_out(
         &ProbeOk::Acp {
             discovered: DiscoveredRuntime {
@@ -2081,7 +2343,7 @@ fn probe_ok_wire_shape() {
         r#"{"kind":"acp","data":{"discovered":{"models":["fake-opus"],"current_model":"fake-opus","thought_levels":["low","high"],"current_thought_level":null,"model_config_id":"model","adapter_id":"gemini-cli"}}}"#,
     );
     assert_wire_out(
-        &ProbeOk::CodexEventStream {
+        &ProbeOk::CodexAppServer {
             outcome: ModelCatalogOutcome::Available {
                 models: vec![CatalogModel {
                     id: "gpt-5.2-codex".into(),
@@ -2092,15 +2354,15 @@ fn probe_ok_wire_shape() {
                 }],
             },
         },
-        r#"{"kind":"codex_event_stream","data":{"outcome":{"status":"available","models":[{"id":"gpt-5.2-codex","display_name":"GPT-5.2 Codex","is_default":true,"default_reasoning_effort":"medium","supported_reasoning_efforts":["low","medium"]}]}}}"#,
+        r#"{"kind":"codex_app_server","data":{"outcome":{"status":"available","models":[{"id":"gpt-5.2-codex","display_name":"GPT-5.2 Codex","is_default":true,"default_reasoning_effort":"medium","supported_reasoning_efforts":["low","medium"]}]}}}"#,
     );
     assert_wire_out(
-        &ProbeOk::CodexEventStream {
+        &ProbeOk::CodexAppServer {
             outcome: ModelCatalogOutcome::Unavailable {
                 detail: "model/list error: not logged in".into(),
             },
         },
-        r#"{"kind":"codex_event_stream","data":{"outcome":{"status":"unavailable","detail":"model/list error: not logged in"}}}"#,
+        r#"{"kind":"codex_app_server","data":{"outcome":{"status":"unavailable","detail":"model/list error: not logged in"}}}"#,
     );
     // ADR-0097: the claude-code control-plane catalog rides the SAME
     // per-model outcome shape under its own kind tag.

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use crate::session::loop_contract::DiscoveredRuntime;
+use crate::contracts::loop_contract::DiscoveredRuntime;
 
 // ---------------------------------------------------------------------------
 // Stream format (ADR-0094)
@@ -51,12 +51,11 @@ pub enum StreamFormat {
     /// to the ACP surface.
     #[default]
     Acp,
-    /// The codex native JSONL event stream over stdio (codex `exec --json`,
-    /// ADR-0094). Renamed from `JsonEventStream` when the format set grew to
-    /// three (ADR-0097 Decision 2): the value's single owner is codex, and the
-    /// wire-tag change drops pre-rename catalog-cache entries through the
-    /// existing corrupt-entry degrade (the cache is a discardable snapshot).
-    CodexEventStream,
+    /// The codex app-server JSON-RPC-over-stdio surface (ADR-0162), used by
+    /// both the turn driver and the catalog probe. Renamed from the retired
+    /// `CodexEventStream`: the wire-tag change drops old
+    /// catalog-cache entries through the existing corrupt-entry degrade.
+    CodexAppServer,
     /// The claude-code native headless stream (ADR-0097): NDJSON `system` /
     /// `assistant` / `stream_event` / `result` frames over stdout, driven via
     /// `--print --output-format stream-json` with the prompt on stdin. The
@@ -79,7 +78,9 @@ pub enum StreamFormat {
 pub enum EffortSurface {
     /// The `-c` runtime-config override: the engine appends
     /// `["-c", "{key}={value}"]` to argv when a thought level is selected
-    /// (codex's `model_reasoning_effort`).
+    /// (the retired codex exec surface's `model_reasoning_effort`; no
+    /// built-in adapter selects it since ADR-0162 moved codex to
+    /// `turn/start` params).
     ConfigKey(String),
     /// The argv flag at spawn: the engine appends `[flag, value]` parallel
     /// to [`AdapterSpec::model_arg`] (claude-code's `--effort`).
@@ -140,13 +141,14 @@ pub struct AdapterSpec {
     pub argv: Vec<String>,
     /// The argv prefix the diagnostic probe uses to spawn this CLI (ADR-0096).
     /// `None` on ACP adapters -- the probe reuses [`Self::argv`] (the same
-    /// protocol mode the turn drives). A non-ACP adapter whose probe surface
-    /// differs from the turn's protocol mode carries a dedicated probe argv:
-    /// codex probes via the `app-server` subcommand, a different surface from
-    /// the turn's `exec --json` mode; claude-code probes via the turn argv
-    /// itself (both surfaces speak the stream-json control plane since
-    /// ADR-0128 folded the input face into the turn argv, ADR-0097 Decision
-    /// 5). Like [`Self::argv`], pure CLI-specific data: the probe kernel
+    /// protocol mode the turn drives). Since ADR-0162 every built-in
+    /// adapter's probe shares its turn protocol surface (codex probes and
+    /// drives over the same `app-server` wire), and claude-code has done so
+    /// since ADR-0128 folded the stream-json input face into the turn argv
+    /// (ADR-0097 Decision 5). The field stays as a forward reservation for
+    /// a future adapter whose diagnostic surface differs from its turn argv;
+    /// when present it takes precedence over [`Self::argv`] at the spawn.
+    /// Like [`Self::argv`], pure CLI-specific data: the probe kernel
     /// reads it and
     /// names no CLI.
     pub probe_argv: Option<Vec<String>>,
@@ -161,8 +163,9 @@ pub struct AdapterSpec {
     /// model field).
     pub model_arg: Option<String>,
     /// The ONE surface the reasoning-effort selection rides (ADR-0095 /
-    /// ADR-0097 Decision 6): a `-c` config override key (codex) or an argv
-    /// flag (claude-code's `--effort`). `None` on ACP adapters -- the ACP
+    /// ADR-0097 Decision 6): a `-c` config override key (no built-in
+    /// adapter selects it since ADR-0162; the retired codex surface) or an
+    /// argv flag (claude-code's `--effort`). `None` on ACP adapters -- the ACP
     /// path sends one `session/set_config_option` request after the
     /// handshake instead. The enum makes "at most one surface per adapter"
     /// a type invariant: a dual-surface spec cannot be constructed, so the
@@ -217,20 +220,16 @@ pub fn gemini_cli() -> AdapterSpec {
     }
 }
 
-/// The codex adapter (ADR-0081 v1 validation set, issue #300). ADR-0094:
-/// codex uses native `exec --json` direct-connect (not the retired `codex-acp`
-/// bridge package). The detection binary is the official `codex` CLI; the argv
-/// puts it into structured-NDJSON mode with a read-only sandbox. The sandbox
-/// does not prevent native command execution (measured on codex 0.147.0 on
-/// Windows, issue #804) — a native command still runs and lands as a
-/// `command_execution` trace row (ADR-0094's trace second source). The prompt is written to stdin
-/// as flattened text; MCP tool calls route through the gateway bridge injected
-/// via `-c` config override (ADR-0085/0094). The stream format is
-/// `CodexEventStream`, so the engine dispatches to the codex event stream
-/// path, not the ACP JSON-RPC path.
+/// The codex adapter (ADR-0081 v1 validation set, issue #300; ADR-0162):
+/// codex uses the native `app-server` protocol surface. The detection binary
+/// is the official `codex` CLI; the turn driver spawns `codex app-server`,
+/// creates an ephemeral thread per app turn, and folds its notifications.
+/// The probe shares the same app-server surface (`model/list` RPC), so no
+/// dedicated probe argv is needed. Model and thought-level selections ride
+/// `thread/start` / `turn/start` params, not adapter argv fields.
 ///
-/// NOTE: the argv shape is pinned by the codex CLI's `exec` subcommand; live
-/// E2E verifies it against a real install. If codex changes the flags, ONLY
+/// NOTE: the argv prefix is pinned to the app-server subcommand; live E2E
+/// verifies it against a real install. If codex changes the subcommand, ONLY
 /// this constant changes -- the engine is untouched (ADR-0081 zero per-CLI
 /// code).
 pub fn codex() -> AdapterSpec {
@@ -238,42 +237,11 @@ pub fn codex() -> AdapterSpec {
         id: AdapterId::new("codex"),
         display_name: "codex".into(),
         binary_names: owned(&["codex"]),
-        argv: owned(&[
-            "exec",
-            "--json",
-            "--skip-git-repo-check",
-            // No `--ephemeral` (ADR-0128): the native continuation channel
-            // is `codex exec resume <session_id>`, which reads the rollout
-            // file the first window's process must leave on disk -- an
-            // ephemeral spawn writes none, killing the resume channel at
-            // the source. The cost (one session file per app-driven turn
-            // under the user's CODEX_HOME) is the ADR-recorded price.
-            "--sandbox",
-            "read-only",
-            // Issue #811: codex exec's default `model_reasoning_summary=auto`
-            // emits no reasoning item on the wire (verified on codex 0.153.1),
-            // leaving #807's reasoning->thinking fold with nothing to consume.
-            // The summary is a display-surface override, orthogonal to the
-            // thought level (the model-behavior selection that rides
-            // `model_reasoning_effort`), so it rides the argv prefix
-            // unconditionally -- no model / thought-level selection needed.
-            // Same `-c` mechanism as the effort and bridge overrides; the
-            // flags coexist on one spawn.
-            "-c",
-            "model_reasoning_summary=detailed",
-        ]),
-        stream_format: StreamFormat::CodexEventStream,
-        // The probe surface is the `app-server` subcommand, NOT the turn's
-        // `exec --json` (ADR-0096 D2) -- a different communication channel
-        // whose `model/list` RPC returns the per-model catalog.
-        probe_argv: Some(owned(&["app-server"])),
-        // ADR-0095: codex's native `exec` takes the model as `--model <id>`
-        // and the reasoning effort via the config override
-        // `-c model_reasoning_effort=<value>` (same `-c` mechanism the bridge
-        // injection uses, ADR-0094). No argv-shaped effort flag (ADR-0097
-        // Decision 6 leaves codex on the `-c` surface).
-        model_arg: Some("--model".into()),
-        effort: Some(EffortSurface::ConfigKey("model_reasoning_effort".into())),
+        argv: owned(&["app-server"]),
+        stream_format: StreamFormat::CodexAppServer,
+        probe_argv: None,
+        model_arg: None,
+        effort: None,
         env: BTreeMap::new(),
     }
 }
@@ -875,8 +843,9 @@ mod tests {
     }
 
     /// ADR-0095 injection fields: ACP adapters carry `None` (protocol
-    /// injection), the CodexEventStream adapter (codex) carries `--model` +
-    /// the reasoning-effort config key, the ClaudeStreamJson adapter carries
+    /// injection), the CodexAppServer adapter (codex) has carried `None`
+    /// since ADR-0162 (selections ride `thread/start` / `turn/start`
+    /// params), the ClaudeStreamJson adapter carries
     /// `--model` + the argv-shaped `--effort` (ADR-0097 Decision 6). The
     /// single-enum field makes the at-most-one-surface invariant structural;
     /// this test pins WHICH surface each adapter picked.
@@ -888,11 +857,10 @@ mod tests {
             assert!(spec.effort.is_none(), "{}", spec.id);
         }
         let codex = codex();
-        assert_eq!(codex.model_arg.as_deref(), Some("--model"));
-        assert_eq!(
-            codex.effort,
-            Some(EffortSurface::ConfigKey("model_reasoning_effort".into())),
-            "codex effort rides `-c`"
+        assert!(codex.model_arg.is_none());
+        assert!(
+            codex.effort.is_none(),
+            "codex selections ride app-server protocol params (ADR-0162)"
         );
         let claude = claude_code();
         assert_eq!(claude.model_arg.as_deref(), Some("--model"));
@@ -903,19 +871,14 @@ mod tests {
         );
     }
 
-    /// ADR-0096 D2: the probe argv is `None` on ACP adapters (the probe reuses
-    /// the turn argv); a non-ACP adapter whose probe surface differs from the
-    /// turn's protocol mode carries a dedicated one -- the `app-server`
-    /// subcommand on codex. claude-code is `None` too: since ADR-0128 folded
-    /// the stream-json input face into the turn argv, both surfaces speak the
-    /// same control plane (the probe reuses the turn argv again, the
-    /// ADR-0097 Decision 5 posture restored at one spawn shape).
+    /// ADR-0162: every adapter's probe shares its turn protocol surface,
+    /// so no built-in spec carries a dedicated probe argv (the field stays
+    /// as a forward reservation).
     #[test]
     fn adapters_declare_probe_argv_per_format() {
-        for spec in [gemini_cli(), qwen_code(), opencode(), claude_code()] {
+        for spec in v1_adapters() {
             assert!(spec.probe_argv.is_none(), "{}", spec.id);
         }
-        assert_eq!(codex().probe_argv, Some(vec!["app-server".into()]));
     }
 
     /// ADR-0128: the claude-code TURN argv carries `--input-format
@@ -963,7 +926,7 @@ mod tests {
     #[test]
     fn claude_code_allows_the_gateway_mcp_surface() {
         let spec = claude_code();
-        let expected = format!("mcp__{}", crate::session::GATEWAY_SERVER_NAME);
+        let expected = format!("mcp__{}", crate::contracts::GATEWAY_SERVER_NAME);
         let position = spec
             .argv
             .iter()
@@ -1000,17 +963,14 @@ mod tests {
                 a.id
             );
             // Each adapter's stream_format is a valid known variant (Acp,
-            // CodexEventStream, or ClaudeStreamJson). The specific
+            // CodexAppServer, or ClaudeStreamJson). The specific
             // per-adapter assignment is pinned in the per-adapter tests
             // above, not here.
-            // The spawn kernel's probe-argv invariant (ADR-0128): only an
-            // adapter whose probe surface differs from the turn argv (today
-            // codex's `app-server`) carries one; ACP and claude-code reuse
-            // the turn argv.
-            assert_eq!(
-                a.probe_argv.is_some(),
-                a.stream_format == StreamFormat::CodexEventStream,
-                "{}: probe argv pairing",
+            // ADR-0162: every built-in adapter's probe shares the turn
+            // protocol surface, so no dedicated probe argv is declared.
+            assert!(
+                a.probe_argv.is_none(),
+                "{}: built-in probes share the turn argv",
                 a.id
             );
         }
@@ -1029,32 +989,22 @@ mod tests {
         assert_eq!(spec.stream_format, StreamFormat::Acp);
     }
 
-    /// ADR-0094: codex uses the native `codex` binary (not the retired
-    /// `codex-acp` bridge package) with the `exec --json` argv that puts it
-    /// into structured-NDJSON mode + a read-only sandbox. The stream format is
-    /// `CodexEventStream`, not `Acp`. This is the structural proof that
-    /// per-CLI variation lives in data, not code.
+    /// ADR-0162: codex uses the native `app-server` protocol surface. The
+    /// stream format is `CodexAppServer`, not `Acp`; the probe shares the
+    /// same argv, and model/effort ride protocol params instead of argv
+    /// fields. This is the structural proof that per-CLI variation lives in
+    /// data, not code.
     #[test]
-    fn codex_spec_targets_native_exec_json() {
+    fn codex_spec_targets_app_server() {
         let spec = codex();
         assert_eq!(spec.id.as_str(), "codex");
         assert_eq!(spec.display_name, "codex");
         assert_eq!(spec.binary_names, &["codex"]);
-        assert_eq!(
-            spec.argv,
-            &[
-                "exec",
-                "--json",
-                "--skip-git-repo-check",
-                // No `--ephemeral` (ADR-0128): `exec resume` reads the
-                // rollout file the first window's process must leave on disk.
-                "--sandbox",
-                "read-only",
-                "-c",
-                "model_reasoning_summary=detailed",
-            ]
-        );
-        assert_eq!(spec.stream_format, StreamFormat::CodexEventStream);
+        assert_eq!(spec.argv, &["app-server"]);
+        assert_eq!(spec.stream_format, StreamFormat::CodexAppServer);
+        assert_eq!(spec.probe_argv, None);
+        assert_eq!(spec.model_arg, None);
+        assert_eq!(spec.effort, None);
     }
 
     /// ADR-0097: claude-code targets its native headless surface -- the

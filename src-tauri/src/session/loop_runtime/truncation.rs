@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex};
 use rig_agent::agent::{AgentHook, HookContext, ModelTurnAction, ModelTurnFinished};
 use rig_core::completion::{CompletionError, FinishReason};
 
-use crate::session::loop_contract::{truncate_trace_excerpt, Termination};
+use crate::contracts::loop_contract::{truncate_trace_excerpt, Termination};
 use crate::util::TRUNCATION_MARKER;
 
 /// Marker appended to a terminal reply whose turn stopped at the output
@@ -218,7 +218,7 @@ fn is_truncated_tool_input(detail: &str) -> bool {
 mod tests {
     use super::*;
 
-    use crate::session::loop_contract::TRACE_EXCERPT_MAX;
+    use crate::contracts::loop_contract::TRACE_EXCERPT_MAX;
 
     /// The accumulator's bare wording, the `ResponseError` payload on the
     /// live face.

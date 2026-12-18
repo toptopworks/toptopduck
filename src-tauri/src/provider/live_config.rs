@@ -74,22 +74,25 @@ pub enum CliToolWriteError {
     Write(#[from] app_config::WriteError),
 }
 
-/// One skills-registry scan, two projections (issue #933 review DRY): the
-/// registered-name set every agents command partitions marks against, and
-/// the name-to-body map the delegation assembly injects from. Both
-/// consumers ride the same listing, so they cannot disagree on which
-/// skills count as registered.
+/// The registered skills' id-to-body map (issue #933, ADR-0117; ADR-0161
+/// Decision 5 keys it on the runtime id): the delegation assembly resolves
+/// bound marks against this one scan, and the registered-id set the agents
+/// commands partition against is its key set -- one listing, so the two
+/// consumers cannot disagree on which skills count as registered.
 fn scan_registered_skills(
     skills_root: &Path,
-) -> (BTreeSet<String>, std::collections::BTreeMap<String, String>) {
-    let skills = crate::skills::registry::list_skills(skills_root).skills;
-    let mut names = BTreeSet::new();
-    let mut bodies = std::collections::BTreeMap::new();
-    for skill in skills {
-        names.insert(skill.name.clone());
-        bodies.insert(skill.name, skill.body);
-    }
-    (names, bodies)
+    plugins_root: &Path,
+) -> std::collections::BTreeMap<String, String> {
+    // Plugin skill components join the delegation resolution set under their
+    // qualified ids (ADR-0161 Decision 5) -- an agent definition may bind
+    // them like any registered skill. The enabled filter carries the
+    // plugin-level master switch (Decision 13): a disabled plugin contributes
+    // no body, so a bound mark dangles like any unregistered skill.
+    crate::skills::all_skills(skills_root, plugins_root)
+        .into_iter()
+        .filter(|skill| skill.enabled)
+        .map(|skill| (skill.id, skill.body))
+        .collect()
 }
 
 impl LiveProviderConfig {
@@ -287,6 +290,45 @@ impl LiveProviderConfig {
         Ok(stored)
     }
 
+    /// Upsert a batch of MCP servers in ONE read-modify-write. The plugin
+    /// install (#1757) commits a package's servers together, so a failure
+    /// part-way cannot persist a subset; each entry passes the same
+    /// header-face validation as the single-server path.
+    pub fn upsert_mcp_servers(
+        &self,
+        servers: Vec<McpServerConfig>,
+    ) -> Result<(), app_config::WriteError> {
+        for server in &servers {
+            crate::mcp::config::validate_mcp_server_headers(server)
+                .map_err(app_config::WriteError::Validation)?;
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .expect("app-config write_lock poisoned");
+        let mut cfg = self.load_for_write()?;
+        for server in servers {
+            cfg.mcp_servers.upsert(server);
+        }
+        self.store_inner(cfg)?;
+        Ok(())
+    }
+
+    /// Remove MCP servers by id in ONE read-modify-write -- the plugin
+    /// install rollback path (#1757). Idempotent: unknown ids are ignored.
+    pub fn remove_mcp_servers(&self, ids: &[McpServerId]) -> Result<(), app_config::WriteError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .expect("app-config write_lock poisoned");
+        let mut cfg = self.load_for_write()?;
+        cfg.mcp_servers
+            .servers
+            .retain(|server| !ids.contains(&server.id));
+        self.store_inner(cfg)?;
+        Ok(())
+    }
+
     /// Upsert one CLI tool registration (issue #671, ADR-0108 Decision 2 +
     /// ADR-0109 Decision 9): validate, then read-modify-write under the same
     /// write_lock as every registry write. Returns the updated FULL config
@@ -443,12 +485,19 @@ impl LiveProviderConfig {
         })
     }
 
-    /// The registered-skills name set the agent preamble marks partition
+    /// The registered-skills id set the agent preamble marks partition
     /// against (issue #932): the spec-valid listing off the same scan the
     /// Skills pane reads. One derivation shared by every agents command, so
     /// the two panes cannot disagree on which skills count as registered.
-    fn registered_skill_names(skills_root: &Path) -> BTreeSet<String> {
-        scan_registered_skills(skills_root).0
+    fn registered_skill_ids(skills_root: &Path, plugins_root: &Path) -> BTreeSet<String> {
+        // The enabled filter carries the plugin-level master switch: a
+        // disabled plugin's components do not count as registered for an
+        // agent definition's mark partition.
+        crate::skills::all_skills(skills_root, plugins_root)
+            .into_iter()
+            .filter(|skill| skill.enabled)
+            .map(|skill| skill.id)
+            .collect()
     }
 
     /// List the agent-definitions registry (issue #932): the directory scan
@@ -459,11 +508,12 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
     ) -> crate::agents::AgentListing {
         let cfg = self.load();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
-        let skill_names = Self::registered_skill_names(skills_root);
-        crate::agents::registry::list_agents(agents_root, &mark, &cfg.enabled_agents, &skill_names)
+        let skill_ids = Self::registered_skill_ids(skills_root, plugins_root);
+        crate::agents::registry::list_agents(agents_root, &mark, &cfg.enabled_agents, &skill_ids)
     }
 
     /// The turn's delegation snapshot (issue #933, ADR-0117): the enabled
@@ -477,6 +527,7 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
     ) -> Vec<crate::agents::DelegationSpec> {
         // #944 review Advisory B: a default install (no definition ever
         // created) must not pay the skills-registry scan -- a directory
@@ -497,13 +548,14 @@ impl LiveProviderConfig {
             return Vec::new();
         }
         let cfg = self.load();
-        let (skill_names, bodies) = scan_registered_skills(skills_root);
+        let bodies = scan_registered_skills(skills_root, plugins_root);
+        let skill_ids: BTreeSet<String> = bodies.keys().cloned().collect();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
         let listing = crate::agents::registry::list_agents(
             agents_root,
             &mark,
             &cfg.enabled_agents,
-            &skill_names,
+            &skill_ids,
         );
         if let Some(root_error) = &listing.root_error {
             log::warn!(
@@ -530,10 +582,10 @@ impl LiveProviderConfig {
             // beside the registry's own faults above); its one side
             // effect is the shared body cap's truncation warn, firing
             // inside `cap_body` itself (issue #1025).
-            for name in skipped {
+            for id in skipped {
                 log::warn!(
                     target: "agents",
-                    "delegation assembly: bound skill `{name}` is no longer registered; \
+                    "delegation assembly: bound skill `{id}` is no longer registered; \
                      skipping its injection (ADR-0117 Decision 2)"
                 );
             }
@@ -553,6 +605,7 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
         name: &str,
         description: &str,
         preamble: &str,
@@ -564,7 +617,7 @@ impl LiveProviderConfig {
             description,
             preamble,
             &cfg.enabled_agents,
-            &Self::registered_skill_names(skills_root),
+            &Self::registered_skill_ids(skills_root, plugins_root),
         )?;
         if let Err(e) = self.set_agent_enabled(name, true) {
             log::warn!(
@@ -592,19 +645,20 @@ impl LiveProviderConfig {
         &self,
         agents_root: &Path,
         skills_root: &Path,
+        plugins_root: &Path,
         name: &str,
         update: crate::agents::AgentUpdate,
     ) -> Result<crate::agents::AgentEntry, crate::agents::AgentError> {
         let cfg = self.load();
         let mark = crate::agents::BuiltinAgentMark::from_config(&cfg);
-        let skill_names = Self::registered_skill_names(skills_root);
+        let skill_ids = Self::registered_skill_ids(skills_root, plugins_root);
         let mut updated = crate::agents::registry::update_agent(
             agents_root,
             &mark,
             name,
             update,
             &cfg.enabled_agents,
-            &skill_names,
+            &skill_ids,
         )?;
         if updated.name != name {
             match self.rename_agent_enabled(name, &updated.name) {
@@ -724,7 +778,7 @@ impl LiveProviderConfig {
     /// ADR-0109 Decision 9 frontend-sync contract).
     pub fn set_skill_enabled(
         &self,
-        name: &str,
+        id: &str,
         enabled: bool,
     ) -> Result<AppConfig, app_config::WriteError> {
         let _guard = self
@@ -732,13 +786,13 @@ impl LiveProviderConfig {
             .lock()
             .expect("app-config write_lock poisoned");
         let mut cfg = self.load_for_write()?;
-        let trimmed = name.trim().to_string();
+        let trimmed = id.trim().to_string();
         if enabled {
             cfg.disabled_skills.remove(&trimmed);
         } else {
             if trimmed.is_empty() {
                 return Err(app_config::WriteError::Validation(
-                    "a skill name must not be blank".into(),
+                    "a skill id must not be blank".into(),
                 ));
             }
             cfg.disabled_skills.insert(trimmed);
@@ -769,17 +823,17 @@ impl LiveProviderConfig {
         &self,
         entry: crate::skills::SkillEntry,
     ) -> Result<crate::skills::SkillEntry, crate::skills::SkillError> {
-        match self.set_skill_enabled(&entry.name, true) {
+        match self.set_skill_enabled(&entry.id, true) {
             Ok(_) => Ok(entry),
             Err(e) => {
-                let name = &entry.name;
+                let id = &entry.id;
                 log::warn!(
-                    "created skill `{name}` but failed to clear a stale disabled entry \
+                    "created skill `{id}` but failed to clear a stale disabled entry \
                      (flip the switch in the Skills pane): {e}"
                 );
                 let cfg = self.load();
                 Ok(crate::skills::SkillEntry {
-                    enabled: !cfg.disabled_skills.contains(name),
+                    enabled: !cfg.disabled_skills.contains(id),
                     ..entry
                 })
             }
@@ -795,13 +849,13 @@ impl LiveProviderConfig {
     pub fn delete_skill(
         &self,
         skills_root: &std::path::Path,
-        name: &str,
+        id: &str,
     ) -> Result<(), crate::skills::SkillError> {
-        crate::skills::registry::delete_skill(skills_root, name)?;
-        if let Err(e) = self.set_skill_enabled(name, true) {
+        crate::skills::registry::delete_skill(skills_root, id)?;
+        if let Err(e) = self.set_skill_enabled(id, true) {
             log::warn!(
-                "deleted skill `{name}` but failed to drop its disabled entry (the stale \
-                 name is inert until a same-name rebirth): {e}"
+                "deleted skill `{id}` but failed to drop its disabled entry (the stale \
+                 id is inert until a same-id rebirth): {e}"
             );
         }
         Ok(())
@@ -959,6 +1013,21 @@ impl LiveProviderConfig {
     /// config structs).
     pub fn mcp_servers(&self) -> Vec<McpServerConfig> {
         self.load().mcp_servers.servers.clone()
+    }
+
+    /// [`Self::mcp_servers`] for callers that must not mistake a degraded
+    /// read for an empty registry (issue #1761): a present-but-unreadable
+    /// config is an error instead of the defaults, so drift diagnosis can
+    /// stay silent rather than report every server as missing. An absent
+    /// file keeps the `mcp_servers` semantics (the migration-time value).
+    pub fn try_mcp_servers(&self) -> Result<Vec<McpServerConfig>, String> {
+        match app_config::parse_at(&self.path) {
+            Ok(cfg) => Ok(cfg.mcp_servers.servers),
+            Err(app_config::AppConfigReadError::Missing) => {
+                Ok(self.load_missing().mcp_servers.servers)
+            }
+            Err(reason) => Err(format!("{reason}: {}", self.path.display())),
+        }
     }
 
     /// ADR-0106: the effective MCP set -- the configured servers whose
@@ -2541,6 +2610,7 @@ mod tests {
             .create_agent(
                 agents.path(),
                 skills.path(),
+                std::path::Path::new(""),
                 "data-cleaner",
                 "Cleans datasets.",
                 "Use `sql` and `ghost-skill` when helpful.\n",
@@ -2563,13 +2633,21 @@ mod tests {
         let (_dir, live) = live();
         let agents = tempfile::tempdir().expect("agents root");
         let skills = tempfile::tempdir().expect("skills root");
-        live.create_agent(agents.path(), skills.path(), "old-name", "d", "p\n")
-            .expect("seed");
+        live.create_agent(
+            agents.path(),
+            skills.path(),
+            std::path::Path::new(""),
+            "old-name",
+            "d",
+            "p\n",
+        )
+        .expect("seed");
 
         let updated = live
             .update_agent(
                 agents.path(),
                 skills.path(),
+                std::path::Path::new(""),
                 "old-name",
                 crate::agents::AgentUpdate {
                     name: "new-name".into(),
@@ -3307,6 +3385,7 @@ mod tests {
         live.create_agent(
             agents.path(),
             skills.path(),
+            std::path::Path::new(""),
             "analyst",
             "Open-ended analysis.",
             "You analyze. Use `sql` and `ghost-skill` when helpful.\n",
@@ -3316,6 +3395,7 @@ mod tests {
         live.create_agent(
             agents.path(),
             skills.path(),
+            std::path::Path::new(""),
             "idle-helper",
             "Never enabled.",
             "You wait.\n",
@@ -3324,7 +3404,7 @@ mod tests {
         live.set_agent_enabled("idle-helper", false)
             .expect("disable idle-helper");
 
-        let specs = live.delegation_specs(agents.path(), skills.path());
+        let specs = live.delegation_specs(agents.path(), skills.path(), std::path::Path::new(""));
         assert_eq!(specs.len(), 1, "only the enabled entry lists");
         assert_eq!(specs[0].name, "analyst");
         assert_eq!(specs[0].description, "Open-ended analysis.");
@@ -3337,7 +3417,7 @@ mod tests {
         assert_eq!(
             specs[0].skill_injections,
             vec![crate::agents::SkillInjection {
-                name: "sql".to_string(),
+                id: "sql".to_string(),
                 body: "Prefer CTEs.\n".to_string(),
             }]
         );
@@ -3364,15 +3444,16 @@ mod tests {
         live.create_agent(
             agents.path(),
             skills.path(),
+            std::path::Path::new(""),
             "analyst",
             "Open-ended analysis.",
             "You analyze. Use `huge` when helpful.\n",
         )
         .expect("create analyst");
-        let specs = live.delegation_specs(agents.path(), skills.path());
+        let specs = live.delegation_specs(agents.path(), skills.path(), std::path::Path::new(""));
         assert_eq!(specs.len(), 1);
         let injection = &specs[0].skill_injections[0];
-        assert_eq!(injection.name, "huge");
+        assert_eq!(injection.id, "huge");
         assert!(
             injection.body.contains("[Truncated:"),
             "the over-cap body arrives capped through the real chain"
@@ -3395,7 +3476,66 @@ mod tests {
         let agents = tempfile::tempdir().expect("agents root");
         let skills = tempfile::tempdir().expect("skills root");
         assert!(live
-            .delegation_specs(agents.path(), skills.path())
+            .delegation_specs(agents.path(), skills.path(), std::path::Path::new(""))
             .is_empty());
+    }
+
+    /// ADR-0161 Decisions 5 / 13 on the agent-definition face: a definition
+    /// bound to a plugin skill injects the materialized body through a real
+    /// install, and the plugin-level master switch drops the injection --
+    /// the binding dangles like an unregistered mark instead of leaking the
+    /// body into the sub-agent prompt.
+    #[test]
+    fn delegation_specs_inject_plugin_skills_and_respect_the_master_switch() {
+        let (_dir, live) = live();
+        let agents = tempfile::tempdir().expect("agents root");
+        let skills = tempfile::tempdir().expect("skills root");
+        let plugins = tempfile::tempdir().expect("plugins root");
+        let source = tempfile::tempdir().expect("plugin source");
+        let skill_dir = source.path().join("sql-src");
+        std::fs::create_dir_all(&skill_dir).expect("skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: sql-coach\ndescription: Coach SQL.\n---\nCoach SQL.\n",
+        )
+        .expect("SKILL.md");
+        crate::plugins::install_local_dir(
+            plugins.path(),
+            source.path(),
+            Some("data-tools"),
+            &live,
+            &[],
+        )
+        .expect("install");
+
+        live.create_agent(
+            agents.path(),
+            skills.path(),
+            plugins.path(),
+            "analyst",
+            "Open-ended analysis.",
+            "You analyze. Use `data-tools:sql-coach` when helpful.\n",
+        )
+        .expect("create analyst");
+
+        let specs = live.delegation_specs(agents.path(), skills.path(), plugins.path());
+        assert_eq!(specs.len(), 1);
+        assert_eq!(
+            specs[0].skill_injections,
+            vec![crate::agents::SkillInjection {
+                id: "data-tools:sql-coach".to_string(),
+                body: "Coach SQL.\n".to_string(),
+            }]
+        );
+
+        let mut installed = crate::plugins::read_installed(plugins.path()).expect("record");
+        installed.plugins[0].enabled = false;
+        crate::plugins::write_installed(plugins.path(), &installed).expect("write");
+        let specs = live.delegation_specs(agents.path(), skills.path(), plugins.path());
+        assert_eq!(specs.len(), 1, "the agent still lists");
+        assert!(
+            specs[0].skill_injections.is_empty(),
+            "a disabled plugin contributes no body"
+        );
     }
 }

@@ -371,7 +371,7 @@ mod tests {
         let (_dir, store) = temp_store();
         std::fs::write(
             store.path(),
-            br#"{"format_version": 1, "adapters": [{"id": "user:1", "name": "n", "command": "c", "stream_format": "codex_event_stream"}]}"#,
+            br#"{"format_version": 1, "adapters": [{"id": "user:1", "name": "n", "command": "c", "stream_format": "codex_app_server"}]}"#,
         )
         .expect("write");
         let err = store.list().expect_err("non-acp stream_format refuses");

@@ -346,7 +346,7 @@ pub(crate) const IMPORT_SECRET_SUBSTRINGS: &[&str] = &["token", "bearer", "jwt",
 /// False-positive cost (user re-enters a value) is far lower than false-negative
 /// cost (plaintext leak). In addition to the [`is_secret_name`] patterns, this
 /// catches `token` / `bearer` / `jwt` / `private_key` substrings (review H2).
-fn is_secret_env_key(name: &str) -> bool {
+pub(crate) fn is_secret_env_key(name: &str) -> bool {
     if is_secret_name(name) {
         return true;
     }
@@ -383,7 +383,11 @@ fn parse_external_server(
     }
     DiscoveredServer {
         display_name: name.to_string(),
-        transport: McpTransport::Stdio { command, args },
+        transport: McpTransport::Stdio {
+            command,
+            args,
+            cwd: None,
+        },
         env: safe_env,
         keychain_env_keys,
         keychain_header_keys: Vec::new(),
@@ -424,7 +428,7 @@ mod tests {
         assert_eq!(servers[0].display_name, "filesystem");
         assert!(matches!(
             &servers[0].transport,
-            McpTransport::Stdio { command, args } if command == "npx" && args.len() == 3
+            McpTransport::Stdio { command, args, .. } if command == "npx" && args.len() == 3
         ));
         assert_eq!(servers[0].env.get("LOG_LEVEL").unwrap(), "debug");
         assert!(servers[0].keychain_env_keys.is_empty());
@@ -467,7 +471,7 @@ LOG_LEVEL = "debug"
         assert_eq!(servers[0].display_name, "filesystem");
         assert!(matches!(
             &servers[0].transport,
-            McpTransport::Stdio { command, args } if command == "npx" && args.len() == 3
+            McpTransport::Stdio { command, args, .. } if command == "npx" && args.len() == 3
         ));
         assert_eq!(servers[0].env.get("LOG_LEVEL").unwrap(), "debug");
     }

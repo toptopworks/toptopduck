@@ -25,7 +25,7 @@
 //! agent that does not return within [`CANCEL_GRACE`] is killed (cancel =
 //! 整轮中止, ADR-0081). The watchdog times only the generation segment --
 //! inbound stream lines re-arm it, external-wait segments freeze it
-//! (`crate::session::progress`). Cancel is responsive via a stdout-reader
+//! (`crate::contracts::progress`). Cancel is responsive via a stdout-reader
 //! thread + a recv-timeout pump (a blocking `read_line` would not notice
 //! cancel).
 //!
@@ -44,10 +44,18 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::approval::{
-    classify, ApprovalResponse, ApprovalSink, Classification, OperationKind, ToolKey,
+    classify, ApprovalRequestBody, ApprovalResponse, ApprovalSink, Classification, OperationKind,
+    ParkedState, ToolKey,
 };
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{
+    derived_step_ceiling, truncate_trace_excerpt, DiscoveredRuntime, LoopOutcome, LoopRound,
+    Termination, TraceEntry, DEFAULT_NO_PROGRESS_CAP, DEFAULT_STEP_CAP, MAX_WINDOW_RESUMES,
+    TRACE_EXCERPT_MAX, TRACE_FAILURE_DETAIL_MAX, WINDOW_CONVERGENCE_NUDGE,
+};
+use crate::contracts::progress::ProgressClock;
 use crate::model::{ThinkingTrace, TraceEntryView, TurnPhase};
+use crate::persistence::recipe::{summary_detail_for, truncate_trace_summary};
 use crate::runtime::acp::adapter::{
     extract_discovered_runtime, AdapterSpec, StreamFormat, MODEL_CATEGORY, THOUGHT_LEVEL_CATEGORY,
 };
@@ -56,12 +64,6 @@ use crate::runtime::acp::wire::{
     Request, RequestId, RequestPermissionOutcome, RequestPermissionParams, RequestPermissionResult,
     Response, SessionUpdate, SessionUpdateParams, StopReason, ToolCallContent, ToolCallStatus,
 };
-use crate::session::loop_contract::{
-    derived_step_ceiling, truncate_trace_excerpt, DiscoveredRuntime, LoopOutcome, LoopRound,
-    Termination, TraceEntry, DEFAULT_NO_PROGRESS_CAP, DEFAULT_STEP_CAP, MAX_WINDOW_RESUMES,
-    TRACE_EXCERPT_MAX, TRACE_FAILURE_DETAIL_MAX, WINDOW_CONVERGENCE_NUDGE,
-};
-use crate::session::progress::ProgressClock;
 use crate::util::{push_capped, push_capped_emit};
 
 /// Grace period after the engine sends `session/cancel` for the agent to return
@@ -148,13 +150,14 @@ pub struct AcpTurnInput {
     /// = the CLI's own default. ACP path: one `session/set_config_option`
     /// after the handshake, keyed by the catalog entry's config id (the
     /// category constant is only a fallback) -- `NewSessionRequest` carries
-    /// no model field; the non-ACP paths ride argv behind
-    /// `AdapterSpec.model_arg`.
+    /// no model field; the ClaudeStreamJson path rides argv behind
+    /// `AdapterSpec.model_arg`; the CodexAppServer path rides the
+    /// `thread/start` params (ADR-0162).
     pub model: Option<String>,
     /// The session-level thought-level choice to inject this turn (ADR-0095).
     /// `None` = the CLI's own default. ACP path: one
     /// `session/set_config_option` after the handshake, keyed like `model`;
-    /// CodexEventStream path: argv via the `-c` config surface;
+    /// CodexAppServer path: protocol params (ADR-0162);
     /// ClaudeStreamJson path: argv via the flag surface
     /// (`AdapterSpec.effort`, ADR-0097 Decision 6).
     pub thought_level: Option<String>,
@@ -197,9 +200,9 @@ impl AcpEngine {
 
     /// Drive one turn against the adapter's CLI. Dispatches on
     /// [`StreamFormat`] (ADR-0094/0097): the ACP path drives the full
-    /// JSON-RPC turn; the codex event stream path delegates to
-    /// `codex_event_stream::run_codex_event_stream` (codex native
-    /// `exec --json`); the claude stream-json path delegates to
+    /// JSON-RPC turn; the codex app-server path delegates to
+    /// `codex_app_server::run_codex_app_server` (codex app-server, ADR-0162);
+    /// the claude stream-json path delegates to
     /// `claude_stream_json::run_claude_stream_json` (claude-code native
     /// headless). `binary` is the resolved CLI path (`detect_adapter` in
     /// production, the fake-fixture path in tests). Returns the SAME
@@ -214,7 +217,7 @@ impl AcpEngine {
     ) -> LoopOutcome {
         match self.adapter.stream_format {
             StreamFormat::Acp => self.run_acp(input, binary, approval, sink, on_phase),
-            StreamFormat::CodexEventStream => super::codex_event_stream::run_codex_event_stream(
+            StreamFormat::CodexAppServer => super::codex_app_server::run_codex_app_server(
                 &self.adapter,
                 Arc::clone(&self.cancel),
                 self.step_cap,
@@ -641,8 +644,9 @@ fn handshake(
 // ---------------------------------------------------------------------------
 
 /// The spawned CLI child + its stdio. [`Self::kill_and_wait`] delegates to
-/// [`super::process::kill_and_reap`] — the shared kill-reap logic used by both
-/// the ACP and JSON event stream engines (prevents drift, ADR-0094 review I-3).
+/// [`super::process::kill_and_reap`] — the shared kill-reap logic used by the
+/// ACP engine, the codex app-server and claude stream-json drivers, and the
+/// probe (prevents drift, ADR-0094 review I-3).
 struct ChildHandle {
     inner: Child,
 }
@@ -743,30 +747,94 @@ impl AcpIo {
     ) -> PromptEnd {
         let prompt_id_value = serde_json::to_value(RequestId::Num(3)).unwrap_or(Value::Null);
         let mut discards = super::process::DiscardLog::new();
-        loop {
-            // Cancel: send session/cancel once, record when. (The retired
-            // app-side count trip is ADR-0128's doing: the window boundary
-            // is the agent's own `MaxTurnRequests`, so the pump never kills
-            // on a counted cap -- the resume loop owns the budget.)
+        let mut parked: Option<ParkedPermission> = None;
+        let end = loop {
+            // Cancel: settle a parked approval first (resolved(Deny) + a
+            // Cancelled permission outcome), then send session/cancel once.
+            // (The retired app-side count trip is ADR-0128's doing: the
+            // window boundary is the agent's own `MaxTurnRequests`, so the
+            // pump never kills on a counted cap -- the resume loop owns the
+            // budget.)
             let user_cancelled = cancel.is_requested();
-            if user_cancelled && pump.cancel_sent_at.is_none() {
-                let _ = self.write_json_with_cancel(
-                    &wire::Notification::new(
-                        "session/cancel",
-                        CancelParams {
-                            session_id: session_id.to_string(),
-                        },
-                    ),
-                    cancel,
-                    child,
-                );
-                pump.cancel_sent_at = Some(Instant::now());
+            if user_cancelled {
+                // A durable answer beats a racing cancel (mirrors the
+                // blocking gate's `gate_honors_landed_response_over_cancel`):
+                // honor a landed response before treating the park as
+                // cancelled.
+                if let Some(request_id) = parked.as_ref().map(|p| p.request_id) {
+                    if let ParkedState::Answered(response) = approval.parked_state(request_id) {
+                        let p = parked.take().expect("parked checked above");
+                        answer_parked_permission(self, child, cancel, approval, sink, p, response);
+                    }
+                }
+                if let Some(p) = parked.take() {
+                    // A false return means the slot was taken by a foreign
+                    // approval (single-slot invariant broken) -- make it loud.
+                    if !approval.cancel_parked(p.request_id, &p.body, sink) {
+                        log::warn!(
+                            target: "toptopduck::acp",
+                            "parked permission slot vanished before cancel (request {}); \
+                             a foreign approval overwrote the single pending slot",
+                            p.request_id
+                        );
+                    }
+                    write_permission_result(
+                        self,
+                        child,
+                        cancel,
+                        p.rpc_id,
+                        RequestPermissionOutcome::Cancelled,
+                    );
+                }
+                if pump.cancel_sent_at.is_none() {
+                    let _ = self.write_json_with_cancel(
+                        &wire::Notification::new(
+                            "session/cancel",
+                            CancelParams {
+                                session_id: session_id.to_string(),
+                            },
+                        ),
+                        cancel,
+                        child,
+                    );
+                    pump.cancel_sent_at = Some(Instant::now());
+                }
             }
             // Grace elapsed after cancel with no response -> give up (the
             // caller kills the child).
             if let Some(sent_at) = pump.cancel_sent_at {
                 if sent_at.elapsed() > CANCEL_GRACE {
-                    return PromptEnd::Cancelled;
+                    break PromptEnd::Cancelled;
+                }
+            }
+            // Poll a parked permission (non-blocking): the card's answer or
+            // an interrupt (reset/close) settles it while the pump keeps
+            // reading the agent's stream.
+            if let Some(request_id) = parked.as_ref().map(|p| p.request_id) {
+                match approval.parked_state(request_id) {
+                    ParkedState::Pending => {}
+                    ParkedState::Answered(response) => {
+                        let p = parked.take().expect("parked checked above");
+                        answer_parked_permission(self, child, cancel, approval, sink, p, response);
+                    }
+                    ParkedState::Interrupted => {
+                        let p = parked.take().expect("parked checked above");
+                        if !approval.cancel_parked(p.request_id, &p.body, sink) {
+                            log::warn!(
+                                target: "toptopduck::acp",
+                                "parked permission slot vanished before cancel (request {}); \
+                                 a foreign approval overwrote the single pending slot",
+                                p.request_id
+                            );
+                        }
+                        write_permission_result(
+                            self,
+                            child,
+                            cancel,
+                            p.rpc_id,
+                            RequestPermissionOutcome::Cancelled,
+                        );
+                    }
                 }
             }
             match self.recv_timeout(super::process::PUMP_POLL_INTERVAL) {
@@ -789,16 +857,16 @@ impl AcpIo {
                         let resp: Response<wire::PromptResult> = match serde_json::from_value(v) {
                             Ok(r) => r,
                             Err(e) => {
-                                return PromptEnd::Failed(format!("prompt response parse: {e}"))
+                                break PromptEnd::Failed(format!("prompt response parse: {e}"))
                             }
                         };
                         if let Some(err) = resp.error {
-                            return PromptEnd::Failed(format!("prompt error: {}", err.message));
+                            break PromptEnd::Failed(format!("prompt error: {}", err.message));
                         }
                         match resp.result {
-                            Some(r) => return PromptEnd::Stop(r.stop_reason),
+                            Some(r) => break PromptEnd::Stop(r.stop_reason),
                             None => {
-                                return PromptEnd::Failed("prompt response: empty result".into())
+                                break PromptEnd::Failed("prompt response: empty result".into())
                             }
                         }
                     }
@@ -806,6 +874,24 @@ impl AcpIo {
                     if let Some(method) = v.get("method").and_then(Value::as_str) {
                         if v.get("id").is_some() && method == "session/request_permission" {
                             let req_id = v["id"].clone();
+                            if parked.is_some() {
+                                // Single pending slot (issue #1502): a second
+                                // permission request while one is parked is
+                                // refused immediately; the first card stays
+                                // valid.
+                                log::warn!(
+                                    target: "toptopduck::acp",
+                                    "second session/request_permission arrived while one is parked; replying Cancelled"
+                                );
+                                write_permission_result(
+                                    self,
+                                    child,
+                                    cancel,
+                                    parse_id(&req_id),
+                                    RequestPermissionOutcome::Cancelled,
+                                );
+                                continue;
+                            }
                             let params: RequestPermissionParams = match serde_json::from_value(
                                 v.get("params").cloned().unwrap_or(Value::Null),
                             ) {
@@ -833,18 +919,44 @@ impl AcpIo {
                                     continue;
                                 }
                             };
-                            let outcome =
-                                decide_permission(adapter, &params, approval, sink, cancel);
-                            let _ = self.write_json_with_cancel(
-                                &Response::<RequestPermissionResult> {
-                                    jsonrpc: "2.0".to_string(),
-                                    id: parse_id(&req_id),
-                                    result: Some(RequestPermissionResult { outcome }),
-                                    error: None,
-                                },
-                                cancel,
-                                child,
-                            );
+                            match decide_permission(adapter, &params, approval, sink, cancel) {
+                                PermissionDecision::Reply(outcome) => write_permission_result(
+                                    self,
+                                    child,
+                                    cancel,
+                                    parse_id(&req_id),
+                                    outcome,
+                                ),
+                                PermissionDecision::Park(req) => {
+                                    match approval.park(req.body, sink) {
+                                        Ok(parked_approval) => {
+                                            let freeze =
+                                                pump.clock.as_ref().map(|clock| clock.freeze());
+                                            parked = Some(ParkedPermission {
+                                                rpc_id: parse_id(&req_id),
+                                                request_id: parked_approval.request_id,
+                                                key: req.key,
+                                                body: parked_approval.body,
+                                                options: req.options,
+                                                _freeze: freeze,
+                                            });
+                                        }
+                                        Err(_busy) => {
+                                            log::warn!(
+                                                target: "toptopduck::acp",
+                                                "approval slot busy; replying Cancelled to session/request_permission"
+                                            );
+                                            write_permission_result(
+                                                self,
+                                                child,
+                                                cancel,
+                                                parse_id(&req_id),
+                                                RequestPermissionOutcome::Cancelled,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                             continue;
                         }
                         if v.get("id").is_some() {
@@ -905,14 +1017,27 @@ impl AcpIo {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return if pump.cancel_sent_at.is_some() {
+                    if let Some(p) = parked.take() {
+                        // Upstream vanished while the card was pending: the
+                        // card settles as abandoned (nobody refused anything),
+                        // not as a denial (issue #1502).
+                        approval.abandon_parked(p.request_id, &p.body, sink);
+                    }
+                    break if pump.cancel_sent_at.is_some() {
                         PromptEnd::Cancelled
                     } else {
                         PromptEnd::Eof
                     };
                 }
             }
+        };
+        // Any remaining park ended with the stream (prompt response / parse
+        // failure while the card waited): settle it abandoned so no pending
+        // card outlives the pump.
+        if let Some(p) = parked.take() {
+            approval.abandon_parked(p.request_id, &p.body, sink);
         }
+        end
     }
 }
 
@@ -939,6 +1064,107 @@ fn parse_id(v: &Value) -> RequestId {
         Value::Number(n) => n.as_u64().map(RequestId::Num).unwrap_or(RequestId::Null),
         Value::String(s) => RequestId::Str(s.clone()),
         _ => RequestId::Null,
+    }
+}
+
+/// A `session/request_permission` parked on the in-flow approval card while
+/// the pump keeps draining its stream (issue #1502). Holding the freeze guard
+/// keeps the no-progress watchdog paused for the whole user-decision window
+/// (ADR-0115's `request_permission` freeze segment).
+struct ParkedPermission {
+    /// The agent's JSON-RPC request id, for the deferred reply.
+    rpc_id: RequestId,
+    /// The approval slot's minted UUID request id (matches `respond`).
+    request_id: uuid::Uuid,
+    /// The session-trust key for `AlwaysAllow` escalation.
+    key: ToolKey,
+    /// The emitted card body (re-emitted on settle).
+    body: ApprovalRequestBody,
+    /// The agent's offered options.
+    options: Vec<wire::PermissionOption>,
+    /// The watchdog freeze held across the park.
+    _freeze: Option<crate::contracts::progress::FreezeGuard>,
+}
+
+/// Write one `session/request_permission` JSON-RPC result. Best-effort like
+/// the other mid-pump writes: a dead child surfaces on the next recv.
+fn write_permission_result(
+    io: &mut AcpIo,
+    child: &mut ChildHandle,
+    cancel: &CancelToken,
+    rpc_id: RequestId,
+    outcome: RequestPermissionOutcome,
+) {
+    let _ = io.write_json_with_cancel(
+        &Response::<RequestPermissionResult> {
+            jsonrpc: "2.0".to_string(),
+            id: rpc_id,
+            result: Some(RequestPermissionResult { outcome }),
+            error: None,
+        },
+        cancel,
+        child,
+    );
+}
+
+/// Settle a parked permission with the user's answer and reply to the agent
+/// (issue #1502): maps the three-button answer onto the offered options,
+/// emits `approval-resolved` (minting trust only when an allow option was
+/// actually selected), and writes the JSON-RPC result.
+fn answer_parked_permission(
+    io: &mut AcpIo,
+    child: &mut ChildHandle,
+    cancel: &CancelToken,
+    approval: &crate::approval::ApprovalState,
+    sink: &dyn ApprovalSink,
+    parked: ParkedPermission,
+    response: ApprovalResponse,
+) {
+    match select_permission_option(response, &parked.options) {
+        Some(option_id) => {
+            if !approval.settle_parked(parked.request_id, &parked.key, &parked.body, response, sink)
+            {
+                log::warn!(
+                    target: "toptopduck::acp",
+                    "parked permission slot vanished before settle (request {}); \
+                     a foreign approval overwrote the single pending slot",
+                    parked.request_id
+                );
+            }
+            write_permission_result(
+                io,
+                child,
+                cancel,
+                parked.rpc_id,
+                RequestPermissionOutcome::Selected { option_id },
+            );
+        }
+        None => {
+            // The agent offered no option matching the answer's direction:
+            // refuse the call and settle the card as a denial, minting no
+            // trust.
+            if !approval.settle_parked(
+                parked.request_id,
+                &parked.key,
+                &parked.body,
+                ApprovalResponse::Deny,
+                sink,
+            ) {
+                log::warn!(
+                    target: "toptopduck::acp",
+                    "parked permission slot vanished before settle (request {}); \
+                     a foreign approval overwrote the single pending slot",
+                    parked.request_id
+                );
+            }
+            write_permission_result(
+                io,
+                child,
+                cancel,
+                parked.rpc_id,
+                RequestPermissionOutcome::Cancelled,
+            );
+        }
     }
 }
 
@@ -977,7 +1203,7 @@ struct Pump {
     /// to the gateway's freeze.
     clock: Option<Arc<ProgressClock>>,
     /// Held while `pending` is non-empty (the open tool-call window).
-    open_freeze: Option<crate::session::progress::FreezeGuard>,
+    open_freeze: Option<crate::contracts::progress::FreezeGuard>,
     /// The last occupancy snapshot seen on `usage_update` (ADR-0130): the
     /// occupancy channel's pickup -- the freshest reading wins, settle takes
     /// the last. Never touches the billing channel (Decision 3).
@@ -1240,6 +1466,7 @@ struct PendingToolCall {
     name: String,
     operation_kind: OperationKind,
     summary: String,
+    summary_detail: Option<String>,
     content: Vec<ToolCallContent>,
     gateway: bool,
 }
@@ -1281,7 +1508,7 @@ impl Pump {
                 let gateway = title
                     .as_deref()
                     .is_some_and(|t| strip_gateway_rename(t).is_some());
-                let (name, summary, operation_kind) =
+                let (name, summary, operation_kind, summary_detail) =
                     row_identity(title.as_deref(), tool_call_id, *kind);
                 if !gateway {
                     on_phase(TurnPhase::ToolCallStarted {
@@ -1289,7 +1516,7 @@ impl Pump {
                         name: name.clone(),
                         operation_kind,
                         summary: summary.clone(),
-                        summary_detail: None,
+                        summary_detail: summary_detail.clone(),
                         task: None,
                     });
                 }
@@ -1300,6 +1527,7 @@ impl Pump {
                         &name,
                         operation_kind,
                         &summary,
+                        summary_detail.as_deref(),
                         content,
                         end,
                         gateway,
@@ -1312,6 +1540,7 @@ impl Pump {
                         name,
                         operation_kind,
                         summary,
+                        summary_detail,
                         content: content.clone(),
                         gateway,
                     });
@@ -1351,15 +1580,18 @@ impl Pump {
                             // plus the gateway ladder's badge.
                             match strip_gateway_rename(t) {
                                 Some(bare) => {
-                                    let (name, summary) = bounded_name_summary(bare);
+                                    let (name, summary, summary_detail) =
+                                        bounded_name_summary(bare);
                                     row.name = name;
                                     row.summary = summary;
+                                    row.summary_detail = summary_detail;
                                     row.operation_kind = gateway_tool_badge(bare);
                                 }
                                 None => {
-                                    let (name, summary) = bounded_name_summary(t);
+                                    let (name, summary, summary_detail) = bounded_name_summary(t);
                                     row.name = name;
                                     row.summary = summary;
+                                    row.summary_detail = summary_detail;
                                 }
                             }
                         }
@@ -1375,6 +1607,7 @@ impl Pump {
                                 &row.name,
                                 row.operation_kind,
                                 &row.summary,
+                                row.summary_detail.as_deref(),
                                 &row.content,
                                 end,
                                 row.gateway,
@@ -1441,6 +1674,7 @@ impl Pump {
                 &row.name,
                 row.operation_kind,
                 &row.summary,
+                row.summary_detail.as_deref(),
                 &row.content,
                 RowEnd::Unobserved,
                 row.gateway,
@@ -1457,6 +1691,7 @@ impl Pump {
         name: &str,
         operation_kind: OperationKind,
         summary: &str,
+        summary_detail: Option<&str>,
         content: &[ToolCallContent],
         end: RowEnd,
         gateway: bool,
@@ -1473,7 +1708,7 @@ impl Pump {
             // keeps it distinguishable from a real completion in the trace.
             RowEnd::Unobserved => (false, UNOBSERVED_EXCERPT.to_string(), String::new()),
         };
-        let entry = if success {
+        let base = if success {
             TraceEntry::succeeded(
                 tool_use_id.to_string(),
                 name.to_string(),
@@ -1491,6 +1726,7 @@ impl Pump {
             )
             .with_failure_detail(&failure_detail)
         };
+        let entry = base.with_summary_detail(summary_detail.map(str::to_string));
         // The gateway echo's completion is silent too (issue #1242): the
         // gateway serve emits the row's authoritative completed phase.
         if !gateway {
@@ -1500,12 +1736,22 @@ impl Pump {
     }
 }
 
-/// The bounded (name, summary) pair for a tool title: both ride the IPC
-/// event + the persisted recipe, so both carry the trace-excerpt cap (the
-/// name joins the summary's bounding in issue #629).
-fn bounded_name_summary(title: &str) -> (String, String) {
-    let bounded = truncate_trace_excerpt(title, TRACE_EXCERPT_MAX);
-    (bounded.clone(), bounded)
+/// The bounded tool name for a tool title: the name rides the IPC event +
+/// persisted recipe, so it keeps the trace-excerpt cap (issue #629).
+fn bounded_tool_name(title: &str) -> String {
+    truncate_trace_excerpt(title, TRACE_EXCERPT_MAX)
+}
+
+/// The bounded (name, summary, summary_detail) triple for a tool title: the
+/// name keeps the 240-char excerpt cap (issue #629), the summary uses the
+/// shared 512-char trace-summary budget, and a cut title carries its full
+/// text as the expand detail (ADR-0078, issue #1636).
+fn bounded_name_summary(title: &str) -> (String, String, Option<String>) {
+    (
+        bounded_tool_name(title),
+        truncate_trace_summary(title),
+        summary_detail_for(title),
+    )
 }
 
 /// A failed row's (anchor, detail) text pair (ADR-0078 + issue #1610): the
@@ -1524,13 +1770,15 @@ fn failed_row_faces(content: &[ToolCallContent]) -> (String, String) {
     }
 }
 
-/// Derive a (name, summary) pair from a tool call's title + id. The title is
-/// the human-readable description; we use its bounded excerpt for both (the
-/// bridge's real tool name arrives MCP-side in slice 9b). Without a title the
-/// id stands in for both, bounded the same way (issue #629): the id rides the
-/// same IPC event + persisted recipe. This is the native-title arm of
-/// [`row_identity`] (issue #1222).
-fn name_summary(title: Option<&str>, id: &str) -> (String, String) {
+/// Derive a (name, summary, summary_detail) triple from a tool call's
+/// title and id. The title is the human-readable description; the name
+/// keeps the 240-char excerpt cap while the summary uses the 512-char
+/// summary budget and its cut detail (the bridge's real tool name arrives
+/// MCP-side in slice 9b). Without a title the id stands in for both,
+/// bounded the same way (issue #629): the id rides the same IPC event and
+/// persisted recipe. This is the native-title arm of [`row_identity`]
+/// (issue #1222).
+fn name_summary(title: Option<&str>, id: &str) -> (String, String, Option<String>) {
     match title.filter(|t| !t.is_empty()) {
         Some(t) => bounded_name_summary(t),
         None => bounded_name_summary(id),
@@ -1549,7 +1797,7 @@ fn name_summary(title: Option<&str>, id: &str) -> (String, String) {
 fn strip_gateway_rename(title: &str) -> Option<&str> {
     let rest = title.strip_prefix(GATEWAY_TOOL_PREFIX).or_else(|| {
         title
-            .strip_prefix(crate::session::GATEWAY_SERVER_NAME)
+            .strip_prefix(crate::contracts::GATEWAY_SERVER_NAME)
             .and_then(|rest| rest.strip_prefix('_'))
     })?;
     (!rest.is_empty()).then_some(rest)
@@ -1565,14 +1813,14 @@ fn strip_gateway_rename(title: &str) -> Option<&str> {
 pub(super) fn gateway_tool_badge(name: &str) -> OperationKind {
     if let Some(spec) = crate::analysis_tools::definitions::builtin_metadata(name) {
         spec.operation_kind
-    } else if crate::mcp::aggregator::is_namespaced(name) {
+    } else if crate::contracts::naming::is_namespaced(name) {
         OperationKind::Network
     } else {
         OperationKind::Execute
     }
 }
 
-/// Derive a tool-call row's identity (name, summary, badge) from the wire's
+/// Derive a tool-call row's identity (name, summary, badge, cut detail) from the wire's
 /// title + id + kind. A gateway-routed call the CLI renamed (issue #1222)
 /// normalizes to the authoritative bare name: the name the gateway's own
 /// trace rows carry, so the settle merge's by-name pairing replaces this row
@@ -1581,23 +1829,23 @@ pub(super) fn gateway_tool_badge(name: &str) -> OperationKind {
 /// approximation caveat applies) -- the CLI's `kind` for a renamed MCP tool
 /// is its own guess -- and with no arguments on this wire the summary degrades to
 /// the bare name (single source; the row never renders bare). A native
-/// tool's title keeps the pre-#1222 shape ([`name_summary`]): bounded title
-/// for both name and summary, the wire kind's badge (Read default).
+/// tool's title keeps the pre-#1222 shape ([`name_summary`]): bounded name,
+/// summary and cut detail, the wire kind's badge (Read default).
 fn row_identity(
     title: Option<&str>,
     id: &str,
     kind: Option<wire::ToolKind>,
-) -> (String, String, OperationKind) {
+) -> (String, String, OperationKind, Option<String>) {
     let title = title.filter(|t| !t.is_empty());
     let Some(bare) = title.and_then(strip_gateway_rename) else {
-        let (name, summary) = name_summary(title, id);
+        let (name, summary, summary_detail) = name_summary(title, id);
         let operation_kind = kind
             .map(|k| k.to_operation_kind())
             .unwrap_or(OperationKind::Read);
-        return (name, summary, operation_kind);
+        return (name, summary, operation_kind, summary_detail);
     };
-    let (name, summary) = bounded_name_summary(bare);
-    (name, summary, gateway_tool_badge(bare))
+    let (name, summary, summary_detail) = bounded_name_summary(bare);
+    (name, summary, gateway_tool_badge(bare), summary_detail)
 }
 
 // ---------------------------------------------------------------------------
@@ -1608,30 +1856,43 @@ fn row_identity(
 /// (`mcp__<GATEWAY_SERVER_NAME>__<tool>`). The claude-code half is measured
 /// (issue #800's real-machine denial); the ACP adapters' request_permission
 /// title shape is expected to match but is pending the post-merge
-/// real-machine AC — a miss degrades to the external fail-fast lane (warned
-/// in `decide_permission`), never an over-allow. Kept a literal (argv
+/// real-machine AC — a miss parks under the external lane (warned in
+/// `decide_permission`), never an over-allow. Kept a literal (argv
 /// constants cannot concatenate) with a drift-guard test against
-/// [`crate::session::GATEWAY_SERVER_NAME`].
+/// [`crate::contracts::GATEWAY_SERVER_NAME`].
 const GATEWAY_TOOL_PREFIX: &str = "mcp__toptopduck-gateway__";
 
-/// Decide the response to an agent's `session/request_permission` (ADR-0081).
-/// Maps the tool call to a [`ToolKey`], asks the gateway policy
-/// ([`classify`]) whether it is auto-allowed, and selects an allow option if
-/// so (or a reject option on fail-fast, ADR-0077 -- the agent self-corrects
-/// from a rejection). On cancel, responds `Cancelled`.
-///
-/// Best-effort emits the in-flow approval card events (ADR-0083) so the
-/// frontend can surface that a permission was raised + auto-decided; a sink
-/// error must not change the decision.
+/// What the pump does with one `session/request_permission` handshake.
+enum PermissionDecision {
+    /// Answer the JSON-RPC request immediately.
+    Reply(RequestPermissionOutcome),
+    /// Park on the in-flow approval card; the pump installs the slot and
+    /// waits without blocking its stream read (issue #1502).
+    Park(ParkedPermissionRequest),
+}
+
+/// A `NeedsApproval` permission request ready to park on the card.
+struct ParkedPermissionRequest {
+    key: ToolKey,
+    body: ApprovalRequestBody,
+    options: Vec<wire::PermissionOption>,
+}
+
+/// Decide how the engine handles an agent's `session/request_permission`
+/// (ADR-0081). Maps the tool call to a [`ToolKey`] and asks the gateway policy
+/// ([`classify`]): `Allow` selects an allow option immediately (emitting the
+/// card's request -> resolved pair); `NeedsApproval` returns a
+/// [`ParkedPermissionRequest`] for the pump to park on the in-flow approval
+/// card (ADR-0081 calibration, issue #1502). On cancel, replies `Cancelled`.
 fn decide_permission(
     adapter: &AdapterSpec,
     params: &RequestPermissionParams,
     approval: &crate::approval::ApprovalState,
     sink: &dyn ApprovalSink,
     cancel: &CancelToken,
-) -> RequestPermissionOutcome {
+) -> PermissionDecision {
     if cancel.is_requested() {
-        return RequestPermissionOutcome::Cancelled;
+        return PermissionDecision::Reply(RequestPermissionOutcome::Cancelled);
     }
     let tool_name = params
         .tool_call
@@ -1644,15 +1905,14 @@ fn decide_permission(
     // the prefix classifies Allow on the CLI's permission handshake
     // (`is_builtin` checks the server, never the tool) -- except the gated
     // builtin meta-tools (ADR-0122 Decision 3): an untrusted `create_skill`
-    // classifies NeedsApproval, and this handshake has no park, so it joins
-    // the external tools' fail-fast family (a persistent write refused
-    // rather than passed; the full-text card stays a built-in-runtime
-    // surface). On today's bridge surface the Allow family is the four
-    // DuckDB tools (the primary case, the ADR-0080 Decision 1 zero-approval
-    // mirror) plus the CLI registrations / meta / skill tools the gateway
-    // also advertises under the same server name — those still meet the
-    // gateway's own gate at call time. The gateway enforces its gate at
-    // call time; the CLI's own tools keep the external lane below.
+    // classifies NeedsApproval and rides the same in-flow card park as the
+    // external tools (issue #1502). On today's bridge surface the Allow
+    // family is the four DuckDB tools (the primary case, the ADR-0080
+    // Decision 1 zero-approval mirror) plus the CLI registrations / meta /
+    // skill tools the gateway also advertises under the same server name —
+    // those still meet the gateway's own gate at call time. The gateway
+    // enforces its gate at call time; the CLI's own tools keep the external
+    // lane below.
     let key = match tool_name
         .strip_prefix(GATEWAY_TOOL_PREFIX)
         .map(ToolKey::builtin)
@@ -1662,24 +1922,33 @@ fn decide_permission(
             // Never silent (the #543 precedent): a name that carries the
             // gateway server name but missed the exact prefix is prefix
             // drift or a CLI namespace variance — the #800 symptom
-            // returning. Fail-fast below is the safe direction; the warn
-            // keeps the degradation observable (the in-band reject is
-            // otherwise indistinguishable from a genuine foreign tool).
-            if tool_name.contains(crate::session::GATEWAY_SERVER_NAME) {
+            // returning. It still parks for the user's decision (issue
+            // #1502); the warn keeps the degradation observable.
+            if tool_name.contains(crate::contracts::GATEWAY_SERVER_NAME) {
                 log::warn!(
                     target: "toptopduck::acp",
                     "gateway-shaped permission request '{}' missed the gateway \
-                     tool prefix; failing fast (prefix drift or CLI namespace \
-                     variance)",
+                     tool prefix; parking under the external lane (prefix drift \
+                     or CLI namespace variance)",
                     tool_name
                 );
             }
+            // Stable tool identity for session trust (issue #1502): the ACP
+            // adapter's `toolCall.name` (opencode sends e.g. "write" next to a
+            // path-shaped `title`) is preferred; a missing name falls back to
+            // the title / tool_call_id as before.
+            let external_tool = params
+                .tool_call
+                .name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| tool_name.clone());
             // Issue #312: adapter ids are controlled literals (codex /
             // gemini), never the reserved builtin name — `expect` is safe
             // and keeps the type-level invariant visible. (`tool_name` is
             // cloned so the pre-mapping name stays available for the card
             // body below.)
-            ToolKey::try_external(adapter.id.as_str(), tool_name.clone())
+            ToolKey::try_external(adapter.id.as_str(), external_tool)
                 .expect("ACP adapter id is not the reserved builtin name")
         }
     };
@@ -1693,9 +1962,12 @@ fn decide_permission(
     // a.summary === call.summary`, useTurnFlow) keeps matching gateway calls
     // and the card shows the same gateway classification the trace row
     // carries (the CLI's kind for a renamed MCP tool is its own guess); the
-    // raw title above stays the policy input for `key`.
+    // raw title above stays the display input. The name/summary ride the
+    // trace-row bounding (issue #1501) so the exact-match merge holds for
+    // titles past the trace cap too -- the channels used to fork there (raw
+    // name, wider 512-char summary).
     let display = strip_gateway_rename(&tool_name);
-    let display_name = display.unwrap_or(tool_name.as_str());
+    let (body_tool, body_summary, _) = bounded_name_summary(display.unwrap_or(tool_name.as_str()));
     let operation_kind = match display {
         Some(bare) => gateway_tool_badge(bare),
         None => params
@@ -1704,15 +1976,12 @@ fn decide_permission(
             .map(|k| k.to_operation_kind())
             .unwrap_or(OperationKind::Network),
     };
-    let body = crate::approval::ApprovalRequestBody {
+    let body = ApprovalRequestBody {
         request_id: params.tool_call.tool_call_id.clone(),
         server: key.server.clone(),
-        tool: display_name.to_string(),
+        tool: body_tool,
         operation_kind,
-        summary: crate::approval::truncate_summary(
-            display_name,
-            crate::approval::SUMMARY_MAX_CHARS,
-        ),
+        summary: body_summary,
         // ACP permission requests carry no delivered param values (issue #672
         // is the registered-CLI card's channel); the field rides empty.
         param_values: Vec::new(),
@@ -1722,41 +1991,63 @@ fn decide_permission(
         // faces carry none).
         origin_agent: None,
     };
-    if allowed {
-        // The policy auto-allows; pick the first allow_* option.
-        sink.emit_request(&body);
-        let pick = params
-            .options
-            .iter()
-            .find(|o| matches!(o.kind, Some(k) if k.is_allow()));
-        let resp = match pick.map(|o| o.kind) {
-            Some(Some(wire::PermissionOptionKind::AllowAlways)) => ApprovalResponse::AlwaysAllow,
-            _ => ApprovalResponse::AllowOnce,
-        };
-        sink.emit_resolved(&body, resp);
-        match pick {
-            Some(o) => RequestPermissionOutcome::Selected {
-                option_id: o.id.clone(),
-            },
-            // Policy allows but the agent offered no allow option (malformed):
-            // refuse the call so the agent self-corrects.
-            None => RequestPermissionOutcome::Cancelled,
-        }
-    } else {
-        // Fail-fast: pick a reject option so the agent self-corrects
-        // (ADR-0077); else Cancelled (no reject available).
-        sink.emit_resolved(&body, ApprovalResponse::Deny);
-        match params
-            .options
-            .iter()
-            .find(|o| matches!(o.kind, Some(k) if !k.is_allow()))
-        {
-            Some(o) => RequestPermissionOutcome::Selected {
-                option_id: o.id.clone(),
-            },
-            None => RequestPermissionOutcome::Cancelled,
-        }
+    if !allowed {
+        return PermissionDecision::Park(ParkedPermissionRequest {
+            key,
+            body,
+            options: params.options.clone(),
+        });
     }
+    // The policy auto-allows; pick the first allow_* option.
+    sink.emit_request(&body);
+    let pick = params
+        .options
+        .iter()
+        .find(|o| matches!(o.kind, Some(k) if k.is_allow()));
+    let resp = match pick.map(|o| o.kind) {
+        Some(Some(wire::PermissionOptionKind::AllowAlways)) => ApprovalResponse::AlwaysAllow,
+        _ => ApprovalResponse::AllowOnce,
+    };
+    sink.emit_resolved(&body, resp);
+    PermissionDecision::Reply(match pick {
+        Some(o) => RequestPermissionOutcome::Selected {
+            option_id: o.id.clone(),
+        },
+        // Policy allows but the agent offered no allow option (malformed):
+        // refuse the call so the agent self-corrects.
+        None => RequestPermissionOutcome::Cancelled,
+    })
+}
+
+/// Map the user's three-button answer onto the agent's offered options
+/// (issue #1502). Returns the option id to select, or `None` when the agent
+/// offered no option matching the answer's direction (the engine replies
+/// `Cancelled`; the card settles as a denial and no trust is minted):
+/// - `AllowOnce` -> `allow_once`, else any allow option.
+/// - `AlwaysAllow` -> `allow_always`, else `allow_once` / any allow option.
+/// - `Deny` -> `reject_once`, else any reject option.
+fn select_permission_option(
+    response: ApprovalResponse,
+    options: &[wire::PermissionOption],
+) -> Option<String> {
+    let pick = |kind: wire::PermissionOptionKind| -> Option<&wire::PermissionOption> {
+        options.iter().find(|o| o.kind == Some(kind))
+    };
+    let picked = match response {
+        ApprovalResponse::AllowOnce => pick(wire::PermissionOptionKind::AllowOnce).or_else(|| {
+            options
+                .iter()
+                .find(|o| o.kind.is_some_and(|k| k.is_allow()))
+        }),
+        ApprovalResponse::AlwaysAllow => pick(wire::PermissionOptionKind::AllowAlways)
+            .or_else(|| pick(wire::PermissionOptionKind::AllowOnce)),
+        ApprovalResponse::Deny => pick(wire::PermissionOptionKind::RejectOnce).or_else(|| {
+            options
+                .iter()
+                .find(|o| o.kind.is_some_and(|k| !k.is_allow()))
+        }),
+    };
+    picked.map(|o| o.id.clone())
 }
 
 /// A test-only null sink (mirrors the built-in test facade): approvals against
@@ -1777,10 +2068,13 @@ impl ApprovalSink for NullAcpSink {
     }
 }
 
-/// Test sink that records the last emitted request body (review M1).
+/// Test sink that records the last emitted request body (review M1) and the
+/// event order (issue #1501: the deny path's request -> resolved pair is an
+/// observable contract, not just a final body).
 #[cfg(test)]
 struct RecordingAcpSink {
     last_request: std::sync::Mutex<Option<crate::approval::ApprovalRequestBody>>,
+    events: std::sync::Mutex<Vec<(&'static str, Option<ApprovalResponse>)>>,
     abandoned: std::sync::atomic::AtomicUsize,
 }
 
@@ -1789,6 +2083,7 @@ impl RecordingAcpSink {
     fn new() -> Self {
         Self {
             last_request: std::sync::Mutex::new(None),
+            events: std::sync::Mutex::new(Vec::new()),
             abandoned: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -1798,12 +2093,17 @@ impl RecordingAcpSink {
 impl ApprovalSink for RecordingAcpSink {
     fn emit_request(&self, body: &crate::approval::ApprovalRequestBody) {
         *self.last_request.lock().unwrap() = Some(body.clone());
+        self.events.lock().unwrap().push(("request", None));
     }
     fn emit_resolved(
         &self,
         _body: &crate::approval::ApprovalRequestBody,
-        _response: ApprovalResponse,
+        response: ApprovalResponse,
     ) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(("resolved", Some(response)));
     }
     fn emit_abandoned(&self, _body: &crate::approval::ApprovalRequestBody) {
         self.abandoned
@@ -1821,42 +2121,47 @@ mod tests {
     /// id when the title is missing / empty.
     #[test]
     fn name_summary_prefers_title_and_falls_back_to_id() {
-        let (name, summary) = name_summary(Some("explore SELECT 1"), "tc_1");
+        let (name, summary, detail) = name_summary(Some("explore SELECT 1"), "tc_1");
         assert_eq!(name, "explore SELECT 1");
         assert_eq!(summary, "explore SELECT 1");
+        assert_eq!(detail, None);
 
-        let (name, summary) = name_summary(Some(""), "tc_2");
+        let (name, summary, detail) = name_summary(Some(""), "tc_2");
         assert_eq!(name, "tc_2");
         assert_eq!(summary, "tc_2");
+        assert_eq!(detail, None);
 
-        let (name, _) = name_summary(None, "tc_3");
+        let (name, _, _) = name_summary(None, "tc_3");
         assert_eq!(name, "tc_3");
     }
 
-    /// A very long title is bounded to the trace-excerpt cap -- BOTH the
-    /// summary and the name (the name rides the IPC + persisted recipe, so
-    /// an unbounded title grows them too, issue #629).
+    /// A very long title is bounded: the name keeps the trace-excerpt cap
+    /// (it rides the IPC + persisted recipe, issue #629), the summary uses
+    /// the 512-char summary budget, and a cut summary carries the full title
+    /// as its expand detail (issue #1636).
     #[test]
     fn name_summary_bounds_a_long_title() {
-        let long = "x".repeat(TRACE_EXCERPT_MAX + 50);
-        let (name, summary) = name_summary(Some(&long), "tc");
-        assert!(summary.chars().count() <= TRACE_EXCERPT_MAX);
-        assert!(summary.ends_with('…'), "bounded summary ends with ellipsis");
-        assert!(name.chars().count() <= TRACE_EXCERPT_MAX);
+        let long = "x".repeat(600);
+        let (name, summary, detail) = name_summary(Some(&long), "tc");
+        assert_eq!(name.chars().count(), TRACE_EXCERPT_MAX);
         assert!(name.ends_with('…'), "bounded name ends with ellipsis");
+        assert_eq!(summary.chars().count(), 512);
+        assert!(summary.ends_with('…'), "bounded summary ends with ellipsis");
+        assert_eq!(detail.as_deref(), Some(long.as_str()));
         // The no-title fallback bounds the id the same way (issue #629): the
         // id rides the same IPC event + persisted recipe.
-        let (name, summary) = name_summary(None, &long);
-        assert!(summary.chars().count() <= TRACE_EXCERPT_MAX);
-        assert!(
-            summary.ends_with('…'),
-            "bounded id fallback ends with ellipsis"
-        );
-        assert!(name.chars().count() <= TRACE_EXCERPT_MAX);
+        let (name, summary, detail) = name_summary(None, &long);
+        assert_eq!(name.chars().count(), TRACE_EXCERPT_MAX);
         assert!(
             name.ends_with('…'),
             "bounded id fallback name ends with ellipsis"
         );
+        assert_eq!(summary.chars().count(), 512);
+        assert!(
+            summary.ends_with('…'),
+            "bounded id fallback summary ends with ellipsis"
+        );
+        assert_eq!(detail.as_deref(), Some(long.as_str()));
     }
 
     /// Issue #1222: a CLI's flattened gateway rename (`<server>_<tool>`) and
@@ -1870,10 +2175,11 @@ mod tests {
             "toptopduck-gateway_explore",
             "mcp__toptopduck-gateway__explore",
         ] {
-            let (name, summary, kind) =
+            let (name, summary, kind, detail) =
                 row_identity(Some(renamed), "tc_1", Some(wire::ToolKind::Execute));
             assert_eq!(name, "explore", "from {renamed}");
             assert_eq!(summary, "explore", "the summary degrades to the name");
+            assert_eq!(detail, None);
             assert_eq!(
                 kind,
                 OperationKind::Read,
@@ -1950,13 +2256,93 @@ mod tests {
         );
     }
 
+    /// The ACP summary-detail wiring (issue #1636): a long native title's
+    /// live ToolCallStarted and settled row both carry the bounded full text
+    /// beside the 512-char summary head.
+    #[test]
+    fn finalize_row_carries_the_title_summary_detail() {
+        let title = "t".repeat(600);
+        let mut pump = fold_pump();
+        let mut phases = Vec::new();
+        pump.fold_update(
+            &SessionUpdate::ToolCall {
+                tool_call_id: "tc_10".into(),
+                title: Some(title.clone()),
+                status: wire::ToolCallStatus::Completed,
+                kind: Some(wire::ToolKind::Execute),
+                content: Vec::new(),
+            },
+            &mut |p| phases.push(p),
+        );
+        assert!(matches!(
+            &phases[0],
+            TurnPhase::ToolCallStarted { summary, summary_detail: Some(detail), .. }
+                if summary.chars().count() == 512 && detail == &title
+        ));
+        let rounds = pump.tracker.settle_rounds(&Termination::Cancelled);
+        let entry = &rounds[0].calls[0];
+        assert_eq!(entry.summary.chars().count(), 512);
+        assert_eq!(entry.summary_detail.as_deref(), Some(title.as_str()));
+    }
+
+    /// The late-title and drain paths also carry the cut title's detail.
+    #[test]
+    fn late_title_and_drain_carry_summary_detail() {
+        let title = "t".repeat(600);
+        let mut pump = fold_pump();
+        let mut phases = Vec::new();
+        pump.fold_update(
+            &SessionUpdate::ToolCall {
+                tool_call_id: String::new(),
+                title: None,
+                status: wire::ToolCallStatus::Pending,
+                kind: Some(wire::ToolKind::Execute),
+                content: Vec::new(),
+            },
+            &mut |p| phases.push(p),
+        );
+        pump.fold_update(
+            &SessionUpdate::ToolCallUpdate {
+                tool_call_id: String::new(),
+                status: Some(wire::ToolCallStatus::Completed),
+                title: Some(title.clone()),
+                content: Vec::new(),
+            },
+            &mut |p| phases.push(p),
+        );
+        let rounds = pump.tracker.settle_rounds(&Termination::Cancelled);
+        assert_eq!(
+            rounds[0].calls[0].summary_detail.as_deref(),
+            Some(title.as_str())
+        );
+
+        let drain_title = "d".repeat(600);
+        let mut pump = fold_pump();
+        pump.fold_update(
+            &SessionUpdate::ToolCall {
+                tool_call_id: "tc_drain".into(),
+                title: Some(drain_title.clone()),
+                status: wire::ToolCallStatus::Pending,
+                kind: Some(wire::ToolKind::Execute),
+                content: Vec::new(),
+            },
+            &mut |_| {},
+        );
+        pump.drain_unobserved(&mut |_| {});
+        let rounds = pump.tracker.settle_rounds(&Termination::Cancelled);
+        assert_eq!(
+            rounds[0].calls[0].summary_detail.as_deref(),
+            Some(drain_title.as_str())
+        );
+    }
+
     /// A namespaced external handle under the rename keeps its namespaced
     /// remainder (the gateway records those rows under the same handle) and
     /// takes the Network badge; a title that is only the server name, or the
     /// decoration with nothing under it, stays untouched.
     #[test]
     fn row_identity_strips_only_a_true_gateway_rename() {
-        let (name, _, kind) = row_identity(
+        let (name, _, kind, _) = row_identity(
             Some("toptopduck-gateway_mcp__duckdb__query_snapshot"),
             "tc_1",
             None,
@@ -1965,7 +2351,7 @@ mod tests {
         assert_eq!(kind, OperationKind::Network);
 
         for native in ["toptopduck-gateway", "toptopduck-gateway_", "bash ls"] {
-            let (name, _, kind) = row_identity(Some(native), "tc_2", Some(wire::ToolKind::Edit));
+            let (name, _, kind, _) = row_identity(Some(native), "tc_2", Some(wire::ToolKind::Edit));
             assert_eq!(name, native, "a non-rename title stays verbatim");
             assert_eq!(kind, OperationKind::Write, "the wire kind keeps deciding");
         }
@@ -2665,7 +3051,9 @@ mod tests {
         assert!(rounds.is_empty(), "{rounds:?}");
     }
 
-    /// decide_permission under no-confirmation selects an allow option.
+    /// decide_permission under no-confirmation selects an allow option, and
+    /// the allow branch's request -> resolved pair rides unchanged (regression
+    /// pin beside the deny path's new pair, issue #1501).
     #[test]
     fn decide_permission_no_confirmation_selects_allow() {
         use crate::approval::ApprovalState;
@@ -2676,6 +3064,7 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
+                name: None,
                 title: Some("bash ls".into()),
                 kind: Some(wire::ToolKind::Execute),
             },
@@ -2692,25 +3081,33 @@ mod tests {
                 },
             ],
         };
-        let outcome = decide_permission(
-            &adapter,
-            &params,
-            &approval,
-            &NullAcpSink,
-            &CancelToken::new(),
-        );
+        let sink = RecordingAcpSink::new();
+        let outcome = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
         match outcome {
-            RequestPermissionOutcome::Selected { option_id } => {
+            PermissionDecision::Reply(RequestPermissionOutcome::Selected { option_id }) => {
                 assert_eq!(option_id, "allow_once");
             }
-            other => panic!("expected Selected, got {other:?}"),
+            PermissionDecision::Reply(other) => panic!("expected Selected, got {other:?}"),
+            PermissionDecision::Park(_) => panic!("allowed request must not park"),
         }
+        let events = sink.events.lock().unwrap();
+        assert_eq!(
+            *events,
+            vec![
+                ("request", None),
+                ("resolved", Some(ApprovalResponse::AllowOnce)),
+            ],
+            "the auto-allow pair stays request -> resolved (issue #1501 regression)"
+        );
     }
 
-    /// decide_permission under per-call + untrusted fail-fasts to a reject
-    /// option (the agent self-corrects, ADR-0077).
+    /// Issue #1502: an untrusted external tool under PerCall no longer
+    /// fail-fasts -- it produces a park request carrying the external key,
+    /// the card body, and the agent's options; the pump installs the card.
+    /// The stable `toolCall.name` wins over the argument-shaped `title` for
+    /// the key, while the card display keeps the title-derived row identity.
     #[test]
-    fn decide_permission_per_call_untrusted_fail_fasts_to_reject() {
+    fn decide_permission_per_call_untrusted_parks_on_card() {
         use crate::approval::ApprovalState;
         let adapter = crate::runtime::acp::adapter::gemini_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
@@ -2718,7 +3115,8 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
-                title: Some("bash rm".into()),
+                name: Some("bash".into()),
+                title: Some("rm -rf build".into()),
                 kind: Some(wire::ToolKind::Execute),
             },
             options: vec![
@@ -2734,19 +3132,25 @@ mod tests {
                 },
             ],
         };
-        let outcome = decide_permission(
-            &adapter,
-            &params,
-            &approval,
-            &NullAcpSink,
-            &CancelToken::new(),
+        let sink = RecordingAcpSink::new();
+        let decision = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
+        let PermissionDecision::Park(park) = decision else {
+            panic!("an untrusted external tool must park on the card");
+        };
+        assert_eq!(
+            park.key,
+            ToolKey::external("gemini-cli", "bash"),
+            "the stable tool name is the trust key"
         );
-        match outcome {
-            RequestPermissionOutcome::Selected { option_id } => {
-                assert_eq!(option_id, "reject", "fail-fast picks the reject option");
-            }
-            other => panic!("expected Selected reject, got {other:?}"),
-        }
+        assert_eq!(
+            park.body.tool, "rm -rf build",
+            "the card keeps the title display"
+        );
+        assert_eq!(park.options.len(), 2);
+        assert!(
+            sink.events.lock().unwrap().is_empty(),
+            "parking emits nothing until the pump installs the slot"
+        );
     }
 
     /// Issue #800: a gateway-bridged tool name (`mcp__<gateway>__<tool>`)
@@ -2767,6 +3171,7 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
+                name: None,
                 title: Some("mcp__toptopduck-gateway__explore".into()),
                 // A misleading kind on purpose: the card's badge must take
                 // the gateway classification over the CLI's own guess
@@ -2789,10 +3194,11 @@ mod tests {
         let sink = RecordingAcpSink::new();
         let outcome = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
         match outcome {
-            RequestPermissionOutcome::Selected { option_id } => {
+            PermissionDecision::Reply(RequestPermissionOutcome::Selected { option_id }) => {
                 assert_eq!(option_id, "allow_once", "gateway tools auto-allow");
             }
-            other => panic!("expected Selected allow, got {other:?}"),
+            PermissionDecision::Reply(other) => panic!("expected Selected allow, got {other:?}"),
+            PermissionDecision::Park(_) => panic!("gateway tool must auto-allow"),
         }
         // The card carries the gateway-rename normalization (the same source
         // as the `ToolCallStarted` phase event's `row_identity`, issue
@@ -2816,12 +3222,10 @@ mod tests {
     }
 
     /// ADR-0122 Decision 3 on the ACP lane: `create_skill` is a gated
-    /// builtin, and this handshake has no park -- an untrusted call joins
-    /// the external tools' fail-fast family instead of the prefix's Allow
-    /// pass. The refusal is the agent's to self-correct from; the gateway's
-    /// full-text informed-consent card stays a built-in-runtime surface.
+    /// builtin, and the handshake now parks it on the in-flow approval card
+    /// like an external tool (issue #1502) under the builtin key.
     #[test]
-    fn decide_permission_gated_builtin_fail_fasts_under_per_call() {
+    fn decide_permission_gated_builtin_parks_under_per_call() {
         use crate::approval::ApprovalState;
         let adapter = crate::runtime::acp::adapter::gemini_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
@@ -2829,6 +3233,7 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
+                name: None,
                 title: Some("mcp__toptopduck-gateway__create_skill".into()),
                 kind: Some(wire::ToolKind::Other),
             },
@@ -2846,22 +3251,19 @@ mod tests {
             ],
         };
         let sink = RecordingAcpSink::new();
-        let outcome = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
-        match outcome {
-            RequestPermissionOutcome::Selected { option_id } => {
-                assert_eq!(
-                    option_id, "reject",
-                    "an untrusted gated builtin fail-fasts on the handshake"
-                );
-            }
-            other => panic!("expected Selected reject, got {other:?}"),
-        }
+        let decision = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
+        let PermissionDecision::Park(park) = decision else {
+            panic!("an untrusted gated builtin must park on the card");
+        };
+        assert_eq!(park.key, ToolKey::builtin("create_skill"));
+        assert_eq!(park.body.tool, "create_skill");
     }
 
     /// Only the gateway server's prefix maps to the built-in lane: a tool on
-    /// any other MCP server name stays fail-fast (ADR-0081 zero regression).
+    /// any other MCP server name parks under the external lane (issue #1502
+    /// replaced the fail-fast with the card decision).
     #[test]
-    fn decide_permission_foreign_mcp_tool_still_fail_fasts() {
+    fn decide_permission_foreign_mcp_tool_parks_under_external_lane() {
         use crate::approval::ApprovalState;
         let adapter = crate::runtime::acp::adapter::gemini_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
@@ -2869,6 +3271,7 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
+                name: None,
                 title: Some("mcp__some-other-server__explore".into()),
                 kind: Some(wire::ToolKind::Other),
             },
@@ -2885,28 +3288,29 @@ mod tests {
                 },
             ],
         };
-        let outcome = decide_permission(
+        let decision = decide_permission(
             &adapter,
             &params,
             &approval,
             &NullAcpSink,
             &CancelToken::new(),
         );
-        match outcome {
-            RequestPermissionOutcome::Selected { option_id } => {
-                assert_eq!(option_id, "reject", "foreign server names stay fail-fast");
-            }
-            other => panic!("expected Selected reject, got {other:?}"),
-        }
+        let PermissionDecision::Park(park) = decision else {
+            panic!("a foreign MCP tool must park");
+        };
+        assert_eq!(
+            park.key,
+            ToolKey::external("gemini-cli", "mcp__some-other-server__explore")
+        );
     }
 
     /// Issue #800 (review follow-up): a title that carries the gateway
     /// server name but misses the exact prefix (a single hyphen for the
     /// double underscore — the drift shape a CLI namespace variance would
-    /// produce) stays fail-fast, the safe direction, with the miss warned
-    /// rather than silent (see the warn in `decide_permission`).
+    /// produce) still parks (issue #1502), with the miss warned rather than
+    /// silent (see the warn in `decide_permission`).
     #[test]
-    fn decide_permission_gateway_shaped_miss_stays_fail_fast() {
+    fn decide_permission_gateway_shaped_miss_parks_under_external_lane() {
         use crate::approval::ApprovalState;
         let adapter = crate::runtime::acp::adapter::gemini_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
@@ -2914,6 +3318,7 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
+                name: None,
                 title: Some("mcp__toptopduck-gateway-explore".into()),
                 kind: Some(wire::ToolKind::Other),
             },
@@ -2930,30 +3335,62 @@ mod tests {
                 },
             ],
         };
-        let outcome = decide_permission(
+        let decision = decide_permission(
             &adapter,
             &params,
             &approval,
             &NullAcpSink,
             &CancelToken::new(),
         );
-        match outcome {
-            RequestPermissionOutcome::Selected { option_id } => {
-                assert_eq!(option_id, "reject", "a near-miss prefix stays fail-fast");
-            }
-            other => panic!("expected Selected reject, got {other:?}"),
-        }
+        let PermissionDecision::Park(park) = decision else {
+            panic!("a near-miss prefix must park under the external lane");
+        };
+        assert_eq!(
+            park.key,
+            ToolKey::external("gemini-cli", "mcp__toptopduck-gateway-explore")
+        );
     }
 
     /// The prefix literal tracks the canonical gateway server name (the
-    /// bridge descriptor's name in session/mod.rs) — a rename there must fail
-    /// here instead of silently unmapping the gateway lane.
+    /// bridge descriptor's constant, `crate::contracts::GATEWAY_SERVER_NAME`)
+    /// — a rename there must fail here instead of silently unmapping the
+    /// gateway lane.
     #[test]
     fn gateway_tool_prefix_tracks_gateway_server_name() {
         assert_eq!(
             GATEWAY_TOOL_PREFIX,
-            format!("mcp__{}__", crate::session::GATEWAY_SERVER_NAME)
+            format!("mcp__{}__", crate::contracts::GATEWAY_SERVER_NAME)
         );
+    }
+
+    /// Issue #1502: when neither `name` nor `title` is present the external
+    /// trust key falls back to the tool-call id (the last link of the
+    /// name -> title -> tool_call_id chain).
+    #[test]
+    fn decide_permission_key_falls_back_to_tool_call_id() {
+        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let approval = crate::approval::ApprovalState::new();
+        let params = RequestPermissionParams {
+            session_id: "s".into(),
+            tool_call: wire::PermissionToolCall {
+                tool_call_id: "tc_42".into(),
+                name: None,
+                title: None,
+                kind: None,
+            },
+            options: Vec::new(),
+        };
+        let decision = decide_permission(
+            &adapter,
+            &params,
+            &approval,
+            &NullAcpSink,
+            &CancelToken::new(),
+        );
+        let PermissionDecision::Park(park) = decision else {
+            panic!("untrusted external tool must park");
+        };
+        assert_eq!(park.key, ToolKey::external("gemini-cli", "tc_42"));
     }
 
     /// A cancel in flight short-circuits permission to Cancelled.
@@ -2967,29 +3404,84 @@ mod tests {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
+                name: None,
                 title: None,
                 kind: None,
             },
             options: Vec::new(),
         };
         let outcome = decide_permission(&adapter, &params, &approval, &NullAcpSink, &cancel);
-        assert_eq!(outcome, RequestPermissionOutcome::Cancelled);
+        assert!(matches!(
+            outcome,
+            PermissionDecision::Reply(RequestPermissionOutcome::Cancelled)
+        ));
     }
 
-    /// decide_permission truncates the summary before broadcasting so an
-    /// unbounded ACP title cannot flood every pane (review M1 — the gate-side
-    /// equivalent is `gate_truncates_summary_before_broadcast` in approval).
+    /// Issue #1502: the three-button answer maps onto the agent's offered
+    /// option kinds with the agreed preference order and `None` when no
+    /// matching direction exists.
     #[test]
-    fn decide_permission_truncates_summary_before_broadcast() {
+    fn select_permission_option_maps_the_three_answers() {
+        let opt = |id: &str, kind: PermissionOptionKind| wire::PermissionOption {
+            id: id.into(),
+            label: id.into(),
+            kind: Some(kind),
+        };
+        let all = vec![
+            opt("reject_once", PermissionOptionKind::RejectOnce),
+            opt("once", PermissionOptionKind::AllowOnce),
+            opt("always", PermissionOptionKind::AllowAlways),
+        ];
+        assert_eq!(
+            select_permission_option(ApprovalResponse::AllowOnce, &all).as_deref(),
+            Some("once")
+        );
+        assert_eq!(
+            select_permission_option(ApprovalResponse::AlwaysAllow, &all).as_deref(),
+            Some("always")
+        );
+        assert_eq!(
+            select_permission_option(ApprovalResponse::Deny, &all).as_deref(),
+            Some("reject_once")
+        );
+        // No allow_always offered: AlwaysAllow falls back to allow_once.
+        let once_only = vec![
+            opt("once", PermissionOptionKind::AllowOnce),
+            opt("reject_once", PermissionOptionKind::RejectOnce),
+        ];
+        assert_eq!(
+            select_permission_option(ApprovalResponse::AlwaysAllow, &once_only).as_deref(),
+            Some("once")
+        );
+        // No allow option at all: None (reply Cancelled, no trust).
+        let reject_only = vec![opt("reject_once", PermissionOptionKind::RejectOnce)];
+        assert_eq!(
+            select_permission_option(ApprovalResponse::AllowOnce, &reject_only),
+            None
+        );
+        assert_eq!(
+            select_permission_option(ApprovalResponse::AlwaysAllow, &reject_only),
+            None
+        );
+    }
+
+    /// Issue #1501: the card body carries the same bounded (name, summary)
+    /// as the trace row's identity, so the frontend's exact-match merge
+    /// (`tool` + `summary`) holds even for titles past the trace cap (and an
+    /// unbounded ACP title still cannot flood every pane — review M1).
+    #[test]
+    fn decide_permission_body_matches_the_trace_row_identity() {
         use crate::approval::ApprovalState;
         let adapter = crate::runtime::acp::adapter::gemini_cli();
         let approval = ApprovalState::new();
         approval.set_auth_mode(crate::approval::AuthMode::NoConfirmation);
+        let title = "x".repeat(1000);
         let params = RequestPermissionParams {
             session_id: "s".into(),
             tool_call: wire::PermissionToolCall {
                 tool_call_id: "tc_1".into(),
-                title: Some("x".repeat(1000)),
+                name: None,
+                title: Some(title.clone()),
                 kind: Some(wire::ToolKind::Execute),
             },
             options: vec![wire::PermissionOption {
@@ -3000,30 +3492,39 @@ mod tests {
         };
         let sink = RecordingAcpSink::new();
         let outcome = decide_permission(&adapter, &params, &approval, &sink, &CancelToken::new());
-        assert!(matches!(outcome, RequestPermissionOutcome::Selected { .. }));
+        assert!(matches!(
+            outcome,
+            PermissionDecision::Reply(RequestPermissionOutcome::Selected { .. })
+        ));
         let body = sink.last_request.lock().unwrap();
         let body = body.as_ref().expect("request was emitted");
+        let (row_name, row_summary, _, _) =
+            row_identity(Some(title.as_str()), "tc_1", Some(wire::ToolKind::Execute));
+        assert_eq!(body.tool, row_name, "the card name matches the trace row's");
+        assert_eq!(
+            body.summary, row_summary,
+            "the card summary matches the trace row's"
+        );
         assert!(
             body.summary.chars().count() <= crate::approval::SUMMARY_MAX_CHARS,
-            "broadcast summary {} > {}",
+            "the card body rides the summary budget: {} > {}",
             body.summary.chars().count(),
             crate::approval::SUMMARY_MAX_CHARS
         );
-        assert!(body.summary.ends_with("..."));
     }
 
     /// ADR-0094 dispatch seam: an adapter whose `stream_format` is
-    /// `CodexEventStream` routes to the codex event stream driver (not the
+    /// `CodexAppServer` routes to the codex app-server driver (not the
     /// ACP path). A nonexistent binary produces a Runtime spawn failure
     /// naming the adapter, proving the dispatch fires through the module.
     #[test]
-    fn codex_event_stream_dispatches_to_driver() {
+    fn codex_app_server_dispatches_to_driver() {
         let spec = AdapterSpec {
             id: crate::runtime::acp::adapter::AdapterId::new("stub-test"),
             display_name: "stub-test".into(),
             binary_names: vec!["nonexistent".into()],
-            argv: vec!["--json".into()],
-            stream_format: StreamFormat::CodexEventStream,
+            argv: vec!["app-server".into()],
+            stream_format: StreamFormat::CodexAppServer,
             probe_argv: Some(vec!["probe".into()]),
             model_arg: None,
             effort: None,

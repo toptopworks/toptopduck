@@ -23,11 +23,11 @@ use std::sync::Arc;
 
 use toptopduck_lib::approval::{ApprovalResponse, ApprovalSink, ApprovalState};
 use toptopduck_lib::cancel::CancelToken;
+use toptopduck_lib::contracts::loop_contract::{LoopOutcome, Termination};
 use toptopduck_lib::model::{OccupancySnapshot, TurnPhase};
 use toptopduck_lib::runtime::acp::adapter::claude_code;
 use toptopduck_lib::runtime::acp::engine::{AcpEngine, AcpTurnInput};
 use toptopduck_lib::runtime::acp::wire::{ContentBlock, McpServer};
-use toptopduck_lib::session::loop_contract::{LoopOutcome, Termination};
 
 /// Resolve the claude fake-CLI binary path.
 fn fake_cli() -> PathBuf {
@@ -614,7 +614,7 @@ fn user_cancel_aborts_the_whole_turn() {
 /// `write_all` of an oversized prompt (past the ~64-KiB OS pipe buffer)
 /// before the pump loop's cancel check is reachable. The cancel-aware
 /// writer must settle the turn as Cancelled instead of hanging forever (the
-/// codex_event_stream.rs peer's rationale).
+/// codex_app_server.rs peer's rationale).
 #[test]
 fn cancel_during_blocked_stdin_write_settles_the_turn() {
     let cancel = Arc::new(CancelToken::new());
@@ -657,7 +657,7 @@ fn cancel_during_blocked_stdin_write_settles_the_turn() {
 /// A CLI that dies before draining stdin breaks the oversized prompt write
 /// mid-pipe: the turn settles as a Runtime carrying the stdin write
 /// failure -- the pre-#808-fix behavior's main path, now pinned (the
-/// codex_event_stream.rs peer's rationale).
+/// codex_app_server.rs peer's rationale).
 #[test]
 fn cli_death_during_stdin_write_settles_runtime() {
     let cancel = Arc::new(CancelToken::new());

@@ -68,11 +68,11 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use super::framing;
 use crate::bounded_line::{LineRead, LINE_MAX_BYTES};
 use crate::mcp::config::{McpServerConfig, McpTransport};
 use crate::mcp::MCP_PROTOCOL_VERSION;
 use crate::process_tree::{self, TreeGuard};
-use crate::runtime::gateway::framing;
 
 /// HTTP per-read timeout (issue #392; async carry, #1455): every body-chunk
 /// read on a streamable-HTTP response must progress within this bound, so a
@@ -977,8 +977,8 @@ fn stdio_command(
     secrets: &[SecretEnv],
     tool_output_dir: Option<&str>,
 ) -> Result<Command, ClientError> {
-    let (command, args) = match &config.transport {
-        McpTransport::Stdio { command, args } => (command.clone(), args.clone()),
+    let (command, args, cwd) = match &config.transport {
+        McpTransport::Stdio { command, args, cwd } => (command.clone(), args.clone(), cwd.clone()),
         McpTransport::Sse { .. } | McpTransport::Http { .. } => {
             return Err(ClientError::UnsupportedTransport(transport_label(
                 &config.transport,
@@ -992,6 +992,12 @@ fn stdio_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    // The Agent Plugins stdio `cwd` face: a plugin-installed server carries
+    // an install-time-expanded absolute path; a hand-edited relative value
+    // resolves against the app process CWD.
+    if let Some(dir) = &cwd {
+        cmd.current_dir(dir);
+    }
     if let Some(dir) = tool_output_dir {
         if config.env.contains_key(TOOL_OUTPUT_ENV)
             || secrets.iter().any(|(k, _)| k == TOOL_OUTPUT_ENV)

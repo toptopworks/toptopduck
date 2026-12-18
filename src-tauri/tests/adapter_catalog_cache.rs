@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
+use toptopduck_lib::contracts::loop_contract::DiscoveredRuntime;
 use toptopduck_lib::runtime::acp::catalog_store::{
     AdapterCatalogEntry, AdapterCatalogStore, CachedOutcome, ProbeKind, CATALOGS_FILE_NAME,
 };
 use toptopduck_lib::runtime::acp::probe::CatalogModel;
-use toptopduck_lib::session::loop_contract::DiscoveredRuntime;
 
 /// The file the store mints under the given root: `adapter-catalogs.json`
 /// (ADR-0096 D5 names the file).
@@ -93,7 +93,7 @@ fn file_shape_is_pretty_snake_case_json() {
 
     let raw = std::fs::read_to_string(&path).expect("read");
     let doc: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
-    assert_eq!(doc["codex"]["probe_kind"], "codex_event_stream");
+    assert_eq!(doc["codex"]["probe_kind"], "codex_app_server");
     assert_eq!(doc["codex"]["probed_at_millis"], 1_725_000_000_000i64);
     assert!(raw.contains('\n'), "pretty-printed");
 }
@@ -120,8 +120,8 @@ fn acp_entry(at: i64) -> AdapterCatalogEntry {
 
 fn codex_entry(at: i64) -> AdapterCatalogEntry {
     AdapterCatalogEntry {
-        probe_kind: ProbeKind::CodexEventStream,
-        outcome: CachedOutcome::CodexEventStream {
+        probe_kind: ProbeKind::CodexAppServer,
+        outcome: CachedOutcome::CodexAppServer {
             models: vec![CatalogModel {
                 id: "gpt-5.2-codex".to_string(),
                 display_name: "GPT-5.2 Codex".to_string(),

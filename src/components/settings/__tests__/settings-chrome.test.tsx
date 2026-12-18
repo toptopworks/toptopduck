@@ -7,6 +7,7 @@ import {
   FieldHint,
   FoldHead,
   HeaderActionButton,
+  NameBadge,
   PaneBackLink,
   PaneHeader,
   RowActionButton,
@@ -156,12 +157,14 @@ describe("RowActionButton", () => {
     // events, so the disabled-and-explained action switches to aria-disabled
     // -- hoverable, focusable, click-inert through the absent handler -- and
     // the hover opens the guidance.
+    const onClick = vi.fn();
     renderSettings(
       <RowActionButton
         label="Delete skill pandoc"
         icon={Trash2}
         disabled
         tooltip="System skills cannot be deleted; disable the skill instead"
+        onClick={onClick}
       />,
     );
     const inert = screen.getByRole("button", { name: "Delete skill pandoc" });
@@ -171,6 +174,10 @@ describe("RowActionButton", () => {
     expect(tooltip.textContent).toBe(
       "System skills cannot be deleted; disable the skill instead",
     );
+    // Click-inert through the absent handler: with the native attribute gone,
+    // the dropped onClick is what keeps the disabled action inert.
+    fireEvent.click(inert);
+    expect(onClick).not.toHaveBeenCalled();
   });
 });
 
@@ -387,5 +394,19 @@ describe("PaneBackLink", () => {
   it("passes the disabled state through", () => {
     renderSettings(<PaneBackLink onClick={() => {}} disabled>Back</PaneBackLink>);
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+  });
+});
+
+describe("NameBadge", () => {
+  it("pins the success variant's AA-contrast light face (#1797)", () => {
+    renderSettings(<NameBadge variant="success">Up to date</NameBadge>);
+    const badge = screen
+      .getByText("Up to date")
+      .closest("[data-slot='name-badge']");
+    expect(badge).toHaveClass(
+      "bg-green-500/10",
+      "text-green-700",
+      "dark:text-green-400",
+    );
   });
 });

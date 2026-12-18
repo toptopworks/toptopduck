@@ -1,7 +1,10 @@
 // Skill registry types (issue #362, ADR-0086). Mirrors the Rust
 // crate::skills::model wire shapes. A skill is an Agent Skills spec directory
-// `<root>/<name>/SKILL.md`; identity IS the spec `name` (kebab-case, <= 64,
-// equals the directory name). `acquired` is loader-derived (linked = symlink /
+// `<root>/<name>/SKILL.md`: the spec `name` is the filesystem identity
+// (kebab-case, <= 64, equals the directory name), while the runtime `id`
+// (ADR-0161 Decision 5) is the key every consumer addresses -- loose and
+// builtin rows carry `id === name`, a plugin skill `plugin-slug:skill-name`.
+// `acquired` is loader-derived (linked = symlink /
 // junction onto an external source, local = real directory); the file carries
 // the prompt fragment (the body after the frontmatter). The settings page is
 // row-level governance (list / enablement / delete); creation rides the
@@ -10,13 +13,31 @@
 
 // Loader-derived link/real-directory posture. Crosses IPC as the bare
 // snake_case variant (mirrors the Rust `#[serde(rename_all = "snake_case")]`).
-export type SkillAcquired = "linked" | "local" | "builtin";
+// `plugin` marks a record-driven component from an installed plugin
+// (ADR-0161 Decision 5).
+export type SkillAcquired = "linked" | "local" | "builtin" | "plugin";
+
+// The owning plugin of a plugin skill row (ADR-0161 Decision 5): the settings
+// rows render the badge from it. Null for loose / linked / builtin rows.
+export interface SkillPluginRef {
+  id: string;
+  slug: string;
+  display_name: string;
+  // The plugin-level master switch (ADR-0161 Decision 13). `enabled` on the
+  // row is already AND-ed with it; the row switch reads this half to explain
+  // (and gate) the component control while the plugin is off.
+  enabled: boolean;
+}
 
 // One registry skill as it crosses IPC (list_skills + the mutating commands'
 // return). Mirrors the Rust SkillEntry. Option fields are `| null` (the
 // project's no-skip_serializing_if convention -- None serializes as JSON null,
 // same shape as AppConfig.last_dir), NOT optional; Vec fields are `string[]`.
 export interface SkillEntry {
+  // The runtime reference id (ADR-0161 Decision 5): the key every consumer
+  // addresses. Loose and builtin rows carry `id === name`; a plugin skill
+  // carries `plugin-slug:skill-name`, leaving `name` as the spec identity.
+  id: string;
   // The spec name -- identity, kebab-case, equals the directory name.
   name: string;
   // The spec description (required, <= 1024 chars).
@@ -51,6 +72,9 @@ export interface SkillEntry {
   // app-side curation is invisible to this fork until it is deleted.
   // Always false for builtin rows themselves.
   covers_builtin: boolean;
+  // The owning plugin when this row is a plugin component (ADR-0161
+  // Decision 5); null for loose / linked / builtin rows.
+  plugin: SkillPluginRef | null;
 }
 
 // One spec-invalid skill directory the registry scan skipped (issue #373).
@@ -109,40 +133,12 @@ export type SkillError =
   | { kind: "ReadOnly"; data: string }
   | { kind: "FsFailure"; data: string };
 
-// Which kind of skill lifecycle mutation produced an event (ADR-0086, issue
-// #363; ADR-0110, issue #698). Straight-line machine of three transitions --
-// Mount, Activate, Unmount -- with unmount as the sole exit: Mounted into the
-// session's mounted (discoverable) set, optionally Activated from it into the
-// persistent activated subset (activated set ⊆ mounted set), and Unmounted
-// out of both in one cascade. A
-// content change is NOT a lifecycle event -- it is captured per-turn by each
-// SkillProvenance's content_hash. Mirrors the Rust SkillLifecycleKind as a
-// bare variant string.
-export type SkillLifecycleKind = "Mount" | "Unmount" | "Activate";
-
-// Who initiated a skill action: pre-v7 lifecycle events (ADR-0110 Decision 4
-// -- mount / unmount user-only, activation either actor) and v7 invocation
-// records (the user actor is the submit-time picker materialization, the
-// agent actor is the invoke_skill meta-tool) share the one union. Mirrors
-// the Rust SkillLifecycleActor as a bare variant string.
+// Who initiated a skill invocation (ADR-0110 Decision 4; dual-rolled by
+// ADR-0119 as the invocation record's actor): the user actor is the
+// submit-time picker materialization (ADR-0112 calibrated by ADR-0119), the
+// agent actor is the invoke_skill meta-tool. Mirrors the Rust
+// SkillLifecycleActor as a bare variant string.
 export type SkillLifecycleActor = "User" | "Agent";
-
-// A skill lifecycle event (ADR-0086, issue #363; ADR-0110, issue #698):
-// first-class timeline slot, never a turn. Carries only the spec `name`
-// (the stable identity) plus, for an Activate, the initiation actor -- the
-// prompt fragment lives in the registry and is looked up at
-// assembly time, never snapshotted into the timeline. Mirrors the Rust
-// SkillLifecycleEvent. The mounted and activated sets are folded from the
-// event sequence, never stored as snapshots.
-export interface SkillLifecycleEvent {
-  kind: SkillLifecycleKind;
-  // The skill's spec name (kebab-case identity, equal to the directory name).
-  name: string;
-  // The initiation actor, present IFF kind is "Activate" (mount / unmount
-  // are user-only by definition). `| null` per the project's no-skip
-  // convention -- the backend serializes None as JSON null.
-  actor: SkillLifecycleActor | null;
-}
 
 // One skill recorded on a turn's provenance (ADR-0086, issue #363). Mirrors
 // the Rust SkillProvenance. `content_hash` is the SHA-256 of the skill's
@@ -150,8 +146,9 @@ export interface SkillLifecycleEvent {
 // baseline exists (a v3->v4 migration product, or the file unreadable at
 // invocation -- never trips the stale-degrade check).
 export interface SkillProvenance {
-  // The skill's spec name (kebab-case identity).
-  name: string;
+  // The skill's runtime id (ADR-0161 Decision 5); old recipes' `name` keys
+  // are read through the backend's serde alias, so the wire is always `id`.
+  id: string;
   // SHA-256 at the name's last invocation of the turn, or "" for migrated
   // turns or an unreadable file.
   content_hash: string;

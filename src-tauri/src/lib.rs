@@ -66,10 +66,12 @@ pub mod analysis_tools;
 pub mod app_config;
 pub mod approval;
 pub mod cli_tools;
+pub mod contracts;
 pub mod ingest;
 pub mod mcp;
 pub mod model;
 pub mod persistence;
+pub mod plugins;
 pub mod provider;
 pub mod runtime;
 pub mod session;
@@ -109,6 +111,7 @@ pub use persistence::{
     LoadError as RecipeLoadError, MigrationError, RecipeError, RecipePath, SaveError,
     SessionMetadata, SessionsRoot, SourceSummary,
 };
+pub use plugins::{PluginEntry, PluginError, PluginListing, PluginRecord};
 pub use provider::fake::FakeProvider;
 pub use provider::keychain::{KeychainStore, ProviderConfigSource, StaticConfig};
 pub use provider::live_config::LiveProviderConfig;
@@ -323,6 +326,13 @@ pub fn run() {
             // lazily on first create; a never-created registry lists empty.
             let skills_root = app_data_path(app.handle(), "skills", "skills registry");
 
+            // Plugins registry root (ADR-0161 Decision 7): the install record
+            // and per-plugin version directories live under
+            // `<app_data_dir>/plugins`, with the same honest temp-dir
+            // fallback. Minted lazily on the first install.
+            let plugins_root =
+                app_data_path(app.handle(), plugins::PLUGINS_DIR_NAME, "plugins registry");
+
             // DuckDB extension install directory (ADR-0150, issue #1583):
             // `<app_data_dir>/extensions` with the same honest temp-dir
             // fallback, anchored process-globally so the sandbox layer (deep
@@ -512,6 +522,7 @@ pub fn run() {
             let live_for_extraction = live;
             app.manage(SessionsRoot::new(sessions_root));
             app.manage(SkillsRoot(skills_root));
+            app.manage(plugins::PluginsRoot(plugins_root));
             app.manage(agents::AgentsRoot(agents_root));
             // The adapter catalog cache sidecar (ADR-0096 D5, issue #536):
             // `adapter-catalogs.json` under the OS app-data dir, with the
@@ -670,6 +681,8 @@ pub fn run() {
             commands::guidance_window,
             commands::discard_guided_retention,
             commands::list_working_set,
+            commands::list_mention_datasets,
+            commands::search_workspace_references,
             commands::active_dataset,
             commands::get_dataset,
             commands::rename_dataset,
@@ -763,6 +776,20 @@ pub fn run() {
             commands::set_agent_enabled,
             commands::list_skill_sources,
             commands::import_skills,
+            commands::list_plugins,
+            commands::set_plugin_enabled,
+            commands::preview_plugin_local_dir,
+            commands::install_plugin_local_dir,
+            commands::preview_plugin_github,
+            commands::install_plugin_github,
+            commands::check_plugin_update,
+            commands::update_plugin,
+            commands::rollback_plugin,
+            commands::uninstall_plugin,
+            commands::repair_plugin,
+            commands::reset_plugin_record,
+            commands::reinstall_plugin_local_dir,
+            commands::reinstall_plugin_github,
             // Desktop-only with the tray surface (issue #1142 handshake).
             #[cfg(desktop)]
             commands::tray_ready,

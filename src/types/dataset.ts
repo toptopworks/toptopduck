@@ -105,12 +105,27 @@ export type WorkingSetRow = DatasetDescriptor & {
   shared_entry_name?: string;
 };
 
+// One candidate row of the composer's "@" dataset picker (ADR-0160 D3): the
+// reference name the insertion writes (a shared row carries its session-side
+// authoritative alias) plus the display label, origin, and liveness a row
+// renders. Mirrors the Rust `MentionDatasetRow`.
+export interface MentionDatasetRow {
+  reference_name: string;
+  display_name: string;
+  provenance: DatasetProvenance;
+  is_active: boolean;
+  // Shared rows only: the manifest's store file is gone (kept and flagged,
+  // never hidden -- ADR-0141 D8).
+  file_missing: boolean;
+}
+
 // Why a result_N went stale (issue #40/#41/#1712, mirrors the Rust
 // StaleReason). Independent of SourceLifecycleKind: a result can also be
-// invalidated by its own discard, which is not a source event and appends no
-// lifecycle event. The UI renders each variant distinctly: "Deleted" ->
-// "已删除"; "Replaced" -> "已更新"; "Discarded" -> "已弃用" on the discarded
-// result itself and "因「X」已弃用而失效" downstream.
+// invalidated by its own discard, which is not a source event (it appends a
+// non-rendered Discard transcript event, ADR-0163 D3/D8). The UI renders each
+// variant distinctly: "Deleted" -> "已删除"; "Replaced" -> "已更新";
+// "Discarded" -> "已弃用" on the discarded result itself and "因「X」已弃用
+// 而失效" downstream.
 export type StaleReason = "Deleted" | "Replaced" | "Discarded";
 
 // Why a result_N is stale (issue #40/#41/#1712): a snapshot of the
@@ -131,6 +146,11 @@ export interface StaleAnchor {
   // backend always serializes it, and older payloads predate #40 entirely
   // (stale was absent), so there is no "missing reason" shape to deserialize.
   reason: StaleReason;
+  // The seq of the invalidating transcript event (ADR-0163 D3/D8): optional --
+  // absent on anchors written before the split and on non-event invalidations
+  // (omitted on the wire via serde skip). Data prerequisite for future
+  // branching; not rendered.
+  at_seq?: number;
 }
 
 // Discriminated union (serde adjacently-tagged: `#[serde(tag="kind", content="data")]`).

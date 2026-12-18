@@ -127,7 +127,7 @@ fn turns(entries: &[ThreadEntry]) -> Vec<TurnRecord> {
         .iter()
         .filter_map(|e| match e {
             ThreadEntry::Turn(t) => Some(t.clone()),
-            ThreadEntry::Source(_) | ThreadEntry::Skill(_) | ThreadEntry::SharedAttach(_) => None,
+            ThreadEntry::Source(_) | ThreadEntry::SharedAttach(_) | ThreadEntry::Discard(_) => None,
         })
         .collect()
 }
@@ -1770,7 +1770,7 @@ fn resume_progress_events_carry_one_session_id_and_cover_the_resume_sequence() {
     // progress). The command layer wraps each ResumeEvent with the session_id;
     // here we drive the same callback and assert one id addresses every event.
     let dir = tempfile::tempdir().expect("tempdir");
-    let duck = dir.path().join("resumed.json");
+    let recipe_path = dir.path().join("resumed.json");
 
     // Build + persist a real recipe.json: one source + one productive turn.
     let cancel = Arc::new(CancelToken::new());
@@ -1784,7 +1784,7 @@ fn resume_progress_events_carry_one_session_id_and_cover_the_resume_sequence() {
     load_source(&mut session, &fixture("people.csv"));
     session.ask("建结果"); // result_1
     session
-        .bind_recipe(duck.clone(), "resumed".into())
+        .bind_recipe(recipe_path.clone(), "resumed".into())
         .expect("bind");
     // Drop the building session so the canonical-writer key (ADR-0035
     // single-writer) releases before open_recipe re-acquires it.
@@ -1794,7 +1794,7 @@ fn resume_progress_events_carry_one_session_id_and_cover_the_resume_sequence() {
     let sid = SessionId::parse(SID).expect("valid v4 UUID");
     let mut addressed: Vec<ResumeProgress> = Vec::new();
     let resumed = Session::open_recipe(
-        &duck,
+        &recipe_path,
         Arc::new(CancelToken::new()),
         Box::new(FakeProvider::new()),
         Default::default(),

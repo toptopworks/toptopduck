@@ -37,7 +37,8 @@ pub(crate) fn flatten_prompt(blocks: &[ContentBlock]) -> String {
 /// Build the argv segments carrying the ADR-0095 selections: the model as
 /// `[model_arg, id]`, the thought level per the adapter's ONE effort
 /// surface -- `["-c", "{key}={value}"]` for [`EffortSurface::ConfigKey`]
-/// (the codex `-c` surface) or `[flag, level]` for
+/// (the retired codex exec surface, unselected by built-ins since
+/// ADR-0162) or `[flag, level]` for
 /// [`EffortSurface::ArgvFlag`] (claude-code's `--effort`, ADR-0097
 /// Decision 6). A single exhaustive match over the enum: an adapter with
 /// no surface contributes no effort flag, and dual surfaces (a
@@ -100,8 +101,8 @@ mod tests {
             id: crate::runtime::acp::adapter::AdapterId::new("stub"),
             display_name: "stub".into(),
             binary_names: vec!["nonexistent".into()],
-            argv: vec!["--json".into()],
-            stream_format: crate::runtime::acp::adapter::StreamFormat::CodexEventStream,
+            argv: vec!["app-server".into()],
+            stream_format: crate::runtime::acp::adapter::StreamFormat::CodexAppServer,
             probe_argv: None,
             model_arg,
             effort,

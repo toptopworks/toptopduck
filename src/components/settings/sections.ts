@@ -8,13 +8,14 @@
 
 /** The settings panes (ADR-0065 + #362 skills + #387 MCP + ADR-0091 rename +
  *  reorder + #932 agents + #1509 about + #1531 user memory): General /
- *  Runtime / Skills / Agents / MCP / CLI Tools / Database Engine / User
- *  Memory / Privacy / About. */
+ *  Runtime / Plugins / Skills / Agents / MCP / CLI Tools / Database Engine /
+ *  User Memory / Privacy / About. */
 export type SettingsSection =
   | "general"
   | "runtime"
   | "skills"
   | "agents"
+  | "plugins"
   | "mcp"
   | "cli-tools"
   | "database-engine"
@@ -30,6 +31,7 @@ export type SettingsSection =
 export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   "general",
   "runtime",
+  "plugins",
   "skills",
   "agents",
   "mcp",

@@ -25,8 +25,12 @@ pub mod migration;
 pub mod organization;
 pub mod recipe;
 pub mod registry;
+pub mod transcript;
 
-pub use io::{read_recipe, save_atomic, LoadError, SaveError};
+pub use io::{
+    read_recipe, read_recipe_document, read_session, save_atomic, write_recipe_header, LoadError,
+    LoadedSession, RecipeDocument, SaveError,
+};
 pub(crate) use listing::{
     default_sessions_root, default_user_memory_root, default_workspaces_root, validate_sessions_dir,
 };
@@ -34,9 +38,10 @@ pub use listing::{
     list_session_metadata, scan_sessions_dir, scan_sessions_dir_including_archived, RecipePath,
     SessionMetadata, SessionsRoot, SourceSummary,
 };
-pub use migration::{migrate_to_current, MigrationError};
+pub use migration::{migrate_to_v7, split_v7_to_v8, MigrationError};
 pub use recipe::{
-    ProductiveTurn, Recipe, RecipeEntry, RecipeError, RecipeOutcome, RecipeTurn, SourceRef,
-    LEGACY_RECIPE_FILE_NAME, RECIPE_FILE_NAME, RECIPE_FORMAT_VERSION,
+    ProductiveTurn, Recipe, RecipeError, RecipeOutcome, RecipePromotion, RecipeTurn,
+    RecipeTurnPromotions, SourceRef, RECIPE_FILE_NAME, RECIPE_FORMAT_VERSION,
 };
 pub use registry::{canonicalize_recipe, release, try_acquire};
+pub use transcript::{transcript_path_for, TranscriptEntry, TranscriptLine, TRANSCRIPT_FILE_NAME};

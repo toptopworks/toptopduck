@@ -32,7 +32,7 @@ function ProbeResult({ result }: { result: ProbeOk }) {
   switch (result.kind) {
     case "acp":
       return <AcpProbeResult catalog={result.data.discovered} />;
-    case "codex_event_stream":
+    case "codex_app_server":
     case "claude_stream_json":
       return <ModelCatalogProbeResult outcome={result.data.outcome} />;
     default: {
@@ -291,8 +291,8 @@ function perModelModels(
   entry: Exclude<AdapterCatalogEntry, { probe_kind: "acp" }>,
 ): CatalogModel[] {
   switch (entry.probe_kind) {
-    case "codex_event_stream":
-      return entry.outcome.codex_event_stream.models;
+    case "codex_app_server":
+      return entry.outcome.codex_app_server.models;
     case "claude_stream_json":
       return entry.outcome.claude_stream_json.models;
     default: {

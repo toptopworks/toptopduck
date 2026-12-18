@@ -370,13 +370,15 @@ describe("LiveTurnExchange trailing thinking status (issue #1167)", () => {
     // tail prose streams -- the face claims the run (never 思考 over
     // visibly streaming text, the device ruling), and the turn clock keeps
     // its host.
-    renderExchange({
+    const { container } = renderExchange({
       ...liveTurnWith(undefined),
       askedAt: Date.now() - 46_000,
       step: 1,
       rounds: [{ text: "正文正在流出。", rows: [] }],
     });
-    expect(screen.getByText("执行中")).toBeInTheDocument();
+    // Scope to the visual line: the #1614 live region mirror carries the
+    // same phase word as its own text node (screen.getByText would see two).
+    expect(container.querySelector(".process-toggle")).toHaveTextContent("执行中");
     expect(screen.getByText("· 46秒")).toBeInTheDocument();
     expect(screen.queryByText(/思考中/)).not.toBeInTheDocument();
   });
@@ -1550,5 +1552,227 @@ describe("LiveTurnExchange the turn clock on the line (#1612)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// The activity line's live region mirror (issue #1614): after #1612 re-hosted
+// the phase rotation and turn clock on the line, neither posture's head is a
+// live region -- the fold posture is a disclosure button, the plain posture a
+// bare div -- so a role="status" sr-only mirror rides beside them with the
+// face's words. The pins here are the announcement contract: phase + step,
+// the tool verb + summary, tick silence, both postures, the gate freeze, and
+// the excerpt's exclusion.
+describe("LiveTurnExchange activity line live region mirror (issue #1614)", () => {
+  // Role + hook class together: every lookup pins the live-region contract,
+  // not just a styling class (the ApprovalCard's own role="status" hint
+  // carries no `.activity-announcer`).
+  const announcer = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>("[role=\"status\"].activity-announcer");
+
+  // The pending-approval row shared by the posture and gate-freeze pins.
+  const pendingApprovalRow = () =>
+    settledRow({
+      key: "req-0",
+      name: "fetch",
+      server: "acme",
+      operationKind: "network",
+      summary: "GET /x",
+      approval: { requestId: "req-0", response: null },
+      running: false,
+      success: null,
+    });
+
+  // One round mid-flight: a completed call, a second running (the tool face).
+  const runningTurn = (): LiveTurn => ({
+    ...liveTurnWith(undefined),
+    step: 1,
+    rounds: [
+      {
+        rows: [
+          settledRow({ key: "call-0", name: "explore", summary: "SELECT 1" }),
+          settledRow({
+            key: "call-1",
+            name: "describe",
+            summary: "SELECT 2",
+            running: true,
+            success: null,
+          }),
+        ],
+      },
+    ],
+  });
+
+  it("announces the thinking phase with its step count", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 2;
+    turn.rounds = [{ text: "第一轮已收口。", rows: [settledRow()] }];
+    const { container } = renderExchange(turn);
+    const mirror = announcer(container);
+    expect(mirror).not.toBeNull();
+    expect(mirror).toHaveAttribute("role", "status");
+    // The phase word + step plus the linger's completed-call words, exactly
+    // as the visual line reads them (the elapsed figure excluded).
+    expect(mirror?.textContent).toBe("读取 · SELECT 1 · 思考中（第 2 步）");
+  });
+
+  it("projects the tool face's verb and summary beside the running phase", () => {
+    const { container } = renderExchange(runningTurn());
+    const mirror = announcer(container);
+    expect(mirror).not.toBeNull();
+    expect(mirror?.textContent).toBe("读取 · SELECT 2 · 执行中");
+    // The activity row's own text rides verbatim (the untruncated summary).
+    expect(container.querySelector(".activity-preview-row")).toHaveTextContent(
+      "读取 · SELECT 2",
+    );
+  });
+
+  it("rotates the announcement when the phase rotates (tool -> thinking)", () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderExchange(runningTurn());
+      expect(announcer(view.container)?.textContent).toBe("读取 · SELECT 2 · 执行中");
+      // The call settles; the tail becomes the round-trip wait. The tool face
+      // holds its grace window first, then rotates to the thinking phase.
+      const settled = liveTurnWith(undefined);
+      settled.step = 2;
+      settled.rounds = [{ text: "第一轮已收口。", rows: [settledRow()] }];
+      view.rerender(exchangeEl(settled));
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      // The linger keeps the completed call's words; the phase half rotates.
+      expect(announcer(view.container)?.textContent).toBe(
+        "读取 · SELECT 1 · 思考中（第 2 步）",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the streaming phase without a stale tool face", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 1;
+    turn.rounds = [{ text: "正文正在流出。", rows: [] }];
+    const { container } = renderExchange(turn);
+    // No call completes the linger: the phase alone announces.
+    expect(announcer(container)?.textContent).toBe("执行中");
+  });
+
+  it("keeps the per-second tick silent", () => {
+    vi.useFakeTimers();
+    try {
+      const turn = liveTurnWith(undefined);
+      turn.askedAt = Date.now() - 46_000;
+      turn.step = 2;
+      turn.rounds = [{ text: "第一轮已收口。", rows: [settledRow()] }];
+      const { container } = renderExchange(turn);
+      const before = announcer(container)?.textContent;
+      expect(before).not.toContain("秒");
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      // The visual clock ticked (46s -> 47s) but the mirror's text is stable:
+      // the elapsed figure never enters the live region.
+      expect(container.querySelector(".process-toggle")?.textContent).toContain("47秒");
+      expect(announcer(container)?.textContent).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("announces identically in the fold and plain postures (the gate hold)", () => {
+    const pending = pendingApprovalRow();
+    // Plain status line: the lone pending row leaves nothing behind the fold.
+    const plainTurn = liveTurnWith(undefined);
+    plainTurn.step = 1;
+    plainTurn.rounds = [{ rows: [pending] }];
+    const plain = renderExchange(plainTurn);
+    expect(plain.container.querySelector("button.process-toggle")).toBeNull();
+    expect(announcer(plain.container)?.textContent).toBe("执行中");
+    plain.unmount();
+    // Fold posture: a settled row behind the fold admits the toggle; the
+    // pending row still yields the activity row to the card.
+    const foldTurn = liveTurnWith(undefined);
+    foldTurn.step = 1;
+    foldTurn.rounds = [{ rows: [settledRow(), pending] }];
+    const fold = renderExchange(foldTurn);
+    expect(fold.container.querySelector("button.process-toggle")).not.toBeNull();
+    expect(announcer(fold.container)?.textContent).toBe("执行中");
+  });
+
+  it("stays silent through a frozen gate and leaves the ask to the card hint", () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const turn = liveTurnWith(undefined);
+      turn.askedAt = now - 100_000;
+      turn.pausedSince = now - 40_000;
+      turn.step = 1;
+      turn.rounds = [{ rows: [pendingApprovalRow()] }];
+      const { container } = renderExchange(turn);
+      const mirror = announcer(container);
+      // The pending hold leaves the activity half empty: the card speaks the
+      // held call, the mirror carries the frozen phase alone.
+      expect(mirror?.textContent).toBe("执行中");
+      expect(mirror?.textContent).not.toContain("联网");
+      expect(mirror?.textContent).not.toContain("GET /x");
+      const before = mirror?.textContent;
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      // The gate freezes the clock and the phase: the mirror does not change.
+      expect(announcer(container)?.textContent).toBe(before);
+      // The decision ask remains the ApprovalCard hint's announcement.
+      expect(screen.getByText("等待审批")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the thinking excerpt out of the mirror", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 1;
+    turn.rounds = [{ thinkingText: "第一段推理完毕\n第二段正在生成", rows: [] }];
+    const { container } = renderExchange(turn);
+    const mirror = announcer(container);
+    expect(mirror?.textContent).toBe("思考中");
+    expect(mirror?.textContent).not.toContain("第一段推理完毕");
+    // The excerpt row stays the aria-hidden decoration it always was.
+    expect(container.querySelector(".activity-preview-row")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+  });
+
+  it("keeps the mirror's DOM node alive across a canExpand posture flip", () => {
+    // The unconditional mount's whole point: the plain status div becomes
+    // the fold button when the first evidence lands behind the fold, and
+    // the mirror must ride that swap as the SAME DOM node -- a remount
+    // would drop the live-region registration between announcements.
+    const plain = liveTurnWith(undefined);
+    plain.step = 1;
+    plain.rounds = [];
+    const view = renderExchange(plain);
+    expect(view.container.querySelector("button.process-toggle")).toBeNull();
+    const node = announcer(view.container);
+    expect(node).not.toBeNull();
+    const fold = liveTurnWith(undefined);
+    fold.step = 1;
+    fold.rounds = [{ rows: [settledRow()] }];
+    view.rerender(exchangeEl(fold));
+    expect(view.container.querySelector("button.process-toggle")).not.toBeNull();
+    expect(announcer(view.container)).toBe(node);
+  });
+
+  it("reads phase-only while expanded (the activity half is gated away)", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 1;
+    turn.rounds = [{ text: "第一轮已收口。", rows: [settledRow()] }];
+    const view = renderExchange(turn);
+    expect(announcer(view.container)?.textContent).toBe("读取 · SELECT 1 · 思考中");
+    fireEvent.click(view.container.querySelector("button.process-toggle")!);
+    // The expand face owns both signals at full width: the linger's words
+    // leave the mirror with the visual row, the phase stays announced.
+    expect(announcer(view.container)?.textContent).toBe("思考中");
   });
 });

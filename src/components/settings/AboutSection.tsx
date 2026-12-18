@@ -13,7 +13,7 @@ import { fmtError } from "../../lib/error-presentation";
 import { TechnicalDetailsFold } from "../common/TechnicalDetailsFold";
 import { Button } from "../ui/button";
 import { NameBadge, PaneHeader, SettingsCard, SettingsRow } from "./settings-chrome";
-import { ReleaseNotes } from "./ReleaseNotes";
+import { UpdateNotesDialog } from "./UpdateNotesDialog";
 
 /** The About pane (ADR-0143, issue #1509): the app-identity surface --
  *  today the version + in-app update block, later the official-links home
@@ -49,6 +49,7 @@ export function AboutSection() {
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [checkPhase, setCheckPhase] = useState<Phase>("idle");
   const [upToDate, setUpToDate] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
 
   // The identity pill's version (display only). getVersion never rejects on
   // desktop; a non-resolving import (tests) leaves the pill hidden. Bare
@@ -116,7 +117,7 @@ export function AboutSection() {
     }
     if (update !== null) {
       return (
-        <Button type="button" size="sm" onClick={() => void requestInstall()}>
+        <Button type="button" size="sm" onClick={() => setNotesOpen(true)}>
           <Download className="size-3.5" aria-hidden />
           <FormattedMessage
             id="settings.update.install"
@@ -161,37 +162,28 @@ export function AboutSection() {
         />
         {/* The update status rides a bare padded block under the identity
          *  row -- its lines are self-explanatory, so no row title sits
-         *  between the brand and the content (issue #1577). */}
-        <div className="px-4 py-4">
-          {update !== null ? (
-            <div className="grid gap-2">
-              <p className="text-foreground text-sm">
+         *  between the brand and the content (issue #1577). An available
+         *  update owns no body text: the identity pill + update button name
+         *  the versions, and the notes live in the update dialog. */}
+        {update === null && (
+          <div className="px-4 py-4">
+            {upToDate ? (
+              <p className="text-muted-foreground text-sm">
                 <FormattedMessage
-                  id="settings.update.available"
-                  defaultMessage="Version {version} is available."
-                  values={{ version: update.version }}
+                  id="settings.update.upToDateShort"
+                  defaultMessage="You're up to date."
                 />
               </p>
-              {update.notes !== null && (
-                <ReleaseNotes notes={update.notes} />
-              )}
-            </div>
-          ) : upToDate ? (
-            <p className="text-muted-foreground text-sm">
-              <FormattedMessage
-                id="settings.update.upToDateShort"
-                defaultMessage="You're up to date."
-              />
-            </p>
-          ) : (
-            <p className="text-muted-foreground text-sm">
-              <FormattedMessage
-                id="settings.update.hint"
-                defaultMessage="Checks run automatically at startup; failures stay silent until you check manually."
-              />
-            </p>
-          )}
-        </div>
+            ) : (
+              <p className="text-muted-foreground text-sm">
+                <FormattedMessage
+                  id="settings.update.hint"
+                  defaultMessage="Checks run automatically at startup; failures stay silent until you check manually."
+                />
+              </p>
+            )}
+          </div>
+        )}
       </SettingsCard>
 
       {/* The settings-family error face: a sibling line BELOW the card (the
@@ -210,6 +202,19 @@ export function AboutSection() {
         onOpenChange={setConfirmOpen}
         onConfirm={() => void startInstall()}
       />
+      {update !== null && (
+        <UpdateNotesDialog
+          open={notesOpen}
+          onOpenChange={setNotesOpen}
+          version={update.version}
+          currentVersion={update.currentVersion}
+          notes={update.notes}
+          onUpdate={() => {
+            setNotesOpen(false);
+            void requestInstall();
+          }}
+        />
+      )}
     </div>
   );
 }

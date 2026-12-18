@@ -34,19 +34,22 @@ use crate::analysis_tools::builtin_table;
 use crate::approval::{ApprovalSink, ApprovalState};
 use crate::bounded_line::{BoundedLineReader, LineRead, LINE_MAX_BYTES};
 use crate::cancel::CancelToken;
-use crate::mcp::aggregator::McpAggregator;
-use crate::model::{Promotion, TraceEntryView, TurnPhase, TurnPhaseSink};
-use crate::provider::tool_calling::{ToolDefinition, ToolResult, ToolUse};
-use crate::session::loop_contract::{
+use crate::contracts::loop_contract::{
     truncate_trace_excerpt, Termination, TraceEntry, TRACE_EXCERPT_MAX,
 };
+use crate::contracts::outcome::GatewayOutcome;
+use crate::mcp::aggregator::McpAggregator;
+use crate::model::{TraceEntryView, TurnPhase, TurnPhaseSink};
+use crate::provider::tool_calling::{ToolDefinition, ToolResult, ToolUse};
+// Intentional residue: the gateway executes session-owned dispatch machinery
+// (materializer / turn_dispatch) by design; the contract layer stays free of it.
 use crate::session::materializer::{DispatchDeps, Materializer};
 use crate::session::turn_dispatch::{
     classify_with_cli_tool, dispatch_gated_call, CallFace, DispatchAbort, GateCtx,
     ResolvedClassification,
 };
 
-use super::framing;
+use crate::mcp::framing;
 
 /// A per-bridge-connection gateway endpoint: a bound listener, the OS-assigned
 /// port, and the 64-hex token (244-bit entropy) a bridge must present on connect.
@@ -137,15 +140,6 @@ pub struct GatewayCtx<'a> {
     /// like `mcp` (the serve runs on the session thread), and never a second
     /// read of the config store.
     pub cli: &'a [crate::cli_tools::config::CliToolConfig],
-}
-
-/// The trace + promotions a serve collected from the bridge's tool calls
-/// (ADR-0078 cross-runtime trace contract). The turn assembler (slice 9c)
-/// merges this with the built-in loop's output shape verbatim.
-#[derive(Debug, Default)]
-pub struct GatewayOutcome {
-    pub trace: Vec<TraceEntry>,
-    pub promotions: Vec<Promotion>,
 }
 
 /// Max wall-clock wait for a bridge to connect after [`serve_connection`] starts
@@ -1237,6 +1231,7 @@ mod tests {
             pending: Box::leak(Box::new(Vec::new())),
             snapshot: Box::leak(snapshot.into_boxed_slice()),
             root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
             disabled: &[],
         };
         ctx
@@ -3622,6 +3617,7 @@ mod tests {
             pending,
             snapshot: Box::leak(vec!["sql-coach".to_string()].into_boxed_slice()),
             root: Box::leak(root.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
             disabled: &[],
         };
         let mut outcome = GatewayOutcome::default();
@@ -3629,7 +3625,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 11,
             "method": "tools/call",
-            "params": {"name": "invoke_skill", "arguments": {"name": "sql-coach"}}
+            "params": {"name": "invoke_skill", "arguments": {"id": "sql-coach"}}
         });
         match handle_tools_call(&msg, &mut ctx, &mut outcome) {
             Response::Result(v) => {
@@ -3656,7 +3652,7 @@ mod tests {
             "summary is the skill name"
         );
         assert_eq!(ctx.invocations.pending.len(), 1, "the agent record lands");
-        assert_eq!(ctx.invocations.pending[0].name, "sql-coach");
+        assert_eq!(ctx.invocations.pending[0].id, "sql-coach");
         assert_eq!(
             ctx.invocations.pending[0].actor,
             crate::model::SkillLifecycleActor::Agent
@@ -3666,7 +3662,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 12,
             "method": "tools/call",
-            "params": {"name": "invoke_skill", "arguments": {"name": "ghost"}}
+            "params": {"name": "invoke_skill", "arguments": {"id": "ghost"}}
         });
         match handle_tools_call(&bad, &mut ctx, &mut outcome) {
             Response::Result(v) => {
@@ -3974,6 +3970,7 @@ mod tests {
             invoked: Box::leak(vec!["sql-coach".to_string()].into_boxed_slice()),
             disabled: &[],
             root: Box::leak(tmp.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
         }
     }
 
@@ -4085,6 +4082,7 @@ mod tests {
             invoked: &[],
             disabled: &[],
             root: Box::leak(tmp.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
         };
         match handle_method(
             "tools/list",
@@ -4135,6 +4133,7 @@ mod tests {
             pending,
             snapshot: Box::leak(vec!["sql-coach".to_string()].into_boxed_slice()),
             root: Box::leak(root.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
             disabled: &[],
         };
         // The turn-start invoked set is EMPTY -- the only eligibility
@@ -4143,6 +4142,7 @@ mod tests {
             invoked: &[],
             disabled: &[],
             root: Box::leak(root.path().to_path_buf().into_boxed_path()),
+            plugins_root: Box::leak(std::path::PathBuf::new().into_boxed_path()),
         };
         let mut outcome = GatewayOutcome::default();
         // 1) The agent invokes the skill mid-turn.
@@ -4150,7 +4150,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 21,
             "method": "tools/call",
-            "params": {"name": "invoke_skill", "arguments": {"name": "sql-coach"}}
+            "params": {"name": "invoke_skill", "arguments": {"id": "sql-coach"}}
         });
         match handle_tools_call(&invoke, &mut ctx, &mut outcome) {
             Response::Result(v) => {
@@ -4167,7 +4167,7 @@ mod tests {
             "id": 22,
             "method": "tools/call",
             "params": {"name": "read_skill_file", "arguments": {
-                "name": "sql-coach", "path": "references/template.html"
+                "id": "sql-coach", "path": "references/template.html"
             }}
         });
         match handle_tools_call(&read, &mut ctx, &mut outcome) {
@@ -4193,7 +4193,7 @@ mod tests {
             "id": 23,
             "method": "tools/call",
             "params": {"name": "read_skill_file", "arguments": {
-                "name": "ghost", "path": "SKILL.md"
+                "id": "ghost", "path": "SKILL.md"
             }}
         });
         match handle_tools_call(&ghost, &mut ctx, &mut outcome) {
@@ -4233,7 +4233,7 @@ mod tests {
             "id": 12,
             "method": "tools/call",
             "params": {"name": "read_skill_file", "arguments": {
-                "name": "sql-coach", "path": "references/missing.md"
+                "id": "sql-coach", "path": "references/missing.md"
             }}
         });
         match handle_tools_call(&msg, &mut ctx, &mut outcome) {
@@ -4328,7 +4328,7 @@ mod tests {
     /// dispatch and the token carries the request.
     #[test]
     fn tools_call_running_past_the_cap_does_not_fire_the_clock() {
-        use crate::session::progress::ProgressClock;
+        use crate::contracts::progress::ProgressClock;
 
         let approval: &'static ApprovalState = Box::leak(Box::new(ApprovalState::new()));
         let sink: &'static NoopSink = Box::leak(Box::new(NoopSink));
@@ -4484,6 +4484,9 @@ mod tests {
     /// The post-race seam: occupies the mint target when the card surfaces,
     /// then allows -- the approved write meets a taken name exactly as the
     /// gate-pending same-name race produces.
+    // No test constructs this fixture yet; keep it available for the post-race
+    // seam test rather than letting `-D warnings` fail the crate.
+    #[allow(dead_code)]
     struct OccupyingSink {
         state: &'static ApprovalState,
         occupy: std::path::PathBuf,
@@ -4799,7 +4802,7 @@ mod tests {
             !outcome
                 .trace
                 .iter()
-                .any(|r| r.name == meta_tools::META_INVOKE),
+                .any(|r| r.name == crate::contracts::naming::META_INVOKE),
             "no mcp_invoke shell row"
         );
     }

@@ -22,7 +22,6 @@
 use std::path::Path;
 
 use super::frontmatter::split_frontmatter;
-use super::model::is_valid_skill_name;
 use crate::util::sha256_hex;
 
 /// The one file the registry reads / writes per skill directory (mirrors
@@ -45,8 +44,8 @@ const SKILL_MD: &str = "SKILL.md";
 pub(crate) const SKILL_BODY_MAX_BYTES: usize = 100 * 1024;
 
 /// One named skill resolved for prompt injection or invocation (issue #364,
-/// ADR-0086; calibrated by ADR-0119). Carries the spec `name` (stable
-/// identity), the Markdown
+/// ADR-0086; calibrated by ADR-0119). Carries the runtime `id` (ADR-0161
+/// Decision 5 -- the reference every consumer addresses), the Markdown
 /// body (frontmatter stripped -- the prompt fragment; verbatim except over
 /// [`SKILL_BODY_MAX_BYTES`]), and the SHA-256 of the
 /// WHOLE `SKILL.md` bytes (frontmatter + body) at the resolve site's pin
@@ -58,8 +57,10 @@ pub(crate) const SKILL_BODY_MAX_BYTES: usize = 100 * 1024;
 /// `SKILL.md` was unreadable at turn time -- and never trips the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillPromptFragment {
-    /// The skill's spec `name` (kebab-case identity, ADR-0086 Decision 2).
-    pub name: String,
+    /// The skill's runtime `id` (ADR-0161 Decision 5) -- the reference the
+    /// discovery index renders and `invoke_skill` accepts. Loose skills
+    /// carry `id == name`; a plugin skill carries `plugin-slug:skill-name`.
+    pub id: String,
     /// The frontmatter `description`, verbatim (ADR-0110 Decision 1: mounting
     /// injects metadata only -- this is the discovery-index entry's payload).
     /// Empty when the `SKILL.md` degraded below the key (unreadable, broken
@@ -104,8 +105,15 @@ pub struct SkillPromptFragment {
 /// structural, not semantic), so an externally corrupted skill keeps injecting
 /// its prose until the user repairs or unmounts it; only its description
 /// degrades to empty in that case.
-pub fn resolve_prompt_fragments(root: &Path, mounted: &[String]) -> Vec<SkillPromptFragment> {
-    mounted.iter().map(|name| resolve_one(root, name)).collect()
+pub fn resolve_prompt_fragments(
+    root: &Path,
+    plugins_root: &Path,
+    mounted: &[String],
+) -> Vec<SkillPromptFragment> {
+    mounted
+        .iter()
+        .map(|id| resolve_one(root, plugins_root, id))
+        .collect()
 }
 
 /// Resolve one named skill into its fragment, or an empty-body / empty-hash
@@ -115,10 +123,10 @@ pub fn resolve_prompt_fragments(root: &Path, mounted: &[String]) -> Vec<SkillPro
 /// and the `?` operator stays out of the map closure (a single unreadable
 /// skill never fails the whole turn).
 /// The degrade shape shared by every failure arm of [`resolve_one`]: the
-/// skill keeps its name in the disclosure while contributing no body.
-fn empty_fragment(name: &str) -> SkillPromptFragment {
+/// skill keeps its id in the disclosure while contributing no body.
+fn empty_fragment(id: &str) -> SkillPromptFragment {
     SkillPromptFragment {
-        name: name.to_string(),
+        id: id.to_string(),
         description: String::new(),
         body: String::new(),
         content_hash: String::new(),
@@ -152,7 +160,7 @@ pub(crate) enum InjectionFace {
 /// into the invocation record so historical replays render the truncated
 /// state), while the capped delegation body rides the sub-agent's preamble
 /// through `DelegationSpec::skill_injections`.
-pub(crate) fn cap_body(name: &str, body: String, face: InjectionFace) -> String {
+pub(crate) fn cap_body(id: &str, body: String, face: InjectionFace) -> String {
     if body.len() <= SKILL_BODY_MAX_BYTES {
         return body;
     }
@@ -176,7 +184,7 @@ pub(crate) fn cap_body(name: &str, body: String, face: InjectionFace) -> String 
     };
     log::warn!(
         target: "skills",
-        "skill `{name}` body is {actual} bytes, over the {SKILL_BODY_MAX_BYTES}-byte \
+        "skill `{id}` body is {actual} bytes, over the {SKILL_BODY_MAX_BYTES}-byte \
          injection cap -- truncating ({warn_note}; shrink or split `SKILL.md` \
          to serve the body whole)",
     );
@@ -189,28 +197,20 @@ pub(crate) fn cap_body(name: &str, body: String, face: InjectionFace) -> String 
     capped
 }
 
-pub(crate) fn resolve_one(root: &Path, name: &str) -> SkillPromptFragment {
-    // Defense in depth: the mount API does not validate names, so a non-spec
-    // name could reach here via direct IPC. Refuse to join it onto the root --
-    // `is_valid_skill_name` is the directory-name rule (kebab-case), which
-    // also keeps the join traversal-safe.
-    if !is_valid_skill_name(name) {
-        log::warn!(
-            target: "skills",
-            "skill `{name}` is not a spec-shaped name -- \
-             injecting no body, recording empty hash",
-        );
-        return empty_fragment(name);
-    }
-    let path = match crate::skills::builtin::resolve_skill_dir(root, name) {
-        Some(dir) => dir.join(SKILL_MD),
+pub(crate) fn resolve_one(root: &Path, plugins_root: &Path, id: &str) -> SkillPromptFragment {
+    // The single id -> entry resolver (ADR-0161 Decision 5): a qualified id
+    // resolves through the install record, and any non-spec shape a direct
+    // IPC could smuggle in never reaches a path join; it degrades exactly
+    // like a missing loose skill.
+    let path = match super::resolve_skill(root, plugins_root, id) {
+        Some(resolved) => resolved.dir.join(SKILL_MD),
         None => {
             log::warn!(
                 target: "skills",
-                "skill `{name}` has no registry directory at resolve time \
-                 -- injecting no body, recording empty hash",
+                "skill `{id}` has no resolvable registry directory at resolve \
+                 time -- injecting no body, recording empty hash",
             );
-            return empty_fragment(name);
+            return empty_fragment(id);
         }
     };
     let bytes = match std::fs::read(&path) {
@@ -218,11 +218,11 @@ pub(crate) fn resolve_one(root: &Path, name: &str) -> SkillPromptFragment {
         Err(e) => {
             log::warn!(
                 target: "skills",
-                "skill `{name}` is unreadable at resolve time \
+                "skill `{id}` is unreadable at resolve time \
                  (`{}`: {e}) -- injecting no body, recording empty hash",
                 path.display(),
             );
-            return empty_fragment(name);
+            return empty_fragment(id);
         }
     };
     // SHA-256 of the WHOLE file bytes (frontmatter + body + trailing newline)
@@ -237,7 +237,7 @@ pub(crate) fn resolve_one(root: &Path, name: &str) -> SkillPromptFragment {
     // injected. The decode rides the shared non-UTF-8 observability warn
     // (`decode_skill_md_lossy`, issue #1025) so the resolve face and the
     // registry's assemble face cannot drift apart.
-    let raw = super::decode_skill_md_lossy(&bytes, name);
+    let raw = super::decode_skill_md_lossy(&bytes, id);
     let (description, body) = match split_frontmatter(&raw) {
         Ok((yaml, body)) => match serde_yaml::from_str::<serde_yaml::Value>(&yaml) {
             Ok(serde_yaml::Value::Mapping(mapping)) => {
@@ -253,7 +253,7 @@ pub(crate) fn resolve_one(root: &Path, name: &str) -> SkillPromptFragment {
                     Some(_) => {
                         log::warn!(
                             target: "skills",
-                            "skill `{name}` has a wrong-typed `description` -- \
+                            "skill `{id}` has a wrong-typed `description` -- \
                              the index entry degrades to an empty description",
                         );
                         String::new()
@@ -265,7 +265,7 @@ pub(crate) fn resolve_one(root: &Path, name: &str) -> SkillPromptFragment {
             _ => {
                 log::warn!(
                     target: "skills",
-                    "skill `{name}` has unparseable frontmatter YAML -- \
+                    "skill `{id}` has unparseable frontmatter YAML -- \
                      the description contributes nothing (the body is still injected)",
                 );
                 (String::new(), body)
@@ -274,25 +274,25 @@ pub(crate) fn resolve_one(root: &Path, name: &str) -> SkillPromptFragment {
         Err(reason) => {
             log::warn!(
                 target: "skills",
-                "skill `{name}` has a malformed SKILL.md fence ({reason}) \
+                "skill `{id}` has a malformed SKILL.md fence ({reason}) \
                  -- injecting no body, recording hash only",
             );
             (String::new(), String::new())
         }
     };
     SkillPromptFragment {
-        name: name.to_string(),
+        id: id.to_string(),
         description,
-        body: cap_body(name, body, InjectionFace::Activation),
+        body: cap_body(id, body, InjectionFace::Activation),
         content_hash,
     }
 }
 
 impl crate::model::SkillInvocation {
     /// Pin the fragment -> record mapping shared by both invocation
-    /// producers (#987 C): the name, body, and `content_hash` all come
-    /// from the SAME `resolve_one` fragment, so no call site can pair a
-    /// name with a foreign drift anchor. Note the one-arm exception to
+    /// producers (#987 C): the id, body, and `content_hash` all come
+    /// from the SAME `resolve_one` fragment, so no call site can pair an
+    /// id with a foreign drift anchor. Note the one-arm exception to
     /// empty-implies-empty: the unreadable-file degrade records both
     /// empty, while a readable-but-malformed fence records the REAL hash
     /// over an empty body (resolve_one's "recording hash only" arm --
@@ -303,7 +303,7 @@ impl crate::model::SkillInvocation {
         via_subagent: Option<String>,
     ) -> Self {
         Self {
-            name: fragment.name.clone(),
+            id: fragment.id.clone(),
             body: fragment.body.clone(),
             actor,
             via_subagent,
@@ -345,9 +345,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         put_system_skill(root, "pandoc", "Embedded body.\n");
-        let fragments = resolve_prompt_fragments(root, &["pandoc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["pandoc".to_string()]);
         assert_eq!(fragments.len(), 1);
-        assert_eq!(fragments[0].name, "pandoc");
+        assert_eq!(fragments[0].id, "pandoc");
         assert_eq!(fragments[0].body, "Embedded body.\n");
         let raw = std::fs::read(root.join(".system").join("pandoc").join(SKILL_MD)).unwrap();
         assert_eq!(fragments[0].content_hash, sha256_hex(&raw));
@@ -362,14 +363,15 @@ mod tests {
         let root = tmp.path();
         put_system_skill(root, "pandoc", "Embedded body.\n");
         put_skill(root, "pandoc", "Fork body.\n");
-        let fragments = resolve_prompt_fragments(root, &["pandoc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["pandoc".to_string()]);
         assert_eq!(fragments[0].body, "Fork body.\n");
     }
 
     #[test]
     fn empty_mounted_yields_empty_fragments() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(resolve_prompt_fragments(tmp.path(), &[]).is_empty());
+        assert!(resolve_prompt_fragments(tmp.path(), std::path::Path::new(""), &[]).is_empty());
     }
 
     #[test]
@@ -378,10 +380,11 @@ mod tests {
         let root = tmp.path();
         put_skill(root, "sql-coach", "Always name the method you used.\n");
 
-        let fragments = resolve_prompt_fragments(root, &["sql-coach".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["sql-coach".to_string()]);
         assert_eq!(fragments.len(), 1);
         let f = &fragments[0];
-        assert_eq!(f.name, "sql-coach");
+        assert_eq!(f.id, "sql-coach");
         // The helper writes `description: Test skill sql-coach.` -- the
         // frontmatter description rides the fragment verbatim (ADR-0110).
         assert_eq!(f.description, "Test skill sql-coach.");
@@ -406,7 +409,8 @@ mod tests {
             "---\nname: no-desc\n---\nBody without a description.\n",
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["no-desc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["no-desc".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].description, "");
         assert_eq!(fragments[0].body, "Body without a description.\n");
@@ -425,7 +429,8 @@ mod tests {
             "---\nname: bad-yaml\ndescription: [unclosed\n---\nBody survives.\n",
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["bad-yaml".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["bad-yaml".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].description, "");
         assert_eq!(fragments[0].body, "Body survives.\n");
@@ -445,7 +450,8 @@ mod tests {
             "---\nname: seq-desc\ndescription: [a, b]\n---\nBody survives.\n",
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["seq-desc".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["seq-desc".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].description, "");
         assert_eq!(fragments[0].body, "Body survives.\n");
@@ -458,12 +464,9 @@ mod tests {
         put_skill(root, "alpha", "Body A.\n");
         put_skill(root, "beta", "Body B.\n");
         let mounted = vec!["beta".to_string(), "alpha".to_string()];
-        let fragments = resolve_prompt_fragments(root, &mounted);
+        let fragments = resolve_prompt_fragments(root, std::path::Path::new(""), &mounted);
         assert_eq!(
-            fragments
-                .iter()
-                .map(|f| f.name.as_str())
-                .collect::<Vec<_>>(),
+            fragments.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
             vec!["beta", "alpha"],
             "mount order must be preserved, not sorted",
         );
@@ -475,9 +478,10 @@ mod tests {
     fn missing_skill_degrades_to_empty_body_and_hash() {
         let tmp = tempfile::tempdir().unwrap();
         // `ghost` is mounted but its directory is gone (deleted after mounting).
-        let fragments = resolve_prompt_fragments(tmp.path(), &["ghost".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(tmp.path(), std::path::Path::new(""), &["ghost".to_string()]);
         assert_eq!(fragments.len(), 1);
-        assert_eq!(fragments[0].name, "ghost");
+        assert_eq!(fragments[0].id, "ghost");
         assert!(
             fragments[0].description.is_empty(),
             "missing skill yields no description"
@@ -501,7 +505,8 @@ mod tests {
         // The resolver must refuse to join it onto the root.
         std::fs::create_dir_all(root.join("escape")).unwrap();
         std::fs::write(root.join("escape").join("SKILL.md"), "secret").unwrap();
-        let fragments = resolve_prompt_fragments(root, &["../escape".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["../escape".to_string()]);
         assert_eq!(fragments.len(), 1);
         assert!(fragments[0].body.is_empty());
         assert!(fragments[0].content_hash.is_empty());
@@ -517,9 +522,10 @@ mod tests {
         std::fs::create_dir_all(root.join("broken")).unwrap();
         let raw = "---\nname: broken\ndescription: d\nno closing fence\n";
         std::fs::write(root.join("broken").join(SKILL_MD), raw).unwrap();
-        let fragments = resolve_prompt_fragments(root, &["broken".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["broken".to_string()]);
         assert_eq!(fragments.len(), 1);
-        assert_eq!(fragments[0].name, "broken");
+        assert_eq!(fragments[0].id, "broken");
         assert!(
             fragments[0].description.is_empty(),
             "a broken fence yields no description"
@@ -541,7 +547,8 @@ mod tests {
         let root = tmp.path();
         let body = format!("{}\n", "x".repeat(SKILL_BODY_MAX_BYTES + 4096));
         put_skill(root, "huge", &body);
-        let fragments = resolve_prompt_fragments(root, &["huge".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["huge".to_string()]);
         let f = &fragments[0];
         // The index row is untouched -- only the body degrades.
         assert_eq!(f.description, "Test skill huge.");
@@ -618,7 +625,11 @@ mod tests {
         // A lone 0xFF byte is invalid in every UTF-8 stride.
         let raw: &[u8] = b"---\nname: mixed-encoding\ndescription: Test skill mixed-encoding.\n---\nBody with \xFF bytes.\n";
         std::fs::write(dir.join(SKILL_MD), raw).unwrap();
-        let fragments = resolve_prompt_fragments(root, &["mixed-encoding".to_string()]);
+        let fragments = resolve_prompt_fragments(
+            root,
+            std::path::Path::new(""),
+            &["mixed-encoding".to_string()],
+        );
         assert_eq!(fragments.len(), 1);
         let f = &fragments[0];
         assert!(
@@ -650,7 +661,8 @@ mod tests {
             "y".repeat(64),
         );
         put_skill(root, "padcut", &body);
-        let fragments = resolve_prompt_fragments(root, &["padcut".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["padcut".to_string()]);
         assert!(
             fragments[0].body.contains(&format!(
                 "{}\n\n[Truncated",
@@ -670,7 +682,8 @@ mod tests {
         // the first CJK char, so the cut must step back to `cap-1`.
         let body = format!("{}{}", "a".repeat(SKILL_BODY_MAX_BYTES - 1), "你好世界");
         put_skill(root, "wide", &body);
-        let fragments = resolve_prompt_fragments(root, &["wide".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["wide".to_string()]);
         let capped = &fragments[0].body;
         assert_eq!(
             capped.chars().take_while(|c| *c == 'a').count(),
@@ -691,7 +704,8 @@ mod tests {
         let root = tmp.path();
         let body = "y".repeat(SKILL_BODY_MAX_BYTES);
         put_skill(root, "exact", &body);
-        let fragments = resolve_prompt_fragments(root, &["exact".to_string()]);
+        let fragments =
+            resolve_prompt_fragments(root, std::path::Path::new(""), &["exact".to_string()]);
         assert_eq!(fragments[0].body, body);
     }
 
@@ -715,7 +729,11 @@ mod tests {
             format!("---\nname: b\ndescription: two.\n---\n{body}"),
         )
         .unwrap();
-        let fragments = resolve_prompt_fragments(root, &["a".to_string(), "b".to_string()]);
+        let fragments = resolve_prompt_fragments(
+            root,
+            std::path::Path::new(""),
+            &["a".to_string(), "b".to_string()],
+        );
         assert_ne!(
             fragments[0].content_hash, fragments[1].content_hash,
             "frontmatter difference must flip the whole-file hash",

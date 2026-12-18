@@ -259,12 +259,13 @@ pub fn extract_skill_marks(preamble: &str) -> Vec<String> {
         match after_open.find('`') {
             Some(close) => {
                 let word = &after_open[..close];
-                // The mark shape is the SKILL-name rule (the marks name
-                // skills), not the agent-name rule -- the two rules agree
-                // today, but naming the right one keeps them from drifting
-                // apart silently.
-                if crate::skills::model::is_valid_skill_name(word) && seen.insert(word.to_string())
-                {
+                // The mark shape is the runtime skill-id rule (ADR-0161
+                // Decision 5): a loose spec name or a qualified
+                // `plugin-slug:skill-name`, not the agent-name rule. A
+                // qualified mark dangles against a loose-only registry
+                // (partition reports it; never a refusal), and binds once
+                // the plugin source joins the resolver.
+                if crate::skills::model::is_valid_skill_id(word) && seen.insert(word.to_string()) {
                     marks.push(word.to_string());
                 }
                 rest = &after_open[close + 1..];
@@ -338,6 +339,18 @@ mod tests {
         assert_eq!(
             extract_skill_marks(preamble),
             vec!["pdf-tools".to_string(), "sql".to_string()]
+        );
+    }
+
+    /// ADR-0161 Decision 5: a plugin skill's mark is its qualified runtime
+    /// id. The extraction accepts the shape; against a loose-only registry
+    /// the mark partition-dangles (warned, never a refusal) until the plugin
+    /// source joins the resolver.
+    #[test]
+    fn extract_accepts_a_qualified_plugin_mark() {
+        assert_eq!(
+            extract_skill_marks("Use `data-tools:sql-coach` when helpful."),
+            vec!["data-tools:sql-coach".to_string()]
         );
     }
 

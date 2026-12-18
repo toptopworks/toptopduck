@@ -304,9 +304,14 @@ pub enum CancelledReason {
 /// it without forking a parallel type).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillProvenance {
-    /// The skill's spec `name` (kebab-case identity, ADR-0086 Decision 2).
-    pub name: String,
-    /// SHA-256 hex of the `SKILL.md` bytes at the name's LAST invocation
+    /// The skill's runtime `id` (ADR-0161 Decision 5) -- loose skills carry
+    /// the bare spec name, plugin skills `plugin-slug:skill-name`. Renamed
+    /// from the pre-plugin `name` key: `#[serde(alias)]` keeps every older
+    /// `recipe.json` readable (the field always carried the same value for
+    /// loose skills).
+    #[serde(alias = "name")]
+    pub id: String,
+    /// SHA-256 hex of the `SKILL.md` bytes at the id's LAST invocation
     /// of the turn (submit time for a user invocation, call time for an
     /// agent's; a mid-turn re-invocation after an edit overwrites -- the
     /// final bytes are the drift anchor, and the full per-invocation audit
@@ -344,13 +349,16 @@ pub enum TurnRuntime {
 
 /// One skill invocation attached to a turn (ADR-0119, issue #983): the body
 /// expanded once at the call site, pinned at invocation-time bytes. The unit
-/// of "which skills shaped this turn" -- unlike a skill lifecycle event it is
-/// a turn's input record (isomorphic to the question), never a standalone
-/// timeline slot.
+/// of "which skills shaped this turn" -- a turn's input record (isomorphic to
+/// the question), never a standalone timeline slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillInvocation {
-    /// The skill's spec `name` (kebab-case identity, ADR-0086 Decision 2).
-    pub name: String,
+    /// The skill's runtime `id` (ADR-0161 Decision 5) -- loose skills carry
+    /// the bare spec name, plugin skills `plugin-slug:skill-name`. Renamed
+    /// from the pre-plugin `name` key: `#[serde(alias)]` keeps every older
+    /// `recipe.json` readable.
+    #[serde(alias = "name")]
+    pub id: String,
     /// The Markdown body after the frontmatter, pinned at invocation time
     /// (the `content_hash` honestly records which bytes were seen). Empty
     /// when the `SKILL.md` was unreadable at invocation (honest degrade --
@@ -380,7 +388,7 @@ pub struct SkillInvocation {
 
 /// Per-turn provenance crossing IPC (issue #381, ADR-0101; calibrated by
 /// ADR-0119): the skills INVOKED this turn -- the turn's invocation records'
-/// name set (the drift badge tracks the bodies the model actually saw).
+/// id set (the drift badge tracks the bodies the model actually saw).
 /// Empty for turns that invoked no skill under v7 semantics; turns
 /// recorded before v7 keep the legacy activated-subset provenance they
 /// were recorded with (pre-ADR-0119 semantics, hashes included -- the
@@ -660,8 +668,7 @@ pub enum TurnPhase {
         /// The FULL text behind a cut summary (issue #1636): carried at the
         /// started event too (the classification ran before dispatch), so a
         /// live row expands to the same text its completion will persist.
-        /// Absent on an ordinary call whose summary was not cut and on every
-        /// external-runtime face (their summaries are their own).
+        /// Absent on an ordinary call whose summary was not cut.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary_detail: Option<String>,
         /// The delegation task's full text (ADR-0135 Decision 3), present
@@ -762,6 +769,35 @@ pub trait TurnPhaseSink: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0161 Decision 5: the runtime key is `id`. The pre-plugin
+    /// `recipe.json` wrote `name` on both skill record types, so the rename
+    /// carries `#[serde(alias = "name")]`: an old file reads through the
+    /// alias, and a new write emits `id` only (one shape forward, no
+    /// format_version bump).
+    #[test]
+    fn old_name_keys_read_as_id_and_new_writes_emit_id() {
+        let old_invocation = serde_json::json!({
+            "name": "sql-coach",
+            "body": "Coach the SQL.\n",
+            "actor": "Agent",
+            "content_hash": "h",
+        });
+        let invocation: SkillInvocation =
+            serde_json::from_value(old_invocation).expect("the old `name` key aliases to id");
+        assert_eq!(invocation.id, "sql-coach");
+        let written = serde_json::to_value(&invocation).expect("serialize");
+        assert_eq!(written["id"], "sql-coach");
+        assert!(written.get("name").is_none(), "new writes carry `id` only");
+
+        let old_provenance = serde_json::json!({"name": "pdf-tools", "content_hash": "h"});
+        let provenance: SkillProvenance =
+            serde_json::from_value(old_provenance).expect("the old `name` key aliases to id");
+        assert_eq!(provenance.id, "pdf-tools");
+        let written = serde_json::to_value(&provenance).expect("serialize");
+        assert_eq!(written["id"], "pdf-tools");
+        assert!(written.get("name").is_none(), "new writes carry `id` only");
+    }
 
     /// Issue #1658: the delta variant rides the externally-tagged wire form
     /// flat (`{"ThinkingDelta":{"delta":"…"}}`), the ADR-0126 `TextDelta`

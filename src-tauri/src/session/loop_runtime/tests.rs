@@ -29,6 +29,7 @@ use crate::analysis_tools::builtin_table;
 use crate::analysis_tools::test_support::inert_deps_with_temp;
 use crate::approval::{ApprovalResponse, ApprovalSink, ApprovalState};
 use crate::cancel::CancelToken;
+use crate::contracts::loop_contract::{LoopOutcome, Termination, MAX_WINDOW_RESUMES};
 use crate::mcp::aggregator::McpAggregator;
 use crate::model::{SourceKind, TurnPhase};
 use crate::provider::tool_calling::{
@@ -36,7 +37,6 @@ use crate::provider::tool_calling::{
 };
 use crate::provider::{Provider, ProviderError};
 use crate::session::engine::AdminEngine;
-use crate::session::loop_contract::{LoopOutcome, Termination, MAX_WINDOW_RESUMES};
 use crate::session::loop_runtime::LoopRuntime;
 use crate::session::materializer::RealMaterializer;
 use crate::util::ACCUM_MAX_BYTES;
@@ -460,6 +460,7 @@ impl Harness {
             invoked: &self.read_invoked,
             disabled: &[],
             root: &self.read_root,
+            plugins_root: std::path::Path::new(""),
         };
         let mut invocations: Vec<crate::model::SkillInvocation> = Vec::new();
         // The harness's invocation channel (issue #985): the registry root
@@ -470,6 +471,7 @@ impl Harness {
             pending: &mut invocations,
             snapshot: &self.skill_snapshot,
             root: &self.read_root,
+            plugins_root: std::path::Path::new(""),
             disabled: &[],
         };
         let outcome = runtime.run(
@@ -1671,11 +1673,10 @@ fn a_length_capped_reply_in_the_resumed_window_keeps_the_marker() {
 fn loop_detection_refuses_identical_arguments_then_aborts() {
     let mut h = Harness::new();
     h.seed_result_1();
-    let call = (
-        "tu_1",
-        "materialize",
-        json!({"sql": "SELECT count(*) AS n FROM result_1"}),
-    );
+    // A SQL past the summary budget (issue #1636): the refused rows' detail
+    // wiring is observable only when the classification actually cuts.
+    let long_sql = format!("SELECT '{}' AS n FROM result_1", "x".repeat(600));
+    let call = ("tu_1", "materialize", json!({ "sql": long_sql.clone() }));
     let model = MockCompletionModel::from_stream_turns([
         batch_turn("t1", None, std::slice::from_ref(&call)),
         batch_turn("t2", None, std::slice::from_ref(&call)),
@@ -1716,7 +1717,7 @@ fn loop_detection_refuses_identical_arguments_then_aborts() {
     // Trace-side: every model-issued call keeps an honest row -- the first
     // two succeed, the refused pair land as failed entries carrying the
     // refusal.
-    let calls: Vec<&crate::session::loop_contract::TraceEntry> =
+    let calls: Vec<&crate::contracts::loop_contract::TraceEntry> =
         outcome.trace.iter().flat_map(|r| r.calls.iter()).collect();
     assert_eq!(calls.len(), 4, "one row per model-issued call");
     assert_eq!(
@@ -1734,6 +1735,12 @@ fn loop_detection_refuses_identical_arguments_then_aborts() {
         .failure_detail
         .as_deref()
         .is_some_and(|d| d.contains("identical arguments"))));
+    // The refused rows keep the classification's cut-summary detail beside
+    // the refusal anchor (issue #1636): the long SQL's full text survives
+    // the fallback row's wiring.
+    assert!(refused
+        .iter()
+        .all(|c| c.summary_detail.as_deref() == Some(long_sql.as_str())));
 }
 
 /// The detector counts arrivals per (tool name, argument signature)
@@ -1884,7 +1891,7 @@ fn mixed_batch_repetitions_accumulate_across_rounds() {
     // the abort -- its sibling lands gate-cancelled at the loop top (the
     // run is over; the mid-batch check precedes the screen), owing no
     // row of its own.
-    let calls: Vec<&crate::session::loop_contract::TraceEntry> =
+    let calls: Vec<&crate::contracts::loop_contract::TraceEntry> =
         outcome.trace.iter().flat_map(|r| r.calls.iter()).collect();
     assert_eq!(calls.len(), 7, "one row per screened call");
     assert_eq!(
@@ -2838,11 +2845,11 @@ fn bound_analyst_spec() -> crate::agents::DelegationSpec {
     crate::agents::DelegationSpec {
         skill_injections: vec![
             crate::agents::SkillInjection {
-                name: "sql".to_string(),
+                id: "sql".to_string(),
                 body: "Prefer CTEs.".to_string(),
             },
             crate::agents::SkillInjection {
-                name: "pdf-tools".to_string(),
+                id: "pdf-tools".to_string(),
                 body: "Extract tables first.".to_string(),
             },
         ],
@@ -3074,7 +3081,11 @@ fn a_subagent_invokes_a_skill_and_reads_its_attachment_in_the_same_turn() {
     h.delegations = vec![analyst_spec()];
     h.read_root = fx.root.clone();
     h.skill_snapshot = vec!["sql-coach".to_string()];
-    h.skills = crate::skills::prompt::resolve_prompt_fragments(&fx.root, &h.skill_snapshot);
+    h.skills = crate::skills::prompt::resolve_prompt_fragments(
+        &fx.root,
+        std::path::Path::new(""),
+        &h.skill_snapshot,
+    );
     let model = MockCompletionModel::from_stream_turns([
         batch_turn(
             "delegate",
@@ -3091,11 +3102,11 @@ fn a_subagent_invokes_a_skill_and_reads_its_attachment_in_the_same_turn() {
             "sub: invoke then read",
             None,
             &[
-                ("tu_s1", "invoke_skill", json!({"name": "sql-coach"})),
+                ("tu_s1", "invoke_skill", json!({"id": "sql-coach"})),
                 (
                     "tu_s2",
                     "read_skill_file",
-                    json!({"name": "sql-coach", "path": "notes.md"}),
+                    json!({"id": "sql-coach", "path": "notes.md"}),
                 ),
             ],
         ),
@@ -3157,7 +3168,7 @@ fn a_subagent_invokes_a_skill_and_reads_its_attachment_in_the_same_turn() {
     // invocation).
     assert_eq!(h.landed_invocations.len(), 1);
     let record = &h.landed_invocations[0];
-    assert_eq!(record.name, "sql-coach");
+    assert_eq!(record.id, "sql-coach");
     assert_eq!(record.body, "Name the method.\n");
     assert_eq!(record.actor, crate::model::SkillLifecycleActor::Agent);
     assert_eq!(record.via_subagent.as_deref(), Some("analyst"));

@@ -7,6 +7,28 @@
     "Field",
     "NoTransform"
   ],
+  "PluginError": [
+    "ArchiveInvalid",
+    "CredentialClear",
+    "DownloadTooLarge",
+    "DuplicateSkillNames",
+    "FileFailure",
+    "GithubUnreachable",
+    "InvalidGithubSource",
+    "InvalidManifest",
+    "InvalidSlug",
+    "McpConfigRequired",
+    "NoSkills",
+    "PluginNotFound",
+    "RecordChanged",
+    "RecordCorrupt",
+    "RecordUnsupportedVersion",
+    "RefNotFound",
+    "RollbackUnavailable",
+    "SecretLiteral",
+    "SlugConflict",
+    "SourceUnreadable"
+  ],
   "RecipeLoadError": [
     "Io",
     "Migration",

@@ -457,6 +457,48 @@ describe("TraceStepFold fold label (issue #1604)", () => {
     ).toBeInTheDocument();
   });
 
+  it("clips an oversized tool name so the fold head stays compact", () => {
+    const longName = "powershell.exe -NoProfile -Command \"'@ import pathlib ...".repeat(3);
+    renderWithProviders(
+      <TraceStepFold calls={[call({ name: longName })]} />,
+    );
+    const button = screen.getByRole("button", {
+      name: `Trace · ${longName.slice(0, 31)}… ×1`,
+    });
+    expect(button).toBeInTheDocument();
+    expect(button).toHaveClass("text-left");
+  });
+
+  it("groups clipped labels sharing a prefix into one count", () => {
+    const shared = "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\";
+    renderWithProviders(
+      <TraceStepFold
+        calls={[
+          call({ name: `${shared}powershell.exe -Command first` }),
+          call({ name: `${shared}powershell.exe -Command second` }),
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: `Trace · ${`${shared}powershell.exe -Command first`.slice(0, 31)}… ×2`,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("collapses whitespace in a wrapped tool name", () => {
+    renderWithProviders(
+      <TraceStepFold
+        calls={[call({ name: "bash\n  ls   -la" })]}
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Trace · bash ls -la ×1",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("renders no fold for a zero-call round", () => {
     const { container } = renderWithProviders(<TraceStepFold calls={[]} />);
     expect(container.querySelector(".trace-toggle")).toBeNull();
@@ -628,6 +670,19 @@ describe("LiveRow approval resolved badge shrink (issue #876)", () => {
     const runningBadge = running.container.querySelector(".approval-resolved");
     expect(runningBadge).not.toBeNull();
     expect(runningBadge).toHaveClass("min-w-0", "shrink", "truncate");
+  });
+});
+
+describe("LiveRow approval resolved badge deny variant (issue #1501)", () => {
+  it("styles the deny resolution with the destructive badge variant", () => {
+    // The external-CLI policy denial leaves this badge on the call's trace
+    // row; destructive is what distinguishes "denied" from an allowed call's
+    // neutral badge at a glance.
+    const approval = { requestId: "req-1", response: "deny" as const, paramValues: [] };
+    const { container } = renderWithProviders(
+      <LiveRow row={rowWith({ approval, running: false, success: true })} onRespond={vi.fn()} />,
+    );
+    expect(container.querySelector(".approval-resolved")).toHaveClass("bg-destructive");
   });
 });
 

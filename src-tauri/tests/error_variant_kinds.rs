@@ -29,9 +29,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use toptopduck_lib::{
-    DiscardResultError, MigrationError, RecipeLoadError, RemoveSourceError, RenameError,
-    RenameSessionError, ResumeError, RowReadError, SaveError, SessionError, SkillError,
-    StoreCommandError, TurnFailure,
+    DiscardResultError, MigrationError, PluginError, RecipeLoadError, RemoveSourceError,
+    RenameError, RenameSessionError, ResumeError, RowReadError, SaveError, SessionError,
+    SkillError, StoreCommandError, TurnFailure,
 };
 
 /// Read the serde wire `kind` tag off one instance. Every enum here is
@@ -195,6 +195,31 @@ fn skill_error() -> Vec<SkillError> {
     ]
 }
 
+fn plugin_error() -> Vec<PluginError> {
+    vec![
+        PluginError::InvalidSlug(String::new()),
+        PluginError::SlugConflict(String::new()),
+        PluginError::SourceUnreadable(String::new()),
+        PluginError::NoSkills(String::new()),
+        PluginError::DuplicateSkillNames(String::new()),
+        PluginError::InvalidManifest(String::new()),
+        PluginError::RecordCorrupt(String::new()),
+        PluginError::RecordUnsupportedVersion(String::new()),
+        PluginError::RecordChanged(String::new()),
+        PluginError::FileFailure(String::new()),
+        PluginError::InvalidGithubSource(String::new()),
+        PluginError::GithubUnreachable(String::new()),
+        PluginError::RefNotFound(String::new()),
+        PluginError::ArchiveInvalid(String::new()),
+        PluginError::DownloadTooLarge(String::new()),
+        PluginError::SecretLiteral(String::new()),
+        PluginError::McpConfigRequired(String::new()),
+        PluginError::PluginNotFound(String::new()),
+        PluginError::RollbackUnavailable(String::new()),
+        PluginError::CredentialClear(String::new()),
+    ]
+}
+
 fn rename_session_error() -> Vec<RenameSessionError> {
     vec![RenameSessionError::EmptyName]
 }
@@ -224,6 +249,7 @@ fn variant_kind_map() -> BTreeMap<&'static str, Vec<String>> {
         ("ResumeError", to_kinds(&resume_error())),
         ("SaveError", to_kinds(&save_error())),
         ("SessionError", to_kinds(&session_error())),
+        ("PluginError", to_kinds(&plugin_error())),
         ("SkillError", to_kinds(&skill_error())),
         ("StoreCommandError", to_kinds(&store_command_error())),
         ("RowReadError", to_kinds(&row_read_error())),
@@ -297,6 +323,7 @@ fn top_level_reject_kind_sets_are_disjoint() {
         "SessionError",
         "SaveError",
         "SkillError",
+        "PluginError",
         "StoreCommandError",
     ];
     // kind -> first enum that owns it; a second owner is a dispatch collision.

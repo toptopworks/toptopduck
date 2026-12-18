@@ -48,3 +48,4 @@ ADR-0012（纯内存会话）、0027（多会话内存隔离）都把会话框�
 - **被 ADR-0042 精确化**：本 ADR 源引用「路径 + 规整参数 + 内容指纹」中——**规整参数** = 用户的显式规整决策（表头行/跳过行/sheet/类型覆盖，非结果快照）；**内容指纹** = v2 源哈希等价（copy-in 实读文件的流式 hash + reader fn 拼写，非整表导出哈希）。见 ADR-0042。
 - **被 ADR-0089 校准**：本 ADR Decision 5「每轮终态自动追加」的绑定时机未覆盖 .duck 文件的初始创建——实现中采用「用户主动 save」两阶段模型（纯内存 → 手动首次保存 → 之后自动）。ADR-0089 将绑定时机提前到 `createSession`（消灭纯内存阶段），.duck 位置从用户选改为管理会话目录（`sessions/{uuid}/session.duck`），per-session 目录结构取代扁平 `.duck` + `.assets` 对。`bind_duck` 从用户触发的首次持久化路径变为 createSession 内部的自动调用。
 - **被 ADR-0136 校准**：Decision 2「缓存落盘是优化、非真相来源，v1 不做（YAGNI）」的预留条件由主形态大文件负载触发，伴生库即该款预留的后续决策（派生缓存，recipe 仍为真相来源）；Decision 4「resume = eager 整链重放」在伴生库水印命中路径豁免，失配路径原样保留。见 ADR-0136。
+- **被 ADR-0163 校准**：Decision 2 的「当前态组织」保持，物理载体从单文件变为 recipe（当前态）+ transcript（事件日志）；Decision 3 的「单文件用户文档」（经 ADR-0089/0136 演为 `recipe.json` 单文件）改为「会话目录可移植」；Decision 5 每轮终态的「整文件重写」由 transcript 追加 + recipe 小文件原子重写替代（崩溃窗口语义不变）。

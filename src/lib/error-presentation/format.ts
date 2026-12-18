@@ -21,9 +21,11 @@ import type {
   RowReadError,
 } from "../../types/session";
 import type { AgentError } from "../../types/agents";
+import type { PluginError } from "../../types/plugins";
 import type { SkillError } from "../../types/skills";
 import {
   isAgentError,
+  isPluginError,
   isSaveError,
   isSessionError,
   isSkillError,
@@ -497,6 +499,160 @@ function formatExportRowsError(e: ExportRowsError, intl: IntlShape): string {
   }
 }
 
+// Format a PluginError (ADR-0161, issue #1754) through the locale catalog.
+// The message names the user-correctable parts (the offending slug, the
+// conflicting skill names); the remaining kinds carry the English technical
+// detail, which rides the technical-details fold via errorDetail.
+function formatPluginError(e: PluginError, intl: IntlShape): string {
+  switch (e.kind) {
+    case "InvalidSlug":
+      return intl.formatMessage({
+        id: "error.plugin.invalidSlug",
+        defaultMessage:
+          "The plugin name is not usable; use lowercase letters, digits, and hyphens",
+      });
+    case "SlugConflict":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.slugConflict",
+          defaultMessage: "A plugin with the slug \"{slug}\" is already installed; pick another name",
+        },
+        { slug: e.data },
+      );
+    case "SourceUnreadable":
+      return intl.formatMessage({
+        id: "error.plugin.sourceUnreadable",
+        defaultMessage: "The selected folder could not be read as a plugin source",
+      });
+    case "NoSkills":
+      return intl.formatMessage({
+        id: "error.plugin.noSkills",
+        defaultMessage: "The selected folder contains no installable skills",
+      });
+    case "DuplicateSkillNames":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.duplicateSkillNames",
+          defaultMessage:
+            "The plugin contains duplicate skill names ({names}); rename the skills before installing",
+        },
+        { names: e.data },
+      );
+    case "InvalidManifest":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.invalidManifest",
+          defaultMessage:
+            "The folder's plugin manifest is unreadable or is not a supported plugin format: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "RecordCorrupt":
+      return intl.formatMessage({
+        id: "error.plugin.recordCorrupt",
+        defaultMessage:
+          "The plugin install record is unusable; repair or remove it before installing again",
+      });
+    case "RecordUnsupportedVersion":
+      return intl.formatMessage({
+        id: "error.plugin.recordUnsupportedVersion",
+        defaultMessage:
+          "The plugin install record was written by a newer version of the app; reset it before installing again",
+      });
+    case "RecordChanged":
+      return intl.formatMessage({
+        id: "error.plugin.recordChanged",
+        defaultMessage:
+          "The plugin record changed while it was being repaired; try again",
+      });
+    case "FileFailure":
+      return intl.formatMessage({
+        id: "error.plugin.fileFailure",
+        defaultMessage: "The plugin operation failed on disk",
+      });
+    case "InvalidGithubSource":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.invalidGithubSource",
+          defaultMessage:
+            "Check the GitHub URL, ref, and subdirectory: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "GithubUnreachable":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.githubUnreachable",
+          defaultMessage:
+            "Couldn't reach the repository (private, missing, rate-limited, or offline): {detail}",
+        },
+        { detail: e.data },
+      );
+    case "RefNotFound":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.refNotFound",
+          defaultMessage:
+            "Branch, tag, or commit \"{ref}\" not found; leave the field empty to use the default branch",
+        },
+        { ref: e.data },
+      );
+    case "ArchiveInvalid":
+      return intl.formatMessage({
+        id: "error.plugin.archiveInvalid",
+        defaultMessage: "The downloaded files can't be installed as a plugin",
+      });
+    case "DownloadTooLarge":
+      return intl.formatMessage({
+        id: "error.plugin.downloadTooLarge",
+        defaultMessage: "This repository is too large to install",
+      });
+    case "SecretLiteral":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.secretLiteral",
+          defaultMessage:
+            "The plugin declares a secret value in plain text: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "McpConfigRequired":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.mcpConfigRequired",
+          defaultMessage: "The plugin's MCP configuration is incomplete: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "PluginNotFound":
+      return intl.formatMessage({
+        id: "error.plugin.pluginNotFound",
+        defaultMessage: "This plugin is no longer installed",
+      });
+    case "RollbackUnavailable":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.rollbackUnavailable",
+          defaultMessage: "This plugin can't be rolled back: {detail}",
+        },
+        { detail: e.data },
+      );
+    case "CredentialClear":
+      return intl.formatMessage(
+        {
+          id: "error.plugin.credentialClear",
+          defaultMessage:
+            "Couldn't clear a stored credential ({detail}); the plugin stays installed so you can retry",
+        },
+        { detail: e.data },
+      );
+    default: {
+      const unhandled: never = e;
+      throw new Error(`unhandled PluginError kind: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 // Format an unknown error (a Tauri IPC reject, a JS Error, or a structured
 // object) into a readable string. A structured typed error -- SessionError
 // (issue #119), ResumeError / SaveError (issue #120) -- is narrowed to its
@@ -575,6 +731,9 @@ export function fmtError(e: unknown, intl: IntlShape): string {
   if (isSkillError(e)) {
     return formatSkillError(e, intl);
   }
+  if (isPluginError(e)) {
+    return formatPluginError(e, intl);
+  }
   if (isAgentError(e)) {
     return formatAgentError(e, intl);
   }
@@ -636,6 +795,15 @@ export function errorDetail(e: unknown): string | null {
     // or the offending name) -- all useful in the fold except NoSuchSkill /
     // NameTaken, whose name already rides the message.
     if (e.kind === "NoSuchSkill" || e.kind === "NameTaken") {
+      return null;
+    }
+    return e.data;
+  }
+  if (isPluginError(e)) {
+    // SlugConflict's data IS the offending slug, already interpolated into
+    // the message; every other kind carries the English technical detail
+    // (InvalidSlug's full diagnosis included) for the fold.
+    if (e.kind === "SlugConflict") {
       return null;
     }
     return e.data;

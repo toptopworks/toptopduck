@@ -23,7 +23,7 @@ use std::sync::Arc;
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::model::SkillLifecycleActor;
 use toptopduck_lib::model::SkillProvenance;
-use toptopduck_lib::persistence::recipe::{Recipe, RecipeEntry, RecipeTurn};
+use toptopduck_lib::persistence::recipe::RecipeTurn;
 use toptopduck_lib::provider::tool_calling::ToolTurnReply;
 use toptopduck_lib::skills::{resolve_prompt_fragments, SkillPromptFragment};
 use toptopduck_lib::util::sha256_hex;
@@ -67,24 +67,24 @@ fn put_skill(root: &Path, name: &str, description: &str, body: &str) {
     fs::write(dir.join("SKILL.md"), content).unwrap();
 }
 
-/// The recipe's Turn entries in timeline order -- the single extraction
-/// point for the turn-level reads (issue #707: the `RecipeEntry::Turn`
-/// unwrap had been hand-rolled per site). The last entry is the most recent
-/// turn, which the provenance asserts target.
-fn turns(recipe: &Recipe) -> Vec<&RecipeTurn> {
-    recipe
-        .history
-        .iter()
-        .filter_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
+/// The session's transcript Turn rows in timeline order -- the single
+/// extraction point for the turn-level reads (ADR-0163 moved the timeline
+/// from recipe.json into transcript.jsonl).
+fn turns(session: &Session) -> Vec<RecipeTurn> {
+    use toptopduck_lib::persistence::transcript::TranscriptEntry;
+    session
+        .build_transcript()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            TranscriptEntry::Turn(t) => Some(t),
             _ => None,
         })
         .collect()
 }
 
-/// The recipe's LAST turn entry, or None when no turn has landed yet.
-fn last_turn(recipe: &Recipe) -> Option<&RecipeTurn> {
-    turns(recipe).pop()
+/// The transcript's LAST turn row, or None when no turn has landed yet.
+fn last_turn(session: &Session) -> Option<RecipeTurn> {
+    turns(session).pop()
 }
 
 /// ADR-0119 (issue #983): a USER invocation expands at its call site -- the
@@ -120,12 +120,17 @@ fn user_invocation_body_in_prompt_and_provenance() {
     // invocation at the command boundary (mirroring `commands::ask`).
     session.set_discovery_snapshot(vec!["sql-coach".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
     assert_eq!(fragments.len(), 1);
-    assert_eq!(fragments[0].name, "sql-coach");
+    assert_eq!(fragments[0].id, "sql-coach");
     assert_eq!(fragments[0].content_hash, expected_hash);
-    let user_invocations =
-        session.materialize_user_invocations(&["sql-coach".to_string()], &skills_root, &[]);
+    let user_invocations = session.materialize_user_invocations(
+        &["sql-coach".to_string()],
+        &skills_root,
+        std::path::Path::new(""),
+        &[],
+    );
     assert_eq!(user_invocations.len(), 1);
     assert_eq!(user_invocations[0].body, body);
     assert_eq!(user_invocations[0].actor, SkillLifecycleActor::User);
@@ -142,6 +147,7 @@ fn user_invocation_body_in_prompt_and_provenance() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &user_invocations,
             disabled_skills: &[],
@@ -215,18 +221,17 @@ fn user_invocation_body_in_prompt_and_provenance() {
 
     // The turn's provenance is the invocation records' name set, and the
     // record itself persists on the turn.
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("at least one turn in the recipe");
+    let turn = last_turn(&session).expect("at least one turn in the transcript");
     assert_eq!(
         turn.provenance.skills,
         vec![SkillProvenance {
-            name: "sql-coach".into(),
+            id: "sql-coach".into(),
             content_hash: expected_hash.clone(),
         }],
         "provenance is the invocation name set with its pinned hash"
     );
     assert_eq!(turn.invocations.len(), 1, "the record persists on the turn");
-    assert_eq!(turn.invocations[0].name, "sql-coach");
+    assert_eq!(turn.invocations[0].id, "sql-coach");
     assert_eq!(turn.invocations[0].body, body);
     assert_eq!(turn.invocations[0].actor, SkillLifecycleActor::User);
     assert_eq!(turn.invocations[0].content_hash, expected_hash);
@@ -254,7 +259,8 @@ fn snapshot_skill_without_invocation_lands_index_row_not_body() {
     let mut session = Session::with_provider(Box::new(provider)).expect("session");
     session.set_discovery_snapshot(vec!["sql-coach".to_string()]);
     let snapshot = session.discovery_snapshot();
-    let fragments: Vec<SkillPromptFragment> = resolve_prompt_fragments(&skills_root, &snapshot);
+    let fragments: Vec<SkillPromptFragment> =
+        resolve_prompt_fragments(&skills_root, std::path::Path::new(""), &snapshot);
 
     let approval = ApprovalState::new();
     let sink = NullSink;
@@ -268,6 +274,7 @@ fn snapshot_skill_without_invocation_lands_index_row_not_body() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -302,8 +309,7 @@ fn snapshot_skill_without_invocation_lands_index_row_not_body() {
     drop(guard);
 
     // The turn's provenance records the (empty) invocation set.
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("at least one turn");
+    let turn = last_turn(&session).expect("at least one turn");
     assert!(
         turn.provenance.skills.is_empty(),
         "an uninvoked skill contributes nothing to the turn's provenance"
@@ -343,9 +349,14 @@ fn invocation_resides_in_history_and_index_stays_constant() {
     let sink = NullSink;
     let ask = |session: &mut Session, question: &str, skills_root: &Path, staged: &[&str]| {
         let snapshot = session.discovery_snapshot();
-        let fragments = resolve_prompt_fragments(skills_root, &snapshot);
+        let fragments = resolve_prompt_fragments(skills_root, std::path::Path::new(""), &snapshot);
         let staged: Vec<String> = staged.iter().map(|s| s.to_string()).collect();
-        let user_invocations = session.materialize_user_invocations(&staged, skills_root, &[]);
+        let user_invocations = session.materialize_user_invocations(
+            &staged,
+            skills_root,
+            std::path::Path::new(""),
+            &[],
+        );
         session.ask_with_phase(
             question,
             &approval,
@@ -356,6 +367,7 @@ fn invocation_resides_in_history_and_index_stays_constant() {
                 keychain: &common::keychain(),
                 skills: &fragments,
                 skills_root,
+                plugins_root: std::path::Path::new(""),
                 live_config: None,
                 user_invocations: &user_invocations,
                 disabled_skills: &[],
@@ -366,13 +378,12 @@ fn invocation_resides_in_history_and_index_stays_constant() {
     };
     // The provenance names of the recipe's nth Turn entry (0-based).
     let provenance_names = |session: &Session, n: usize| -> Vec<String> {
-        let recipe = session.build_recipe();
-        let entries = turns(&recipe);
+        let entries = turns(session);
         entries[n]
             .provenance
             .skills
             .iter()
-            .map(|s| s.name.clone())
+            .map(|s| s.id.clone())
             .collect()
     };
 
@@ -549,8 +560,7 @@ fn empty_mount_set_omits_skill_section_and_provenance() {
     );
     drop(guard);
 
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("at least one turn");
+    let turn = last_turn(&session).expect("at least one turn");
     assert!(
         turn.provenance.skills.is_empty(),
         "no skills in provenance when nothing is mounted"
@@ -613,7 +623,7 @@ impl toptopduck_lib::Provider for InvokeThenFailProvider {
                     toptopduck_lib::provider::tool_calling::ToolUse {
                         id: "tu_s".into(),
                         name: "invoke_skill".into(),
-                        input: serde_json::json!({"name": "sql-coach"}),
+                        input: serde_json::json!({"id": "sql-coach"}),
                     },
                 ]),
             })
@@ -633,8 +643,8 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
     let skills_root = skills_root.path().to_path_buf();
     put_skill(&skills_root, "sql-coach", "Coach SQL.", "Coach the SQL.\n");
 
-    let duck_dir = tempfile::tempdir().unwrap();
-    let recipe_path = duck_dir.path().join("mid.json");
+    let session_dir = tempfile::tempdir().unwrap();
+    let recipe_path = session_dir.path().join("mid.json");
 
     let provider = InvokeThenFailProvider {
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -648,7 +658,11 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
     session
         .bind_recipe(recipe_path.clone(), "mid".into())
         .expect("bind");
-    let fragments = resolve_prompt_fragments(&skills_root, &session.discovery_snapshot());
+    let fragments = resolve_prompt_fragments(
+        &skills_root,
+        std::path::Path::new(""),
+        &session.discovery_snapshot(),
+    );
 
     let approval = ApprovalState::new();
     let outcome = session.ask_with_phase(
@@ -661,6 +675,7 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
             keychain: &common::keychain(),
             skills: &fragments,
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             user_invocations: &[],
             disabled_skills: &[],
@@ -674,18 +689,9 @@ fn agent_invocation_survives_a_failed_turn_and_a_restart() {
         "got {outcome:?}"
     );
     // ...but the invocation already rides the turn record.
-    let recipe = session.build_recipe();
-    let last_turn = recipe
-        .history
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            RecipeEntry::Turn(t) => Some(t),
-            _ => None,
-        })
-        .expect("the failed turn in history");
+    let last_turn = last_turn(&session).expect("the failed turn in transcript");
     assert_eq!(last_turn.invocations.len(), 1, "one invocation record");
-    assert_eq!(last_turn.invocations[0].name, "sql-coach");
+    assert_eq!(last_turn.invocations[0].id, "sql-coach");
     assert_eq!(
         last_turn.invocations[0].actor,
         toptopduck_lib::model::SkillLifecycleActor::Agent,
@@ -765,7 +771,7 @@ impl toptopduck_lib::Provider for ReadSurfaceProbeProvider {
                         toptopduck_lib::provider::tool_calling::ToolUse {
                             id: "tu_s".into(),
                             name: "invoke_skill".into(),
-                            input: serde_json::json!({"name": "sql-coach"}),
+                            input: serde_json::json!({"id": "sql-coach"}),
                         },
                     ]),
                 })
@@ -780,7 +786,7 @@ impl toptopduck_lib::Provider for ReadSurfaceProbeProvider {
                         id: "tu_r".into(),
                         name: "read_skill_file".into(),
                         input: serde_json::json!({
-                            "name": "sql-coach",
+                            "id": "sql-coach",
                             "path": "references/template.html"
                         }),
                     },
@@ -817,7 +823,7 @@ impl toptopduck_lib::Provider for ReadSurfaceProbeProvider {
                             id: "tu_r2".into(),
                             name: "read_skill_file".into(),
                             input: serde_json::json!({
-                                "name": "sql-coach",
+                                "id": "sql-coach",
                                 "path": "references/template.html"
                             }),
                         },
@@ -902,7 +908,11 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
     }))
     .expect("session");
     session.set_discovery_snapshot(vec!["sql-coach".to_string()]);
-    let fragments = resolve_prompt_fragments(&skills_root, &session.discovery_snapshot());
+    let fragments = resolve_prompt_fragments(
+        &skills_root,
+        std::path::Path::new(""),
+        &session.discovery_snapshot(),
+    );
     let approval = ApprovalState::new();
 
     // Turn 1: nothing is invoked yet -- the snapshot alone mounts the read
@@ -919,6 +929,7 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
             user_invocations: &[],
             disabled_skills: &[],
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             cli_tools: &[],
             delegations: &[],
@@ -944,10 +955,9 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
     );
     // The mid-turn invocation's record rides turn 1 with the AGENT actor +
     // the pinned body.
-    let recipe = session.build_recipe();
-    let turn = last_turn(&recipe).expect("turn 1");
+    let turn = last_turn(&session).expect("turn 1");
     assert_eq!(turn.invocations.len(), 1);
-    assert_eq!(turn.invocations[0].name, "sql-coach");
+    assert_eq!(turn.invocations[0].id, "sql-coach");
     assert_eq!(turn.invocations[0].actor, SkillLifecycleActor::Agent);
     assert_eq!(turn.invocations[0].body, "Coach the SQL.\n");
 
@@ -964,6 +974,7 @@ fn read_surface_mounts_with_a_snapshot_and_serves_within_the_invoking_turn() {
             user_invocations: &[],
             disabled_skills: &[],
             skills_root: &skills_root,
+            plugins_root: std::path::Path::new(""),
             live_config: None,
             cli_tools: &[],
             delegations: &[],

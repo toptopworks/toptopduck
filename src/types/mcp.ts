@@ -13,7 +13,10 @@
 // Rust always serializes `headers` (serde default, no skip), so the field is
 // NOT optional.
 export type McpTransport =
-  | { type: "stdio"; command: string; args: string[] }
+  // `cwd` is the optional working directory Agent Plugins packages declare;
+  // a plugin install expands ${PLUGIN_ROOT} / ${PLUGIN_DATA} to absolute
+  // paths before persisting. Rust omits the field when absent.
+  | { type: "stdio"; command: string; args: string[]; cwd?: string | null }
   | { type: "sse"; url: string; headers: Record<string, string> }
   | { type: "http"; url: string; headers: Record<string, string> };
 
