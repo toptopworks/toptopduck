@@ -82,6 +82,14 @@ function parseBody(text: string): ParsedReleaseNotes {
   return { kind: "plain", lines: plainLines };
 }
 
+/** Whether a release body carries anything renderable (sections or plain
+ *  lines) after the locale pick and cleaning. Lets callers decide whether to
+ *  mount the notes scroll region before `ReleaseNotes` renders. */
+export function hasReleaseNotes(notes: string, lang: ReleaseNotesLang): boolean {
+  const parsed = parseReleaseNotes(notes, lang);
+  return !isEmpty(parsed);
+}
+
 /**
  * Parse one release body for display. Splits on the `<!-- en -->` marker and
  * reads the segment for `lang`, cuts the `---` footer, strips PR tails, and

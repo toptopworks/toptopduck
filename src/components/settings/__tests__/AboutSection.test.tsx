@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { AboutSection } from "../AboutSection";
 import {
@@ -99,12 +99,13 @@ describe("AboutSection update block", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /update to 0\.5\.0/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^update now$/i }));
 
     expect(await screen.findByText(/^update failed$/i)).toBeInTheDocument();
     expect(screen.getByText(/signature invalid/i)).toBeInTheDocument();
   });
 
-  it("shows the install button and notes once an update is known", async () => {
+  it("opens the update dialog with notes once an update is known", async () => {
     const { queryClient } = renderPane();
     queryClient.setQueryData(updateKeys.check(), {
       version: "0.5.0",
@@ -112,11 +113,33 @@ describe("AboutSection update block", () => {
       currentVersion: "0.4.0",
     });
 
-    expect(
+    fireEvent.click(
       await screen.findByRole("button", { name: /update to 0\.5\.0/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("Version 0.5.0 is available. You're on 0.4.0."),
     ).toBeInTheDocument();
     // Non-canonical text rides the plain-lines fallback.
-    expect(screen.getByText("Faster imports.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Faster imports.")).toBeInTheDocument();
+  });
+
+  it("opens the dialog without a notes region when the notes body is blank", async () => {
+    const { queryClient } = renderPane();
+    queryClient.setQueryData(updateKeys.check(), {
+      version: "0.5.0",
+      notes: "   \n",
+      currentVersion: "0.4.0",
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /update to 0\.5\.0/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).queryByRole("region")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: /^update now$/i })).toBeInTheDocument();
   });
 
   it("renders canonical notes as sections with PR tails stripped", async () => {
@@ -140,20 +163,23 @@ describe("AboutSection update block", () => {
       currentVersion: "0.4.0",
     });
 
-    await screen.findByRole("button", { name: /update to 0\.5\.0/i });
+    fireEvent.click(
+      await screen.findByRole("button", { name: /update to 0\.5\.0/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
 
     // Section titles and cleaned items render as text nodes; provenance
     // tails and the footer never surface.
-    expect(screen.getByText("新功能")).toBeInTheDocument();
+    expect(within(dialog).getByText("新功能")).toBeInTheDocument();
     expect(
-      screen.getByText("新增工作区记忆系统，回合结束自动提取沉淀要点"),
+      within(dialog).getByText("新增工作区记忆系统，回合结束自动提取沉淀要点"),
     ).toBeInTheDocument();
-    expect(screen.getByText("修复")).toBeInTheDocument();
+    expect(within(dialog).getByText("修复")).toBeInTheDocument();
     expect(screen.queryByText(/install tips/i)).toBeNull();
     expect(screen.queryByText(/PR \[/u)).toBeNull();
   });
 
-  it("installs directly when no turn is in flight", async () => {
+  it("opens the update dialog first and installs directly once confirmed when no turn is in flight", async () => {
     mockedInstall.mockReturnValue(new Promise(() => {}));
     const { queryClient } = renderPane();
     queryClient.setQueryData(updateKeys.check(), {
@@ -163,6 +189,12 @@ describe("AboutSection update block", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /update to 0\.5\.0/i }));
+
+    // The dialog opens; the install has NOT started yet.
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(mockedInstall).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /^update now$/i }));
 
     await waitFor(() => expect(mockedInstall).toHaveBeenCalledTimes(1));
     // No confirm dialog on the quiet path.
@@ -187,8 +219,9 @@ describe("AboutSection update block", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /update to 0\.5\.0/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^update now$/i }));
 
-    // The dialog opens; the install has NOT started.
+    // The confirm dialog opens; the install has NOT started.
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     expect(mockedInstall).not.toHaveBeenCalled();
 
@@ -221,6 +254,7 @@ describe("AboutSection update block", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: /update to 0\.5\.0/i }),
     );
+    fireEvent.click(await screen.findByRole("button", { name: /^update now$/i }));
     await waitFor(() => expect(progress).not.toBeNull());
     expect(screen.getByRole("button", { name: "Updating…" })).toBeInTheDocument();
 
