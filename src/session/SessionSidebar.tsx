@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -21,6 +21,7 @@ import { formatRelativeTime } from "./lastModifiedText";
 import { resolveDisplayName } from "./displayName";
 import { listWorkspaces } from "../api";
 import { readSidebarExpansion, saveSidebarExpansion } from "./sidebarExpansion";
+import { useRevealOnActiveSession } from "./useRevealOnActiveSession";
 import { workspaceKeys } from "./queryKeys";
 import { RowActionsMenu } from "./RowActionsMenu";
 import {
@@ -241,6 +242,10 @@ export function SessionSidebar({
 
   const model = buildSidebarModel(recentSessions, recentOpenSessions, activeSessionId, now);
   const archivedEntries = showArchived ? buildArchivedEntries(archivedSessions) : [];
+  // The explicit workspace holding the active session, if any: the reveal
+  // effects below (this section's fold + the child's group fold) key on it.
+  const activeWorkspacePath =
+    workspaceGroups.find((g) => g.entries.some((e) => e.active))?.path ?? null;
 
   // Section-level folds + preview expansion (issue #1392): the folds persist
   // across restarts (issue #1404 -- the #1392 "session-only" ruling flips
@@ -263,6 +268,25 @@ export function SessionSidebar({
       setShowAllSections(rest);
     }
   };
+
+  // Opening a workspace-bound session (tray click, search result, tab
+  // switch) unfolds the Workspaces section too: a folded section would keep
+  // hiding the group the child's reveal opens. Same non-sticky rule as the
+  // landing reveal -- never persisted, and a manual fold while the session
+  // stays active holds.
+  const revealWorkspaceSection = useCallback(() => {
+    setCollapsedSections((prev) => {
+      if (!prev.has("workspaces")) return prev;
+      const next = new Set(prev);
+      next.delete("workspaces");
+      return next;
+    });
+  }, []);
+  useRevealOnActiveSession(
+    activeSessionId,
+    activeWorkspacePath,
+    revealWorkspaceSection,
+  );
 
   // The section render plan (ADR-0127, issue #1175; the three-section
   // navigation rides issue #1392): pinned → workspaces (always present) →
@@ -379,6 +403,8 @@ export function SessionSidebar({
           groups={workspaceGroups}
           sessions={sessions}
           sessionsLoaded={sessionsLoaded}
+          activeSessionId={activeSessionId}
+          activeWorkspacePath={activeWorkspacePath}
           disabled={disabled}
           collapsed={collapsedSections.has(section.key)}
           onToggleCollapsed={() => toggleSection(section.key)}

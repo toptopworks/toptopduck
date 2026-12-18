@@ -28,7 +28,10 @@ vi.mock("../../api", async (importOriginal) => ({
 
 import { openPath } from "@tauri-apps/plugin-opener";
 import { removeWorkspace } from "../../api";
-import { WorkspaceSidebarSection } from "../WorkspaceSidebarSection";
+import {
+  WorkspaceSidebarSection,
+  type WorkspaceSidebarSectionProps,
+} from "../WorkspaceSidebarSection";
 import { withIntl } from "../../components/common/__tests__/helpers";
 import type { WorkspaceGroup } from "../sidebarModel";
 
@@ -39,26 +42,37 @@ function group(overrides: Partial<WorkspaceGroup> = {}): WorkspaceGroup {
   return { path: "/w/alpha", label: "Alpha", missing: false, entries: [], ...overrides };
 }
 
-function renderSection(groups: WorkspaceGroup[]) {
+function sectionTree(
+  groups: WorkspaceGroup[],
+  overrides: Partial<WorkspaceSidebarSectionProps> = {},
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    withIntl(
-      <QueryClientProvider client={client}>
-        <WorkspaceSidebarSection
-          groups={groups}
-          sessions={[]}
-          sessionsLoaded={true}
-          disabled={false}
-          collapsed={false}
-          onToggleCollapsed={() => {}}
-          renderRows={() => null}
-          onNewInWorkspace={() => {}}
-        />
-      </QueryClientProvider>,
-    ),
+  return withIntl(
+    <QueryClientProvider client={client}>
+      <WorkspaceSidebarSection
+        groups={groups}
+        sessions={[]}
+        sessionsLoaded={true}
+        activeSessionId={null}
+        activeWorkspacePath={null}
+        disabled={false}
+        collapsed={false}
+        onToggleCollapsed={() => {}}
+        renderRows={() => null}
+        onNewInWorkspace={() => {}}
+        {...overrides}
+      />
+    </QueryClientProvider>,
   );
+}
+
+function renderSection(
+  groups: WorkspaceGroup[],
+  overrides: Partial<WorkspaceSidebarSectionProps> = {},
+) {
+  return render(sectionTree(groups, overrides));
 }
 
 /** Opens a group row's actions menu (pointerDown, Radix's open gesture --
@@ -176,5 +190,41 @@ describe("WorkspaceSidebarSection remove refusal (#1547)", () => {
     await removeGroup(1);
     await waitFor(() => expect(mockedRemoveWorkspace).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("alert")).toBe(alert);
+  });
+});
+
+describe("WorkspaceSidebarSection active-session reveal (#1833)", () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  const groupHead = (container: HTMLElement) =>
+    container.querySelector(
+      "[data-workspace-group=\"/w/alpha\"] [aria-expanded]",
+    ) as HTMLElement;
+
+  it("reveals the active group and honors a manual fold across a target flicker", () => {
+    const view = renderSection([group()], {
+      activeSessionId: "sid-a",
+      activeWorkspacePath: "/w/alpha",
+    });
+    expect(groupHead(view.container)).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(groupHead(view.container));
+    expect(groupHead(view.container)).toHaveAttribute("aria-expanded", "false");
+    // A listing refresh momentarily drops the target while the same session
+    // stays active: the manual fold holds once the target returns.
+    view.rerender(
+      sectionTree([group()], {
+        activeSessionId: "sid-a",
+        activeWorkspacePath: null,
+      }),
+    );
+    view.rerender(
+      sectionTree([group()], {
+        activeSessionId: "sid-a",
+        activeWorkspacePath: "/w/alpha",
+      }),
+    );
+    expect(groupHead(view.container)).toHaveAttribute("aria-expanded", "false");
   });
 });
