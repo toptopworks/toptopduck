@@ -14,7 +14,7 @@ import { TruncatingTooltip } from "./TruncatingTooltip";
  * 12px/20px text, 1px × 8px padding, 14px icon, muted at rest, transit
  * background + foreground on hover and while expanded. */
 export const STAT_PILL_CLASS =
-  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 text-muted-foreground transition-colors outline-none hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground transition-colors outline-none hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 export type StatDialogRow = {
   key: string;

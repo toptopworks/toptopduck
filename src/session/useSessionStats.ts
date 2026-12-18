@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { conversation } from "../api";
-import { sessionKeys } from "./queryKeys";
+import { COLD_START_SESSION_ID, sessionKeys } from "./queryKeys";
 import type { ThreadEntry } from "../types/thread";
 
 // Session-scope usage derivation (ADR-0164 Decision 3, P1): a pure sum over
@@ -69,21 +69,17 @@ export function deriveSessionUsage(
   };
 }
 
-/** The cold-start key stand-in: the disabled query (sessionId null) still
- * needs a well-typed key, and one that matches no real session's. */
-const NO_SESSION_KEY = "__no_session__";
-
 /** The shell-side subscription shared with SessionPane's query owner (one
  * key, one fetch, staleTime Infinity): this hook adds a reader, never a
- * second request. The disabled form (cold start) matches no session's key
- * and never fetches. */
+ * second request. The disabled form (cold start) rides the shared inert
+ * sentinel and never fetches. */
 export function useSessionStats(sessionId: string | null): {
   entries: readonly ThreadEntry[] | null;
   usage: SessionUsage | null;
 } {
   const { data } = useQuery({
-    queryKey: sessionKeys.thread(sessionId ?? NO_SESSION_KEY),
-    queryFn: () => conversation(sessionId ?? NO_SESSION_KEY),
+    queryKey: sessionKeys.thread(sessionId ?? COLD_START_SESSION_ID),
+    queryFn: () => conversation(sessionId ?? COLD_START_SESSION_ID),
     enabled: sessionId != null,
   });
   const entries = data ?? null;

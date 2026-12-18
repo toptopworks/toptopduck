@@ -23,14 +23,20 @@ export function formatTokens(
   return `${scaled(n, 100_000)}M`;
 }
 
+/** The capped exact percentage behind both the floored display string and
+ * the context dialog's progress-bar length (ADR-0164 Decision 4): one cap
+ * site so the header figure and the bar can never drift. */
+export function percentRatio(tokens: number, limit: number): number {
+  return Math.min(100, (tokens / limit) * 100);
+}
+
 /** The occupancy pill's percentage (ADR-0130): the same shape rules as
  * formatTokens applied to a percent -- one floored decimal stripped of a
  * trailing zero -- capped at 100, since a reading never reads past the
  * window however far over it runs (the full arc plus the danger color
  * carry the overage). */
 export function formatPercent(tokens: number, limit: number): string {
-  const pct = Math.min(100, (tokens / limit) * 100);
-  return oneFlooredDecimal(Math.floor(pct * 10) / 10);
+  return oneFlooredDecimal(Math.floor(percentRatio(tokens, limit) * 10) / 10);
 }
 
 /** One floored decimal at the given scale: `floor(n / divisor) / 10`. */

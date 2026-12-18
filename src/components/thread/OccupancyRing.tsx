@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { StatDialogContent, STAT_PILL_CLASS } from "./StatDialogContent";
-import { formatPercent, formatTokens } from "./tokenFormat";
+import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
 import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
 
 // The composer dock's context pill (ADR-0164 Decision 4, revising ADR-0130
@@ -76,7 +76,7 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
               id: "thread.occupancy.ariaLabel",
               defaultMessage: "Context occupancy",
             })}
-            className={STAT_PILL_CLASS}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground"
           >
             <RingGlyph tokens={occupancy.tokens} limit={null} />
           </span>
@@ -93,7 +93,7 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
   }
 
   const pct = formatPercent(occupancy.tokens, limit);
-  const exactPct = Math.min(100, (occupancy.tokens / limit) * 100);
+  const exactPct = percentRatio(occupancy.tokens, limit);
   const usedText = formatTokens(occupancy.tokens, intl);
   const limitText = formatTokens(limit, intl);
   return (

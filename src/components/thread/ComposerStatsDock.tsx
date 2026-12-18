@@ -11,7 +11,7 @@ import {
   STAT_PILL_CLASS,
   type StatDialogRow,
 } from "./StatDialogContent";
-import { formatPercent, formatTokens } from "./tokenFormat";
+import { formatPercent } from "./tokenFormat";
 import { useSessionStats, type SessionUsage } from "../../session/useSessionStats";
 
 // The composer's session stats dock (ADR-0164 Decision 1, P1): a centered
@@ -39,11 +39,8 @@ export function ComposerStatsDock({ sessionId }: { sessionId: string | null }) {
  * uncached input, cache read, cache write (omitted at zero), output (with
  * a reasoning sub-row when any turn reported the split). The bucket rows
  * sum closed to the session total. */
-function usageRows(
-  usage: SessionUsage,
-  intl: IntlShape,
-  pct: string,
-): StatDialogRow[] {
+function usageRows(usage: SessionUsage, intl: IntlShape): StatDialogRow[] {
+  const pct = formatPercent(usage.cacheRead, usage.input);
   const groups = (n: number) => intl.formatNumber(n);
   const rows: StatDialogRow[] = [
     {
@@ -52,7 +49,7 @@ function usageRows(
         id: "thread.stats.cacheHit",
         defaultMessage: "Cache hit",
       }),
-      value: `${pct}%`,
+      value: `${groups(usage.cacheRead)} · ${pct}%`,
     },
     {
       key: "uncachedInput",
@@ -107,7 +104,7 @@ function SessionUsagePill({ usage }: { usage: SessionUsage }) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   const pct = formatPercent(usage.cacheRead, usage.input);
-  const rows = usageRows(usage, intl, pct);
+  const rows = usageRows(usage, intl);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -124,7 +121,7 @@ function SessionUsagePill({ usage }: { usage: SessionUsage }) {
             <FormattedMessage
               id="thread.stats.usageTotal"
               defaultMessage="{total} tok"
-              values={{ total: formatTokens(usage.total, intl) }}
+              values={{ total: intl.formatNumber(usage.total) }}
             />
           </span>
           <span aria-hidden="true">·</span>

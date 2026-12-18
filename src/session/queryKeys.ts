@@ -6,7 +6,7 @@
 
 /** The cold-start key sentinel (ADR-0092): cannot collide with a real UUID
  *  session id; inert -- never fetched, never cleaned up. */
-const COLD_START_SESSION_ID = "__cold_start__";
+export const COLD_START_SESSION_ID = "__cold_start__";
 
 export const sessionKeys = {
   all: (sessionId: string) => ["session", sessionId] as const,

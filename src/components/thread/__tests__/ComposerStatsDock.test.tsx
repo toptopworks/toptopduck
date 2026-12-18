@@ -73,7 +73,7 @@ function renderDock(
 }
 
 function usagePill() {
-  return screen.getByRole("button", { name: /1\.8K tok/ });
+  return screen.getByRole("button", { name: /1,801 tok/ });
 }
 
 function occupancyPill() {
@@ -131,9 +131,10 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
   it("shows total tokens and cache hit, with the middot hidden from AT", () => {
     renderDock("sess-1", [turnEntry({ usage: { total: usage() } })]);
     const pill = usagePill();
-    expect(within(pill).getByText("1.8K tok")).toBeInTheDocument();
+    expect(within(pill).getByText("1,801 tok")).toBeInTheDocument();
     expect(within(pill).getByText("cache hit 64.8%")).toBeInTheDocument();
     expect(within(pill).getByText("·")).toHaveAttribute("aria-hidden", "true");
+    expect(pill.className).toContain("tabular-nums");
     expect(pill).toHaveAttribute("aria-haspopup", "dialog");
     expect(pill).toHaveAttribute("aria-expanded", "false");
   });
@@ -150,7 +151,7 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
     // Exact total with thousands grouping (1234 + 567 = 1801).
     expect(within(dialog).getByText("1,801")).toBeInTheDocument();
     expect(within(dialog).getByText("Cache hit")).toBeInTheDocument();
-    expect(within(dialog).getByText("64.8%")).toBeInTheDocument();
+    expect(within(dialog).getByText("800 · 64.8%")).toBeInTheDocument();
     expect(within(dialog).getByText("Uncached input")).toBeInTheDocument();
     expect(within(dialog).getByText("434")).toBeInTheDocument();
     expect(within(dialog).getByText("Cache read")).toBeInTheDocument();
@@ -200,10 +201,11 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
         },
       }),
     ]);
-    fireEvent.click(screen.getByRole("button", { name: /6K tok/ }));
+    fireEvent.click(screen.getByRole("button", { name: /6,000 tok/ }));
     const dialog = screen.getByRole("dialog");
     // total = 5000 + 1000 = 6000; uncached input = 5000 - 2000 - 500 = 2500.
     expect(within(dialog).getByText("6,000")).toBeInTheDocument();
+    expect(within(dialog).getByText("2,000 · 40%")).toBeInTheDocument();
     expect(within(dialog).getByText("Cache write")).toBeInTheDocument();
     expect(within(dialog).getByText("2,500")).toBeInTheDocument();
     expect(within(dialog).getByText("2,000")).toBeInTheDocument();
@@ -225,7 +227,7 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
       [turnEntry({ usage: { total: usage() } })],
       "zh-CN",
     );
-    const pill = screen.getByRole("button", { name: /1\.8K tok/ });
+    const pill = screen.getByRole("button", { name: /1,801 tok/ });
     expect(within(pill).getByText("缓存命中 64.8%")).toBeInTheDocument();
     fireEvent.click(pill);
     const dialog = screen.getByRole("dialog");
