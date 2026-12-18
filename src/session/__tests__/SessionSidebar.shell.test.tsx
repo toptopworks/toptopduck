@@ -1837,6 +1837,18 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
     } as ComponentProps<typeof SessionSidebar>;
   }
 
+  function openRow(sid: string, name: string, path: string): OpenSession {
+    return {
+      sid,
+      name,
+      path,
+      pendingIngestPaths: [],
+      pendingDirectories: [],
+      pendingQuestion: null,
+      pendingSkillInvocations: [],
+    };
+  }
+
   it("renders explicit groups under a counted section head; implicit records never surface", async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
       { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
@@ -1941,14 +1953,6 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
     vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
       { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
     ], degraded: false });
-    const openRow = (sid: string, name: string, path: string) => ({
-      sid,
-      name,
-      path,
-      pendingIngestPaths: [], pendingDirectories: [],
-      pendingQuestion: null,
-      pendingSkillInvocations: [],
-    });
     const view = renderShell(
       <SessionSidebar
         {...wsProps({
@@ -2164,6 +2168,231 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
       shellTree(<SessionSidebar {...wsProps({ sessions: alpha })} />),
     );
     expect(head()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("an activated workspace session (tray / search open) expands its group", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
+    ], degraded: false });
+    const bound = [metaRow("/a.json", "alpha", "/w/explicit")];
+    const activeOpen = openRow("sid-a", "alpha", "/a.json");
+    const view = renderShell(
+      <SessionSidebar {...wsProps({ sessions: bound })} />,
+    );
+    const groupHead = () =>
+      view.container.querySelector(
+        "[data-workspace-group=\"/w/explicit\"] [aria-expanded]",
+      );
+    await waitFor(() => expect(groupHead()).not.toBeNull());
+    expect(groupHead()).toHaveAttribute("aria-expanded", "false");
+    expect(view.container.querySelector(".session-entry-main")).toBeNull();
+    // The tray click activates the already-persisted session: nothing lands,
+    // yet its group opens so the active row is visible.
+    view.rerender(
+      shellTree(
+        <SessionSidebar
+          {...wsProps({
+            sessions: bound,
+            openSessions: [activeOpen],
+            activeSessionId: "sid-a",
+          })}
+        />,
+      ),
+    );
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "true"),
+    );
+    const activeRow = view.container.querySelector(
+      ".session-entry.active .session-entry-main",
+    );
+    expect(activeRow).not.toBeNull();
+    expect(activeRow).toHaveAttribute("aria-current", "true");
+    expect(activeRow?.textContent).toContain("alpha");
+    // The reveal itself never rewrites the persisted layout faces (a later
+    // user toggle snapshots the in-memory face).
+    expect(
+      JSON.parse(localStorage.getItem(SIDEBAR_EXPANSION_KEY) as string)
+        .expandedWorkspaces,
+    ).toEqual([]);
+    // A manual fold while the session stays active holds: a re-render with
+    // the same active session (e.g. a list refresh) does not re-open it.
+    fireEvent.click(groupHead() as HTMLElement);
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "false"),
+    );
+    view.rerender(
+      shellTree(
+        <SessionSidebar
+          {...wsProps({
+            sessions: bound,
+            openSessions: [activeOpen],
+            activeSessionId: "sid-a",
+          })}
+        />,
+      ),
+    );
+    expect(groupHead()).toHaveAttribute("aria-expanded", "false");
+    const stored = JSON.parse(
+      localStorage.getItem(SIDEBAR_EXPANSION_KEY) as string,
+    );
+    expect(stored.expandedWorkspaces).toEqual([]);
+  });
+
+  it("unfolds a folded Workspaces section on open; a new active session re-reveals the group", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
+    ], degraded: false });
+    localStorage.setItem(
+      SIDEBAR_EXPANSION_KEY,
+      JSON.stringify({
+        collapsedSections: ["workspaces"],
+        expandedWorkspaces: [],
+        seenWorkspaces: [],
+      }),
+    );
+    const bound = [
+      metaRow("/a.json", "alpha", "/w/explicit"),
+      metaRow("/b.json", "beta", "/w/explicit"),
+    ];
+    const view = renderShell(
+      <SessionSidebar {...wsProps({ sessions: bound })} />,
+    );
+    const sectionHead = await screen.findByRole("button", {
+      name: "Workspaces(1)",
+    });
+    expect(sectionHead).toHaveAttribute("aria-expanded", "false");
+    const groupHead = () =>
+      view.container.querySelector(
+        "[data-workspace-group=\"/w/explicit\"] [aria-expanded]",
+      );
+    // The tray open unfolds the section and the active session's group.
+    view.rerender(
+      shellTree(
+        <SessionSidebar
+          {...wsProps({
+            sessions: bound,
+            openSessions: [openRow("sid-a", "alpha", "/a.json")],
+            activeSessionId: "sid-a",
+          })}
+        />,
+      ),
+    );
+    const openSection = () =>
+      screen.getByRole("button", { name: "Workspaces(1)" });
+    await waitFor(() =>
+      expect(openSection()).toHaveAttribute("aria-expanded", "true"),
+    );
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "true"),
+    );
+    // The reveal itself never rewrites the persisted fold faces.
+    const stored = JSON.parse(
+      localStorage.getItem(SIDEBAR_EXPANSION_KEY) as string,
+    );
+    expect(stored.collapsedSections).toEqual(["workspaces"]);
+    expect(stored.expandedWorkspaces).toEqual([]);
+    // Manual folds at both levels hold for the same active session: fold the
+    // group, fold the section, re-render with sid-a unchanged.
+    fireEvent.click(groupHead() as HTMLElement);
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "false"),
+    );
+    fireEvent.click(openSection());
+    await waitFor(() =>
+      expect(openSection()).toHaveAttribute("aria-expanded", "false"),
+    );
+    view.rerender(
+      shellTree(
+        <SessionSidebar
+          {...wsProps({
+            sessions: bound,
+            openSessions: [openRow("sid-a", "alpha", "/a.json")],
+            activeSessionId: "sid-a",
+          })}
+        />,
+      ),
+    );
+    expect(openSection()).toHaveAttribute("aria-expanded", "false");
+    // Opening another session in the SAME workspace (tray click on beta) is a
+    // new active session, so both levels reveal again.
+    view.rerender(
+      shellTree(
+        <SessionSidebar
+          {...wsProps({
+            sessions: bound,
+            openSessions: [
+              openRow("sid-a", "alpha", "/a.json"),
+              openRow("sid-b", "beta", "/b.json"),
+            ],
+            activeSessionId: "sid-b",
+          })}
+        />,
+      ),
+    );
+    await waitFor(() =>
+      expect(openSection()).toHaveAttribute("aria-expanded", "true"),
+    );
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "true"),
+    );
+  });
+
+  it("reveals on initial mount when an active workspace session is already present", async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [
+      { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
+    ], degraded: false });
+    const view = renderShell(
+      <SessionSidebar
+        {...wsProps({
+          sessions: [metaRow("/a.json", "alpha", "/w/explicit")],
+          openSessions: [openRow("sid-a", "alpha", "/a.json")],
+          activeSessionId: "sid-a",
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(
+          "[data-workspace-group=\"/w/explicit\"] [aria-expanded]",
+        ),
+      ).toHaveAttribute("aria-expanded", "true"),
+    );
+  });
+
+  it("reveals when the workspace listing resolves after the activation", async () => {
+    // The late-target leg, deterministically: the activation lands while the
+    // listing is still in flight (the target reads null -- no group exists
+    // yet), so the reveal must ride the target's late arrival through the
+    // effect's dependency, not the activation render.
+    let resolveList!: (value: Awaited<ReturnType<typeof listWorkspaces>>) => void;
+    vi.mocked(listWorkspaces).mockImplementation(
+      () => new Promise((resolve) => { resolveList = resolve; }),
+    );
+    const view = renderShell(
+      <SessionSidebar
+        {...wsProps({
+          sessions: [metaRow("/a.json", "alpha", "/w/explicit")],
+          openSessions: [openRow("sid-a", "alpha", "/a.json")],
+          activeSessionId: "sid-a",
+        })}
+      />,
+    );
+    const groupHead = () =>
+      view.container.querySelector(
+        "[data-workspace-group=\"/w/explicit\"] [aria-expanded]",
+      );
+    expect(groupHead()).toBeNull();
+    await act(async () => {
+      resolveList({ workspaces: [
+        { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
+      ], degraded: false });
+    });
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "true"),
+    );
+    expect(
+      view.container.querySelector(".session-entry.active .session-entry-main"),
+    ).not.toBeNull();
   });
 
   it("heads the action buttons with tooltips and the diagonal expand glyphs", async () => {

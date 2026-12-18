@@ -14,7 +14,7 @@
 // invalidates the workspace listing so the pill / popover / sidebar faces
 // re-derive from the registry (issue #1392's three-faces rule).
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -78,6 +78,7 @@ import {
 import { WorkspaceDatasetsDialog } from "./WorkspaceDatasetsDialog";
 import { WorkspaceMemoryDialog } from "./WorkspaceMemoryDialog";
 import { readSidebarExpansion, saveSidebarExpansion } from "./sidebarExpansion";
+import { useRevealOnActiveSession } from "./useRevealOnActiveSession";
 import { workspaceKeys } from "./queryKeys";
 import { SIDEBAR_PREVIEW_CAP as PREVIEW_CAP } from "./sidebarModel";
 import type { SidebarEntry, WorkspaceGroup } from "./sidebarModel";
@@ -122,6 +123,13 @@ export type WorkspaceSidebarSectionProps = {
    *  baseline waits on it, so a cold start's empty-to-full transition is
    *  not mistaken for a landing. */
   sessionsLoaded: boolean;
+  /** The active session's runtime sid -- the reveal effect's trigger (tray /
+   *  search opens flip the active session without a landing). */
+  activeSessionId: string | null;
+  /** The explicit workspace holding the active session, if any: opening a
+   *  session reveals its group (the same reveal the landing diff performs
+   *  for new rows). */
+  activeWorkspacePath: string | null;
   disabled: boolean;
   /** The section-level fold, owned by the parent (persists across restarts). */
   collapsed: boolean;
@@ -141,6 +149,8 @@ export function WorkspaceSidebarSection({
   groups,
   sessions,
   sessionsLoaded,
+  activeSessionId,
+  activeWorkspacePath,
   disabled,
   collapsed,
   onToggleCollapsed,
@@ -305,6 +315,20 @@ export function WorkspaceSidebarSection({
       return next.size === existing.size ? existing : next;
     });
   }, [sessions, sessionsLoaded, persisted]);
+
+  // Opening a workspace-bound session (tray click, search result, tab switch
+  // -- no new row lands, so the landing diff above stays silent) reveals its
+  // group: the active row would otherwise stay hidden inside a folded group.
+  // The reveal itself writes nothing (the #1398 rule -- a reveal is not a
+  // layout choice); a later same-key user toggle snapshots whatever the
+  // in-memory face then holds.
+  const revealWorkspace = useCallback((path: string) => {
+    setExpanded((existing) => {
+      if (existing.has(path)) return existing;
+      return new Set(existing).add(path);
+    });
+  }, []);
+  useRevealOnActiveSession(activeSessionId, activeWorkspacePath, revealWorkspace);
 
   function openRename(group: WorkspaceGroup) {
     setRenaming(group);
