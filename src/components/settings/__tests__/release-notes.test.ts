@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseReleaseNotes, releaseNotesLang } from "../release-notes";
+import { hasReleaseNotes, parseReleaseNotes, releaseNotesLang } from "../release-notes";
 
 // The release-notes body grammar (issue #1577): the canonical three `###`
 // sections with `- ` items, optional `<!-- en -->` language split, the
@@ -169,5 +169,12 @@ describe("parseReleaseNotes", () => {
   it("parses empty and whitespace-only bodies to an empty plain result", () => {
     expect(parseReleaseNotes("", "zh")).toEqual({ kind: "plain", lines: [] });
     expect(parseReleaseNotes("  \n\t\n", "en")).toEqual({ kind: "plain", lines: [] });
+  });
+
+  it("reports renderable content only when a body survives parsing", () => {
+    expect(hasReleaseNotes("", "zh")).toBe(false);
+    expect(hasReleaseNotes("  \n\t\n", "en")).toBe(false);
+    expect(hasReleaseNotes(CN_SECTIONS, "zh")).toBe(true);
+    expect(hasReleaseNotes("Faster imports.", "en")).toBe(true);
   });
 });
