@@ -123,6 +123,9 @@ describe("AboutSection update block", () => {
     ).toBeInTheDocument();
     // Non-canonical text rides the plain-lines fallback.
     expect(within(dialog).getByText("Faster imports.")).toBeInTheDocument();
+    // An available update owns no card body: the auto-check hint stays
+    // absent while the identity row carries the update.
+    expect(screen.queryByText(/checks run automatically/i)).toBeNull();
   });
 
   it("opens the dialog without a notes region when the notes body is blank", async () => {
@@ -168,6 +171,8 @@ describe("AboutSection update block", () => {
     );
     const dialog = await screen.findByRole("dialog");
 
+    // The notes body rides its labelled keyboard-reachable scroll region.
+    expect(within(dialog).getByRole("region", { name: "What's new" })).toBeInTheDocument();
     // Section titles and cleaned items render as text nodes; provenance
     // tails and the footer never surface.
     expect(within(dialog).getByText("新功能")).toBeInTheDocument();
