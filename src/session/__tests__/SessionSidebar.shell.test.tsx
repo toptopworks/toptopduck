@@ -2208,8 +2208,8 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
     expect(activeRow).not.toBeNull();
     expect(activeRow).toHaveAttribute("aria-current", "true");
     expect(activeRow?.textContent).toContain("alpha");
-    // The reveal is a transient face: the persisted document keeps the
-    // user's saved layout untouched.
+    // The reveal itself never rewrites the persisted layout faces (a later
+    // user toggle snapshots the in-memory face).
     expect(
       JSON.parse(localStorage.getItem(SIDEBAR_EXPANSION_KEY) as string)
         .expandedWorkspaces,
@@ -2357,6 +2357,42 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
         ),
       ).toHaveAttribute("aria-expanded", "true"),
     );
+  });
+
+  it("reveals when the workspace listing resolves after the activation", async () => {
+    // The late-target leg, deterministically: the activation lands while the
+    // listing is still in flight (the target reads null -- no group exists
+    // yet), so the reveal must ride the target's late arrival through the
+    // effect's dependency, not the activation render.
+    let resolveList!: (value: Awaited<ReturnType<typeof listWorkspaces>>) => void;
+    vi.mocked(listWorkspaces).mockImplementation(
+      () => new Promise((resolve) => { resolveList = resolve; }),
+    );
+    const view = renderShell(
+      <SessionSidebar
+        {...wsProps({
+          sessions: [metaRow("/a.json", "alpha", "/w/explicit")],
+          openSessions: [openRow("sid-a", "alpha", "/a.json")],
+          activeSessionId: "sid-a",
+        })}
+      />,
+    );
+    const groupHead = () =>
+      view.container.querySelector(
+        "[data-workspace-group=\"/w/explicit\"] [aria-expanded]",
+      );
+    expect(groupHead()).toBeNull();
+    await act(async () => {
+      resolveList({ workspaces: [
+        { path: "/w/explicit", label: "explicit", explicit: true, exists: true },
+      ], degraded: false });
+    });
+    await waitFor(() =>
+      expect(groupHead()).toHaveAttribute("aria-expanded", "true"),
+    );
+    expect(
+      view.container.querySelector(".session-entry.active .session-entry-main"),
+    ).not.toBeNull();
   });
 
   it("heads the action buttons with tooltips and the diagonal expand glyphs", async () => {

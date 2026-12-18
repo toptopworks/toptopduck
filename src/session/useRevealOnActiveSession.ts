@@ -14,6 +14,13 @@
 //
 // `onReveal` must be identity-stable (wrap in useCallback) so the effect only
 // runs on activation / target changes.
+//
+// StrictMode posture: the dev double-invoked effect single-fires -- the
+// second run takes the revealed-id latch's early return -- and the pure
+// updaters make the double call idempotent anyway. A true remount reveals
+// again off its fresh refs, which the permanently mounted sidebar never
+// does outside an error-boundary recovery, where a re-reveal is the face
+// the recovering user wants.
 import { useEffect, useRef } from "react";
 
 export function useRevealOnActiveSession(

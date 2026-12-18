@@ -272,7 +272,8 @@ export function SessionSidebar({
   // Opening a workspace-bound session (tray click, search result, tab
   // switch) unfolds the Workspaces section too: a folded section would keep
   // hiding the group the child's reveal opens. Same non-sticky rule as the
-  // landing reveal -- never persisted, and a manual fold while the session
+  // landing reveal -- the reveal itself never persists (a later user toggle
+  // snapshots the in-memory face), and a manual fold while the session
   // stays active holds.
   const revealWorkspaceSection = useCallback(() => {
     setCollapsedSections((prev) => {

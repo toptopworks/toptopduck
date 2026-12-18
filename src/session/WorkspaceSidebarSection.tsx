@@ -319,7 +319,9 @@ export function WorkspaceSidebarSection({
   // Opening a workspace-bound session (tray click, search result, tab switch
   // -- no new row lands, so the landing diff above stays silent) reveals its
   // group: the active row would otherwise stay hidden inside a folded group.
-  // Nothing is persisted (the #1398 rule -- a reveal is not a layout choice).
+  // The reveal itself writes nothing (the #1398 rule -- a reveal is not a
+  // layout choice); a later same-key user toggle snapshots whatever the
+  // in-memory face then holds.
   const revealWorkspace = useCallback((path: string) => {
     setExpanded((existing) => {
       if (existing.has(path)) return existing;
