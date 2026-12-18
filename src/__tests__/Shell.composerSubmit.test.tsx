@@ -454,7 +454,7 @@ describe("shell submit fire-path defensive log (#825)", () => {
     );
   });
 
-  it("the composer ring rides the trailing send cluster's head, ahead of the runtime picker (ADR-0130)", async () => {
+  it("the composer ring rides the stats dock under the composer card, not the trailing cluster (ADR-0164)", async () => {
     // The window rides the snapshot itself (#1290: a channel report or the
     // backend's catalog stamp) -- the ring is a pure snapshot consumer, so
     // a window-bearing reading draws the arc with no config in play.
@@ -475,12 +475,14 @@ describe("shell submit fire-path defensive log (#825)", () => {
     await waitFor(() => expect(conversation).toHaveBeenCalled());
     const ring = await screen.findByRole("button", { name: "上下文占用" });
     expect(ring.querySelectorAll("circle")).toHaveLength(2);
-    // ADR-0130 (issue #1276): the ring rides the trailing send cluster's
-    // head -- ahead of the runtime picker in DOM order.
-    const picker = screen.getByRole("combobox", { name: /运行时：/ });
+    // ADR-0164 Decision 1 revised ADR-0130's position: the ring moved out of
+    // the QuestionBar trailing cluster into the dock row under the card.
+    expect(ring.closest(".composer-stats-dock")).not.toBeNull();
+    expect(ring.closest(".question-bar")).toBeNull();
+    const composer = document.querySelector(".question-bar") as HTMLElement;
     const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING;
     expect(
-      ring.compareDocumentPosition(picker) & FOLLOWING,
+      composer.compareDocumentPosition(ring) & FOLLOWING,
     ).toBeTruthy();
   });
 });
