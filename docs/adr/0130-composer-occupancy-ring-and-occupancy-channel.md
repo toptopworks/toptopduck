@@ -50,3 +50,4 @@ ADR-0129 落地轮次账单时裁决「上下文占用不设专门计数器与 U
 - 三态成为占用显示的横切契约：新增采集通道的验收含「无分子不渲染、无分母空心、绝不猜分母」。
 - **被 ADR-0162 修订**：Decision 2/4 的 codex 占用条款改为——分子取 `thread/tokenUsage/updated` 的 `last`，分母优先通道自报 `modelContextWindow`、缺省回落目录 stamp；三态环显示契约与其余通道条款不变。
 - **被 ADR-0163 校准**：占用采集与三态环契约不变；occupancy 载体从 recipe 移入 `transcript.jsonl`（`Turn` 事件字段）。
+- **被 ADR-0164 修订**：Decision 1 的占用环位置（由发送簇行首迁入 composer 下方统计 dock 行），Considered options 中“click 触发弹层”的否决（改为 hover tooltip + click 弹层），以及“合计无独立显示面”（Decision 1 尾部与 Consequences 两处同句，恢复为 dock 用量药丸显示会话合计）；三态环契约、70/90 警示色、占用与账单分界及格式规则保持不变。
