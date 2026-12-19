@@ -4,7 +4,7 @@ import type { IntlShape } from "react-intl";
  * compact usage surface routes through (ADR-0129 Decision 5; the scale
  * calibrated by ADR-0130 Decision 5), so all compact token numbers read
  * in the same shape wherever they land. Surfaces showing exact grouped
- * figures (the usage pill and its dialog rows, ADR-0164 Decision 3)
+ * figures (the usage dialog's scope and bucket rows, ADR-0164 Decision 3)
  * deliberately bypass it for thousand-grouped precision. The scale is
  * locale-independent BY DECISION: Intl's
  * compact notation renders locale-shaped figures (zh "万", de-style
@@ -24,6 +24,15 @@ export function formatTokens(
   if (n < 1_000) return String(n);
   if (n < 1_000_000) return `${scaled(n, 100)}K`;
   return `${scaled(n, 100_000)}M`;
+}
+
+/** The exact grouped token value with its unit ("9,204,789 tok"), shared by
+ * the stat dialogs' exact scopes and bucket rows (ADR-0164 Decision 3). */
+export function formatExactTokens(n: number, intl: IntlShape): string {
+  return intl.formatMessage(
+    { id: "thread.stats.tokenValue", defaultMessage: "{n} tok" },
+    { n: intl.formatNumber(n) },
+  );
 }
 
 /** The capped exact percentage behind both the floored display string and
@@ -54,17 +63,25 @@ export function formatTps(decodeTokens: number, decodeMs: number): string | null
   return oneFlooredDecimal(Math.floor(tps * 10) / 10);
 }
 
-/** A duration reading (ADR-0164 Decision 2/7 dialog rows): integer
- * milliseconds under a second ("850 ms"), floored one-decimal seconds under
- * a minute ("12.3 s"), then whole minutes + floored seconds ("1m 5s"). The
- * floored truncation matches the shared number-format single throat. */
-export function formatDuration(ms: number): string {
+/** A duration reading (ADR-0164 Decision 2/7 dialog rows): floored
+ * one-decimal seconds under a minute ("0.8 s" / "0.8秒"), then whole
+ * minutes + floored seconds ("1m 5s" / "1分5秒"). The unit words ride the
+ * catalogs so zh-CN reads 分/秒; the floored truncation matches the shared
+ * number-format single throat. */
+export function formatDuration(ms: number, intl: IntlShape): string {
   const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
-  if (safe < 1000) return `${Math.floor(safe)} ms`;
-  if (safe < 60_000) return `${oneFlooredDecimal(Math.floor((safe / 1000) * 10) / 10)} s`;
+  if (safe < 60_000) {
+    return intl.formatMessage(
+      { id: "thread.stats.durationSeconds", defaultMessage: "{seconds} s" },
+      { seconds: oneFlooredDecimal(Math.floor((safe / 1000) * 10) / 10) },
+    );
+  }
   const minutes = Math.floor(safe / 60_000);
   const seconds = Math.floor((safe - minutes * 60_000) / 1000);
-  return `${minutes}m ${seconds}s`;
+  return intl.formatMessage(
+    { id: "thread.stats.durationMinutes", defaultMessage: "{minutes}m {seconds}s" },
+    { minutes, seconds },
+  );
 }
 
 /** One floored decimal at the given scale: `floor(n / divisor) / 10`. */

@@ -1,35 +1,87 @@
-import { FormattedMessage, useIntl } from "react-intl";
-import { Zap } from "lucide-react";
+import { useState } from "react";
+import { FormattedMessage, useIntl, type IntlShape } from "react-intl";
+import { Database } from "lucide-react";
 
+import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
-import { formatPercent, formatTokens } from "./tokenFormat";
+import {
+  StatDialogContent,
+  StatDialogRows,
+  STAT_PILL_CLASS,
+  type StatDialogRow,
+} from "./StatDialogContent";
+import {
+  STAT_DIALOG_POPOVER_CLASS,
+  STAT_DIALOG_POPOVER_PROPS,
+  usageRowLabel,
+} from "./statDialogSkin";
+import { formatExactTokens, formatPercent, formatTokens } from "./tokenFormat";
 import type { TokenUsage } from "../../types/thread";
 
-// The usage pill (ADR-0129 Decision 5 as recalibrated by issue #1278):
-// the turn card's always-visible token surface is a pill naming the
-// turn's derived total (input + output) on the fixed K/M scale
-// (ADR-0130 Decision 5; 1.2K, 3.4M -- locale-independent); the bucket
-// detail -- input with its cache-read breakdown and hit rate, cache
-// write, output, reasoning -- rides a click-open Popover (the technical
-// <details> fold it replaces is retired with its [open]-gate CSS). The
-// cache hit rate is cache-read over input through the shared percent
-// formatter (a subset never reads past its whole, so the 100 cap holds),
-// shown only while the read breakdown is non-zero: after normalization a
-// zero read cannot distinguish "no hits" from "upstream did not report
-// one", and no rate is the only honest posture. In the detail rows
-// labels read muted, numbers foreground tabular -- the turn card's
-// muted-prefix convention; the pill itself reads muted until hover.
-// No price conversion, no model-cap table (both stay out of scope,
-// Decision 5) -- provider-reported absolute numbers are the whole
-// display.
+// The turn card's usage pill (ADR-0129 Decision 5 as recalibrated by issue
+// #1278, aligned with the session dock's Token usage dialog): the
+// always-visible pill names the turn's derived total (input + output) on the
+// fixed K/M scale (`Usage 1.2K tok` / `用量 1.2K tok`); clicking opens the
+// shared StatDialogContent skin with the stat-dialog bucket row set -- cache
+// hit rate, uncached input, cache read, cache write, output (reasoning
+// appended inline on the output row). Absent evidence fails closed upstream
+// (no `usage` field -> the pill never mounts). No price conversion, no
+// model-cap table (both stay out of scope, Decision 5) -- provider-reported
+// absolute numbers are the whole display.
 
-/** The number's level span (issue #1276): foreground + tabular figures
- * against the muted label text -- the react-intl element value keeps
- * the locale string whole ("Input {n}") while the number lands in its
- * own element, so queries and copy stay clean. */
-function UsageNumber({ children }: { children: string }) {
-  return <span className="text-foreground tabular-nums">{children}</span>;
+/** The dialog's bucket rows: cache hit rate (denominator-guarded), the
+ * three prompt-side buckets (uncached input = input - cache read - cache
+ * write, floored at 0), and output with the reasoning subset appended when
+ * reported (an inline muted suffix). */
+function usageDetailRows(usage: TokenUsage, intl: IntlShape): StatDialogRow[] {
+  const rows: StatDialogRow[] = [];
+  if (usage.input_tokens > 0) {
+    rows.push({
+      key: "cacheHit",
+      label: usageRowLabel(intl, "cacheHit"),
+      value: `${formatPercent(usage.cache_read_tokens, usage.input_tokens)}%`,
+    });
+  }
+  rows.push({
+    key: "uncachedInput",
+    label: usageRowLabel(intl, "uncachedInput"),
+    value: formatExactTokens(
+      Math.max(0, usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens),
+      intl,
+    ),
+  });
+  rows.push({
+    key: "cacheRead",
+    label: usageRowLabel(intl, "cacheRead"),
+    value: formatExactTokens(usage.cache_read_tokens, intl),
+  });
+  rows.push({
+    key: "cacheWrite",
+    label: usageRowLabel(intl, "cacheWrite"),
+    value: formatExactTokens(usage.cache_write_tokens, intl),
+  });
+  rows.push({
+    key: "output",
+    label: usageRowLabel(intl, "output"),
+    value: (
+      <>
+        {formatExactTokens(usage.output_tokens, intl)}
+        {usage.reasoning_tokens !== undefined && (
+          <span className="text-muted-foreground">
+            {intl.formatMessage(
+              {
+                id: "thread.usage.reasoning",
+                defaultMessage: " ({tokens} reasoning)",
+              },
+              { tokens: formatExactTokens(usage.reasoning_tokens, intl) },
+            )}
+          </span>
+        )}
+      </>
+    ),
+  });
+  return rows;
 }
 
 /** The turn card's usage pill. The zero/absent shapes never mount this
@@ -38,106 +90,45 @@ function UsageNumber({ children }: { children: string }) {
  * is the whole guard). */
 export function UsageFooter({ usage }: { usage: TokenUsage }) {
   const intl = useIntl();
+  const [open, setOpen] = useState(false);
   // The derived grand total (ADR-0129 Decision 1: no stored total field).
   const total = usage.input_tokens + usage.output_tokens;
+  const rows = usageDetailRows(usage, intl);
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="usage-footer inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className={cn(
+            "usage-footer",
+            STAT_PILL_CLASS,
+            open && "bg-transit text-foreground",
+          )}
         >
-          <Zap aria-hidden="true" className="size-4" />
+          <Database aria-hidden="true" className="size-3.5" />
           <FormattedMessage
             id="thread.usage.total"
-            defaultMessage="Used {n}"
-            values={{ n: formatTokens(total, intl) }}
+            defaultMessage="Usage {total} tok"
+            values={{ total: formatTokens(total, intl) }}
           />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-56 p-3 text-xs">
+      <PopoverContent
+        {...STAT_DIALOG_POPOVER_PROPS}
+        className={STAT_DIALOG_POPOVER_CLASS}
+      >
         {/* The detail title grounds the pill's figure: these are the
             turn's provider-reported buckets. */}
-        <div className="font-medium text-foreground">
-          <FormattedMessage
-            id="thread.usage.title"
-            defaultMessage="Turn usage"
-          />
-        </div>
-        <div className="mt-1.5 space-y-1">
-          <div className="text-muted-foreground">
-            <FormattedMessage
-              id="thread.usage.input"
-              defaultMessage="Input {n}"
-              values={{
-                n: (
-                  <UsageNumber>
-                    {formatTokens(usage.input_tokens, intl)}
-                  </UsageNumber>
-                ),
-              }}
-            />
-          </div>
-          {usage.cache_read_tokens > 0 && (
-            <div className="text-muted-foreground">
-              <FormattedMessage
-                id="thread.usage.cache"
-                defaultMessage="cache {n} · {pct}%"
-                values={{
-                  n: (
-                    <UsageNumber>
-                      {formatTokens(usage.cache_read_tokens, intl)}
-                    </UsageNumber>
-                  ),
-                  pct: formatPercent(usage.cache_read_tokens, usage.input_tokens),
-                }}
-              />
-            </div>
-          )}
-          {usage.cache_write_tokens > 0 && (
-            <div className="text-muted-foreground">
-              <FormattedMessage
-                id="thread.usage.cacheWrite"
-                defaultMessage="cache write {n}"
-                values={{
-                  n: (
-                    <UsageNumber>
-                      {formatTokens(usage.cache_write_tokens, intl)}
-                    </UsageNumber>
-                  ),
-                }}
-              />
-            </div>
-          )}
-          <div className="text-muted-foreground">
-            <FormattedMessage
-              id="thread.usage.output"
-              defaultMessage="Output {n}"
-              values={{
-                n: (
-                  <UsageNumber>
-                    {formatTokens(usage.output_tokens, intl)}
-                  </UsageNumber>
-                ),
-              }}
-            />
-          </div>
-          {usage.reasoning_tokens !== undefined && (
-            <div className="text-muted-foreground">
-              <FormattedMessage
-                id="thread.usage.reasoning"
-                defaultMessage="reasoning {n}"
-                values={{
-                  n: (
-                    <UsageNumber>
-                      {formatTokens(usage.reasoning_tokens, intl)}
-                    </UsageNumber>
-                  ),
-                }}
-              />
-            </div>
-          )}
-        </div>
+        <StatDialogContent
+          icon={<Database aria-hidden="true" />}
+          title={intl.formatMessage({
+            id: "thread.usage.title",
+            defaultMessage: "Turn usage",
+          })}
+          scope={formatExactTokens(total, intl)}
+        >
+          <StatDialogRows rows={rows} />
+        </StatDialogContent>
       </PopoverContent>
     </Popover>
   );

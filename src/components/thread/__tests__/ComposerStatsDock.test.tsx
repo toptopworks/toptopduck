@@ -78,7 +78,7 @@ function renderDock(
 }
 
 function usagePill() {
-  return screen.getByRole("button", { name: /1,801 tok/ });
+  return screen.getByRole("button", { name: /1\.8K tok/ });
 }
 
 function occupancyPill() {
@@ -136,7 +136,7 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
   it("shows total tokens and cache hit, with the middot hidden from AT", () => {
     renderDock("sess-1", [turnEntry({ usage: { total: usage() } })]);
     const pill = usagePill();
-    expect(within(pill).getByText("1,801 tok")).toBeInTheDocument();
+    expect(within(pill).getByText("1.8K tok")).toBeInTheDocument();
     expect(within(pill).getByText("cache hit 64.8%")).toBeInTheDocument();
     expect(within(pill).getByText("·")).toHaveAttribute("aria-hidden", "true");
     expect(pill.className).toContain("tabular-nums");
@@ -152,19 +152,19 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
     expect(pill.classList.contains("bg-transit")).toBe(true);
     expect(pill.classList.contains("text-foreground")).toBe(true);
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Session usage")).toBeInTheDocument();
+    expect(within(dialog).getByText("Token usage")).toBeInTheDocument();
     // Exact total with thousands grouping (1234 + 567 = 1801).
-    expect(within(dialog).getByText("1,801")).toBeInTheDocument();
+    expect(within(dialog).getByText("1,801 tok")).toBeInTheDocument();
     expect(within(dialog).getByText("Cache hit")).toBeInTheDocument();
-    expect(within(dialog).getByText("800 · 64.8%")).toBeInTheDocument();
+    expect(within(dialog).getByText("64.8%")).toBeInTheDocument();
     expect(within(dialog).getByText("Uncached input")).toBeInTheDocument();
-    expect(within(dialog).getByText("434")).toBeInTheDocument();
+    expect(within(dialog).getByText("434 tok")).toBeInTheDocument();
     expect(within(dialog).getByText("Cache read")).toBeInTheDocument();
-    expect(within(dialog).getByText("800")).toBeInTheDocument();
+    expect(within(dialog).getByText("800 tok")).toBeInTheDocument();
     // Cache write is zero -> omitted.
     expect(within(dialog).queryByText("Cache write")).toBeNull();
     expect(within(dialog).getByText("Output")).toBeInTheDocument();
-    expect(within(dialog).getByText("567")).toBeInTheDocument();
+    expect(within(dialog).getByText("567 tok")).toBeInTheDocument();
     expect(within(dialog).queryByText("Reasoning")).toBeNull();
   });
 
@@ -182,24 +182,31 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
         },
       }),
     ]);
-    fireEvent.click(screen.getByRole("button", { name: /6,000 tok/ }));
+    fireEvent.click(screen.getByRole("button", { name: /6K tok/ }));
     const dialog = screen.getByRole("dialog");
     // total = 5000 + 1000 = 6000; uncached input = 5000 - 2000 - 500 = 2500.
-    expect(within(dialog).getByText("6,000")).toBeInTheDocument();
-    expect(within(dialog).getByText("2,000 · 40%")).toBeInTheDocument();
+    expect(within(dialog).getByText("6,000 tok")).toBeInTheDocument();
+    expect(within(dialog).getByText("40%")).toBeInTheDocument();
     expect(within(dialog).getByText("Cache write")).toBeInTheDocument();
-    expect(within(dialog).getByText("2,500")).toBeInTheDocument();
-    expect(within(dialog).getByText("2,000")).toBeInTheDocument();
-    expect(within(dialog).getByText("500")).toBeInTheDocument();
-    expect(within(dialog).getByText("1,000")).toBeInTheDocument();
+    expect(within(dialog).getByText("2,500 tok")).toBeInTheDocument();
+    expect(within(dialog).getByText("2,000 tok")).toBeInTheDocument();
+    expect(within(dialog).getByText("500 tok")).toBeInTheDocument();
+    expect(within(dialog).getByText("1,000 tok")).toBeInTheDocument();
     // 2500 + 2000 + 500 + 1000 = 6000 -- the additive bucket closure.
-    const bucketValues = ["2,500", "2,000", "500", "1,000"].map((text) =>
-      Number(within(dialog).getByText(text).textContent?.replace(/,/g, "")),
+    const bucketValues = ["2,500 tok", "2,000 tok", "500 tok", "1,000 tok"].map((text) =>
+      Number(
+        within(dialog)
+          .getByText(text)
+          .textContent?.replace(/ tok$/, "")
+          .replace(/,/g, ""),
+      ),
     );
     expect(bucketValues.reduce((sum, n) => sum + n, 0)).toBe(6000);
     const reasoning = within(dialog).getByText("Reasoning");
-    expect(reasoning.closest("div")?.className).toContain("pl-4");
-    expect(within(dialog).getByText("200")).toBeInTheDocument();
+    expect(reasoning.closest("div")?.className).toBe(
+      within(dialog).getByText("Output").closest("div")?.className,
+    );
+    expect(within(dialog).getByText("200 tok")).toBeInTheDocument();
   });
 
   it("renders the zh-CN session copy from the catalog", () => {
@@ -212,13 +219,16 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
       ],
       "zh-CN",
     );
-    const pill = screen.getByRole("button", { name: /1,801 tok/ });
+    const pill = screen.getByRole("button", { name: /1\.8K tok/ });
     expect(within(pill).getByText("缓存命中 64.8%")).toBeInTheDocument();
     fireEvent.click(pill);
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("会话用量")).toBeInTheDocument();
+    expect(within(dialog).getByText("Token 用量")).toBeInTheDocument();
+    expect(within(dialog).getByText("1,801 tok")).toBeInTheDocument();
+    expect(within(dialog).getByText("64.8%")).toBeInTheDocument();
     expect(within(dialog).getByText("缓存命中")).toBeInTheDocument();
     expect(within(dialog).getByText("未缓存输入")).toBeInTheDocument();
+    expect(within(dialog).getByText("334 tok")).toBeInTheDocument();
     expect(within(dialog).getByText("缓存读取")).toBeInTheDocument();
     expect(within(dialog).getByText("缓存写入")).toBeInTheDocument();
     expect(within(dialog).getByText("输出")).toBeInTheDocument();
@@ -296,10 +306,10 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     expect(within(dialog).getByText("Model time")).toBeInTheDocument();
     expect(within(dialog).getByText("1.2 s")).toBeInTheDocument();
     expect(within(dialog).getByText("Tool time")).toBeInTheDocument();
-    expect(within(dialog).getByText("450 ms")).toBeInTheDocument();
-    expect(within(dialog).getByText("Avg first token")).toBeInTheDocument();
-    expect(within(dialog).getByText("100 ms")).toBeInTheDocument();
-    expect(within(dialog).getByText("Output speed")).toBeInTheDocument();
+    expect(within(dialog).getByText("0.4 s")).toBeInTheDocument();
+    expect(within(dialog).getByText("Avg first token (TTFT)")).toBeInTheDocument();
+    expect(within(dialog).getByText("0.1 s")).toBeInTheDocument();
+    expect(within(dialog).getByText("Output speed (TPS)")).toBeInTheDocument();
     expect(within(dialog).getByText("40 tok/s")).toBeInTheDocument();
   });
 
@@ -315,8 +325,8 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("Model time")).toBeInTheDocument();
     expect(within(dialog).queryByText("Tool time")).toBeNull();
-    expect(within(dialog).queryByText("Avg first token")).toBeNull();
-    expect(within(dialog).queryByText("Output speed")).toBeNull();
+    expect(within(dialog).queryByText("Avg first token (TTFT)")).toBeNull();
+    expect(within(dialog).queryByText("Output speed (TPS)")).toBeNull();
   });
 
   it("degrades to a non-clickable static span (tooltip only) when all four rows are missing", async () => {
@@ -365,7 +375,7 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     expect(livePill).toHaveTextContent("25 tok/s");
     // The live usage (1100 tok) has no cache hit -> only the live total pill
     // renders alongside the live occupancy percentage.
-    expect(screen.getByRole("button", { name: /1,100 tok/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /1\.1K tok/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Context occupancy" })).toHaveTextContent("75%");
 
     await act(async () => {
@@ -383,8 +393,11 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("会话统计")).toBeInTheDocument();
     expect(within(dialog).getByText("模型用时")).toBeInTheDocument();
+    expect(within(dialog).getByText("1.2秒")).toBeInTheDocument();
     expect(within(dialog).getByText("工具调用用时")).toBeInTheDocument();
-    expect(within(dialog).getByText("首 token 平均")).toBeInTheDocument();
-    expect(within(dialog).getByText("输出速度")).toBeInTheDocument();
+    expect(within(dialog).getByText("0.4秒")).toBeInTheDocument();
+    expect(within(dialog).getByText("首 token 平均 (TTFT)")).toBeInTheDocument();
+    expect(within(dialog).getByText("0.1秒")).toBeInTheDocument();
+    expect(within(dialog).getByText("输出速度 (TPS)")).toBeInTheDocument();
   });
 });

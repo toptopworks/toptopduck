@@ -727,13 +727,13 @@
  * directly under the composer card, centered in the conversation column.
  * The slot is pointer-events:none, so the dock re-enables hits on itself.
  * The card's former 1rem bottom margin splits between the 4px card-to-dock
- * gap and the dock's 0.75rem bottom inset. */
+ * gap and the dock's 4px bottom inset (the reference stack's bottom pad). */
 .shell-bar-slot.bottom .composer-stats-dock {
   grid-column: 2;
   grid-row: 2;
   position: relative;
   pointer-events: auto;
-  margin-block: 0 0.75rem;
+  margin-block: 0 0.25rem;
 }
 /* Disable the track's grid transition during panel / sidebar drag so the bar
  * width follows the pointer 1:1 instead of lagging (same rule the pane's

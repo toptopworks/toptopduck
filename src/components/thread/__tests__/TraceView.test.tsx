@@ -941,7 +941,7 @@ describe("LiveRow settled sub-trace fold (issue #934)", () => {
     // panel mounts no task head (the row line previews the task).
     expect(container.querySelector(".subtrace-task")).toBeNull();
     expect(screen.getByText("child prose")).toBeInTheDocument();
-    expect(screen.queryByText(/^Used /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Usage /)).not.toBeInTheDocument();
   });
 });
 

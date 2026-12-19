@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 
 import { TruncatingTooltip } from "./TruncatingTooltip";
 
-// The shared stat-dialog skin (ADR-0164 Decision 5): every composer stats
-// pill's click-open Popover mounts this same face -- title row (left icon +
+// The shared stat-dialog skin (ADR-0164 Decision 5): every stats pill's
+// click-open Popover mounts this same face -- title row (left icon +
 // title, right scope representative value) over a hairline 0.5px divider,
 // then either a two-column label/value row set (StatDialogRows) or a custom
 // body (the context progress bar). Token shape follows DESIGN.md: muted
@@ -17,15 +17,13 @@ import { TruncatingTooltip } from "./TruncatingTooltip";
  * transit background + foreground hover/expanded states the click-open
  * pills need. */
 export const STAT_PILL_BASE =
-  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground";
+  "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground";
 export const STAT_PILL_CLASS = `${STAT_PILL_BASE} transition-colors outline-none hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`;
 
 export type StatDialogRow = {
   key: string;
   label: string;
   value: ReactNode;
-  /** Indents the row as a sub-item of the row above (e.g. reasoning). */
-  child?: boolean;
 };
 
 export function StatDialogContent({
@@ -41,8 +39,8 @@ export function StatDialogContent({
   children: ReactNode;
 }) {
   return (
-    <div className="text-xs">
-      <div className="flex items-center justify-between gap-3">
+    <div>
+      <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
           <span
             aria-hidden="true"
@@ -67,11 +65,11 @@ export function StatDialogContent({
  * values right. Labels recover their full text via tooltip when clipped. */
 export function StatDialogRows({ rows }: { rows: readonly StatDialogRow[] }) {
   return (
-    <dl className="space-y-1">
+    <dl className="space-y-1.5">
       {rows.map((row) => (
         <div
           key={row.key}
-          className={`flex items-baseline justify-between gap-3${row.child ? " pl-4" : ""}`}
+          className="flex items-baseline justify-between gap-4"
         >
           <dt className="min-w-0 text-muted-foreground">
             <TruncatingTooltip text={row.label} className="block truncate">

@@ -569,7 +569,7 @@ describe("TurnCard usage footer (ADR-0129, issue #1270)", () => {
     // wording (issue #139 convention).
     // ADR-0130: the fixed K/M scale (1500 + 300 = 1800 -> "1.8K"); the
     // bucket detail rides the pill's Popover (issue #1278), not the line.
-    expectUsageLine("已用 1.8K");
+    expectUsageLine("用量 1.8K tok");
   });
 
   it("renders no usage pill for a turn without usage", () => {
@@ -630,14 +630,14 @@ describe("TurnCard sub-agent subtotal pairing (ADR-0129, issue #1270)", () => {
 
   it("round 1's expansion carries the first run's subtotal", () => {
     openSubtrace(0);
-    expectUsageLine("已用 40");
+    expectUsageLine("用量 40 tok");
   });
 
   it("a same-spec re-delegation in a later round reaches the second entry", () => {
     openSubtrace(1);
     // The pairing bug reads the first entry again (入 30); the turn-scope
     // ordinal must reach the second run.
-    expectUsageLine("已用 10");
+    expectUsageLine("用量 10 tok");
   });
 
   it("a refused row (no sub-trace) consumes no ordinal", () => {
@@ -658,7 +658,7 @@ describe("TurnCard sub-agent subtotal pairing (ADR-0129, issue #1270)", () => {
     const buttons = screen.getAllByText("子智能体轨迹");
     expect(buttons).toHaveLength(1);
     fireEvent.click(buttons[0]);
-    expectUsageLine("已用 40");
+    expectUsageLine("用量 40 tok");
   });
 });
 
