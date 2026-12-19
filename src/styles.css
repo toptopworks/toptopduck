@@ -662,7 +662,9 @@
  * bubbling to the slot's forwarder and blocks clicks on the thread
  * content sliding behind. */
 .shell-bar-slot.bottom .shell-bar-backdrop {
-  grid-row: 1;
+  /* Span to the last row: with the composer stats dock in row 2 (ADR-0164),
+     the backdrop must cover the dock row too. */
+  grid-row: 1 / -1;
   grid-column: 2;
   margin-right: calc(var(--rail-sb-w, 0px) + 1px);
   background: var(--background);
@@ -672,6 +674,11 @@
   width: 100%;
   display: grid;
   grid-template-columns: var(--track-grid);
+  /* Two explicit rows (the composer card, then the stats dock, ADR-0164):
+     negative grid lines count back only from an explicit grid's end, so
+     without these the backdrop's `1 / -1` span degenerates to row 1 and
+     the dock row sits uncovered. */
+  grid-template-rows: auto auto;
   transition: grid-template-columns 280ms cubic-bezier(0.4, 0, 0.2, 1),
     opacity 280ms cubic-bezier(0.4, 0, 0.2, 1),
     visibility 280ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -712,9 +719,21 @@
    * axis -- both center on the track. The side insets come from the
    * centered width formula below, which degenerates to the gutter inset
    * in the expanded state. */
-  margin-block: 0.5rem 1rem;
+  margin-block: 0.5rem 0.25rem;
   margin-inline: auto;
   width: min(var(--reading-column-cap), calc(100% - 2 * var(--rail-gutter)));
+}
+/* ADR-0164 Decision 1: the session stats dock rides the second grid row
+ * directly under the composer card, centered in the conversation column.
+ * The slot is pointer-events:none, so the dock re-enables hits on itself.
+ * The card's former 1rem bottom margin splits between the 4px card-to-dock
+ * gap and the dock's 0.75rem bottom inset. */
+.shell-bar-slot.bottom .composer-stats-dock {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  pointer-events: auto;
+  margin-block: 0 0.75rem;
 }
 /* Disable the track's grid transition during panel / sidebar drag so the bar
  * width follows the pointer 1:1 instead of lagging (same rule the pane's

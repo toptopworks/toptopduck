@@ -1,31 +1,25 @@
-// The occupancy ring's own pins (ADR-0130, issue #1272; the pill rework is
-// issue #1276): the three evidence states, the single-line tooltip pill's
-// copy (the en literals), the pill's billing-free scope, and the shell
-// mount's cache plumb.
+// The occupancy dock pill's own pins (ADR-0164 Decision 4 revising ADR-0130,
+// issue #1272 / #1276): the three evidence states, the ring + percentage
+// shape, 70/90 warning colors, the full-sentence hover tooltip (disabled
+// while the popover is open), the click-open dialog (header percentage,
+// used / limit with no tilde, 4px single-color bar at the exact percentage),
+// and the hollow ring's non-clickable posture.
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "react-intl";
 
-import { OccupancyRing, ComposerOccupancy } from "../OccupancyRing";
+import { OccupancyRing } from "../OccupancyRing";
 import { TooltipProvider } from "../../ui/tooltip";
-import { conversation } from "../../../api";
-import { sessionKeys } from "../../../session/queryKeys";
 import type { ThreadEntry, TurnRecord } from "../../../types/thread";
-
-// Only the shell-mount describe touches the api module; the other
-// describes feed the entries prop directly and never fetch.
-vi.mock("../../../api", () => ({ conversation: vi.fn() }));
 
 // defaultMessage-only (the UsageFooter precedent): the en literals are the
 // contract under test. TooltipProvider rides every render -- the app hangs
-// one provider at the shell (ADR-0050/0054) and Radix's Root throws
-// without it (the CopyButton/RoundProse precedent).
+// one provider at the shell and Radix's Root throws without it.
 function renderRing(entries: readonly ThreadEntry[] | null) {
   return render(
     <IntlProvider locale="en" messages={{}} onError={() => {}}>
-      <TooltipProvider>
+      <TooltipProvider delayDuration={0}>
         <OccupancyRing entries={entries} />
       </TooltipProvider>
     </IntlProvider>,
@@ -46,68 +40,75 @@ function turnEntry(over: Partial<TurnRecord> = {}): ThreadEntry {
   return { entry: "Turn", data: record };
 }
 
-// Radix Tooltip's open path is pointermove (no pointerenter handler, the
-// CliSection precedent); with the provider's delayDuration 0 the pill
-// mounts on that event -- the async query waits for the portal content,
-// which carries role="tooltip".
-async function hoverOpen() {
-  fireEvent.pointerMove(
-    screen.getByRole("button", { name: "Context occupancy" }),
-  );
+async function hoverOpen(label = "Context occupancy") {
+  fireEvent.pointerMove(screen.getByLabelText(label));
   return within(await screen.findByRole("tooltip"));
 }
 
-describe("OccupancyRing three states (ADR-0130, issue #1272)", () => {
+// The hollow span's accessible name: the reading itself rides the label
+// (the tooltip is hover-only, so AT never meets the figure otherwise).
+const HOLLOW_LABEL = "9K tokens used · context window unknown";
+
+describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   it("renders nothing without a reading (null entries, or no turn carries one)", () => {
     const { container } = renderRing(null);
     expect(container.firstChild).toBeNull();
     renderRing([turnEntry()]);
+    expect(screen.queryByRole("img")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("renders the hollow track without an arc when no denominator is known", async () => {
+  it("renders the hollow track without an arc, no percentage, non-clickable", async () => {
     renderRing([turnEntry({ occupancy: { tokens: 9000, limit: null } })]);
-    const ring = screen.getByRole("button", { name: "Context occupancy" });
+    expect(screen.queryByRole("button")).toBeNull();
+    const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     const circles = ring.querySelectorAll("circle");
     // Track only -- no percentage arc (never a guessed denominator).
     expect(circles).toHaveLength(1);
-    // The pill's degraded line: the numerator and the honest why.
+    expect(ring.textContent).not.toContain("%");
+    // The degraded line: the numerator and the honest why.
     expect(
-      (await hoverOpen()).getByText("9K tokens used · context window unknown"),
+      (await hoverOpen(HOLLOW_LABEL)).getByText("9K tokens used · context window unknown"),
     ).toBeInTheDocument();
   });
 
-  it("renders the percentage arc against the snapshot's stamped window", async () => {
+  it("renders the percentage arc and the percentage figure for the full ring", () => {
     renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
     const ring = screen.getByRole("button", { name: "Context occupancy" });
     const arc = ring.querySelectorAll("circle")[1];
     expect(arc).toBeDefined();
     expect(arc.getAttribute("stroke")).toBe("var(--primary)");
-    // 50K of 200K = 25% -- the single-line pill with both figures. The
-    // window rides the snapshot itself (a channel report or the backend's
-    // catalog stamp, #1290) -- the ring is a pure snapshot consumer.
+    expect(within(ring).getByText("25%")).toBeInTheDocument();
+    expect(ring).toHaveAttribute("aria-haspopup", "dialog");
+    expect(ring).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps the full-sentence hover tooltip on the closed full ring", async () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
     expect(
       (await hoverOpen()).getByText("25% · 50K / 200K of context used"),
     ).toBeInTheDocument();
   });
 
-  it("the snapshot's own window is the denominator -- floored percentages", async () => {
+  it("floors percentages on the shared formatPercent throat", async () => {
     renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
-    // 150K of the snapshot's own 160K window; floored like every K/M
-    // figure (93.75% reads 93.7, never rounds up).
     expect(
       (await hoverOpen()).getByText("93.7% · 150K / 160K of context used"),
     ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("button", { name: "Context occupancy" })).getByText(
+        "93.7%",
+      ),
+    ).toBeInTheDocument();
   });
 
-  it("a non-positive snapshot window is the no-window shape, never a divide-by hazard", async () => {
+  it("a non-positive snapshot window is the hollow shape, never a divide-by hazard", async () => {
     renderRing([turnEntry({ occupancy: { tokens: 9000, limit: 0 } })]);
-    const ring = screen.getByRole("button", { name: "Context occupancy" });
-    // Track only -- the glyph and the pill agree on hollow, never
-    // "100% · ... / 0" under a windowless arc.
+    expect(screen.queryByRole("button")).toBeNull();
+    const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     expect(ring.querySelectorAll("circle")).toHaveLength(1);
     expect(
-      (await hoverOpen()).getByText("9K tokens used · context window unknown"),
+      (await hoverOpen(HOLLOW_LABEL)).getByText("9K tokens used · context window unknown"),
     ).toBeInTheDocument();
   });
 
@@ -144,73 +145,72 @@ describe("OccupancyRing three states (ADR-0130, issue #1272)", () => {
   });
 });
 
-describe("OccupancyRing pill shape and scope (ADR-0130, issue #1276)", () => {
-  it("the pill carries the occupancy figure alone -- billing sums never enter it", async () => {
-    renderRing([
-      turnEntry({
-        occupancy: { tokens: 1_000, limit: 100_000 },
-        usage: {
-          total: {
-            input_tokens: 1_000,
-            cache_read_tokens: 400,
-            cache_write_tokens: 90,
-            output_tokens: 2_500,
-            reasoning_tokens: 12,
-          },
-        },
-      }),
-    ]);
-    const pill = await hoverOpen();
-    expect(pill.getByText("1% · 1K / 100K of context used")).toBeInTheDocument();
-    // The session total and its technical fold retired from the popup:
-    // the billing sums live on the turn's usage pill (ADR-0130 Decision 1).
-    expect(pill.queryByText(/^Input /)).toBeNull();
-    expect(pill.queryByText(/^Output /)).toBeNull();
-    expect(pill.queryByRole("group")).toBeNull();
-  });
-});
-
-// The shell-side mount (ADR-0130): the composer's ring rides the SAME
-// TanStack cache the SessionPane owner's query fills -- one key, one
-// fetch, the mount only adds a reader at the shell; the disabled
-// (null-session) form matches no session's key and never requests.
-describe("ComposerOccupancy shell mount (ADR-0130, issue #1272)", () => {
-  function renderMounted(sessionId: string | null, prefill?: readonly ThreadEntry[]) {
-    // Mirrors the app client's globals (queryClient.ts): staleTime
-    // Infinity is what lets the prefilled owner cache serve without a
-    // refetch on mount.
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    if (prefill != null) {
-      queryClient.setQueryData(sessionKeys.thread("sess-1"), prefill);
-    }
-    return render(
-      <IntlProvider locale="en" messages={{}} onError={() => {}}>
-        <TooltipProvider>
-          <QueryClientProvider client={queryClient}>
-            <ComposerOccupancy sessionId={sessionId} />
-          </QueryClientProvider>
-        </TooltipProvider>
-      </IntlProvider>,
-    );
+describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
+  function openDialog() {
+    const trigger = screen.getByRole("button", { name: "Context occupancy" });
+    fireEvent.click(trigger);
+    return { trigger, dialog: screen.getByRole("dialog") };
   }
 
-  it("reads the owner query's cache -- the SessionPane key, no second fetch", () => {
-    renderMounted("sess-1", [turnEntry({ occupancy: { tokens: 9000, limit: null } })]);
-    // The ring renders off the OWNER-shaped cache entry: a key drift
-    // would leave the mount cache-less (it would have to fetch, and the
-    // spy below stays silent).
-    expect(screen.getByRole("button", { name: "Context occupancy" })).toBeInTheDocument();
-    expect(vi.mocked(conversation)).not.toHaveBeenCalled();
+  it("shows the header percentage, the used / limit scope without a tilde, and a 4px bar", () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    const { trigger, dialog } = openDialog();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger.classList.contains("bg-transit")).toBe(true);
+    expect(trigger.classList.contains("text-foreground")).toBe(true);
+    expect(within(dialog).getByText("Context used 25%")).toBeInTheDocument();
+    expect(within(dialog).getByText("50K / 200K")).toBeInTheDocument();
+    expect(dialog.textContent).not.toContain("~");
+    const bar = within(dialog).getByRole("progressbar", {
+      name: "Context occupancy",
+    });
+    expect(bar.className).toContain("h-1");
+    const fill = bar.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe("25%");
+    expect(fill.className).toContain("bg-primary");
+    // The composition breakdown is P3, not part of this ticket.
+    expect(within(dialog).queryByRole("term")).toBeNull();
   });
 
-  it("cold start renders nothing and never fetches", () => {
-    const { container } = renderMounted(null);
-    // Not even a conversation("__no_session__"): the disabled query's
-    // enabled gate is the only thing standing between cold start and a
-    // dead IPC.
-    expect(container.firstChild).toBeNull();
-    expect(vi.mocked(conversation)).not.toHaveBeenCalled();
+  it("bar length follows the exact percentage while the header stays floored", () => {
+    renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
+    const { dialog } = openDialog();
+    expect(within(dialog).getByText("Context used 93.7%")).toBeInTheDocument();
+    const bar = within(dialog).getByRole("progressbar");
+    // The AT values floor like every visible surface -- no rounding throat.
+    expect(bar).toHaveAttribute("aria-valuenow", "93");
+    expect(bar).toHaveAttribute("aria-valuetext", "93.7%");
+    const fill = bar.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe("93.75%");
+  });
+
+  it("disables the hover tooltip while the dialog is open", async () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    const trigger = screen.getByRole("button", { name: "Context occupancy" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.pointerMove(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("closes on Escape and restores the closed trigger state", () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    const { trigger, dialog } = openDialog();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger.classList.contains("bg-transit")).toBe(false);
+  });
+
+  it("closes on an outside click", async () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    openDialog();
+    // Radix attaches its pointerdown listener on a setTimeout(0) after mount.
+    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.pointerDown(document.body, { button: 0 });
+    fireEvent.pointerUp(document.body, { button: 0 });
+    fireEvent.click(document.body);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

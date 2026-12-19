@@ -1,28 +1,30 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
+import { Gauge } from "lucide-react";
 
-import { conversation } from "../../api";
-import { sessionKeys } from "../../session/queryKeys";
+import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
-import { formatPercent, formatTokens } from "./tokenFormat";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { StatDialogContent, STAT_PILL_BASE, STAT_PILL_CLASS } from "./StatDialogContent";
+import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
 import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
 
-// The composer's occupancy ring (ADR-0130, issue #1272): the send
-// cluster's head constant, ahead of the runtime picker (issue #1276) -- a
-// three-state reading whose every state maps an evidence shape, never a
+// The composer dock's context pill (ADR-0164 Decision 4, revising ADR-0130
+// Decision 1's position and the "click opens a dialog" rejection): a ring +
+// percentage reading whose every state maps an evidence shape, never a
 // guess:
-// - FULL ring: the snapshot carries a window (a channel-reported one, or
-//   the backend's catalog stamp off the serving model, #1290) -- a
-//   percentage arc, warning above 70%, danger above 90%.
-// - HOLLOW ring: numerator only (a reading landed, no window -- the model
-//   sat outside the context-window catalog) -- the track renders, no arc,
-//   no invented percentage.
+// - FULL pill: the snapshot carries a window (a channel-reported one, or
+//   the backend's catalog stamp off the serving model, #1290) -- ring arc +
+//   percentage, warning above 70%, danger above 90%; hover opens the
+//   full-sentence tooltip, click opens the dialog (floored percentage in
+//   the header, `used / limit` scope with no `~`, a 4px single-color bar
+//   sized at the exact percentage). The hover tooltip is disabled while
+//   the dialog is open.
+// - HOLLOW pill: numerator only (a reading landed, no window) -- the track
+//   renders, no arc, no invented percentage, no click; hover keeps the
+//   existing "context window unknown" tooltip.
 // - NOT RENDERED: no reading ever landed (the channel stayed fail-closed).
-// Hover opens the runtime picker's tooltip pill: a single line, the
-// occupancy figure alone -- the session total retired from it, the
-// turn's usage pill stays the billing display (ADR-0130 Decision 1).
-// Numbers ride the
-// fixed K/M scale (ADR-0130 Decision 5).
+// Numbers ride the fixed K/M scale (ADR-0130 Decision 5).
 
 /** Above this filled fraction the arc takes the warning color. */
 const WARNING_THRESHOLD = 0.7;
@@ -53,78 +55,129 @@ function latestOccupancy(entries: readonly ThreadEntry[]): OccupancySnapshot | n
 
 export function OccupancyRing({ entries }: OccupancyRingProps) {
   const intl = useIntl();
+  const [open, setOpen] = useState(false);
+  const [tipOpen, setTipOpen] = useState(false);
   if (entries == null) return null;
   const occupancy = latestOccupancy(entries);
-  // No reading ever reported: no ring at all (the not-rendered state).
+  // No reading ever reported: no pill at all (the not-rendered state).
   if (occupancy == null) return null;
   // The denominator rides the snapshot itself (a channel-reported window
   // or the backend's catalog stamp, #1290); a non-positive window is the
   // no-window shape, never a divide-by hazard.
   const limit = occupancy.limit != null && occupancy.limit > 0 ? occupancy.limit : null;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          aria-label={intl.formatMessage({
-            id: "thread.occupancy.ariaLabel",
-            defaultMessage: "Context occupancy",
-          })}
-        >
-          <RingGlyph tokens={occupancy.tokens} limit={limit} />
-        </button>
-      </TooltipTrigger>
-      {/* The runtime picker's pill shape (same component, same tokens): one
-          line, the occupancy figure alone -- the glance is a send-decision
-          reference, the billing sums live on the turn's usage pill (ADR-0130
-          Decision 1). */}
-      <TooltipContent side="top">
-        {limit != null ? (
-          <FormattedMessage
-            id="thread.occupancy.main"
-            defaultMessage="{pct}% · {used} / {limit} of context used"
-            values={{
-              pct: formatPercent(occupancy.tokens, limit),
-              used: formatTokens(occupancy.tokens, intl),
-              limit: formatTokens(limit, intl),
-            }}
-          />
-        ) : (
+
+  if (limit == null) {
+    // The non-clickable span still carries the reading itself: the tooltip
+    // is hover-only, so without the figure in the accessible name a
+    // keyboard or screen-reader user never meets the used-tokens value.
+    const hollowLabel = intl.formatMessage(
+      {
+        id: "thread.occupancy.hollow",
+        defaultMessage: "{n} tokens used · context window unknown",
+      },
+      { n: formatTokens(occupancy.tokens, intl) },
+    );
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span role="img" aria-label={hollowLabel} className={STAT_PILL_BASE}>
+            <RingGlyph filled={null} />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top">
           <FormattedMessage
             id="thread.occupancy.hollow"
             defaultMessage="{n} tokens used · context window unknown"
             values={{ n: formatTokens(occupancy.tokens, intl) }}
           />
-        )}
-      </TooltipContent>
-    </Tooltip>
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+
+  const pct = formatPercent(occupancy.tokens, limit);
+  const exactPct = percentRatio(occupancy.tokens, limit);
+  // Normalized once here (limit is positive past the no-window guard):
+  // RingGlyph receives the finished fraction and never re-derives it.
+  const filled = Math.min(1, occupancy.tokens / limit);
+  const usedText = formatTokens(occupancy.tokens, intl);
+  const limitText = formatTokens(limit, intl);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) setTipOpen(false);
+      }}
+    >
+      <Tooltip
+        open={tipOpen && !open}
+        onOpenChange={(next) => {
+          if (!open) setTipOpen(next);
+        }}
+      >
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={intl.formatMessage({
+                id: "thread.occupancy.ariaLabel",
+                defaultMessage: "Context occupancy",
+              })}
+              className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
+            >
+              <RingGlyph filled={filled} />
+              <span className="tabular-nums">{pct}%</span>
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          <FormattedMessage
+            id="thread.occupancy.main"
+            defaultMessage="{pct}% · {used} / {limit} of context used"
+            values={{ pct, used: usedText, limit: limitText }}
+          />
+        </TooltipContent>
+      </Tooltip>
+      <PopoverContent align="center" className="w-60 p-3 text-xs">
+        <StatDialogContent
+          icon={<Gauge aria-hidden="true" />}
+          title={intl.formatMessage(
+            {
+              id: "thread.stats.occupancyTitle",
+              defaultMessage: "Context used {pct}%",
+            },
+            { pct },
+          )}
+          scope={`${usedText} / ${limitText}`}
+        >
+          <div
+            role="progressbar"
+            aria-label={intl.formatMessage({
+              id: "thread.occupancy.ariaLabel",
+              defaultMessage: "Context occupancy",
+            })}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.floor(exactPct)}
+            aria-valuetext={`${pct}%`}
+            className="h-1 w-full overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className="h-full rounded-full bg-primary"
+              style={{ width: `${exactPct}%` }}
+            />
+          </div>
+        </StatDialogContent>
+      </PopoverContent>
+    </Popover>
   );
 }
 
-/** The cold-start key stand-in: the disabled query (sessionId null) still
- * needs a well-typed key, and one that matches no real session's. */
-const NO_SESSION_KEY = "__no_session__";
-
-/** The shell-side mount (ADR-0130, issue #1272): subscribes to the session's
- * thread on the SAME TanStack cache the SessionPane's query owns (one key,
- * one fetch, staleTime Infinity -- this subscription adds a reader at the
- * shell, never a second request), then renders the ring off it. A component
- * (not a hook in App) because the subscription must live INSIDE the
- * QueryClientProvider -- App's own body sits above it. The disabled form
- * (null id, cold start) matches no session's key and never fetches. */
-export function ComposerOccupancy({ sessionId }: { sessionId: string | null }) {
-  const { data } = useQuery({
-    queryKey: sessionKeys.thread(sessionId ?? NO_SESSION_KEY),
-    queryFn: () => conversation(sessionId ?? NO_SESSION_KEY),
-    enabled: sessionId != null,
-  });
-  return <OccupancyRing entries={data ?? null} />;
-}
-
-/** The pure glyph: a 16px ring, arc only when the window is known. */
-function RingGlyph({ tokens, limit }: { tokens: number; limit: number | null }) {
-  const filled = limit != null && limit > 0 ? Math.min(1, tokens / limit) : null;
+/** The pure glyph: a 16px ring. `filled` is the normalized occupancy
+ * fraction computed at the caller's guard -- null renders the hollow
+ * track (no arc, never a guessed denominator). */
+function RingGlyph({ filled }: { filled: number | null }) {
   const arcColor =
     filled == null
       ? undefined
@@ -134,7 +187,7 @@ function RingGlyph({ tokens, limit }: { tokens: number; limit: number | null }) 
           ? "var(--warning)"
           : "var(--primary)";
   return (
-    <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
+    <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
       <circle
         cx="8"
         cy="8"

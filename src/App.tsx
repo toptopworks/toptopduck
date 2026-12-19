@@ -36,7 +36,7 @@ import { COMPOSER_INPUT_ID, QuestionBar } from "./components/thread/QuestionBar"
 import { ComposerAuthModeChip } from "./components/thread/ComposerAuthModeChip";
 import { ComposerWorkspacePicker } from "./components/thread/ComposerWorkspacePicker";
 import type { PendingWorkspace } from "./components/thread/ComposerWorkspacePicker";
-import { ComposerOccupancy } from "./components/thread/OccupancyRing";
+import { ComposerStatsDock } from "./components/thread/ComposerStatsDock";
 import { ComposerContextPanel } from "./components/thread/ComposerContextPanel";
 import { ComposerDataChips } from "./components/thread/ComposerDataChips";
 import { partitionDroppedPaths } from "./components/dataset/pickDataFiles";
@@ -1561,24 +1561,15 @@ export default function App() {
                           ),
                           quotes: composerQuotes.map((quote) => quote.text),
                         }}
-                        trailing={(
-                          <>
-                            {/* ADR-0130 calibration: the ring rides the
-                                trailing cluster's head (before the runtime
-                                picker), not the leading controls -- keeps the
-                                reading adjacent to the send decision point. */}
-                            <ComposerOccupancy sessionId={activeSessionId} />
-                            {providerPicker ? (
-                              <ComposerProviderPicker
-                                sessionId={activeSessionId}
-                                coldStart={
-                                  isColdStart ? coldStartSelection.channel : null
-                                }
-                                {...providerPicker}
-                              />
-                            ) : undefined}
-                          </>
-                        )}
+                        trailing={providerPicker ? (
+                          <ComposerProviderPicker
+                            sessionId={activeSessionId}
+                            coldStart={
+                              isColdStart ? coldStartSelection.channel : null
+                            }
+                            {...providerPicker}
+                          />
+                        ) : undefined}
                       >
                         <ComposerContextPanel
                           onStageFiles={handleStageFiles}
@@ -1590,6 +1581,11 @@ export default function App() {
                           onPendingModeChange={setPendingAuthMode}
                         />
                       </QuestionBar>
+                      {/* ADR-0164 Decision 1: the session stats dock rides
+                          under the composer card -- usage + context pills
+                          (activity seat reserved for P2), 22px row reserved
+                          for an active session and hidden on cold start. */}
+                      <ComposerStatsDock sessionId={activeSessionId} />
                       {/* Cold-start only (issue #1384): the workspace
                           selection binds the session the bar is about to
                           mint; with a session active the binding is
