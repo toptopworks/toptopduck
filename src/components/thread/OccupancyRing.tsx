@@ -4,10 +4,7 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import {
-  STAT_PILL_BASE,
-  STAT_PILL_CLASS,
-} from "./StatDialogContent";
+import { STAT_PILL_BASE, STAT_PILL_CLASS } from "./StatDialogContent";
 import { STAT_DIALOG_POPOVER_PROPS } from "./statDialogSkin";
 import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
 import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
@@ -70,7 +67,9 @@ export type OccupancyRingProps = {
 /** The latest occupancy reading in the timeline (the freshest measurement
  * wins -- a later turn without one does not erase it, an occupancy reading
  * is a reference figure, not a per-turn invariant). */
-function latestOccupancy(entries: readonly ThreadEntry[]): OccupancySnapshot | null {
+function latestOccupancy(
+  entries: readonly ThreadEntry[],
+): OccupancySnapshot | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.entry === "Turn" && entry.data.occupancy != null) {
@@ -80,7 +79,10 @@ function latestOccupancy(entries: readonly ThreadEntry[]): OccupancySnapshot | n
   return null;
 }
 
-export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingProps) {
+export function OccupancyRing({
+  entries,
+  liveOccupancy = null,
+}: OccupancyRingProps) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
@@ -91,7 +93,8 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
   // The denominator rides the snapshot itself (a channel-reported window
   // or the backend's catalog stamp, #1290); a non-positive window is the
   // no-window shape, never a divide-by hazard.
-  const limit = occupancy.limit != null && occupancy.limit > 0 ? occupancy.limit : null;
+  const limit =
+    occupancy.limit != null && occupancy.limit > 0 ? occupancy.limit : null;
 
   if (limit == null) {
     // The non-clickable span still carries the reading itself: the tooltip
@@ -142,23 +145,12 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
         }));
   const breakdownTotal =
     breakdownValues?.reduce((sum, bucket) => sum + bucket.tokens, 0) ?? 0;
-  const barParts =
-    breakdownValues == null || breakdownTotal === 0
-      ? [
-          {
-            key: "total",
-            color: "var(--occupancy-system)",
-            width: exactPct,
-          },
-        ]
-      : breakdownValues.map((bucket) => ({
-          key: bucket.key,
-          color: bucket.color,
-          width: (exactPct * bucket.tokens) / breakdownTotal,
-        }));
-  // Zero-width parts are dropped: the 2px floor would otherwise paint a
-  // filled sliver over an empty context (#1837).
-  const segments = barParts.filter((part) => part.width > 0);
+  // Zero-token buckets are dropped: the 2px floor would otherwise paint a
+  // filled sliver over an empty bucket (#1837).
+  const segmentBuckets =
+    breakdownValues != null && breakdownTotal > 0
+      ? breakdownValues.filter((bucket) => bucket.tokens > 0)
+      : null;
   const breakdownRows: {
     key: string;
     label: string;
@@ -228,7 +220,10 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
                 id: "thread.occupancy.ariaLabel",
                 defaultMessage: "Context occupancy",
               })}
-              className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
+              className={cn(
+                STAT_PILL_CLASS,
+                open && "bg-transit text-foreground",
+              )}
             >
               <RingGlyph filled={filled} />
               <span className="tabular-nums">{pct}%</span>
@@ -277,17 +272,39 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
           aria-valuetext={`${pct}%`}
           className="mt-2.5 mb-3 flex h-1 w-full gap-px overflow-hidden rounded-full bg-muted"
         >
-          {segments.map((segment) => (
-            <div
-              key={segment.key}
-              className="h-full shrink-0 rounded-[1px]"
-              style={{
-                width: `${segment.width}%`,
-                minWidth: MIN_SEGMENT_WIDTH,
-                backgroundColor: segment.color,
-              }}
-            />
-          ))}
+          {segmentBuckets != null
+            ? exactPct > 0 && (
+            // The row clips at the exact percent: the 2px floors and the
+            // 1px gaps can never paint past the exact length, so a tiny
+            // percentage stays a near-invisible sliver beside its floored
+            // header (#1837).
+              <div
+                className="flex h-full gap-px overflow-hidden"
+                style={{ width: `${exactPct}%` }}
+              >
+                {segmentBuckets.map((bucket) => (
+                  <div
+                    key={bucket.key}
+                    className="h-full shrink-0 rounded-[1px]"
+                    style={{
+                      flexGrow: bucket.tokens,
+                      flexBasis: 0,
+                      minWidth: MIN_SEGMENT_WIDTH,
+                      backgroundColor: bucket.color,
+                    }}
+                  />
+                ))}
+              </div>
+            )
+            : exactPct > 0 && (
+              <div
+                className="h-full shrink-0 rounded-[1px]"
+                style={{
+                  width: `${exactPct}%`,
+                  backgroundColor: "var(--occupancy-system)",
+                }}
+              />
+            )}
         </div>
         {breakdown != null && (
           <dl className="mt-1.5">

@@ -527,8 +527,11 @@ impl LoopRuntime {
                     finish_reason: None,
                 }
             });
-            // Re-stamp after the join: the panic-replacement fold above is
-            // freshly constructed and carries no breakdown otherwise.
+            // Stamp after the join so every fold reaching finish carries
+            // the same composition. The panic-replacement fold above is
+            // freshly constructed and never folds a round-trip, so its
+            // occupancy reading stays absent regardless -- the stamp keeps
+            // the invariant uniform rather than surfacing a reading.
             fold.occupancy_breakdown = occupancy_breakdown;
             // Release the watcher thread: the drive is over, its notify
             // would be inert (the exit below decides), and it must not

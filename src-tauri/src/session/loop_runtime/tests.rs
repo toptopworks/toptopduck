@@ -2235,6 +2235,12 @@ fn driver_panic_after_a_folded_call_lands_transient_cleanly() {
         "the driver panic lands the honest Transient, not a crash: {:?}",
         outcome.termination
     );
+    // The replacement fold never folds a round-trip, so occupancy stays
+    // fail-closed absent -- no reading, never a stamped stale one (#1837).
+    assert!(
+        outcome.occupancy.is_none(),
+        "the panic path must not surface an occupancy reading"
+    );
 }
 
 /// The no-progress watchdog's kill (ADR-0115): a generation that goes

@@ -8,6 +8,12 @@
 //!
 //! The estimate is taken off the ACTUAL assembled request ([`ToolTurnRequest`],
 //! after windowing and every tool-table extension), not the full thread.
+//! That sample is the TURN-OPENING request: later round-trips of the same
+//! turn re-send the accumulated history (the full-resend semantics), and
+//! their additions reach the provider-measured numerator but never these
+//! buckets -- the composition rides the turn-opening sample by design
+//! (the stream exposes no per-roundtrip history to re-estimate), so long
+//! tool turns read a stale, messages-understated ratio.
 
 use crate::provider::tool_calling::{
     ThinkingBlock, ToolDefinition, ToolTurnMessage, ToolTurnRequest,

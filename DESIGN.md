@@ -593,7 +593,7 @@ All radius values derive from a single `{rounded.md}` token (6px): `xs/sm = md -
 
 **`popover` / `popover-dark`** — Dialog, dropdown, and popover surface. Background `{colors.popover}`, rounded `{rounded.md}`, padding 16px (`p-4`, the component default; the composer stats and usage dialogs widen to 300–440px and ride `{rounded.lg}`, while the narrow context dialog tightens to 264px and `p-3`). Same surface as card.
 
-**`context-composition`** — The composer context dialog's 4px segmented bar and legend rows (#1837). Bar segments and 8×8 rounded-2px swatches share `{colors.occupancy-system}` / `{colors.occupancy-tools}` / `{colors.occupancy-messages}` (mode-invariant, system / tools / messages in that order). Segments split the provider-exact percent by heuristic estimate share with 1px gaps, a 2px floor and zero-width buckets dropped; rows carry `~` estimates; an absent breakdown falls back to one `{colors.occupancy-system}` segment at the exact percent, with no legend rows.
+**`context-composition`** — The composer context dialog's 4px segmented bar and legend rows (#1837). Bar segments and 8×8 rounded-2px swatches share `{colors.occupancy-system}` / `{colors.occupancy-tools}` / `{colors.occupancy-messages}` (mode-invariant, system / tools / messages in that order). Segments split a row sized and clipped at the provider-exact percent by heuristic estimate share with 1px gaps, a 2px floor (bounded by the row's clip — the floors and gaps never paint past the exact length) and zero-width buckets dropped; rows carry `~` estimates; an absent breakdown falls back to one floorless `{colors.occupancy-system}` segment at the exact percent, with no legend rows.
 
 ### Buttons
 

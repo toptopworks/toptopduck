@@ -168,14 +168,19 @@ pub struct OccupancySnapshot {
     /// for external runtimes (no assembly face), pre-field turns, and
     /// channels with no heuristic estimate -- the dialog falls back to the
     /// single-color bar. Estimate only: never billing evidence, never
-    /// reconciled with [`Self::tokens`].
+    /// reconciled with [`Self::tokens`]. The buckets sample the
+    /// TURN-OPENING request: later round-trips' accumulated content lands
+    /// in the numerator, not the buckets, so long tool turns under-state
+    /// the message share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<OccupancyBreakdown>,
 }
 
 /// Heuristic token composition of one built-in turn's assembled request
 /// (#1837; mirrors the TS `OccupancyBreakdown`). Every figure is a char-based
-/// estimate (see [`super::estimate`]) and carries `~` on display.
+/// estimate (see the crate-private `model::estimate` module for the rule,
+/// its limits and the turn-opening sampling point) and carries `~` on
+/// display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OccupancyBreakdown {
     pub system_tokens: u64,
