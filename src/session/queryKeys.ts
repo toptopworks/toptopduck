@@ -48,7 +48,8 @@ export const sessionKeys = {
    *  issue #1836): the shell-level stats dock reads it alongside the thread
    *  cache, so the live overlay reaches the dock without a second
    *  turn-progress listener. Written by useTurnFlow's phase listener, cleared
-   *  at settle (the refetched turn row carries the persisted values). Under
+   *  at submit (a fresh turn starts with no stale overlay) and at settle
+   *  (the refetched turn row carries the persisted values). Under
    *  the session prefix: a close's removeQueries drops it with the rest. */
   liveStats: (sessionId: string) => ["session", sessionId, "liveStats"] as const,
   /** The per-session row tuple (ADR-0051 row pages), read through the

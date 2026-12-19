@@ -520,7 +520,10 @@ impl AppServerPump {
             }
             "thread/tokenUsage/updated" => {
                 if self.fold_token_usage(params) {
-                    // ADR-0164 Decision 7: round-trip settlement boundary.
+                    // ADR-0164 Decision 7: tokenUsage boundary -- any update
+                    // that latched (total or last) refreshes the snapshot;
+                    // only a `last`-bearing update counts a step (inside
+                    // fold_token_usage).
                     on_phase(self.snapshot_phase());
                 }
                 None
@@ -1230,5 +1233,44 @@ mod tests {
         assert_eq!(snapshots[1].0.steps, 1, "the round-trip snapshot");
         assert_eq!(snapshots[1].1.map(|u| u.input_tokens), Some(1000));
         assert_eq!(snapshots[1].2.map(|o| o.tokens), Some(420));
+    }
+
+    /// ADR-0164 Decision 2/7: a tokenUsage update carrying only `total`
+    /// (no `last`) still latches usage and emits the boundary snapshot, but
+    /// counts NO step -- `last` is this channel's only step evidence.
+    #[test]
+    fn pump_total_only_token_usage_emits_snapshot_without_a_step() {
+        let mut pump = AppServerPump::new("thread-1".into(), None, None);
+        let mut phases = Vec::new();
+        let mut on_phase = |p: TurnPhase| phases.push(p);
+
+        pump.handle_notification(
+            &json!({
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thread-1", "turnId": "turn-1",
+                    "tokenUsage": {
+                        "total": {"inputTokens": 800, "outputTokens": 40},
+                        "modelContextWindow": 200000
+                    }
+                }
+            }),
+            &mut on_phase,
+        );
+
+        assert_eq!(
+            phases
+                .iter()
+                .filter(|p| matches!(p, TurnPhase::StatsSnapshot { .. }))
+                .count(),
+            1,
+            "the tokenUsage boundary still emits a snapshot"
+        );
+        assert_eq!(
+            pump.settle_stats(),
+            None,
+            "no `last` -> no step -> no stats"
+        );
+        assert!(pump.settle_usage().is_some(), "total still latches usage");
     }
 }

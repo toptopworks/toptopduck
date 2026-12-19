@@ -878,9 +878,11 @@ impl ClaudePump {
         }
     }
 
-    /// The turn's persisted stats: `None` when no assistant frame reported
-    /// one (no closed step evidence -- honest omission, never a fabricated
-    /// zero).
+    /// The turn's persisted stats: `None` when the channel closed no step
+    /// at all (honest omission, never a fabricated zero). A cancel/failure-
+    /// truncated armed round still closes as a step via
+    /// `finish_open_round`, so a turn that streamed without any assistant
+    /// usage frame can still carry `Some`.
     fn settle_stats(&self) -> Option<crate::model::TurnStats> {
         (self.stats.steps > 0).then_some(self.stats)
     }

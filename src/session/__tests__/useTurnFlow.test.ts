@@ -2216,4 +2216,29 @@ describe("StatsSnapshot live publishing (ADR-0164 Decision 7)", () => {
     });
     expect(queryClient.getQueryData(sessionKeys.liveStats(SID))).toBeNull();
   });
+
+  it("clears a stale liveStats leaf when a fresh ask starts", async () => {
+    const { deps, queryClient } = setup();
+    let resolveAsk!: (o: TurnOutcome) => void;
+    vi.mocked(askQuestion).mockImplementation(
+      () => new Promise<TurnOutcome>((res) => { resolveAsk = res; }),
+    );
+    const { result } = renderHook(() => useTurnFlow(SID, deps));
+    await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+    // A stale leaf a previous turn left behind (the settle clear is the
+    // primary guard; the submit clear is defense-in-depth).
+    const stale = {
+      stats: { steps: 2, llm_ms: 500, tool_ms: 0, ttft_ms: 0, ttft_steps: 0, decode_ms: 0, decode_tokens: 0 },
+    };
+    queryClient.setQueryData(sessionKeys.liveStats(SID), stale);
+    let ask!: Promise<void>;
+    act(() => {
+      ask = result.current.handleAsk("q");
+    });
+    expect(queryClient.getQueryData(sessionKeys.liveStats(SID))).toBeNull();
+    await act(async () => {
+      resolveAsk(textualOutcome("done"));
+      await ask;
+    });
+  });
 });

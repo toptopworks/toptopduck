@@ -784,7 +784,9 @@ pub enum TurnPhase {
     /// current turn's complete accumulated [`TurnStats`] plus the latest
     /// optional [`TokenUsage`] and [`OccupancySnapshot`]. Fired ONLY at the
     /// boundaries -- round-trip settlement (`assistant/message` / a usage-
-    /// bearing `assistant/attempt`) and each tool result settling -- never
+    /// bearing `assistant/attempt`) and each tool result settling (the
+    /// claude channel defers the tool-result boundary to the next usage-
+    /// bearing assistant frame, its tool_ms riding that snapshot) -- never
     /// per delta, so the frontend overlays an idempotent whole value and the
     /// turn-end refetch converges to the persisted record. A delegated turn's
     /// live usage is the main chain only; sub-agent usage folds in at settle

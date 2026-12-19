@@ -651,7 +651,7 @@ pub struct LoopOutcome {
     /// result at the wiring seam.
     pub promotions: Vec<Promotion>,
     /// The turn's token usage (ADR-0129, issue #1270): the round-trip sum
-    /// (built-in / claude channels) or the counter growth (ACP / codex),
+    /// (built-in / claude channels) or the counter growth (codex),
     /// plus the built-in sub-agent subtotal table. `None` = fail-closed --
     /// the channel reported no provider evidence for the turn (Decision 3);
     /// a cancelled turn keeps its already-reported round-trips (the fold
