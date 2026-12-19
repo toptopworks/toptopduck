@@ -29,7 +29,7 @@ export type SessionUsage = {
   /** input − cache_read − cache_write, floored at 0 (additive bucket). */
   uncachedInput: number;
   /** Σ reasoning_tokens across turns that reported the split; null when no
-   * turn ever did (the reasoning sub-row hides). */
+   * turn ever did (the reasoning row hides). */
   reasoning: number | null;
 };
 

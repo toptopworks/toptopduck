@@ -113,11 +113,28 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     renderFooter(usage({ cache_write_tokens: 2300, reasoning_tokens: 641 }));
     const detail = openDetail();
     expect(within(detail).getByText("2,300 tok")).toBeInTheDocument();
+    // The over-reported cache pair (1234 - 800 - 2300 = -1866) floors the
+    // uncached bucket at 0; this is the only "0 tok" row in this dialog.
+    expect(within(detail).getByText("0 tok")).toBeInTheDocument();
     const reasoning = within(detail).getByText(/641 tok reasoning/);
     expect(reasoning.className).toContain("text-muted-foreground");
     const output = reasoning.closest("dd");
     expect(output?.textContent).toContain("567 tok");
     expect(output?.textContent).toContain("641 tok reasoning");
+  });
+
+  it("omits the hit-rate row when the turn reported no input (zero-denominator guard)", () => {
+    // The output-only turn: input 0 leaves the percent denominator at
+    // zero, so ADR-0129 D5 drops the hit-rate row instead of dividing.
+    renderFooter(usage({ input_tokens: 0 }));
+    const detail = openDetail(/Usage 567 tok/);
+    expect(within(detail).queryByText(/Cache hit/)).not.toBeInTheDocument();
+    expect(within(detail).queryByText(/%/)).not.toBeInTheDocument();
+    // The uncached (floored) and cache-write rows carry the two "0 tok".
+    expect(within(detail).getAllByText("0 tok")).toHaveLength(2);
+    expect(within(detail).getByText("800 tok")).toBeInTheDocument();
+    // The exact total rides twice: the title-row scope and the output row.
+    expect(within(detail).getAllByText("567 tok")).toHaveLength(2);
   });
 
   it("renders no reasoning suffix when the field is absent", () => {
