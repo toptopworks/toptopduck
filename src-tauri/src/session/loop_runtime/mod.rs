@@ -235,11 +235,12 @@ impl LoopRuntime {
         // snapshot renders empty, so a zero-skill session pays nothing.
         let skill_index = crate::provider::prompt::render_skill_block(skills);
         // #1837: the loop records the heuristic composition (system / tools /
-        // messages) of every request it actually dispatches -- rig re-sends
-        // the accumulated history on each round-trip, so the last request is
-        // the composition the provider-measured numerator describes. The
-        // shared slot feeds every occupancy reading the folds latch (live
-        // snapshots and the settle alike).
+        // messages) of every request the main chain actually dispatches --
+        // sub-agents run the unprobed handle, so their requests never stamp
+        // the slot. Rig re-sends the accumulated history on each round-trip,
+        // so the last request is the composition the provider-measured
+        // numerator describes. The shared slot feeds every occupancy reading
+        // the folds latch (live snapshots and the settle alike).
         let breakdown_slot = model::BreakdownSlot::new();
         let main_model = ModelHandle::new(model::BreakdownProbe::new(
             self.model.clone(),

@@ -4284,6 +4284,15 @@ fn subagent_requests_do_not_overwrite_the_main_breakdown() {
         breakdown.tools_tokens, opening.tools_tokens,
         "the sub-agent tool face must not overwrite the main tools bucket"
     );
+    // The settle rides the main chain's continuation request (its messages
+    // carry the delegation call, the sub-agent's report, and the tool
+    // result), so the bucket grows past the turn-opening estimate -- an
+    // equality assertion here would fail the correct implementation.
+    assert!(
+        breakdown.message_tokens > opening.message_tokens,
+        "the settle samples the main chain's continuation request, not the \
+         turn-opening one: got {breakdown:?} vs opening {opening:?}"
+    );
 }
 
 /// ADR-0164 Decision 2: a max-tokens (Length-stop) round-trip is a closed

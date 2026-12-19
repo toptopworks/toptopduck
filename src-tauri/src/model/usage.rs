@@ -164,13 +164,16 @@ pub struct OccupancySnapshot {
     pub limit: Option<u64>,
     /// Heuristic composition of the assembled request (ADR-0164 Decision 4
     /// follow-up, #1837): system prompt / tool definitions / windowed
-    /// messages, estimated by the built-in loop at each dispatched request.
+    /// messages, estimated at each request the main chain dispatches.
     /// Absent for external runtimes (no assembly face), pre-field turns, and
     /// channels with no heuristic estimate -- the dialog falls back to the
     /// single-color bar. Estimate only: never billing evidence, never
     /// reconciled with [`Self::tokens`]. The buckets sample the LAST
     /// dispatched request (rig re-sends the accumulated history each
-    /// round-trip), matching the context the numerator measured.
+    /// round-trip), matching the context the numerator measured -- except on
+    /// a turn cancelled or errored mid-round-trip, where the numerator rides
+    /// the previous round-trip's measured usage while the buckets already
+    /// sample the aborted round's request, one round of exchange apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<OccupancyBreakdown>,
 }

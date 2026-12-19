@@ -190,7 +190,9 @@ impl BreakdownSlot {
 }
 
 /// Completion-model wrapper that stamps the heuristic composition of every
-/// request the loop dispatches into `slot` (#1837/#1847).
+/// request dispatched through it into `slot` (#1837/#1847) -- the loop
+/// probes the main agent's handle only, so sub-agent requests never land
+/// here.
 ///
 /// The sample is taken here rather than at turn assembly: rig re-sends the
 /// accumulated history on every round-trip, so the last request is the
@@ -239,7 +241,7 @@ impl<M: CompletionModel> CompletionModel for BreakdownProbe<M> {
 /// request. The system prompt rides rig's `preamble` slot (the loop runtime
 /// sets it from `ToolTurnRequest::system`); `thought_level` stays `None` --
 /// the app provider behind the bridge reads its own configuration.
-pub(super) fn to_app_request(request: &CompletionRequest) -> ToolTurnRequest {
+fn to_app_request(request: &CompletionRequest) -> ToolTurnRequest {
     ToolTurnRequest {
         // rig 0.42 carries the preamble as a `System` entry at the head of
         // the chat history (the `preamble` field is a legacy compatibility
