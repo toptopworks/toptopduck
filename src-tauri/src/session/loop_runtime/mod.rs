@@ -234,6 +234,10 @@ impl LoopRuntime {
         // appended to every sub-agent's preamble at assembly -- an empty
         // snapshot renders empty, so a zero-skill session pays nothing.
         let skill_index = crate::provider::prompt::render_skill_block(skills);
+        // #1837: the assembled request's heuristic composition (system /
+        // tools / windowed messages), stamped onto every occupancy reading
+        // this turn latches -- live snapshots and the settle alike.
+        let occupancy_breakdown = Some(crate::model::estimate::breakdown(request));
         // ADR-0164 Decision 7: the turn's timing hub (shared by the fold's
         // round-trip boundaries and the main phase sink's tool boundaries).
         // The sink wrapper forwards the caller's callback unchanged and, at
@@ -354,6 +358,7 @@ impl LoopRuntime {
                         output_cap,
                         clock: clock.clone(),
                         hub: stats_hub,
+                        occupancy_breakdown,
                         token,
                         delegations,
                         skill_index,
@@ -522,6 +527,7 @@ impl LoopRuntime {
                     finish_reason: None,
                 }
             });
+            fold.occupancy_breakdown = occupancy_breakdown;
             // Release the watcher thread: the drive is over, its notify
             // would be inert (the exit below decides), and it must not
             // outlive the scope.
@@ -719,6 +725,9 @@ struct DriveInputs {
     clock: Option<Arc<ProgressClock>>,
     /// The turn's timing hub (ADR-0164 Decision 2/7).
     hub: Arc<StatsHub>,
+    /// The assembled request's heuristic composition (#1837): stamped onto
+    /// the fold's occupancy readings (live snapshots and settle alike).
+    occupancy_breakdown: Option<crate::model::OccupancyBreakdown>,
     token: Arc<CancelToken>,
     /// The turn's delegation specs (issue #933), keyed by name: owned
     /// copies matched directly against the request's tool table. The map
@@ -772,6 +781,7 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
         output_cap,
         clock,
         hub,
+        occupancy_breakdown,
         token,
         delegations,
         skill_index,
@@ -905,6 +915,7 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
     // round-trip clock before the stream drives.
     hub.arm_round();
     let mut fold = EventFold::with_stats(protocol, Arc::clone(&hub));
+    fold.occupancy_breakdown = occupancy_breakdown;
     // Windowed auto-continuation (ADR-0128): the resumes this turn has
     // spent reopening exhausted windows. Counted in windows -- the hard
     // ceiling is the derived budget, never a global step constant.

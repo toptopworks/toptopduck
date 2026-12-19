@@ -1641,6 +1641,7 @@ impl Pump {
                     self.occupancy = Some(crate::model::OccupancySnapshot {
                         tokens: *used,
                         limit: (*size > 0).then_some(*size),
+                        breakdown: None,
                     });
                 }
             }
@@ -2399,6 +2400,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 1_500,
                 limit: Some(200_000),
+                breakdown: None,
             }),
             "the snapshot latches with its window"
         );
@@ -2434,6 +2436,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 7_000,
                 limit: None,
+                breakdown: None,
             })
         );
         // A DECREASING replacement is still freshest-wins (context
@@ -2458,6 +2461,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 20_000,
                 limit: Some(200_000),
+                breakdown: None,
             }),
             "the later smaller reading replaces, not a keep-max gate"
         );

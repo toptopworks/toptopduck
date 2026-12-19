@@ -1828,11 +1828,44 @@ mod tests {
         turn.occupancy = Some(crate::model::OccupancySnapshot {
             tokens: 9_000,
             limit: Some(200_000),
+            breakdown: Some(crate::model::OccupancyBreakdown {
+                system_tokens: 300,
+                tools_tokens: 1_200,
+                message_tokens: 5_000,
+            }),
         });
         let json = serde_json::to_string(&turn).expect("serialize");
         assert!(json.contains("\"occupancy\""), "the reading persists");
+        assert!(
+            json.contains("\"breakdown\""),
+            "the optional composition persists"
+        );
         let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.occupancy, turn.occupancy, "round-trips verbatim");
+        // #1837: an occupancy reading persisted before the breakdown field
+        // opens with `breakdown: None` (serde default, zero migration).
+        let mut no_breakdown: serde_json::Value = serde_json::from_str(&json).expect("json");
+        no_breakdown["occupancy"]
+            .as_object_mut()
+            .expect("occupancy object")
+            .remove("breakdown");
+        let legacy_breakdown: RecipeTurn =
+            serde_json::from_value(no_breakdown).expect("legacy breakdown opens");
+        assert_eq!(
+            legacy_breakdown.occupancy.expect("occupancy").breakdown,
+            None,
+            "absent breakdown opens as None"
+        );
+        // A breakdown-less reading omits the key (lean wire shape).
+        let mut lean = turn.clone();
+        if let Some(occupancy) = lean.occupancy.as_mut() {
+            occupancy.breakdown = None;
+        }
+        let lean_json = serde_json::to_string(&lean).expect("serialize");
+        assert!(
+            !lean_json.contains("\"breakdown\""),
+            "absent breakdown omits the key"
+        );
         // A pre-field turn (occupancy key absent) opens with None.
         let mut legacy_value: serde_json::Value = serde_json::from_str(&json).expect("json");
         legacy_value

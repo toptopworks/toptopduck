@@ -6,12 +6,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import {
   StatDialogContent,
+  StatDialogRows,
   STAT_PILL_BASE,
   STAT_PILL_CLASS,
+  type StatDialogRow,
 } from "./StatDialogContent";
 import { STAT_DIALOG_POPOVER_PROPS } from "./statDialogSkin";
 import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
-import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
+import { CATEGORY_PALETTE } from "../../theme/vega-theme";
+import type {
+  OccupancySnapshot,
+  ThreadEntry,
+} from "../../types/thread";
 
 // The composer dock's context pill (ADR-0164 Decision 4, revising ADR-0130
 // Decision 1's position and the "click opens a dialog" rejection): a ring +
@@ -37,6 +43,15 @@ const DANGER_THRESHOLD = 0.9;
 /** The ring's SVG geometry (16px viewBox, r=6, 2px stroke). */
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/** The three request-composition buckets in display order (#1837): the
+ * segment fill and the legend swatch read the same chart-palette color, so
+ * the two can never drift. */
+const BREAKDOWN_BUCKETS = [
+  { key: "system_tokens", color: CATEGORY_PALETTE[0] },
+  { key: "tools_tokens", color: CATEGORY_PALETTE[1] },
+  { key: "message_tokens", color: CATEGORY_PALETTE[2] },
+] as const;
 
 export type OccupancyRingProps = {
   /** The timeline the reading derives from. Empty /
@@ -110,6 +125,48 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
   const filled = Math.min(1, occupancy.tokens / limit);
   const usedText = formatTokens(occupancy.tokens, intl);
   const limitText = formatTokens(limit, intl);
+  // #1837: the heuristic composition rides the snapshot only when the
+  // built-in loop stamped it; absent = P1's single-color bar, no rows.
+  const breakdown = occupancy.breakdown ?? null;
+  const breakdownSegments =
+    breakdown == null
+      ? []
+      : BREAKDOWN_BUCKETS.flatMap((bucket) => {
+          const tokens = Math.max(0, breakdown[bucket.key]);
+          return tokens > 0 ? [{ ...bucket, tokens }] : [];
+        });
+  const breakdownRows: StatDialogRow[] =
+    breakdown == null
+      ? []
+      : [
+          {
+            key: "system_tokens",
+            label: intl.formatMessage({
+              id: "thread.occupancy.breakdown.system",
+              defaultMessage: "System prompt",
+            }),
+            swatch: BREAKDOWN_BUCKETS[0].color,
+            value: `~${formatTokens(Math.max(0, breakdown.system_tokens), intl)}`,
+          },
+          {
+            key: "tools_tokens",
+            label: intl.formatMessage({
+              id: "thread.occupancy.breakdown.tools",
+              defaultMessage: "Tool definitions",
+            }),
+            swatch: BREAKDOWN_BUCKETS[1].color,
+            value: `~${formatTokens(Math.max(0, breakdown.tools_tokens), intl)}`,
+          },
+          {
+            key: "message_tokens",
+            label: intl.formatMessage({
+              id: "thread.occupancy.breakdown.messages",
+              defaultMessage: "Messages",
+            }),
+            swatch: BREAKDOWN_BUCKETS[2].color,
+            value: `~${formatTokens(Math.max(0, breakdown.message_tokens), intl)}`,
+          },
+        ];
   return (
     <Popover
       open={open}
@@ -174,11 +231,37 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
             aria-valuetext={`${pct}%`}
             className="h-1 w-full overflow-hidden rounded-full bg-muted"
           >
-            <div
-              className="h-full rounded-full bg-primary"
-              style={{ width: `${exactPct}%` }}
-            />
+            {breakdown != null ? (
+              exactPct > 0 && breakdownSegments.length > 0 ? (
+                <div
+                  className="flex h-full gap-px"
+                  style={{ width: `${exactPct}%` }}
+                >
+                  {breakdownSegments.map((segment) => (
+                    <div
+                      key={segment.key}
+                      style={{
+                        flexGrow: segment.tokens,
+                        flexBasis: 0,
+                        minWidth: "2px",
+                        backgroundColor: segment.color,
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : null
+            ) : (
+              <div
+                className="h-full rounded-full bg-primary"
+                style={{ width: `${exactPct}%` }}
+              />
+            )}
           </div>
+          {breakdown != null && (
+            <div className="mt-2">
+              <StatDialogRows rows={breakdownRows} />
+            </div>
+          )}
         </StatDialogContent>
       </PopoverContent>
     </Popover>

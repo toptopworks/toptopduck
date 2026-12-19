@@ -143,6 +143,7 @@ fn text_reply_yields_text_outcome_and_init_model() {
         Some(OccupancySnapshot {
             tokens: 1,
             limit: Some(1_000_000),
+            breakdown: None,
         })
     );
 }

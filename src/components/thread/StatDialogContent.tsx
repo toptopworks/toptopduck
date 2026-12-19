@@ -24,6 +24,9 @@ export type StatDialogRow = {
   key: string;
   label: string;
   value: ReactNode;
+  /** Optional 8×8 color chip ahead of the label (context composition rows,
+   * #1837); shares its color string with the matching bar segment. */
+  swatch?: string;
 };
 
 export function StatDialogContent({
@@ -71,8 +74,15 @@ export function StatDialogRows({ rows }: { rows: readonly StatDialogRow[] }) {
           key={row.key}
           className="flex items-baseline justify-between gap-4"
         >
-          <dt className="min-w-0 text-muted-foreground">
-            <TruncatingTooltip text={row.label} className="block truncate">
+          <dt className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            {row.swatch != null && (
+              <span
+                aria-hidden="true"
+                className="inline-block size-2 shrink-0 rounded-sm"
+                style={{ backgroundColor: row.swatch }}
+              />
+            )}
+            <TruncatingTooltip text={row.label} className="block min-w-0 truncate">
               {row.label}
             </TruncatingTooltip>
           </dt>

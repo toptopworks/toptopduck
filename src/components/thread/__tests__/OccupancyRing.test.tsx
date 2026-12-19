@@ -11,6 +11,7 @@ import { IntlProvider } from "react-intl";
 
 import { OccupancyRing } from "../OccupancyRing";
 import { TooltipProvider } from "../../ui/tooltip";
+import { CATEGORY_PALETTE } from "../../../theme/vega-theme";
 import type { ThreadEntry, TurnRecord } from "../../../types/thread";
 
 // defaultMessage-only (the UsageFooter precedent): the en literals are the
@@ -212,5 +213,110 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     fireEvent.click(document.body);
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+// #1837 (ADR-0164 Decision 4 follow-up): the heuristic composition rides
+// the optional snapshot breakdown -- a segmented bar sized at the exact
+// percentage, three tilde-prefixed legend rows with same-source swatches,
+// zero-width segments filtered, and the P1 single-color fallback when the
+// breakdown is absent.
+describe("OccupancyRing composition breakdown (#1837)", () => {
+  function openDialog() {
+    fireEvent.click(screen.getByRole("button", { name: "Context occupancy" }));
+    return screen.getByRole("dialog");
+  }
+
+  /** jsdom normalizes inline hex colors to the computed rgb() form. */
+  function cssRgb(hex: string): string {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+  }
+  const paletteRgb = CATEGORY_PALETTE.slice(0, 3).map(cssRgb);
+
+  const breakdown = {
+    system_tokens: 10_000,
+    tools_tokens: 20_000,
+    message_tokens: 70_000,
+  };
+
+  it("segments the bar by estimated share and renders three tilde rows", () => {
+    renderRing([
+      turnEntry({
+        occupancy: { tokens: 50_000, limit: 200_000, breakdown },
+      }),
+    ]);
+    const dialog = openDialog();
+    // Header percentage and used / limit scope stay exact (no tilde).
+    expect(within(dialog).getByText("Context used 25%").textContent).not.toContain("~");
+    expect(within(dialog).getByText("50K / 200K").textContent).not.toContain("~");
+    const bar = within(dialog).getByRole("progressbar");
+    const fill = bar.firstElementChild as HTMLElement;
+    // Total length stays the exact percentage.
+    expect(fill.style.width).toBe("25%");
+    const segments = Array.from(fill.children) as HTMLElement[];
+    expect(segments).toHaveLength(3);
+    expect(segments.map((s) => s.style.flexGrow)).toEqual(["10000", "20000", "70000"]);
+    expect(segments.map((s) => s.style.backgroundColor)).toEqual(paletteRgb);
+    // Every segment carries the 2px floor.
+    for (const segment of segments) {
+      expect(segment.style.minWidth).toBe("2px");
+    }
+    // Three rows, each with a same-source swatch and a `~` estimate.
+    const terms = within(dialog).getAllByRole("term");
+    expect(terms.map((term) => term.textContent)).toEqual([
+      "System prompt",
+      "Tool definitions",
+      "Messages",
+    ]);
+    expect(terms.map((term) => term.querySelector("span")?.style.backgroundColor)).toEqual(
+      paletteRgb,
+    );
+    expect(within(dialog).getByText("~10K")).toBeInTheDocument();
+    expect(within(dialog).getByText("~20K")).toBeInTheDocument();
+    expect(within(dialog).getByText("~70K")).toBeInTheDocument();
+  });
+
+  it("filters zero-width segments and never paints a fake fill at 0%", () => {
+    const first = renderRing([
+      turnEntry({
+        occupancy: {
+          tokens: 50_000,
+          limit: 200_000,
+          breakdown: { system_tokens: 0, tools_tokens: 10_000, message_tokens: 20_000 },
+        },
+      }),
+    ]);
+    let dialog = openDialog();
+    const fill = within(dialog).getByRole("progressbar").firstElementChild as HTMLElement;
+    expect(fill.children).toHaveLength(2);
+    expect((fill.children[0] as HTMLElement).style.backgroundColor).toBe(paletteRgb[1]);
+    first.unmount();
+
+    renderRing([
+      turnEntry({
+        occupancy: {
+          tokens: 0,
+          limit: 200_000,
+          breakdown: { system_tokens: 0, tools_tokens: 0, message_tokens: 0 },
+        },
+      }),
+    ]);
+    dialog = openDialog();
+    // No segment is drawn when there is nothing to fill.
+    expect(within(dialog).getByRole("progressbar").firstElementChild).toBeNull();
+    // The three rows still read ~0 (honest zero estimate, not a hidden row).
+    expect(within(dialog).getAllByRole("term")).toHaveLength(3);
+    expect(within(dialog).getAllByText("~0")).toHaveLength(3);
+  });
+
+  it("falls back to the P1 single-color bar when breakdown is absent", () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    const dialog = openDialog();
+    const fill = within(dialog).getByRole("progressbar")
+      .firstElementChild as HTMLElement;
+    expect(fill.className).toContain("bg-primary");
+    expect(fill.style.width).toBe("25%");
+    expect(within(dialog).queryByRole("term")).toBeNull();
   });
 });

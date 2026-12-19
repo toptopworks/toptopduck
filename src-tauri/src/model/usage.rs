@@ -162,6 +162,25 @@ pub struct OccupancySnapshot {
     /// `None`, the hollow ring.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
+    /// Heuristic composition of the assembled request (ADR-0164 Decision 4
+    /// follow-up, #1837): system prompt / tool definitions / windowed
+    /// messages, estimated by the built-in loop at request assembly. Absent
+    /// for external runtimes (no assembly face), pre-field turns, and
+    /// channels with no heuristic estimate -- the dialog falls back to the
+    /// single-color bar. Estimate only: never billing evidence, never
+    /// reconciled with [`Self::tokens`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<OccupancyBreakdown>,
+}
+
+/// Heuristic token composition of one built-in turn's assembled request
+/// (#1837; mirrors the TS `OccupancyBreakdown`). Every figure is a char-based
+/// estimate (see [`super::estimate`]) and carries `~` on display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccupancyBreakdown {
+    pub system_tokens: u64,
+    pub tools_tokens: u64,
+    pub message_tokens: u64,
 }
 
 impl OccupancySnapshot {
@@ -179,6 +198,7 @@ impl OccupancySnapshot {
         Self {
             tokens,
             limit: None,
+            breakdown: None,
         }
     }
 }

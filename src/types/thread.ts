@@ -343,6 +343,20 @@ export interface TokenUsage {
 export interface OccupancySnapshot {
   tokens: number;
   limit?: number | null;
+  // #1837 (ADR-0164 Decision 4 follow-up): heuristic composition of the
+  // built-in loop's assembled request -- system prompt / tool definitions /
+  // windowed messages. Absent for external runtimes, pre-field turns, and
+  // channels with no estimate; every figure carries `~` on display and
+  // serves proportions only (never reconciled with the exact `tokens`).
+  breakdown?: OccupancyBreakdown | null;
+}
+
+// One built-in turn's heuristic request composition (#1837). Mirrors the
+// Rust model::OccupancyBreakdown; all three are char-based estimates.
+export interface OccupancyBreakdown {
+  system_tokens: number;
+  tools_tokens: number;
+  message_tokens: number;
 }
 
 // One turn's usage aggregate (ADR-0129, #1270): the turn total plus the

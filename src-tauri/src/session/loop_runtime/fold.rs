@@ -162,6 +162,10 @@ pub(crate) struct EventFold {
     /// 7). `None` for sub-agent folds (their stats are not main-chain) and
     /// for tests that do not exercise timing.
     hub: Option<Arc<StatsHub>>,
+    /// Heuristic composition of the assembled request (#1837), stamped onto
+    /// every occupancy reading this fold latches. `None` when no estimate
+    /// was supplied (tests / sub-agent folds).
+    pub(crate) occupancy_breakdown: Option<crate::model::OccupancyBreakdown>,
 }
 
 impl EventFold {
@@ -185,6 +189,7 @@ impl EventFold {
             trailing_round: None,
             pending_results: 0,
             hub: None,
+            occupancy_breakdown: None,
         }
     }
 
@@ -210,8 +215,12 @@ impl EventFold {
     /// reported usage (the same fail-closed posture as [`Self::usage`]) --
     /// a hollow ring, never a zero reading.
     pub(crate) fn occupancy(&self) -> Option<crate::model::OccupancySnapshot> {
-        self.last_roundtrip_usage
-            .map(|last| crate::model::OccupancySnapshot::from_last_roundtrip(last, self.protocol))
+        self.last_roundtrip_usage.map(|last| {
+            let mut snapshot =
+                crate::model::OccupancySnapshot::from_last_roundtrip(last, self.protocol);
+            snapshot.breakdown = self.occupancy_breakdown;
+            snapshot
+        })
     }
 
     /// Fold one event. `channel` supplies the dispatch-recorded trace
@@ -1384,6 +1393,24 @@ mod tests {
         assert_eq!(occupancy.tokens, 80);
     }
 
+    /// #1837: the assembled request's heuristic breakdown rides every
+    /// occupancy reading the fold latches (settle and live snapshots).
+    #[test]
+    fn occupancy_carries_the_stamped_breakdown() {
+        let channel = Arc::new(CompletionChannel::new());
+        let sink = noop_sink();
+        let breakdown = crate::model::OccupancyBreakdown {
+            system_tokens: 120,
+            tools_tokens: 340,
+            message_tokens: 560,
+        };
+        let mut fold = EventFold::new(Some(Protocol::Anthropic));
+        fold.occupancy_breakdown = Some(breakdown);
+        fold.event(&close_item_with(rig_usage(100, 0, 0, 20)), &channel, &sink);
+        let occupancy = fold.occupancy().expect("the round-trip latched");
+        assert_eq!(occupancy.breakdown, Some(breakdown));
+    }
+
     /// #1290 (Decision 4 as calibrated): the built-in settle's denominator
     /// stamp -- the windowless reading takes the catalog's answer for the
     /// serving model at the same settle the numerator froze; a catalog miss
@@ -1416,6 +1443,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 50,
                 limit: Some(200_000),
+                breakdown: None,
             })
         );
         // A catalog miss and the bridged face's absent name: hollow.
@@ -1424,6 +1452,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 50,
                 limit: None,
+                breakdown: None,
             })
         );
         assert_eq!(
@@ -1431,6 +1460,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 50,
                 limit: None,
+                breakdown: None,
             })
         );
     }
@@ -1693,6 +1723,7 @@ mod tests {
             Some(OccupancySnapshot {
                 tokens: 100,
                 limit: Some(200_000),
+                breakdown: None,
             })
         );
         assert_eq!(
