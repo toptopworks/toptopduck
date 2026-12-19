@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
-import { Gauge } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { StatDialogContent, STAT_PILL_BASE, STAT_PILL_CLASS } from "./StatDialogContent";
+import {
+  StatDialogContent,
+  STAT_PILL_BASE,
+  STAT_PILL_CLASS,
+} from "./StatDialogContent";
+import { STAT_DIALOG_POPOVER_PROPS } from "./statDialogSkin";
 import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
 import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
 
@@ -143,9 +147,12 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
           />
         </TooltipContent>
       </Tooltip>
-      <PopoverContent align="center" className="w-60 p-3 text-xs">
+      <PopoverContent
+        {...STAT_DIALOG_POPOVER_PROPS}
+        className="w-[264px] max-w-[calc(100vw_-_24px)] rounded-lg p-3 text-xs leading-5"
+      >
         <StatDialogContent
-          icon={<Gauge aria-hidden="true" />}
+          icon={<RingGlyph filled={filled} />}
           title={intl.formatMessage(
             {
               id: "thread.stats.occupancyTitle",

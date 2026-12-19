@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FormattedMessage, useIntl, type IntlShape } from "react-intl";
-import { Activity, Zap } from "lucide-react";
+import { Database, Gauge } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -13,7 +13,12 @@ import {
   STAT_PILL_CLASS,
   type StatDialogRow,
 } from "./StatDialogContent";
-import { formatDuration, formatPercent, formatTps } from "./tokenFormat";
+import {
+  STAT_DIALOG_POPOVER_CLASS,
+  STAT_DIALOG_POPOVER_PROPS,
+  usageRowLabel,
+} from "./statDialogSkin";
+import { formatDuration, formatExactTokens, formatPercent, formatTokens, formatTps } from "./tokenFormat";
 import {
   useSessionStats,
   type SessionStats,
@@ -67,7 +72,7 @@ function activityRows(stats: SessionStats, intl: IntlShape): StatDialogRow[] {
         id: "thread.stats.modelTime",
         defaultMessage: "Model time",
       }),
-      value: formatDuration(stats.llmMs),
+      value: formatDuration(stats.llmMs, intl),
     });
   }
   if (stats.toolMs > 0) {
@@ -77,7 +82,7 @@ function activityRows(stats: SessionStats, intl: IntlShape): StatDialogRow[] {
         id: "thread.stats.toolTime",
         defaultMessage: "Tool time",
       }),
-      value: formatDuration(stats.toolMs),
+      value: formatDuration(stats.toolMs, intl),
     });
   }
   if (stats.ttftSteps > 0) {
@@ -85,9 +90,9 @@ function activityRows(stats: SessionStats, intl: IntlShape): StatDialogRow[] {
       key: "ttft",
       label: intl.formatMessage({
         id: "thread.stats.ttft",
-        defaultMessage: "Avg first token",
+        defaultMessage: "Avg first token (TTFT)",
       }),
-      value: formatDuration(Math.floor(stats.ttftMs / stats.ttftSteps)),
+      value: formatDuration(Math.floor(stats.ttftMs / stats.ttftSteps), intl),
     });
   }
   const tps = formatTps(stats.decodeTokens, stats.decodeMs);
@@ -96,7 +101,7 @@ function activityRows(stats: SessionStats, intl: IntlShape): StatDialogRow[] {
       key: "speed",
       label: intl.formatMessage({
         id: "thread.stats.outputSpeed",
-        defaultMessage: "Output speed",
+        defaultMessage: "Output speed (TPS)",
       }),
       value: `${tps} tok/s`,
     });
@@ -112,7 +117,7 @@ function ActivityPill({ stats }: { stats: SessionStats }) {
   const rows = activityRows(stats, intl);
   const pillBody = (
     <>
-      <Activity aria-hidden="true" className="size-3.5" />
+      <Gauge aria-hidden="true" className="size-3.5" />
       <span>{countText}</span>
       {speed != null && (
         <>
@@ -152,9 +157,12 @@ function ActivityPill({ stats }: { stats: SessionStats }) {
           {pillBody}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="center" className="w-60 p-3 text-xs">
+      <PopoverContent
+        {...STAT_DIALOG_POPOVER_PROPS}
+        className={STAT_DIALOG_POPOVER_CLASS}
+      >
         <StatDialogContent
-          icon={<Activity aria-hidden="true" />}
+          icon={<Gauge aria-hidden="true" />}
           title={intl.formatMessage({
             id: "thread.stats.activityTitle",
             defaultMessage: "Session stats",
@@ -170,56 +178,40 @@ function ActivityPill({ stats }: { stats: SessionStats }) {
 
 /** Build the additive bucket rows (ADR-0164 Decision 3): cache hit rate,
  * uncached input, cache read, cache write (omitted at zero), output (with
- * a reasoning sub-row when any turn reported the split). The bucket rows
+ * a reasoning row when any turn reported the split). The bucket rows
  * sum closed to the session total on contract-valid data; the uncached
  * bucket floors at 0 in deriveSessionUsage, so an over-reported cache
  * pair can push the displayed sum past the total. */
 function usageRows(usage: SessionUsage, intl: IntlShape): StatDialogRow[] {
   const pct = formatPercent(usage.cacheRead, usage.input);
-  const groups = (n: number) => intl.formatNumber(n);
   const rows: StatDialogRow[] = [
     {
       key: "cacheHit",
-      label: intl.formatMessage({
-        id: "thread.stats.cacheHit",
-        defaultMessage: "Cache hit",
-      }),
-      value: `${groups(usage.cacheRead)} · ${pct}%`,
+      label: usageRowLabel(intl, "cacheHit"),
+      value: `${pct}%`,
     },
     {
       key: "uncachedInput",
-      label: intl.formatMessage({
-        id: "thread.stats.uncachedInput",
-        defaultMessage: "Uncached input",
-      }),
-      value: groups(usage.uncachedInput),
+      label: usageRowLabel(intl, "uncachedInput"),
+      value: formatExactTokens(usage.uncachedInput, intl),
     },
     {
       key: "cacheRead",
-      label: intl.formatMessage({
-        id: "thread.stats.cacheRead",
-        defaultMessage: "Cache read",
-      }),
-      value: groups(usage.cacheRead),
+      label: usageRowLabel(intl, "cacheRead"),
+      value: formatExactTokens(usage.cacheRead, intl),
     },
   ];
   if (usage.cacheWrite > 0) {
     rows.push({
       key: "cacheWrite",
-      label: intl.formatMessage({
-        id: "thread.stats.cacheWrite",
-        defaultMessage: "Cache write",
-      }),
-      value: groups(usage.cacheWrite),
+      label: usageRowLabel(intl, "cacheWrite"),
+      value: formatExactTokens(usage.cacheWrite, intl),
     });
   }
   rows.push({
     key: "output",
-    label: intl.formatMessage({
-      id: "thread.stats.output",
-      defaultMessage: "Output",
-    }),
-    value: groups(usage.output),
+    label: usageRowLabel(intl, "output"),
+    value: formatExactTokens(usage.output, intl),
   });
   if (usage.reasoning != null) {
     rows.push({
@@ -228,8 +220,7 @@ function usageRows(usage: SessionUsage, intl: IntlShape): StatDialogRow[] {
         id: "thread.stats.reasoning",
         defaultMessage: "Reasoning",
       }),
-      value: groups(usage.reasoning),
-      child: true,
+      value: formatExactTokens(usage.reasoning, intl),
     });
   }
   return rows;
@@ -247,12 +238,12 @@ function SessionUsagePill({ usage }: { usage: SessionUsage }) {
           type="button"
           className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
         >
-          <Zap aria-hidden="true" className="size-3.5" />
+          <Database aria-hidden="true" className="size-3.5" />
           <span>
             <FormattedMessage
               id="thread.stats.usageTotal"
               defaultMessage="{total} tok"
-              values={{ total: intl.formatNumber(usage.total) }}
+              values={{ total: formatTokens(usage.total, intl) }}
             />
           </span>
           <span aria-hidden="true">·</span>
@@ -265,14 +256,17 @@ function SessionUsagePill({ usage }: { usage: SessionUsage }) {
           </span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="center" className="w-60 p-3 text-xs">
+      <PopoverContent
+        {...STAT_DIALOG_POPOVER_PROPS}
+        className={STAT_DIALOG_POPOVER_CLASS}
+      >
         <StatDialogContent
-          icon={<Zap aria-hidden="true" />}
+          icon={<Database aria-hidden="true" />}
           title={intl.formatMessage({
             id: "thread.stats.usageTitle",
-            defaultMessage: "Session usage",
+            defaultMessage: "Token usage",
           })}
-          scope={intl.formatNumber(usage.total)}
+          scope={formatExactTokens(usage.total, intl)}
         >
           <StatDialogRows rows={rows} />
         </StatDialogContent>

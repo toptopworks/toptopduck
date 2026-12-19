@@ -20,7 +20,7 @@ function renderSkin() {
         <StatDialogRows
           rows={[
             { key: "uncached", label: "Uncached input", value: "434" },
-            { key: "reasoning", label: "Reasoning", value: "200", child: true },
+            { key: "reasoning", label: "Reasoning", value: "200" },
           ]}
         />
       </StatDialogContent>
@@ -48,12 +48,6 @@ describe("StatDialogContent skin (ADR-0164 Decision 5)", () => {
     expect(value.tagName).toBe("DD");
     expect(value.className).toContain("text-foreground");
     expect(value.className).toContain("tabular-nums");
-  });
-
-  it("indents a child row", () => {
-    renderSkin();
-    const childValue = screen.getByText("200");
-    expect(childValue.parentElement?.className).toContain("pl-4");
   });
 
   it("uses a dl with one div per row", () => {

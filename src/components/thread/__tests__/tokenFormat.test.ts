@@ -8,10 +8,13 @@ import { describe, expect, it } from "vitest";
 import { createIntl } from "react-intl";
 
 import { formatDuration, formatPercent, formatTokens, formatTps } from "../tokenFormat";
+import { catalogFor } from "../../../i18n";
 
-// The intl argument is dead weight by decision (signature stability); a
-// real instance keeps the call sites' shape honest.
+// formatTokens ignores intl by decision (fixed K/M scale, signature
+// stability); formatDuration resolves its unit words through the catalog,
+// so the real instances keep both call sites' shapes honest.
 const intl = createIntl({ locale: "en" });
+const intlZh = createIntl({ locale: "zh-CN", messages: catalogFor("zh-CN") });
 
 describe("formatTokens K/M boundaries (ADR-0130, issue #1272)", () => {
   it.each([
@@ -64,14 +67,26 @@ describe("formatTps / formatDuration activity shapes (ADR-0164 Decision 2)", () 
   });
 
   it.each([
-    [850, "850 ms"],
-    [999, "999 ms"],
+    [0, "0 s"],
+    [800, "0.8 s"],
+    [850, "0.8 s"],
+    [999, "0.9 s"],
     [1_000, "1 s"],
     [12_345, "12.3 s"],
     [59_999, "59.9 s"],
     [60_000, "1m 0s"],
     [65_400, "1m 5s"],
-  ])("formats %d ms as %s", (ms, expected) => {
-    expect(formatDuration(ms)).toBe(expected);
+    [479_000, "7m 59s"],
+  ])("formats %d ms as %s (en)", (ms, expected) => {
+    expect(formatDuration(ms, intl)).toBe(expected);
+  });
+
+  it.each([
+    [800, "0.8秒"],
+    [450, "0.4秒"],
+    [78_000, "1分18秒"],
+    [479_000, "7分59秒"],
+  ])("formats %d ms as %s (zh-CN)", (ms, expected) => {
+    expect(formatDuration(ms, intlZh)).toBe(expected);
   });
 });
