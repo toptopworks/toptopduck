@@ -21,7 +21,7 @@ use super::OccupancyBreakdown;
 const CHARS_PER_TOKEN: usize = 4;
 
 /// Estimate tokens for a character count: ceil(chars / 4), zero for empty.
-pub fn estimate_tokens(chars: usize) -> u64 {
+pub(crate) fn estimate_tokens(chars: usize) -> u64 {
     (chars as u64).div_ceil(CHARS_PER_TOKEN as u64)
 }
 
@@ -32,7 +32,7 @@ pub fn estimate_tokens(chars: usize) -> u64 {
 /// Character counts only -- no tokenizer, no per-role framing overhead. The
 /// buckets are independent estimates, so their sum need not equal the
 /// provider-measured numerator; the dialog shows them for ratio semantics.
-pub fn breakdown(request: &ToolTurnRequest) -> OccupancyBreakdown {
+pub(crate) fn breakdown(request: &ToolTurnRequest) -> OccupancyBreakdown {
     OccupancyBreakdown {
         system_tokens: estimate_tokens(request.system.chars().count()),
         tools_tokens: estimate_tokens(request.tools.iter().map(tool_chars).sum::<usize>()),

@@ -3,7 +3,7 @@
 //! and ADR-0037 (reference name vs display label).
 
 mod dataset;
-pub mod estimate;
+pub(crate) mod estimate;
 mod provider;
 mod thread;
 mod turn;

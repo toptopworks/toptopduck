@@ -527,6 +527,8 @@ impl LoopRuntime {
                     finish_reason: None,
                 }
             });
+            // Re-stamp after the join: the panic-replacement fold above is
+            // freshly constructed and carries no breakdown otherwise.
             fold.occupancy_breakdown = occupancy_breakdown;
             // Release the watcher thread: the drive is over, its notify
             // would be inert (the exit below decides), and it must not

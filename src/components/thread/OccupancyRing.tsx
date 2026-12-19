@@ -43,6 +43,8 @@ const DANGER_THRESHOLD = 0.9;
 /** The ring's SVG geometry (16px viewBox, r=6, 2px stroke). */
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+/** The smallest visible width a non-zero breakdown segment gets (#1837). */
+const MIN_SEGMENT_WIDTH = "2px";
 
 /** The three request-composition buckets in display order (#1837): the
  * segment fill and the legend swatch read the same chart-palette color, so
@@ -234,7 +236,7 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
             {breakdown != null ? (
               exactPct > 0 && breakdownSegments.length > 0 ? (
                 <div
-                  className="flex h-full gap-px"
+                  className="flex h-full gap-px overflow-hidden"
                   style={{ width: `${exactPct}%` }}
                 >
                   {breakdownSegments.map((segment) => (
@@ -243,7 +245,7 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
                       style={{
                         flexGrow: segment.tokens,
                         flexBasis: 0,
-                        minWidth: "2px",
+                        minWidth: MIN_SEGMENT_WIDTH,
                         backgroundColor: segment.color,
                       }}
                     />

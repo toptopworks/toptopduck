@@ -252,8 +252,11 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
     expect(within(dialog).getByText("50K / 200K").textContent).not.toContain("~");
     const bar = within(dialog).getByRole("progressbar");
     const fill = bar.firstElementChild as HTMLElement;
-    // Total length stays the exact percentage.
+    // Total length stays the exact percentage; the segment row clips to it
+    // so the 2px per-segment floor can never bleed past the exact length on
+    // a tiny percentage.
     expect(fill.style.width).toBe("25%");
+    expect(fill.className).toContain("overflow-hidden");
     const segments = Array.from(fill.children) as HTMLElement[];
     expect(segments).toHaveLength(3);
     expect(segments.map((s) => s.style.flexGrow)).toEqual(["10000", "20000", "70000"]);
