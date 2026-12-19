@@ -39,7 +39,7 @@ export function ComposerStatsDock({ sessionId }: { sessionId: string | null }) {
   const { entries, usage, stats, liveOccupancy } = useSessionStats(sessionId);
   if (sessionId == null) return null;
   return (
-    <div className="composer-stats-dock flex min-h-[22px] items-center justify-center gap-3">
+    <div className="composer-stats-dock flex min-h-[22px] min-w-0 items-center justify-center gap-3">
       {stats != null && <ActivityPill stats={stats} />}
       {usage != null && <SessionUsagePill usage={usage} />}
       <OccupancyRing entries={entries} liveOccupancy={liveOccupancy} />
@@ -117,12 +117,12 @@ function ActivityPill({ stats }: { stats: SessionStats }) {
   const rows = activityRows(stats, intl);
   const pillBody = (
     <>
-      <Gauge aria-hidden="true" className="size-3.5" />
-      <span>{countText}</span>
+      <Gauge aria-hidden="true" className="size-3.5 shrink-0" />
+      <span className="shrink-0">{countText}</span>
       {speed != null && (
         <>
-          <span aria-hidden="true">·</span>
-          <span>
+          <span aria-hidden="true" className="shrink-0">·</span>
+          <span className="min-w-0 truncate">
             <FormattedMessage
               id="thread.stats.speedValue"
               defaultMessage="{tps} tok/s"
@@ -152,7 +152,11 @@ function ActivityPill({ stats }: { stats: SessionStats }) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
+          className={cn(
+            STAT_PILL_CLASS,
+            "shrink min-w-0",
+            open && "bg-transit text-foreground",
+          )}
         >
           {pillBody}
         </button>
@@ -236,18 +240,22 @@ function SessionUsagePill({ usage }: { usage: SessionUsage }) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
+          className={cn(
+            STAT_PILL_CLASS,
+            "shrink min-w-0",
+            open && "bg-transit text-foreground",
+          )}
         >
-          <Database aria-hidden="true" className="size-3.5" />
-          <span>
+          <Database aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="shrink-0">
             <FormattedMessage
               id="thread.stats.usageTotal"
               defaultMessage="{total} tok"
               values={{ total: formatTokens(usage.total, intl) }}
             />
           </span>
-          <span aria-hidden="true">·</span>
-          <span>
+          <span aria-hidden="true" className="shrink-0">·</span>
+          <span className="min-w-0 truncate">
             <FormattedMessage
               id="thread.stats.usageCacheHit"
               defaultMessage="cache hit {pct}%"

@@ -94,6 +94,13 @@ describe("ComposerStatsDock layout and visibility (ADR-0164 Decision 1)", () => 
     expect(dock.className).toContain("min-h-[22px]");
     expect(dock.className).toContain("justify-center");
     expect(dock.className).toContain("gap-3");
+    // Narrow columns keep one row: the activity and usage pills shrink and
+    // ellipsize their trailing segment inside the card's measure (the
+    // styles.css width mirrors the card) instead of overflowing the column.
+    expect(dock.className).not.toContain("flex-wrap");
+    expect(usagePill().className).toContain("min-w-0");
+    expect(within(usagePill()).getByText("1.8K tok").className).toContain("shrink-0");
+    expect(within(usagePill()).getByText("cache hit 64.8%").className).toContain("truncate");
     const pills = within(dock).getAllByRole("button");
     expect(pills[0]).toBe(usagePill());
     expect(pills[1]).toBe(occupancyPill());
@@ -292,6 +299,12 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     expect(pills).toHaveLength(3);
     expect(pills[0]).toHaveTextContent("1 turn 3 steps");
     expect(pills[0]).toHaveTextContent("40 tok/s");
+    // Narrow columns keep one row: the count stays whole, only the trailing
+    // speed segment ellipsizes (mirrors the usage pill's cache-hit tail).
+    expect(pills[0]).toHaveClass("min-w-0");
+    expect(within(pills[0]).getByText("1 turn 3 steps")).toHaveClass("shrink-0");
+    expect(within(pills[0]).getByText("40 tok/s")).toHaveClass("truncate");
+    expect(occupancyPill()).toHaveClass("shrink-0");
     expect(pills[1]).toBe(usagePill());
     expect(pills[2]).toBe(occupancyPill());
   });
