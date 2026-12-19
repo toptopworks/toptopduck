@@ -733,7 +733,13 @@
   grid-row: 2;
   position: relative;
   pointer-events: auto;
+  /* Same reading measure as the composer card above it: the pills shrink
+   * and ellipsize inside the card's edges instead of overflowing the
+   * conversation column (and clipping behind the sidebars) when it narrows. */
+  min-width: 0;
   margin-block: 0 0.25rem;
+  margin-inline: auto;
+  width: min(var(--reading-column-cap), calc(100% - 2 * var(--rail-gutter)));
 }
 /* Disable the track's grid transition during panel / sidebar drag so the bar
  * width follows the pointer 1:1 instead of lagging (same rule the pane's
