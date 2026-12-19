@@ -13,11 +13,12 @@
 
 use futures::Stream;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use rig_core::completion::{
-    CompletionError, CompletionModel, CompletionRequest, CompletionResponse, Message, Usage,
+    CompletionError, CompletionModel, CompletionRequest, CompletionResponse, Message,
+    ProviderCapabilities, Usage,
 };
 use rig_core::message::{AssistantContent, Reasoning, ReasoningContent, ToolCall, ToolFunction};
 use rig_core::streaming::{RawStreamingChoice, StreamFinal, StreamingCompletionResponse};
@@ -167,11 +168,78 @@ impl Stream for SingleShotStream {
     }
 }
 
+/// Latest dispatched request's composition (#1837/#1847), shared between the
+/// model probe below and the event fold that latches occupancy readings.
+#[derive(Clone)]
+pub(crate) struct BreakdownSlot(Arc<Mutex<Option<crate::model::OccupancyBreakdown>>>);
+
+impl BreakdownSlot {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Mutex::new(None)))
+    }
+
+    /// Record the composition of the request about to be dispatched.
+    pub(super) fn set(&self, breakdown: crate::model::OccupancyBreakdown) {
+        *self.0.lock().expect("occupancy breakdown slot poisoned") = Some(breakdown);
+    }
+
+    /// The latest recorded composition, if any request was dispatched yet.
+    pub(crate) fn latest(&self) -> Option<crate::model::OccupancyBreakdown> {
+        *self.0.lock().expect("occupancy breakdown slot poisoned")
+    }
+}
+
+/// Completion-model wrapper that stamps the heuristic composition of every
+/// request the loop dispatches into `slot` (#1837/#1847).
+///
+/// The sample is taken here rather than at turn assembly: rig re-sends the
+/// accumulated history on every round-trip, so the last request is the
+/// composition the provider-measured occupancy numerator describes -- a
+/// turn-opening sample would read the in-turn messages as near-empty.
+pub(super) struct BreakdownProbe<M> {
+    inner: M,
+    slot: BreakdownSlot,
+}
+
+impl<M> BreakdownProbe<M> {
+    pub(super) fn new(inner: M, slot: BreakdownSlot) -> Self {
+        Self { inner, slot }
+    }
+
+    fn stamp(&self, request: &CompletionRequest) {
+        self.slot
+            .set(crate::model::estimate::breakdown(&to_app_request(request)));
+    }
+}
+
+impl<M: CompletionModel> CompletionModel for BreakdownProbe<M> {
+    fn completion(
+        &self,
+        request: CompletionRequest,
+    ) -> impl std::future::Future<Output = Result<CompletionResponse, CompletionError>> + Send {
+        self.stamp(&request);
+        self.inner.completion(request)
+    }
+
+    fn stream(
+        &self,
+        request: CompletionRequest,
+    ) -> impl std::future::Future<Output = Result<StreamingCompletionResponse, CompletionError>> + Send
+    {
+        self.stamp(&request);
+        self.inner.stream(request)
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.inner.capabilities()
+    }
+}
+
 /// Translate a rig completion request onto the app's protocol-neutral turn
 /// request. The system prompt rides rig's `preamble` slot (the loop runtime
 /// sets it from `ToolTurnRequest::system`); `thought_level` stays `None` --
 /// the app provider behind the bridge reads its own configuration.
-fn to_app_request(request: &CompletionRequest) -> ToolTurnRequest {
+pub(super) fn to_app_request(request: &CompletionRequest) -> ToolTurnRequest {
     ToolTurnRequest {
         // rig 0.42 carries the preamble as a `System` entry at the head of
         // the chat history (the `preamble` field is a legacy compatibility
