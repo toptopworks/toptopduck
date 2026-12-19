@@ -38,7 +38,9 @@ export function ComposerStatsDock({ sessionId }: { sessionId: string | null }) {
 /** Build the additive bucket rows (ADR-0164 Decision 3): cache hit rate,
  * uncached input, cache read, cache write (omitted at zero), output (with
  * a reasoning sub-row when any turn reported the split). The bucket rows
- * sum closed to the session total. */
+ * sum closed to the session total on contract-valid data; the uncached
+ * bucket floors at 0 in deriveSessionUsage, so an over-reported cache
+ * pair can push the displayed sum past the total. */
 function usageRows(usage: SessionUsage, intl: IntlShape): StatDialogRow[] {
   const pct = formatPercent(usage.cacheRead, usage.input);
   const groups = (n: number) => intl.formatNumber(n);
@@ -86,7 +88,7 @@ function usageRows(usage: SessionUsage, intl: IntlShape): StatDialogRow[] {
     }),
     value: groups(usage.output),
   });
-  if (usage.hasReasoning) {
+  if (usage.reasoning != null) {
     rows.push({
       key: "reasoning",
       label: intl.formatMessage({
@@ -110,11 +112,7 @@ function SessionUsagePill({ usage }: { usage: SessionUsage }) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={cn(
-            "session-usage-pill",
-            STAT_PILL_CLASS,
-            open && "bg-transit text-foreground",
-          )}
+          className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
         >
           <Zap aria-hidden="true" className="size-3.5" />
           <span>

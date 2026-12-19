@@ -5,7 +5,7 @@ import { Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { StatDialogContent, STAT_PILL_CLASS } from "./StatDialogContent";
+import { StatDialogContent, STAT_PILL_BASE, STAT_PILL_CLASS } from "./StatDialogContent";
 import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
 import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
 
@@ -67,18 +67,21 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
   const limit = occupancy.limit != null && occupancy.limit > 0 ? occupancy.limit : null;
 
   if (limit == null) {
+    // The non-clickable span still carries the reading itself: the tooltip
+    // is hover-only, so without the figure in the accessible name a
+    // keyboard or screen-reader user never meets the used-tokens value.
+    const hollowLabel = intl.formatMessage(
+      {
+        id: "thread.occupancy.hollow",
+        defaultMessage: "{n} tokens used · context window unknown",
+      },
+      { n: formatTokens(occupancy.tokens, intl) },
+    );
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span
-            role="img"
-            aria-label={intl.formatMessage({
-              id: "thread.occupancy.ariaLabel",
-              defaultMessage: "Context occupancy",
-            })}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground"
-          >
-            <RingGlyph tokens={occupancy.tokens} limit={null} />
+          <span role="img" aria-label={hollowLabel} className={STAT_PILL_BASE}>
+            <RingGlyph filled={null} />
           </span>
         </TooltipTrigger>
         <TooltipContent side="top">
@@ -94,6 +97,9 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
 
   const pct = formatPercent(occupancy.tokens, limit);
   const exactPct = percentRatio(occupancy.tokens, limit);
+  // Normalized once here (limit is positive past the no-window guard):
+  // RingGlyph receives the finished fraction and never re-derives it.
+  const filled = Math.min(1, occupancy.tokens / limit);
   const usedText = formatTokens(occupancy.tokens, intl);
   const limitText = formatTokens(limit, intl);
   return (
@@ -118,13 +124,9 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
                 id: "thread.occupancy.ariaLabel",
                 defaultMessage: "Context occupancy",
               })}
-              className={cn(
-                "occupancy-pill",
-                STAT_PILL_CLASS,
-                open && "bg-transit text-foreground",
-              )}
+              className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
             >
-              <RingGlyph tokens={occupancy.tokens} limit={limit} />
+              <RingGlyph filled={filled} />
               <span className="tabular-nums">{pct}%</span>
             </button>
           </PopoverTrigger>
@@ -157,7 +159,8 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
             })}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round(exactPct)}
+            aria-valuenow={Math.floor(exactPct)}
+            aria-valuetext={`${pct}%`}
             className="h-1 w-full overflow-hidden rounded-full bg-muted"
           >
             <div
@@ -171,9 +174,10 @@ export function OccupancyRing({ entries }: OccupancyRingProps) {
   );
 }
 
-/** The pure glyph: a 16px ring, arc only when the window is known. */
-function RingGlyph({ tokens, limit }: { tokens: number; limit: number | null }) {
-  const filled = limit != null && limit > 0 ? Math.min(1, tokens / limit) : null;
+/** The pure glyph: a 16px ring. `filled` is the normalized occupancy
+ * fraction computed at the caller's guard -- null renders the hollow
+ * track (no arc, never a guessed denominator). */
+function RingGlyph({ filled }: { filled: number | null }) {
   const arcColor =
     filled == null
       ? undefined

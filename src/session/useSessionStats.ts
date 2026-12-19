@@ -21,9 +21,9 @@ export type SessionUsage = {
   cacheWrite: number;
   /** input − cache_read − cache_write, floored at 0 (additive bucket). */
   uncachedInput: number;
-  reasoning: number;
-  /** True when at least one turn reported `reasoning_tokens`. */
-  hasReasoning: boolean;
+  /** Σ reasoning_tokens across turns that reported the split; null when no
+   * turn ever did (the reasoning sub-row hides). */
+  reasoning: number | null;
 };
 
 /** Pure derivation over the timeline. Null = render no usage pill. */
@@ -64,8 +64,7 @@ export function deriveSessionUsage(
     cacheRead,
     cacheWrite,
     uncachedInput: Math.max(0, input - cacheRead - cacheWrite),
-    reasoning,
-    hasReasoning,
+    reasoning: hasReasoning ? reasoning : null,
   };
 }
 

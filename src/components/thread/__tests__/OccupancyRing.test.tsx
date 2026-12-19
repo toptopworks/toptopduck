@@ -40,10 +40,14 @@ function turnEntry(over: Partial<TurnRecord> = {}): ThreadEntry {
   return { entry: "Turn", data: record };
 }
 
-async function hoverOpen() {
-  fireEvent.pointerMove(screen.getByLabelText("Context occupancy"));
+async function hoverOpen(label = "Context occupancy") {
+  fireEvent.pointerMove(screen.getByLabelText(label));
   return within(await screen.findByRole("tooltip"));
 }
+
+// The hollow span's accessible name: the reading itself rides the label
+// (the tooltip is hover-only, so AT never meets the figure otherwise).
+const HOLLOW_LABEL = "9K tokens used · context window unknown";
 
 describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   it("renders nothing without a reading (null entries, or no turn carries one)", () => {
@@ -57,14 +61,14 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   it("renders the hollow track without an arc, no percentage, non-clickable", async () => {
     renderRing([turnEntry({ occupancy: { tokens: 9000, limit: null } })]);
     expect(screen.queryByRole("button")).toBeNull();
-    const ring = screen.getByRole("img", { name: "Context occupancy" });
+    const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     const circles = ring.querySelectorAll("circle");
     // Track only -- no percentage arc (never a guessed denominator).
     expect(circles).toHaveLength(1);
     expect(ring.textContent).not.toContain("%");
     // The degraded line: the numerator and the honest why.
     expect(
-      (await hoverOpen()).getByText("9K tokens used · context window unknown"),
+      (await hoverOpen(HOLLOW_LABEL)).getByText("9K tokens used · context window unknown"),
     ).toBeInTheDocument();
   });
 
@@ -101,10 +105,10 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   it("a non-positive snapshot window is the hollow shape, never a divide-by hazard", async () => {
     renderRing([turnEntry({ occupancy: { tokens: 9000, limit: 0 } })]);
     expect(screen.queryByRole("button")).toBeNull();
-    const ring = screen.getByRole("img", { name: "Context occupancy" });
+    const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     expect(ring.querySelectorAll("circle")).toHaveLength(1);
     expect(
-      (await hoverOpen()).getByText("9K tokens used · context window unknown"),
+      (await hoverOpen(HOLLOW_LABEL)).getByText("9K tokens used · context window unknown"),
     ).toBeInTheDocument();
   });
 
@@ -172,7 +176,11 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
     const { dialog } = openDialog();
     expect(within(dialog).getByText("Context used 93.7%")).toBeInTheDocument();
-    const fill = within(dialog).getByRole("progressbar").firstElementChild as HTMLElement;
+    const bar = within(dialog).getByRole("progressbar");
+    // The AT values floor like every visible surface -- no rounding throat.
+    expect(bar).toHaveAttribute("aria-valuenow", "93");
+    expect(bar).toHaveAttribute("aria-valuetext", "93.7%");
+    const fill = bar.firstElementChild as HTMLElement;
     expect(fill.style.width).toBe("93.75%");
   });
 

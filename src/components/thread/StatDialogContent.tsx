@@ -10,11 +10,15 @@ import { TruncatingTooltip } from "./TruncatingTooltip";
 // labels against foreground tabular figures; Radix Popover owns the
 // portal, dismissal, and focus semantics -- no hand-written CSS anchor.
 
-/** The dock's three pills share one trigger shape (ADR-0164 Decision 1):
- * 12px/20px text, 1px × 8px padding, 14px icon, muted at rest, transit
- * background + foreground on hover and while expanded. */
-export const STAT_PILL_CLASS =
-  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground transition-colors outline-none hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+/** The dock's pills share one trigger shape (ADR-0164 Decision 1):
+ * 12px/20px text, 1px × 8px padding, 14px icon, muted at rest. BASE is the
+ * static rest-state every pill carries -- the non-clickable hollow ring
+ * rides it without the interactive tail -- and STAT_PILL_CLASS adds the
+ * transit background + foreground hover/expanded states the click-open
+ * pills need. */
+export const STAT_PILL_BASE =
+  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-xs leading-5 tabular-nums text-muted-foreground";
+export const STAT_PILL_CLASS = `${STAT_PILL_BASE} transition-colors outline-none hover:bg-transit hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`;
 
 export type StatDialogRow = {
   key: string;

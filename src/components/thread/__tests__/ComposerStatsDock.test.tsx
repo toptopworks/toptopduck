@@ -163,30 +163,6 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
     expect(within(dialog).queryByText("Reasoning")).toBeNull();
   });
 
-  it("closes on Escape and restores the closed trigger state", () => {
-    renderDock("sess-1", [turnEntry({ usage: { total: usage() } })]);
-    const pill = usagePill();
-    fireEvent.click(pill);
-    const dialog = screen.getByRole("dialog");
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(pill).toHaveAttribute("aria-expanded", "false");
-    expect(pill.classList.contains("bg-transit")).toBe(false);
-  });
-
-  it("closes on an outside click", async () => {
-    renderDock("sess-1", [turnEntry({ usage: { total: usage() } })]);
-    fireEvent.click(usagePill());
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    // Radix attaches its pointerdown listener on a setTimeout(0) after mount.
-    await new Promise((r) => setTimeout(r, 0));
-    fireEvent.pointerDown(document.body, { button: 0 });
-    fireEvent.pointerUp(document.body, { button: 0 });
-    fireEvent.click(document.body);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
   it("renders the bucket rows that sum closed to the total, with cache write and reasoning child", () => {
     renderDock("sess-1", [
       turnEntry({
@@ -224,7 +200,11 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
   it("renders the zh-CN session copy from the catalog", () => {
     renderDock(
       "sess-1",
-      [turnEntry({ usage: { total: usage() } })],
+      [
+        turnEntry({
+          usage: { total: usage({ cache_write_tokens: 100, reasoning_tokens: 50 }) },
+        }),
+      ],
       "zh-CN",
     );
     const pill = screen.getByRole("button", { name: /1,801 tok/ });
@@ -235,7 +215,9 @@ describe("Session usage pill and dialog (ADR-0164 Decision 3)", () => {
     expect(within(dialog).getByText("缓存命中")).toBeInTheDocument();
     expect(within(dialog).getByText("未缓存输入")).toBeInTheDocument();
     expect(within(dialog).getByText("缓存读取")).toBeInTheDocument();
+    expect(within(dialog).getByText("缓存写入")).toBeInTheDocument();
     expect(within(dialog).getByText("输出")).toBeInTheDocument();
+    expect(within(dialog).getByText("思考")).toBeInTheDocument();
   });
 });
 

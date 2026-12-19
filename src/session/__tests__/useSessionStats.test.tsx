@@ -4,7 +4,7 @@
 // plumb (the SessionPane owner key, no second fetch).
 
 import { describe, expect, it, vi } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -63,14 +63,26 @@ describe("deriveSessionUsage (ADR-0164 Decision 3)", () => {
       cacheWrite: 100,
       uncachedInput: 1500,
       reasoning: 30,
-      hasReasoning: true,
     });
   });
 
-  it("keeps hasReasoning off when no turn reports the field", () => {
+  it("keeps reasoning null when no turn reports the field", () => {
     const result = deriveSessionUsage([turnEntry({ usage: { total: usage() } })]);
-    expect(result?.hasReasoning).toBe(false);
-    expect(result?.reasoning).toBe(0);
+    expect(result?.reasoning).toBeNull();
+  });
+
+  it("skips non-Turn entries -- a mixed timeline sums only the turns", () => {
+    const source: ThreadEntry = {
+      entry: "Source",
+      data: { kind: "Added", reference_name: "ref-1", display_name: "A source" },
+    };
+    const result = deriveSessionUsage([
+      source,
+      turnEntry({ usage: { total: usage() } }),
+      source,
+    ]);
+    expect(result?.total).toBe(1500);
+    expect(result?.cacheRead).toBe(400);
   });
 
   it("floors uncached input at zero when cache buckets exceed the input total", () => {
@@ -138,7 +150,7 @@ describe("useSessionStats shell subscription (ADR-0164)", () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
-    return renderHook(() => useSessionStats(sessionId), { wrapper });
+    return { ...renderHook(() => useSessionStats(sessionId), { wrapper }), queryClient };
   }
 
   it("derives from the SessionPane owner cache key without a second fetch", () => {
@@ -153,6 +165,25 @@ describe("useSessionStats shell subscription (ADR-0164)", () => {
     const { result } = renderStats(null);
     expect(result.current.entries).toBeNull();
     expect(result.current.usage).toBeNull();
+    expect(vi.mocked(conversation)).not.toHaveBeenCalled();
+  });
+
+  it("re-derives when the shared cache updates after mount", async () => {
+    const { result, queryClient } = renderStats("sess-1", [
+      turnEntry({ usage: { total: usage() } }),
+    ]);
+    expect(result.current.usage?.total).toBe(1500);
+    // react-query batches cache notifications and React schedules the
+    // re-render asynchronously, so the updated derive is awaited, not
+    // assumed synchronous with the cache write.
+    act(() => {
+      queryClient.setQueryData(sessionKeys.thread("sess-1"), [
+        turnEntry({
+          usage: { total: usage({ input_tokens: 2000, output_tokens: 1000 }) },
+        }),
+      ]);
+    });
+    await waitFor(() => expect(result.current.usage?.total).toBe(3000));
     expect(vi.mocked(conversation)).not.toHaveBeenCalled();
   });
 });
