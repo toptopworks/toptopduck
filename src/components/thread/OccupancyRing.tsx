@@ -4,11 +4,7 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import {
-  StatDialogContent,
-  STAT_PILL_BASE,
-  STAT_PILL_CLASS,
-} from "./StatDialogContent";
+import { STAT_PILL_BASE, STAT_PILL_CLASS } from "./StatDialogContent";
 import { STAT_DIALOG_POPOVER_PROPS } from "./statDialogSkin";
 import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
 import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
@@ -21,14 +17,21 @@ import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
 //   the backend's catalog stamp off the serving model, #1290) -- ring arc +
 //   percentage, warning above 70%, danger above 90%; hover opens the
 //   full-sentence tooltip, click opens the dialog (floored percentage in
-//   the header, `used / limit` scope with no `~`, a 4px single-color bar
-//   sized at the exact percentage). The hover tooltip is disabled while
+//   the header, `used / limit` scope with no `~`, a 4px bar sized at the
+//   exact percentage, segmented by the optional heuristic composition and
+//   paired with three `~` legend rows). The hover tooltip is disabled while
 //   the dialog is open.
 // - HOLLOW pill: numerator only (a reading landed, no window) -- the track
 //   renders, no arc, no invented percentage, no click; hover keeps the
 //   existing "context window unknown" tooltip.
 // - NOT RENDERED: no reading ever landed (the channel stayed fail-closed).
 // Numbers ride the fixed K/M scale (ADR-0130 Decision 5).
+//
+// The dialog face follows the reference context panel rather than the
+// shared StatDialogContent skeleton: 264px / p-3 / 12-20, no title icon or
+// divider, a locale sentence split around the reading so the percent keeps
+// its own tone, and the composition bar + legend rows reading the same
+// mode-invariant `occupancy-*` tokens.
 
 /** Above this filled fraction the arc takes the warning color. */
 const WARNING_THRESHOLD = 0.7;
@@ -37,6 +40,19 @@ const DANGER_THRESHOLD = 0.9;
 /** The ring's SVG geometry (16px viewBox, r=6, 2px stroke). */
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+/** The smallest visible width a non-zero composition segment gets (#1837). */
+const MIN_SEGMENT_WIDTH = "2px";
+/** Marker the localized heading is split on so the reading keeps its own
+ * tone while each locale still owns the word order. */
+const READING_SLOT = "\u0000";
+
+/** The three composition buckets in display order (#1837): the bar segment
+ * and the legend swatch read the same mode-invariant token. */
+const BREAKDOWN_BUCKETS = [
+  { key: "system_tokens", color: "var(--occupancy-system)" },
+  { key: "tools_tokens", color: "var(--occupancy-tools)" },
+  { key: "message_tokens", color: "var(--occupancy-messages)" },
+] as const;
 
 export type OccupancyRingProps = {
   /** The timeline the reading derives from. Empty /
@@ -51,7 +67,9 @@ export type OccupancyRingProps = {
 /** The latest occupancy reading in the timeline (the freshest measurement
  * wins -- a later turn without one does not erase it, an occupancy reading
  * is a reference figure, not a per-turn invariant). */
-function latestOccupancy(entries: readonly ThreadEntry[]): OccupancySnapshot | null {
+function latestOccupancy(
+  entries: readonly ThreadEntry[],
+): OccupancySnapshot | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.entry === "Turn" && entry.data.occupancy != null) {
@@ -61,7 +79,10 @@ function latestOccupancy(entries: readonly ThreadEntry[]): OccupancySnapshot | n
   return null;
 }
 
-export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingProps) {
+export function OccupancyRing({
+  entries,
+  liveOccupancy = null,
+}: OccupancyRingProps) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
@@ -72,7 +93,8 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
   // The denominator rides the snapshot itself (a channel-reported window
   // or the backend's catalog stamp, #1290); a non-positive window is the
   // no-window shape, never a divide-by hazard.
-  const limit = occupancy.limit != null && occupancy.limit > 0 ? occupancy.limit : null;
+  const limit =
+    occupancy.limit != null && occupancy.limit > 0 ? occupancy.limit : null;
 
   if (limit == null) {
     // The non-clickable span still carries the reading itself: the tooltip
@@ -110,6 +132,72 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
   const filled = Math.min(1, occupancy.tokens / limit);
   const usedText = formatTokens(occupancy.tokens, intl);
   const limitText = formatTokens(limit, intl);
+  // #1837: the heuristic composition rides the snapshot only when the
+  // built-in loop stamped it; absent = a single fallback segment and no
+  // legend rows.
+  const breakdown = occupancy.breakdown ?? null;
+  const breakdownValues =
+    breakdown == null
+      ? null
+      : BREAKDOWN_BUCKETS.map((bucket) => ({
+          ...bucket,
+          tokens: Math.max(0, breakdown[bucket.key]),
+        }));
+  const breakdownTotal =
+    breakdownValues?.reduce((sum, bucket) => sum + bucket.tokens, 0) ?? 0;
+  // Zero-token buckets are dropped: the 2px floor would otherwise paint a
+  // filled sliver over an empty bucket (#1837).
+  const segmentBuckets =
+    breakdownValues != null && breakdownTotal > 0
+      ? breakdownValues.filter((bucket) => bucket.tokens > 0)
+      : null;
+  const breakdownRows: {
+    key: string;
+    label: string;
+    color: string;
+    value: string;
+  }[] =
+    breakdown == null
+      ? []
+      : [
+          {
+            key: "system_tokens",
+            label: intl.formatMessage({
+              id: "thread.occupancy.breakdown.system",
+              defaultMessage: "System prompt",
+            }),
+            color: BREAKDOWN_BUCKETS[0].color,
+            value: `~${formatTokens(Math.max(0, breakdown.system_tokens), intl)}`,
+          },
+          {
+            key: "tools_tokens",
+            label: intl.formatMessage({
+              id: "thread.occupancy.breakdown.tools",
+              defaultMessage: "Tool definitions",
+            }),
+            color: BREAKDOWN_BUCKETS[1].color,
+            value: `~${formatTokens(Math.max(0, breakdown.tools_tokens), intl)}`,
+          },
+          {
+            key: "message_tokens",
+            label: intl.formatMessage({
+              id: "thread.occupancy.breakdown.messages",
+              defaultMessage: "Messages",
+            }),
+            color: BREAKDOWN_BUCKETS[2].color,
+            value: `~${formatTokens(Math.max(0, breakdown.message_tokens), intl)}`,
+          },
+        ];
+  const heading = intl.formatMessage(
+    {
+      id: "thread.occupancy.heading",
+      defaultMessage: "Context used {percent}",
+    },
+    { percent: READING_SLOT },
+  );
+  const [headBefore = "", headAfter = ""] = heading
+    .split(READING_SLOT)
+    .map((part) => part.trim());
   return (
     <Popover
       open={open}
@@ -132,7 +220,10 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
                 id: "thread.occupancy.ariaLabel",
                 defaultMessage: "Context occupancy",
               })}
-              className={cn(STAT_PILL_CLASS, open && "bg-transit text-foreground")}
+              className={cn(
+                STAT_PILL_CLASS,
+                open && "bg-transit text-foreground",
+              )}
             >
               <RingGlyph filled={filled} />
               <span className="tabular-nums">{pct}%</span>
@@ -151,35 +242,92 @@ export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingPr
         {...STAT_DIALOG_POPOVER_PROPS}
         className="w-[264px] max-w-[calc(100vw_-_24px)] rounded-lg p-3 text-xs leading-5"
       >
-        <StatDialogContent
-          icon={<RingGlyph filled={filled} />}
-          title={intl.formatMessage(
-            {
-              id: "thread.stats.occupancyTitle",
-              defaultMessage: "Context used {pct}%",
-            },
-            { pct },
+        <div className="flex items-center gap-1.5">
+          {headBefore !== "" && (
+            <span className="min-w-0 truncate text-muted-foreground">
+              {headBefore}
+            </span>
           )}
-          scope={`${usedText} / ${limitText}`}
+          <span className="shrink-0 font-medium text-foreground tabular-nums">
+            {pct}%
+          </span>
+          {headAfter !== "" && (
+            <span className="min-w-0 truncate text-muted-foreground">
+              {headAfter}
+            </span>
+          )}
+          <span className="ml-auto shrink-0 font-medium text-foreground tabular-nums">
+            {usedText} / {limitText}
+          </span>
+        </div>
+        <div
+          role="progressbar"
+          aria-label={intl.formatMessage({
+            id: "thread.occupancy.ariaLabel",
+            defaultMessage: "Context occupancy",
+          })}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.floor(exactPct)}
+          aria-valuetext={`${pct}%`}
+          className="mt-2.5 mb-3 flex h-1 w-full gap-px overflow-hidden rounded-full bg-muted"
         >
-          <div
-            role="progressbar"
-            aria-label={intl.formatMessage({
-              id: "thread.occupancy.ariaLabel",
-              defaultMessage: "Context occupancy",
-            })}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.floor(exactPct)}
-            aria-valuetext={`${pct}%`}
-            className="h-1 w-full overflow-hidden rounded-full bg-muted"
-          >
-            <div
-              className="h-full rounded-full bg-primary"
-              style={{ width: `${exactPct}%` }}
-            />
-          </div>
-        </StatDialogContent>
+          {segmentBuckets != null
+            ? exactPct > 0 && (
+            // The row clips at the exact percent: the 2px floors and the
+            // 1px gaps can never paint past the exact length, so a tiny
+            // percentage stays a near-invisible sliver beside its floored
+            // header (#1837).
+              <div
+                className="flex h-full gap-px overflow-hidden"
+                style={{ width: `${exactPct}%` }}
+              >
+                {segmentBuckets.map((bucket) => (
+                  <div
+                    key={bucket.key}
+                    className="h-full shrink-0 rounded-[1px]"
+                    style={{
+                      flexGrow: bucket.tokens,
+                      flexBasis: 0,
+                      minWidth: MIN_SEGMENT_WIDTH,
+                      backgroundColor: bucket.color,
+                    }}
+                  />
+                ))}
+              </div>
+            )
+            : exactPct > 0 && (
+              <div
+                className="h-full shrink-0 rounded-[1px]"
+                style={{
+                  width: `${exactPct}%`,
+                  backgroundColor: "var(--occupancy-system)",
+                }}
+              />
+            )}
+        </div>
+        {breakdown != null && (
+          <dl className="mt-1.5">
+            {breakdownRows.map((row) => (
+              <div
+                key={row.key}
+                className="flex items-center justify-between gap-3 py-0.5"
+              >
+                <dt className="flex min-w-0 items-center gap-1.5 text-foreground">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 shrink-0 rounded-[2px]"
+                    style={{ backgroundColor: row.color }}
+                  />
+                  <span className="truncate">{row.label}</span>
+                </dt>
+                <dd className="shrink-0 text-foreground tabular-nums">
+                  {row.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
       </PopoverContent>
     </Popover>
   );

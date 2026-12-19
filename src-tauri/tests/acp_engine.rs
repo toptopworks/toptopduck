@@ -2001,6 +2001,7 @@ fn usage_update_occupancy_is_recognized_not_metered() {
         Some(toptopduck_lib::model::OccupancySnapshot {
             tokens: 1500,
             limit: Some(200_000),
+            breakdown: None,
         }),
         "the fixture's (used, size) rides the outcome verbatim"
     );

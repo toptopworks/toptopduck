@@ -8,6 +8,14 @@ colors:
   primary: "#0d9488"
   primary-foreground: "#ffffff"
 
+  # --- Occupancy composition (mode-invariant, #1837) ---
+  # The context dialog's heuristic composition buckets (system prompt, tool
+  # definitions, conversation messages), shared by bar segments and legend
+  # swatches; the absent-breakdown fallback bar rides occupancy-system.
+  occupancy-system: "#adb2b8"
+  occupancy-tools: "#a78bfa"
+  occupancy-messages: "#4d93f8"
+
   # --- Light surfaces ---
   canvas: "#ffffff"
   ink: "#1a1a1a"
@@ -246,6 +254,14 @@ components:
   popover-dark:
     backgroundColor: "{colors.popover-dark}"
     textColor: "{colors.ink-dark}"
+
+  # --- Context composition swatches (#1837) ---
+  occupancy-system-swatch:
+    backgroundColor: "{colors.occupancy-system}"
+  occupancy-tools-swatch:
+    backgroundColor: "{colors.occupancy-tools}"
+  occupancy-messages-swatch:
+    backgroundColor: "{colors.occupancy-messages}"
 
   # --- Buttons ---
   button-primary:
@@ -576,6 +592,8 @@ All radius values derive from a single `{rounded.md}` token (6px): `xs/sm = md -
 **`card` / `card-dark`** — Generic content card. Background `{colors.card}`, text `{colors.ink}`, rounded `{rounded.xl}` (10px, shadcn default), padding 24px (`py-6 px-6`), 1px `{colors.border}` hairline, `shadow-sm` lift. Used for turn cards, result containers, settings sections.
 
 **`popover` / `popover-dark`** — Dialog, dropdown, and popover surface. Background `{colors.popover}`, rounded `{rounded.md}`, padding 16px (`p-4`, the component default; the composer stats and usage dialogs widen to 300–440px and ride `{rounded.lg}`, while the narrow context dialog tightens to 264px and `p-3`). Same surface as card.
+
+**`context-composition`** — The composer context dialog's 4px segmented bar and legend rows (#1837). Bar segments and 8×8 rounded-2px swatches share `{colors.occupancy-system}` / `{colors.occupancy-tools}` / `{colors.occupancy-messages}` (mode-invariant, system / tools / messages in that order). Segments split a row sized and clipped at the provider-exact percent by heuristic estimate share with 1px gaps, a 2px floor (bounded by the row's clip — the floors and gaps never paint past the exact length) and zero-width buckets dropped; rows carry `~` estimates; an absent breakdown falls back to one floorless `{colors.occupancy-system}` segment at the exact percent, with no legend rows.
 
 ### Buttons
 

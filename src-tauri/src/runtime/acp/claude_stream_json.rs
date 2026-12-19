@@ -1701,6 +1701,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 50,
                 limit: None,
+                breakdown: None,
             })
         );
         // The BILLING channel is untouched by the latch: the frames' sum
@@ -1729,6 +1730,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 50,
                 limit: None,
+                breakdown: None,
             })
         );
         assert_eq!(pump.settle_usage().map(|u| u.total.input_tokens), Some(150));
@@ -1743,6 +1745,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 999,
                 limit: None,
+                breakdown: None,
             })
         );
         // Neither reported: fail-closed -- no reading, never a zero.
@@ -1786,6 +1789,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 150,
                 limit: Some(200_000), // the catalog's claude-sonnet-4 row
+                breakdown: None,
             })
         );
         // An uncataloged model never stamps: the hollow ring stands.
@@ -1804,6 +1808,7 @@ mod tests {
             Some(crate::model::OccupancySnapshot {
                 tokens: 150,
                 limit: None,
+                breakdown: None,
             })
         );
     }

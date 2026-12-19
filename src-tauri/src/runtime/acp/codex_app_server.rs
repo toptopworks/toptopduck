@@ -1022,6 +1022,7 @@ mod tests {
             Some(OccupancySnapshot {
                 tokens: 7,
                 limit: Some(400_000),
+                breakdown: None,
             })
         );
     }
@@ -1089,6 +1090,7 @@ mod tests {
             Some(OccupancySnapshot {
                 tokens: 420,
                 limit: Some(1_000_000),
+                breakdown: None,
             })
         );
         // A later update replaces; an unknown thread is ignored.
@@ -1123,6 +1125,7 @@ mod tests {
             Some(OccupancySnapshot {
                 tokens: 530,
                 limit: Some(400_000),
+                breakdown: None,
             })
         );
         // A total regression fails the billing turn closed but keeps occupancy.
@@ -1144,6 +1147,7 @@ mod tests {
             Some(OccupancySnapshot {
                 tokens: 640,
                 limit: Some(50_000),
+                breakdown: None,
             })
         );
         // No notification at all -> fail-closed both channels.

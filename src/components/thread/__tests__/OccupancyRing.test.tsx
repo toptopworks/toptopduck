@@ -10,6 +10,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 
 import { OccupancyRing } from "../OccupancyRing";
+import { percentRatio } from "../tokenFormat";
 import { TooltipProvider } from "../../ui/tooltip";
 import type { ThreadEntry, TurnRecord } from "../../../types/thread";
 
@@ -68,7 +69,9 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
     expect(ring.textContent).not.toContain("%");
     // The degraded line: the numerator and the honest why.
     expect(
-      (await hoverOpen(HOLLOW_LABEL)).getByText("9K tokens used · context window unknown"),
+      (await hoverOpen(HOLLOW_LABEL)).getByText(
+        "9K tokens used · context window unknown",
+      ),
     ).toBeInTheDocument();
   });
 
@@ -96,9 +99,9 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
       (await hoverOpen()).getByText("93.7% · 150K / 160K of context used"),
     ).toBeInTheDocument();
     expect(
-      within(screen.getByRole("button", { name: "Context occupancy" })).getByText(
-        "93.7%",
-      ),
+      within(
+        screen.getByRole("button", { name: "Context occupancy" }),
+      ).getByText("93.7%"),
     ).toBeInTheDocument();
   });
 
@@ -108,14 +111,16 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
     const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     expect(ring.querySelectorAll("circle")).toHaveLength(1);
     expect(
-      (await hoverOpen(HOLLOW_LABEL)).getByText("9K tokens used · context window unknown"),
+      (await hoverOpen(HOLLOW_LABEL)).getByText(
+        "9K tokens used · context window unknown",
+      ),
     ).toBeInTheDocument();
   });
 
   it("the arc takes the warning color above 70% and danger above 90%", () => {
-    const warn = renderRing(
-      [turnEntry({ occupancy: { tokens: 150_000, limit: 200_000 } })],
-    );
+    const warn = renderRing([
+      turnEntry({ occupancy: { tokens: 150_000, limit: 200_000 } }),
+    ]);
     expect(
       within(warn.container)
         .getByRole("button", { name: "Context occupancy" })
@@ -123,9 +128,9 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
         .getAttribute("stroke"),
     ).toBe("var(--warning)");
     warn.unmount();
-    const danger = renderRing(
-      [turnEntry({ occupancy: { tokens: 190_000, limit: 200_000 } })],
-    );
+    const danger = renderRing([
+      turnEntry({ occupancy: { tokens: 190_000, limit: 200_000 } }),
+    ]);
     expect(
       within(danger.container)
         .getByRole("button", { name: "Context occupancy" })
@@ -158,8 +163,17 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(trigger.classList.contains("bg-transit")).toBe(true);
     expect(trigger.classList.contains("text-foreground")).toBe(true);
-    expect(within(dialog).getByText("Context used 25%")).toBeInTheDocument();
-    expect(within(dialog).getByText("50K / 200K")).toBeInTheDocument();
+    expect(within(dialog).getByText("Context used")).toHaveClass(
+      "text-muted-foreground",
+    );
+    expect(within(dialog).getByText("25%")).toHaveClass(
+      "font-medium",
+      "text-foreground",
+    );
+    expect(within(dialog).getByText("50K / 200K")).toHaveClass(
+      "font-medium",
+      "text-foreground",
+    );
     expect(dialog.textContent).not.toContain("~");
     const bar = within(dialog).getByRole("progressbar", {
       name: "Context occupancy",
@@ -167,15 +181,16 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     expect(bar.className).toContain("h-1");
     const fill = bar.firstElementChild as HTMLElement;
     expect(fill.style.width).toBe("25%");
-    expect(fill.className).toContain("bg-primary");
-    // The composition breakdown is P3, not part of this ticket.
+    expect(fill.style.backgroundColor).toBe("var(--occupancy-system)");
+    // No composition rows without a breakdown.
     expect(within(dialog).queryByRole("term")).toBeNull();
   });
 
   it("bar length follows the exact percentage while the header stays floored", () => {
     renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
     const { dialog } = openDialog();
-    expect(within(dialog).getByText("Context used 93.7%")).toBeInTheDocument();
+    expect(within(dialog).getByText("Context used")).toBeInTheDocument();
+    expect(within(dialog).getByText("93.7%")).toBeInTheDocument();
     const bar = within(dialog).getByRole("progressbar");
     // The AT values floor like every visible surface -- no rounding throat.
     expect(bar).toHaveAttribute("aria-valuenow", "93");
@@ -212,5 +227,171 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     fireEvent.click(document.body);
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+// #1837 (ADR-0164 Decision 4 follow-up): the heuristic composition rides
+// the optional snapshot breakdown -- a segment row sized and clipped at
+// the exact percentage, three tilde-prefixed legend rows with same-source
+// swatches, zero-token buckets filtered, and a single floorless gray
+// fallback segment when the breakdown is absent. The dialog face mirrors
+// the reference context panel (264px, split headline, no icon/divider).
+describe("OccupancyRing composition breakdown (#1837)", () => {
+  function openDialog() {
+    fireEvent.click(screen.getByRole("button", { name: "Context occupancy" }));
+    return screen.getByRole("dialog");
+  }
+
+  const tokenColors = [
+    "var(--occupancy-system)",
+    "var(--occupancy-tools)",
+    "var(--occupancy-messages)",
+  ];
+
+  const breakdown = {
+    system_tokens: 10_000,
+    tools_tokens: 20_000,
+    message_tokens: 70_000,
+  };
+
+  it("segments the bar by estimated share and renders three tilde rows", () => {
+    renderRing([
+      turnEntry({
+        occupancy: { tokens: 50_000, limit: 200_000, breakdown },
+      }),
+    ]);
+    const dialog = openDialog();
+    // Header percentage and used / limit scope stay exact (no tilde).
+    expect(within(dialog).getByText("Context used").textContent).not.toContain(
+      "~",
+    );
+    expect(within(dialog).getByText("25%").textContent).not.toContain("~");
+    expect(within(dialog).getByText("50K / 200K").textContent).not.toContain(
+      "~",
+    );
+    const bar = within(dialog).getByRole("progressbar");
+    // The segment row rides a wrapper sized and clipped at the exact
+    // percent; the segments split it by estimated share via flex grow.
+    const row = bar.firstElementChild as HTMLElement;
+    expect(row.style.width).toBe("25%");
+    expect(row.className).toContain("overflow-hidden");
+    const segments = Array.from(row.children) as HTMLElement[];
+    expect(segments).toHaveLength(3);
+    expect(segments.map((s) => s.style.flexGrow)).toEqual([
+      "10000",
+      "20000",
+      "70000",
+    ]);
+    expect(segments.map((s) => s.style.backgroundColor)).toEqual(tokenColors);
+    // Every segment carries the 2px floor.
+    for (const segment of segments) {
+      expect(segment.style.minWidth).toBe("2px");
+    }
+    // Three rows, each with a same-source swatch and a `~` estimate.
+    const terms = within(dialog).getAllByRole("term");
+    expect(terms.map((term) => term.textContent)).toEqual([
+      "System prompt",
+      "Tool definitions",
+      "Messages",
+    ]);
+    expect(
+      terms.map((term) => term.querySelector("span")?.style.backgroundColor),
+    ).toEqual(tokenColors);
+    expect(within(dialog).getByText("~10K")).toBeInTheDocument();
+    expect(within(dialog).getByText("~20K")).toBeInTheDocument();
+    expect(within(dialog).getByText("~70K")).toBeInTheDocument();
+  });
+
+  it("filters zero-token buckets and never paints a fake fill at 0%", () => {
+    const first = renderRing([
+      turnEntry({
+        occupancy: {
+          tokens: 50_000,
+          limit: 200_000,
+          breakdown: {
+            system_tokens: 0,
+            tools_tokens: 10_000,
+            message_tokens: 20_000,
+          },
+        },
+      }),
+    ]);
+    let dialog = openDialog();
+    const row = within(dialog).getByRole("progressbar")
+      .firstElementChild as HTMLElement;
+    const segments = Array.from(row.children) as HTMLElement[];
+    expect(segments).toHaveLength(2);
+    expect(segments[0].style.backgroundColor).toBe(tokenColors[1]);
+    first.unmount();
+
+    renderRing([
+      turnEntry({
+        occupancy: {
+          tokens: 0,
+          limit: 200_000,
+          breakdown: { system_tokens: 0, tools_tokens: 0, message_tokens: 0 },
+        },
+      }),
+    ]);
+    dialog = openDialog();
+    // No segment is drawn when there is nothing to fill.
+    expect(within(dialog).getByRole("progressbar").children).toHaveLength(0);
+    // The three rows still read ~0 (honest zero estimate, not a hidden row).
+    expect(within(dialog).getAllByRole("term")).toHaveLength(3);
+    expect(within(dialog).getAllByText("~0")).toHaveLength(3);
+  });
+
+  it("falls back to one floorless gray segment when breakdown is absent", () => {
+    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    const dialog = openDialog();
+    const segments = Array.from(
+      within(dialog).getByRole("progressbar").children,
+    ) as HTMLElement[];
+    expect(segments).toHaveLength(1);
+    expect(segments[0].style.width).toBe("25%");
+    expect(segments[0].style.backgroundColor).toBe(tokenColors[0]);
+    // The fallback rides the exact percent with no floor: a sliver stays a
+    // sliver, never a painted 2px minimum (#1837).
+    expect(segments[0].style.minWidth).toBe("");
+    expect(within(dialog).queryByRole("term")).toBeNull();
+  });
+
+  it("clips the tiny-percentage regime to the exact percent", () => {
+    // 200 / 200K = a 0.1 percent context: unclipped, the three floors and
+    // the gaps would paint roughly 8px -- about 3 percent of the track --
+    // against a header that reads 0 percent. The wrapper bounds them.
+    const first = renderRing([
+      turnEntry({
+        occupancy: {
+          tokens: 200,
+          limit: 200_000,
+          breakdown: {
+            system_tokens: 100,
+            tools_tokens: 0,
+            message_tokens: 100,
+          },
+        },
+      }),
+    ]);
+    let dialog = openDialog();
+    const row = within(dialog).getByRole("progressbar")
+      .firstElementChild as HTMLElement;
+    expect(row.style.width).toBe(`${percentRatio(200, 200_000)}%`);
+    expect(row.className).toContain("overflow-hidden");
+    // The floors still ride the segments inside the clip (the zero-token
+    // tools bucket is dropped rather than floored into a sliver).
+    const segments = Array.from(row.children) as HTMLElement[];
+    expect(segments).toHaveLength(2);
+    for (const segment of segments) {
+      expect(segment.style.minWidth).toBe("2px");
+    }
+    first.unmount();
+
+    renderRing([turnEntry({ occupancy: { tokens: 200, limit: 200_000 } })]);
+    dialog = openDialog();
+    const fallback = within(dialog).getByRole("progressbar")
+      .firstElementChild as HTMLElement;
+    expect(fallback.style.width).toBe(`${percentRatio(200, 200_000)}%`);
+    expect(fallback.style.minWidth).toBe("");
   });
 });

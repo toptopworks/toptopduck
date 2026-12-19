@@ -1257,6 +1257,7 @@ mod tests {
         let mut snapshot = crate::model::OccupancySnapshot {
             tokens: 1,
             limit: None,
+            breakdown: None,
         };
         crate::provider::context_window::stamp(&mut snapshot, Some("zz-fixture-model"));
         assert_eq!(snapshot.limit, Some(123_456));

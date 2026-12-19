@@ -909,6 +909,7 @@ mod tests {
             occupancy: Some(crate::model::OccupancySnapshot {
                 tokens: 100,
                 limit: Some(200_000),
+                breakdown: None,
             }),
         };
         let v = serde_json::to_value(&phase).expect("serialize");

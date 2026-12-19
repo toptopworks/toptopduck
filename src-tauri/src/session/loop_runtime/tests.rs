@@ -2235,6 +2235,12 @@ fn driver_panic_after_a_folded_call_lands_transient_cleanly() {
         "the driver panic lands the honest Transient, not a crash: {:?}",
         outcome.termination
     );
+    // The replacement fold never folds a round-trip, so occupancy stays
+    // fail-closed absent -- no reading, never a stamped stale one (#1837).
+    assert!(
+        outcome.occupancy.is_none(),
+        "the panic path must not surface an occupancy reading"
+    );
 }
 
 /// The no-progress watchdog's kill (ADR-0115): a generation that goes
@@ -4094,6 +4100,39 @@ fn timing_stats_ride_the_runtime_outcome_with_an_injected_clock() {
     assert_eq!(outcome.termination, Termination::Text("done".into()));
     let stats = outcome.stats.expect("the closed step produced stats");
     assert_eq!(stats.steps, 1);
+}
+
+/// #1837: the built-in loop stamps the assembled request's heuristic
+/// composition onto the settled occupancy AND the live boundary snapshot.
+#[test]
+fn occupancy_breakdown_rides_the_runtime_outcome_and_live_snapshot() {
+    let mut h = Harness::new();
+    let model = MockCompletionModel::from_stream_turns([usage_turn(
+        "done",
+        Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            ..Usage::new()
+        },
+    )]);
+    let request = h.request("q");
+    let expected = crate::model::estimate::breakdown(&request);
+    let outcome = h.run(&request, mock_runtime(model), Arc::new(CancelToken::new()));
+    assert_eq!(outcome.termination, Termination::Text("done".into()));
+    let occupancy = outcome
+        .occupancy
+        .expect("a usage-bearing round-trip latches occupancy");
+    assert_eq!(occupancy.breakdown, Some(expected));
+    let phases = h.phases.lock().unwrap().clone();
+    let live = phases.iter().find_map(|phase| match phase {
+        TurnPhase::StatsSnapshot { occupancy, .. } => Some(*occupancy),
+        _ => None,
+    });
+    assert_eq!(
+        live.flatten().and_then(|snapshot| snapshot.breakdown),
+        Some(expected),
+        "the live boundary snapshot carries the same composition"
+    );
 }
 
 /// ADR-0164 Decision 2: a max-tokens (Length-stop) round-trip is a closed
