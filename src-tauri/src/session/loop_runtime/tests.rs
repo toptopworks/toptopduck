@@ -4135,6 +4135,166 @@ fn occupancy_breakdown_rides_the_runtime_outcome_and_live_snapshot() {
     );
 }
 
+/// #1847: the breakdown samples the LAST request the loop dispatches, not
+/// the turn-opening one -- each later round-trip's request carries the
+/// earlier rounds' assistant messages and tool results, so the messages
+/// bucket grows past the turn-opening estimate while system and tools hold.
+/// The live boundary snapshots read the same slot, so the settle and the
+/// last live snapshot agree.
+#[test]
+fn occupancy_breakdown_samples_the_last_dispatched_request() {
+    fn batch_turn_with_usage(
+        thinking: &str,
+        prose: Option<&str>,
+        calls: &[(&str, &str, JsonValue)],
+        usage: Usage,
+    ) -> Vec<MockStreamEvent> {
+        let mut events = batch_turn(thinking, prose, calls);
+        events.pop(); // the zero-usage terminal record
+        events.push(MockStreamEvent::FinalResponse(StreamFinal::new(
+            "mock", usage,
+        )));
+        events
+    }
+
+    let mut h = Harness::new();
+    h.seed_result_1();
+    let model = MockCompletionModel::from_stream_turns([
+        batch_turn_with_usage(
+            "count first",
+            Some("Looking."),
+            &[(
+                "tu_1",
+                "explore",
+                json!({"sql": "SELECT count(*) FROM result_1"}),
+            )],
+            Usage {
+                input_tokens: 80,
+                output_tokens: 10,
+                ..Usage::new()
+            },
+        ),
+        batch_turn_with_usage(
+            "then sum",
+            None,
+            &[(
+                "tu_2",
+                "explore",
+                json!({"sql": "SELECT sum(id) FROM result_1"}),
+            )],
+            Usage {
+                input_tokens: 95,
+                output_tokens: 10,
+                ..Usage::new()
+            },
+        ),
+        usage_turn(
+            "There are 2 rows.",
+            Usage {
+                input_tokens: 110,
+                output_tokens: 20,
+                ..Usage::new()
+            },
+        ),
+    ]);
+    let request = h.request("how many rows?");
+    let opening = crate::model::estimate::breakdown(&request);
+    let outcome = h.run(&request, mock_runtime(model), Arc::new(CancelToken::new()));
+    assert_eq!(
+        outcome.termination,
+        Termination::Text("There are 2 rows.".into())
+    );
+    let breakdown = outcome
+        .occupancy
+        .expect("a usage-bearing round-trip latches occupancy")
+        .breakdown
+        .expect("the dispatched request stamped a composition");
+    assert_eq!(breakdown.system_tokens, opening.system_tokens);
+    assert_eq!(breakdown.tools_tokens, opening.tools_tokens);
+    assert!(
+        breakdown.message_tokens > opening.message_tokens,
+        "the later round-trip's request carries the accumulated messages: \
+         got {breakdown:?} vs opening {opening:?}"
+    );
+    let phases = h.phases.lock().unwrap().clone();
+    let live: Vec<_> = phases
+        .iter()
+        .filter_map(|phase| match phase {
+            TurnPhase::StatsSnapshot { occupancy, .. } => *occupancy,
+            _ => None,
+        })
+        .collect();
+    let first = live
+        .first()
+        .and_then(|snapshot| snapshot.breakdown)
+        .expect("the first live snapshot carries the opening composition");
+    assert_eq!(
+        first.message_tokens, opening.message_tokens,
+        "the first round-trip's live snapshot samples its own request"
+    );
+    let last = live
+        .last()
+        .and_then(|snapshot| snapshot.breakdown)
+        .expect("the last live snapshot carries the final composition");
+    assert_eq!(
+        last, breakdown,
+        "the settled reading and the last live snapshot share the slot"
+    );
+}
+
+/// #1847: a sub-agent request never overwrites the main turn's composition
+/// sample -- delegations run on the unprobed model handle, so the settled
+/// breakdown keeps the main request's system and tools (the sub-agent's own
+/// preamble and filtered tool face never leak in).
+#[test]
+fn subagent_requests_do_not_overwrite_the_main_breakdown() {
+    let mut h = Harness::new();
+    h.seed_result_1();
+    h.delegations = vec![analyst_spec()];
+    let model = MockCompletionModel::from_stream_turns([
+        batch_turn(
+            "delegate",
+            None,
+            &[("tu_d1", "analyst", json!({"prompt": "look"}))],
+        ),
+        text_turn("sub report"),
+        usage_turn(
+            "main done",
+            Usage {
+                input_tokens: 120,
+                output_tokens: 10,
+                ..Usage::new()
+            },
+        ),
+    ]);
+    let request = delegation_request(&h, "delegate");
+    let opening = crate::model::estimate::breakdown(&request);
+    let outcome = h.run(&request, mock_runtime(model), Arc::new(CancelToken::new()));
+    assert_eq!(outcome.termination, Termination::Text("main done".into()));
+    let breakdown = outcome
+        .occupancy
+        .expect("a usage-bearing round-trip latches occupancy")
+        .breakdown
+        .expect("the dispatched request stamped a composition");
+    assert_eq!(
+        breakdown.system_tokens, opening.system_tokens,
+        "the sub-agent preamble must not overwrite the main system bucket"
+    );
+    assert_eq!(
+        breakdown.tools_tokens, opening.tools_tokens,
+        "the sub-agent tool face must not overwrite the main tools bucket"
+    );
+    // The settle rides the main chain's continuation request (its messages
+    // carry the delegation call, the sub-agent's report, and the tool
+    // result), so the bucket grows past the turn-opening estimate -- an
+    // equality assertion here would fail the correct implementation.
+    assert!(
+        breakdown.message_tokens > opening.message_tokens,
+        "the settle samples the main chain's continuation request, not the \
+         turn-opening one: got {breakdown:?} vs opening {opening:?}"
+    );
+}
+
 /// ADR-0164 Decision 2: a max-tokens (Length-stop) round-trip is a closed
 /// round-trip and lands one `TurnStats` step like any other completion.
 #[test]

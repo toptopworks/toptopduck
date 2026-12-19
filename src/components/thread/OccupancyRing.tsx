@@ -40,8 +40,11 @@ const DANGER_THRESHOLD = 0.9;
 /** The ring's SVG geometry (16px viewBox, r=6, 2px stroke). */
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-/** The smallest visible width a non-zero composition segment gets (#1837). */
-const MIN_SEGMENT_WIDTH = "2px";
+/** The smallest visible width a non-zero composition segment gets (#1837):
+ * 2px, capped at 10% of the segment row. On a low-percentage bar the
+ * percent cap keeps the floors from swamping the proportional split and
+ * clipping the trailing bucket out of the row. */
+const MIN_SEGMENT_WIDTH = "min(2px, 10%)";
 /** Marker the localized heading is split on so the reading keeps its own
  * tone while each locale still owns the word order. */
 const READING_SLOT = "\u0000";
@@ -274,7 +277,7 @@ export function OccupancyRing({
         >
           {segmentBuckets != null
             ? exactPct > 0 && (
-            // The row clips at the exact percent: the 2px floors and the
+            // The row clips at the exact percent: the capped floors and the
             // 1px gaps can never paint past the exact length, so a tiny
             // percentage stays a near-invisible sliver beside its floored
             // header (#1837).

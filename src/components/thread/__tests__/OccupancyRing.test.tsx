@@ -283,9 +283,10 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
       "70000",
     ]);
     expect(segments.map((s) => s.style.backgroundColor)).toEqual(tokenColors);
-    // Every segment carries the 2px floor.
+    // Every segment carries the floor, capped at 10% of the row so a
+    // low-percentage bar's floors cannot swamp the split.
     for (const segment of segments) {
-      expect(segment.style.minWidth).toBe("2px");
+      expect(segment.style.minWidth).toBe("min(2px, 10%)");
     }
     // Three rows, each with a same-source swatch and a `~` estimate.
     const terms = within(dialog).getAllByRole("term");
@@ -378,12 +379,12 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
       .firstElementChild as HTMLElement;
     expect(row.style.width).toBe(`${percentRatio(200, 200_000)}%`);
     expect(row.className).toContain("overflow-hidden");
-    // The floors still ride the segments inside the clip (the zero-token
+    // The capped floors ride the segments inside the clip (the zero-token
     // tools bucket is dropped rather than floored into a sliver).
     const segments = Array.from(row.children) as HTMLElement[];
     expect(segments).toHaveLength(2);
     for (const segment of segments) {
-      expect(segment.style.minWidth).toBe("2px");
+      expect(segment.style.minWidth).toBe("min(2px, 10%)");
     }
     first.unmount();
 
