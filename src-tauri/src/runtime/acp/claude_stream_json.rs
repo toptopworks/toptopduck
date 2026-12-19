@@ -63,6 +63,7 @@ use crate::provider::tool_calling::ToolUse;
 use crate::runtime::acp::adapter::AdapterSpec;
 use crate::runtime::acp::turn_io::{build_model_flags, flatten_prompt};
 use crate::runtime::acp::wire::McpServer;
+use crate::util::{monotonic_clock, ClockFn};
 
 use super::engine::{RoundTracker, RowEnd, UNOBSERVED_EXCERPT};
 
@@ -466,6 +467,7 @@ pub(super) fn run_claude_stream_json(
                 None,
                 None,
                 None,
+                None,
             )
         }
     };
@@ -489,6 +491,7 @@ pub(super) fn run_claude_stream_json(
                     None,
                     None,
                     None,
+                    None,
                 )
             }
             (super::process::StdinWriteOutcome::Cancelled, _) => {
@@ -497,6 +500,7 @@ pub(super) fn run_claude_stream_json(
                 return outcome(
                     ProgressClock::cancel_landing(clock.as_ref()),
                     Vec::new(),
+                    None,
                     None,
                     None,
                     None,
@@ -534,7 +538,14 @@ pub(super) fn run_claude_stream_json(
         usage: crate::model::TokenUsage::default(),
         result_usage: None,
         last_roundtrip_usage: None,
+        clock: monotonic_clock(),
+        round_start_ms: None,
+        first_token_ms: None,
+        stats: crate::model::TurnStats::default(),
     };
+    // ADR-0164 Decision 2: the first round-trip's request is in flight --
+    // arm the round clock before the frame pump starts.
+    pump.arm_round();
 
     let mut termination: Option<Termination>;
     // Windowed auto-continuation (ADR-0128): the CLI's self-reported budget
@@ -640,6 +651,10 @@ pub(super) fn run_claude_stream_json(
     // termination (issues #612/#628).
     pump.finalize_pending(&mut on_phase);
     pump.tracker.freeze_trailing_thinking(&mut on_phase);
+    // ADR-0164 Decision 2: a round-trip still open when the stream ends
+    // (cancel / failure) counts as a closed step; a first token that
+    // streamed still counts toward TTFT, with no model time / decode speed.
+    pump.finish_open_round();
 
     super::process::kill_and_reap(&mut child);
 
@@ -655,6 +670,7 @@ pub(super) fn run_claude_stream_json(
     // `settle_rounds` both consume out of the pump.
     let usage = pump.settle_usage();
     let occupancy = pump.occupancy();
+    let stats = pump.settle_stats();
     let discovered = pump.current_model.map(|model| {
         let mut d = crate::contracts::loop_contract::DiscoveredRuntime::empty();
         d.current_model = Some(model);
@@ -670,7 +686,7 @@ pub(super) fn run_claude_stream_json(
         other => other,
     };
     let rounds = pump.tracker.settle_rounds(&term);
-    outcome(term, rounds, discovered, usage, occupancy)
+    outcome(term, rounds, discovered, usage, occupancy, stats)
 }
 
 /// A `tool_use` awaiting its `tool_result` (live-phase bookkeeping). Carries
@@ -690,6 +706,10 @@ struct PendingClaudeCall {
     /// row's live phases itself, so every fold-side emission is suppressed
     /// (the fold still lands -- the settle merge's anchor).
     gateway: bool,
+    /// When the `tool_use` frame arrived (ADR-0164 Decision 2 tool timing,
+    /// post-gate on this channel -- the gateway's approval gate runs before
+    /// the echo reaches the stream).
+    started_ms: u64,
 }
 
 /// Write one stream-json `user` message frame to the child's stdin
@@ -771,9 +791,100 @@ struct ClaudePump {
     /// earned. `None` until the first report (fail-closed, no zero
     /// reading).
     last_roundtrip_usage: Option<crate::model::TokenUsage>,
+    /// The injectable monotonic clock behind the per-turn timing stats
+    /// (ADR-0164 Decision 2).
+    clock: ClockFn,
+    /// The active round-trip's armed start (the turn start / after each tool
+    /// result arms the next model call).
+    round_start_ms: Option<u64>,
+    /// The active round-trip's first token, once observed.
+    first_token_ms: Option<u64>,
+    /// The turn's accumulated timing facts (ADR-0164 Decision 7).
+    stats: crate::model::TurnStats,
 }
 
 impl ClaudePump {
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// Arm the next round-trip's start (ADR-0164 Decision 2): the turn's
+    /// first request is already in flight when the pump starts; each batch's
+    /// tool result arms the next model call.
+    fn arm_round(&mut self) {
+        self.round_start_ms = Some(self.now());
+        self.first_token_ms = None;
+    }
+
+    /// Note the active round-trip's first non-empty token (idempotent).
+    fn note_first_token(&mut self) {
+        if self.round_start_ms.is_some() && self.first_token_ms.is_none() {
+            self.first_token_ms = Some(self.now());
+        }
+    }
+
+    /// Close a round-trip still open at turn end (cancel / failure): it
+    /// counts as a closed step but carries no model time; a first token that
+    /// streamed still counts toward TTFT (ADR-0164 Decision 2).
+    fn finish_open_round(&mut self) {
+        if let Some(start) = self.round_start_ms.take() {
+            self.stats.steps = self.stats.steps.saturating_add(1);
+            if let Some(first) = self.first_token_ms.take() {
+                self.stats.ttft_ms = self
+                    .stats
+                    .ttft_ms
+                    .saturating_add(first.saturating_sub(start));
+                self.stats.ttft_steps = self.stats.ttft_steps.saturating_add(1);
+            }
+        }
+    }
+
+    /// Close the active round-trip at its assistant frame (usage report):
+    /// one step, model time start -> frame, TTFT and decode speed when a
+    /// first token was seen.
+    fn close_step(&mut self, usage: &crate::model::TokenUsage) {
+        let now = self.now();
+        if let Some(start) = self.round_start_ms.take() {
+            self.stats.steps = self.stats.steps.saturating_add(1);
+            self.stats.llm_ms = self.stats.llm_ms.saturating_add(now.saturating_sub(start));
+            if let Some(first) = self.first_token_ms.take() {
+                self.stats.ttft_ms = self
+                    .stats
+                    .ttft_ms
+                    .saturating_add(first.saturating_sub(start));
+                self.stats.ttft_steps = self.stats.ttft_steps.saturating_add(1);
+                self.stats.decode_ms = self
+                    .stats
+                    .decode_ms
+                    .saturating_add(now.saturating_sub(first));
+                self.stats.decode_tokens =
+                    self.stats.decode_tokens.saturating_add(usage.output_tokens);
+            }
+        }
+    }
+
+    /// The boundary snapshot phase (ADR-0164 Decision 7): the accumulated
+    /// stats + the current turn usage + the occupancy latch.
+    fn snapshot_phase(&self) -> TurnPhase {
+        let usage = if self.usage.is_zero() {
+            self.result_usage
+        } else {
+            Some(self.usage)
+        };
+        TurnPhase::StatsSnapshot {
+            stats: self.stats,
+            usage,
+            occupancy: self.occupancy(),
+        }
+    }
+
+    /// The turn's persisted stats: `None` when no assistant frame reported
+    /// one (no closed step evidence -- honest omission, never a fabricated
+    /// zero).
+    fn settle_stats(&self) -> Option<crate::model::TurnStats> {
+        (self.stats.steps > 0).then_some(self.stats)
+    }
+
     /// Open the next continuation window (ADR-0128). Every window
     /// boundary must reset the dedupe guard: a boundary can cut
     /// mid-message (deltas streamed, the complete frame never came), and
@@ -784,6 +895,8 @@ impl ClaudePump {
         self.streamed_text.clear();
         self.streamed_thinking = false;
         self.streamed_thinking_text.clear();
+        // ADR-0164 Decision 2: the continuation request is about to start.
+        self.arm_round();
     }
 
     /// The turn's usage (ADR-0129, issue #1270): the assistant frames'
@@ -836,6 +949,9 @@ impl ClaudePump {
                 None
             }
             ClaudeEvent::ThinkingBlock { text } => {
+                if !text.is_empty() {
+                    self.note_first_token();
+                }
                 // A delta-covered block skips (issue #1658's #561 twin):
                 // with partial messages enabled the CLI emits both the
                 // thinking deltas AND the complete frame's block for one
@@ -862,6 +978,9 @@ impl ClaudePump {
             // for one message, so the streamed flag deduplicates a complete
             // frame that trails its deltas (issue #561).
             ClaudeEvent::StreamDelta { text } => {
+                if !text.is_empty() {
+                    self.note_first_token();
+                }
                 self.streamed_prose = true;
                 self.streamed_text.push_str(&text);
                 self.tracker.push_prose(&text, on_phase);
@@ -871,12 +990,18 @@ impl ClaudePump {
                 // Issue #1658: the thinking twin of StreamDelta -- latch the
                 // dedupe guard, mirror the accumulation, fire the live
                 // ThinkingDelta.
+                if !text.is_empty() {
+                    self.note_first_token();
+                }
                 self.streamed_thinking = true;
                 self.streamed_thinking_text.push_str(&text);
                 self.tracker.push_thought_delta(&text, on_phase);
                 None
             }
             ClaudeEvent::AssistantText { text } => {
+                if !text.is_empty() {
+                    self.note_first_token();
+                }
                 let streamed = std::mem::take(&mut self.streamed_prose);
                 let deltas = std::mem::take(&mut self.streamed_text);
                 if !streamed {
@@ -892,6 +1017,8 @@ impl ClaudePump {
                 None
             }
             ClaudeEvent::ToolUse { id, name, input } => {
+                self.note_first_token();
+                let started_ms = self.now();
                 // The batch boundary: the round's thinking freeze fires once,
                 // before this call's Started event (the prose already
                 // streamed as its TextDeltas, ADR-0126).
@@ -931,6 +1058,7 @@ impl ClaudePump {
                     summary,
                     summary_detail,
                     gateway: gateway_bare.is_some(),
+                    started_ms,
                 });
                 None
             }
@@ -939,12 +1067,23 @@ impl ClaudePump {
                 // dropped -- the trace stays consistent with the starts seen.
                 if let Some(pos) = self.pending.iter().position(|p| p.tool_use_id == id) {
                     let row = self.pending.remove(pos);
+                    let now = self.now();
+                    self.stats.tool_ms = self
+                        .stats
+                        .tool_ms
+                        .saturating_add(now.saturating_sub(row.started_ms));
                     let end = if success {
                         RowEnd::Completed
                     } else {
                         RowEnd::Failed
                     };
                     self.finalize_row(row, end, on_phase);
+                    // ADR-0164 Decision 2: the next model call starts now.
+                    // The tool result itself emits no snapshot on this
+                    // channel (its live face belongs to the gateway serve);
+                    // the accumulated tool_ms rides the next assistant-frame
+                    // usage snapshot.
+                    self.arm_round();
                 }
                 None
             }
@@ -959,6 +1098,11 @@ impl ClaudePump {
                     // earned (the same already-reported rule the usage sum
                     // applies).
                     self.last_roundtrip_usage = Some(usage);
+                    // ADR-0164 Decision 2/7: each assistant frame's usage
+                    // closes one round-trip -- accumulate the timing and
+                    // emit the boundary snapshot.
+                    self.close_step(&usage);
+                    on_phase(self.snapshot_phase());
                 }
                 None
             }
@@ -1058,6 +1202,7 @@ fn outcome(
     discovered: Option<crate::contracts::loop_contract::DiscoveredRuntime>,
     usage: Option<crate::model::TurnUsage>,
     occupancy: Option<crate::model::OccupancySnapshot>,
+    stats: Option<crate::model::TurnStats>,
 ) -> LoopOutcome {
     LoopOutcome {
         termination,
@@ -1079,6 +1224,9 @@ fn outcome(
         // terminal turn-total only as the fallback. The BILLING channel is
         // untouched: usage stays the frames' sum (ADR-0129).
         occupancy,
+        // ADR-0164 Decision 7: per-assistant-frame timing facts (steps +
+        // llm/ttft/decode/tool), as measurable on this stream.
+        stats,
     }
 }
 
@@ -1750,6 +1898,10 @@ mod tests {
             usage: crate::model::TokenUsage::default(),
             result_usage: None,
             last_roundtrip_usage: None,
+            clock: monotonic_clock(),
+            round_start_ms: None,
+            first_token_ms: None,
+            stats: crate::model::TurnStats::default(),
         }
     }
 
@@ -2556,5 +2708,209 @@ mod tests {
             rounds[0].calls[0].result_excerpt, UNOBSERVED_EXCERPT,
             "a drained row carries the unobserved marker"
         );
+    }
+
+    // --- timing stats (ADR-0164 Decision 2/7) ------------------------------------
+
+    fn fake_clock_pump() -> (ClaudePump, Arc<std::sync::atomic::AtomicU64>) {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = Arc::clone(&now);
+        let mut pump = pump_with_bridge();
+        pump.clock = Arc::new(move || reader.load(std::sync::atomic::Ordering::SeqCst));
+        (pump, now)
+    }
+
+    fn set_ms(clock: &std::sync::atomic::AtomicU64, ms: u64) {
+        clock.store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// ADR-0164 Decision 2/7: an assistant frame's usage closes one step
+    /// (start -> frame = llm, first delta = ttft, frame - first delta =
+    /// decode); a tool_use -> tool_result span accumulates tool_ms; each
+    /// boundary emits a whole-value StatsSnapshot.
+    #[test]
+    fn pump_measures_steps_llm_ttft_decode_and_tool_time() {
+        use crate::model::{TokenUsage, TurnPhase};
+        let (mut pump, clock) = fake_clock_pump();
+        let mut phases = Vec::new();
+        set_ms(&clock, 100);
+        pump.arm_round();
+        set_ms(&clock, 120);
+        pump.fold(
+            ClaudeEvent::StreamDelta {
+                text: "hello".into(),
+            },
+            &mut |p| phases.push(p),
+        );
+        set_ms(&clock, 160);
+        pump.fold(
+            ClaudeEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 100,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    output_tokens: 50,
+                    reasoning_tokens: None,
+                },
+                terminal: false,
+            },
+            &mut |p| phases.push(p),
+        );
+        assert_eq!(
+            pump.settle_stats(),
+            Some(crate::model::TurnStats {
+                steps: 1,
+                llm_ms: 60,
+                tool_ms: 0,
+                ttft_ms: 20,
+                ttft_steps: 1,
+                decode_ms: 40,
+                decode_tokens: 50,
+            })
+        );
+        let snapshot = phases
+            .iter()
+            .rev()
+            .find_map(|p| match p {
+                TurnPhase::StatsSnapshot {
+                    stats,
+                    usage,
+                    occupancy,
+                } => Some((*stats, *usage, *occupancy)),
+                _ => None,
+            })
+            .expect("the assistant frame emitted the boundary snapshot");
+        assert_eq!(snapshot.0.steps, 1);
+        assert_eq!(snapshot.1.map(|u| u.output_tokens), Some(50));
+        assert_eq!(snapshot.2.map(|o| o.tokens), Some(100));
+
+        // The tool_use -> tool_result span lands on the next boundary.
+        set_ms(&clock, 200);
+        pump.fold(
+            ClaudeEvent::ToolUse {
+                id: "toolu_1".into(),
+                name: "Bash".into(),
+                input: json!({}),
+            },
+            &mut |p| phases.push(p),
+        );
+        set_ms(&clock, 235);
+        pump.fold(
+            ClaudeEvent::ToolResult {
+                id: "toolu_1".into(),
+                success: true,
+            },
+            &mut |p| phases.push(p),
+        );
+        assert_eq!(
+            pump.settle_stats().map(|s| (s.steps, s.tool_ms)),
+            Some((1, 35))
+        );
+        // The next assistant frame's usage snapshot carries the accumulated
+        // tool time (the tool result itself emits no snapshot on this
+        // channel -- the gateway serve owns its live face).
+        set_ms(&clock, 260);
+        pump.fold(
+            ClaudeEvent::StreamDelta {
+                text: "next".into(),
+            },
+            &mut |p| phases.push(p),
+        );
+        set_ms(&clock, 290);
+        pump.fold(
+            ClaudeEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    output_tokens: 5,
+                    reasoning_tokens: None,
+                },
+                terminal: false,
+            },
+            &mut |p| phases.push(p),
+        );
+        let after_tool = phases
+            .iter()
+            .rev()
+            .find_map(|p| match p {
+                TurnPhase::StatsSnapshot { stats, .. } => Some(stats.tool_ms),
+                _ => None,
+            })
+            .expect("the second assistant frame emitted a snapshot");
+        assert_eq!(after_tool, 35);
+        assert_eq!(
+            pump.settle_stats().map(|s| (s.steps, s.tool_ms)),
+            Some((2, 35))
+        );
+    }
+
+    /// ADR-0164 Decision 2: a round-trip cut by a cancel/failure after its
+    /// first token still counts as a closed step and keeps its TTFT; with no
+    /// assistant-frame usage it contributes no model time or decode speed.
+    #[test]
+    fn pump_finish_open_round_counts_a_cancelled_step_with_ttft() {
+        let (mut pump, clock) = fake_clock_pump();
+        set_ms(&clock, 50);
+        pump.arm_round();
+        set_ms(&clock, 65);
+        pump.fold(
+            ClaudeEvent::StreamDelta {
+                text: "partial".into(),
+            },
+            &mut |_| {},
+        );
+        set_ms(&clock, 200);
+        pump.finish_open_round();
+        assert_eq!(
+            pump.settle_stats(),
+            Some(crate::model::TurnStats {
+                steps: 1,
+                llm_ms: 0,
+                tool_ms: 0,
+                ttft_ms: 15,
+                ttft_steps: 1,
+                decode_ms: 0,
+                decode_tokens: 0,
+            })
+        );
+        // A pre-token cut still closes a step (no TTFT evidence).
+        let (mut pump, clock) = fake_clock_pump();
+        set_ms(&clock, 10);
+        pump.arm_round();
+        set_ms(&clock, 90);
+        pump.finish_open_round();
+        assert_eq!(
+            pump.settle_stats(),
+            Some(crate::model::TurnStats {
+                steps: 1,
+                ..crate::model::TurnStats::default()
+            })
+        );
+    }
+
+    /// ADR-0164 Decision 8: no assistant-frame usage means no closed-step
+    /// evidence -- stats stay `None`, never a fabricated zero.
+    #[test]
+    fn pump_without_assistant_usage_records_no_stats() {
+        let (mut pump, clock) = fake_clock_pump();
+        set_ms(&clock, 10);
+        pump.arm_round();
+        set_ms(&clock, 20);
+        pump.fold(
+            ClaudeEvent::StreamDelta {
+                text: "only text".into(),
+            },
+            &mut |_| {},
+        );
+        pump.fold(
+            ClaudeEvent::Result {
+                subtype: "success".into(),
+                is_error: false,
+                text: "only text".into(),
+            },
+            &mut |_| {},
+        );
+        assert_eq!(pump.settle_stats(), None);
     }
 }

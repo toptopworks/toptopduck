@@ -8,7 +8,11 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import { deriveSessionUsage, useSessionStats } from "../useSessionStats";
+import {
+  deriveSessionStats,
+  deriveSessionUsage,
+  useSessionStats,
+} from "../useSessionStats";
 import { conversation } from "../../api";
 import { sessionKeys } from "../queryKeys";
 import type { ThreadEntry, TokenUsage, TurnRecord } from "../../types/thread";
@@ -184,6 +188,153 @@ describe("useSessionStats shell subscription (ADR-0164)", () => {
       ]);
     });
     await waitFor(() => expect(result.current.usage?.total).toBe(3000));
+    expect(vi.mocked(conversation)).not.toHaveBeenCalled();
+  });
+});
+
+describe("deriveSessionStats (ADR-0164 Decision 2/7)", () => {
+  const stats = (
+    over: Partial<import("../../types/thread").TurnStats> = {},
+  ) => ({
+    steps: 2,
+    llm_ms: 1000,
+    tool_ms: 200,
+    ttft_ms: 300,
+    ttft_steps: 2,
+    decode_ms: 500,
+    decode_tokens: 100,
+    ...over,
+  });
+
+  it("sums stats-bearing turns and ignores pre-field turns", () => {
+    const result = deriveSessionStats([
+      turnEntry({ stats: stats() }),
+      turnEntry(),
+      turnEntry({
+        stats: stats({
+          steps: 1,
+          llm_ms: 500,
+          tool_ms: 0,
+          ttft_ms: 100,
+          ttft_steps: 1,
+          decode_ms: 200,
+          decode_tokens: 40,
+        }),
+      }),
+    ]);
+    expect(result).toEqual({
+      turns: 2,
+      steps: 3,
+      llmMs: 1500,
+      toolMs: 200,
+      ttftMs: 400,
+      ttftSteps: 3,
+      decodeMs: 700,
+      decodeTokens: 140,
+    });
+  });
+
+  it("hides for old sessions / zero-step evidence", () => {
+    expect(deriveSessionStats(null)).toBeNull();
+    expect(deriveSessionStats([])).toBeNull();
+    expect(deriveSessionStats([turnEntry()])).toBeNull();
+    expect(deriveSessionStats([turnEntry({ stats: stats({ steps: 0 }) })])).toBeNull();
+  });
+
+  it("overlays the live snapshot on top of the settled sum", () => {
+    const result = deriveSessionStats([turnEntry({ stats: stats() })], {
+      stats: stats({ steps: 1, llm_ms: 700, tool_ms: 30, ttft_ms: 50, ttft_steps: 1, decode_ms: 300, decode_tokens: 60 }),
+    });
+    expect(result).toEqual({
+      turns: 2,
+      steps: 3,
+      llmMs: 1700,
+      toolMs: 230,
+      ttftMs: 350,
+      ttftSteps: 3,
+      decodeMs: 800,
+      decodeTokens: 160,
+    });
+  });
+
+  it("returns the live turn alone when no settled stats exist yet", () => {
+    const result = deriveSessionStats([], {
+      stats: stats({ steps: 1, llm_ms: 400, tool_ms: 0, ttft_ms: 20, ttft_steps: 1, decode_ms: 100, decode_tokens: 10 }),
+    });
+    expect(result?.turns).toBe(1);
+    expect(result?.steps).toBe(1);
+  });
+
+  it("ignores a live snapshot with no closed step", () => {
+    expect(
+      deriveSessionStats([], { stats: stats({ steps: 0 }) }),
+    ).toBeNull();
+  });
+});
+
+describe("deriveSessionUsage live overlay (ADR-0164 Decision 7)", () => {
+  it("adds the live turn's main-chain usage to the settled sum", () => {
+    const result = deriveSessionUsage([turnEntry({ usage: { total: usage() } })], usage({
+      input_tokens: 1000,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 500,
+    }));
+    expect(result?.input).toBe(2000);
+    expect(result?.output).toBe(1000);
+    expect(result?.total).toBe(3000);
+  });
+
+  it("shows a live-only reading when no settled usage exists yet", () => {
+    const result = deriveSessionUsage([], usage());
+    expect(result?.total).toBe(1500);
+    expect(result?.cacheRead).toBe(400);
+  });
+});
+
+describe("useSessionStats live snapshot subscription (ADR-0164 Decision 7)", () => {
+  it("overlays the liveStats cache leaf and falls back when cleared", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(sessionKeys.thread("sess-1"), [
+      turnEntry({ usage: { total: usage() } }),
+    ]);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useSessionStats("sess-1"), { wrapper });
+    expect(result.current.stats).toBeNull();
+    expect(result.current.liveOccupancy).toBeNull();
+    expect(result.current.usage?.total).toBe(1500);
+
+    const live = {
+      stats: {
+        steps: 1,
+        llm_ms: 800,
+        tool_ms: 0,
+        ttft_ms: 100,
+        ttft_steps: 1,
+        decode_ms: 300,
+        decode_tokens: 60,
+      },
+      usage: usage({ input_tokens: 1000, output_tokens: 500, cache_read_tokens: 0, cache_write_tokens: 0 }),
+      occupancy: { tokens: 90_000, limit: 200_000 },
+    };
+    act(() => {
+      queryClient.setQueryData(sessionKeys.liveStats("sess-1"), live);
+    });
+    await waitFor(() => expect(result.current.stats?.steps).toBe(1));
+    expect(result.current.stats?.turns).toBe(1);
+    expect(result.current.usage?.total).toBe(3000);
+    expect(result.current.liveOccupancy).toEqual({ tokens: 90_000, limit: 200_000 });
+
+    act(() => {
+      queryClient.setQueryData(sessionKeys.liveStats("sess-1"), null);
+    });
+    await waitFor(() => expect(result.current.stats).toBeNull());
+    expect(result.current.usage?.total).toBe(1500);
+    expect(result.current.liveOccupancy).toBeNull();
     expect(vi.mocked(conversation)).not.toHaveBeenCalled();
   });
 });

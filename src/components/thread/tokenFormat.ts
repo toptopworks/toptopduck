@@ -44,6 +44,29 @@ export function formatPercent(tokens: number, limit: number): string {
   return oneFlooredDecimal(Math.floor(percentRatio(tokens, limit) * 10) / 10);
 }
 
+/** Output speed (ADR-0164 Decision 2/7): `decode_tokens ÷ decode_ms` in
+ * tok/s, floored to one decimal stripped of a trailing zero. `null` when
+ * either side carries no evidence -- the caller omits the speed segment /
+ * dialog row rather than fabricating a zero. */
+export function formatTps(decodeTokens: number, decodeMs: number): string | null {
+  if (decodeTokens <= 0 || decodeMs <= 0) return null;
+  const tps = (decodeTokens * 1000) / decodeMs;
+  return oneFlooredDecimal(Math.floor(tps * 10) / 10);
+}
+
+/** A duration reading (ADR-0164 Decision 2/7 dialog rows): integer
+ * milliseconds under a second ("850 ms"), floored one-decimal seconds under
+ * a minute ("12.3 s"), then whole minutes + floored seconds ("1m 5s"). The
+ * floored truncation matches the shared number-format single throat. */
+export function formatDuration(ms: number): string {
+  const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  if (safe < 1000) return `${Math.floor(safe)} ms`;
+  if (safe < 60_000) return `${oneFlooredDecimal(Math.floor((safe / 1000) * 10) / 10)} s`;
+  const minutes = Math.floor(safe / 60_000);
+  const seconds = Math.floor((safe - minutes * 60_000) / 1000);
+  return `${minutes}m ${seconds}s`;
+}
+
 /** One floored decimal at the given scale: `floor(n / divisor) / 10`. */
 function scaled(n: number, divisor: number): string {
   return oneFlooredDecimal(Math.floor(n / divisor) / 10);

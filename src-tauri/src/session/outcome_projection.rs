@@ -171,6 +171,7 @@ mod tests {
             trace: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             discovered_runtime: None,
         };
         match turn_outcome_from_loop(outcome, None, BUILT_IN_RUNTIME_FACE) {
@@ -197,6 +198,7 @@ mod tests {
             trace: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             discovered_runtime: None,
         };
         match turn_outcome_from_loop(outcome, None, BUILT_IN_RUNTIME_FACE) {
@@ -224,6 +226,7 @@ mod tests {
             trace: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             discovered_runtime: None,
         };
         match turn_outcome_from_loop(outcome, None, BUILT_IN_RUNTIME_FACE) {
@@ -278,6 +281,7 @@ mod tests {
             trace: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             discovered_runtime: None,
         };
         match turn_outcome_from_loop(outcome, None, BUILT_IN_RUNTIME_FACE) {

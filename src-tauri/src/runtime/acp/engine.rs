@@ -534,6 +534,10 @@ impl AcpEngine {
             // off `usage_update`; None when the agent never sent one --
             // honest hollow, never fabricated).
             occupancy,
+            // ADR-0164 Decision 8: ACP stays occupancy-only -- no usage
+            // evidence, so no TurnStats at all (never a fabricated step
+            // count).
+            stats: None,
         }
     }
 }

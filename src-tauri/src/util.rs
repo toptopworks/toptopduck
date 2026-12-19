@@ -149,6 +149,22 @@ pub(crate) fn push_capped_emit(buf: &mut String, text: &str, emit: &mut impl FnM
     }
 }
 
+/// Monotonic millisecond clock (ADR-0164 Decision 2): never wall-clock, so
+/// NTP corrections / hibernate cannot move the timing readings. Injectable
+/// for the deterministic timing tests.
+pub(crate) type ClockFn = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The production clock: milliseconds since one process-wide monotonic origin.
+pub(crate) fn monotonic_clock() -> ClockFn {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    std::sync::Arc::new(move || {
+        ORIGIN
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

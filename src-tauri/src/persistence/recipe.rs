@@ -594,6 +594,12 @@ pub struct RecipeTurn {
     /// additive, no format_version bump, the same precedent as `usage`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupancy: Option<crate::model::OccupancySnapshot>,
+    /// The turn's execution timing facts (ADR-0164 Decision 7): absent for
+    /// turns recorded before the field and for turns that closed no model
+    /// round-trip (serde default -- strictly additive, no format_version
+    /// bump, the same precedent as `usage`/`occupancy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<crate::model::TurnStats>,
     /// The turn's delivered-artifact manifest (ADR-0124, issue #1087):
     /// absolute paths + file names, merged from the
     /// dual channels at settle and frozen here. Empty for turns that
@@ -622,6 +628,7 @@ impl RecipeTurn {
             invocations: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             artifacts: Vec::new(),
         }
     }
@@ -650,6 +657,7 @@ impl RecipeTurn {
             invocations: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             artifacts: Vec::new(),
         }
     }
@@ -1840,6 +1848,45 @@ mod tests {
     }
 
     #[test]
+    fn stats_round_trips_and_old_recipes_open_without_it() {
+        // ADR-0164 Decision 7: a stats-bearing turn round-trips the timing
+        // facts verbatim; a turn with no stats omits the key; and a turn
+        // persisted BEFORE the field opens with `None` (serde default, zero
+        // migration, no format_version bump).
+        let mut turn = RecipeTurn::without_audit(
+            "问一句",
+            RecipeOutcome::Textual {
+                text_kind: TextKind::Agent,
+                body: "答一句".into(),
+                assumption: None,
+            },
+        );
+        turn.stats = Some(crate::model::TurnStats {
+            steps: 2,
+            llm_ms: 1200,
+            tool_ms: 300,
+            ttft_ms: 250,
+            ttft_steps: 2,
+            decode_ms: 600,
+            decode_tokens: 120,
+        });
+        let json = serde_json::to_string(&turn).expect("serialize");
+        assert!(json.contains("\"stats\""), "the timing persists");
+        let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.stats, turn.stats, "round-trips verbatim");
+        let mut legacy_value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        legacy_value
+            .as_object_mut()
+            .expect("object")
+            .remove("stats");
+        let legacy: RecipeTurn = serde_json::from_value(legacy_value).expect("legacy opens");
+        assert_eq!(legacy.stats, None, "honest absent, no backfill");
+        turn.stats = None;
+        let json = serde_json::to_string(&turn).expect("serialize");
+        assert!(!json.contains("stats"), "absent stats omits the key");
+    }
+
+    #[test]
     fn external_provenance_round_trips_adapter_id() {
         // ADR-0101: an External turn persists the adapter id alongside the
         // runtime kind, so a mixed thread's reader can tell WHICH external CLI
@@ -1958,6 +2005,7 @@ mod tests {
         let turn = RecipeTurn {
             usage: None,
             occupancy: None,
+            stats: None,
             question: "多少人".into(),
             outcome: RecipeOutcome::Materialized {
                 promotions: vec![RecipePromotion {

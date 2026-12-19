@@ -4070,3 +4070,105 @@ fn a_nudge_ignoring_subagent_aborts_the_main_turn_as_budget_protection() {
         outcome.termination
     );
 }
+
+/// ADR-0164 Decision 2/7: the built-in loop's runtime outcome carries the
+/// per-turn `TurnStats` measured by the injected clock -- one closed
+/// round-trip per streamed turn, wired through the hub into `LoopOutcome`.
+#[test]
+fn timing_stats_ride_the_runtime_outcome_with_an_injected_clock() {
+    let mut h = Harness::new();
+    let model = MockCompletionModel::from_stream_turns([usage_turn(
+        "done",
+        Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            ..Usage::new()
+        },
+    )]);
+    let clock: crate::util::ClockFn = Arc::new(|| 1_000u64);
+    let outcome = h.run(
+        &h.request("q"),
+        mock_runtime(model).with_clock(clock),
+        Arc::new(CancelToken::new()),
+    );
+    assert_eq!(outcome.termination, Termination::Text("done".into()));
+    let stats = outcome.stats.expect("the closed step produced stats");
+    assert_eq!(stats.steps, 1);
+}
+
+/// ADR-0164 Decision 2: a max-tokens (Length-stop) round-trip is a closed
+/// round-trip and lands one `TurnStats` step like any other completion.
+#[test]
+fn timing_stats_count_a_length_capped_round_trip() {
+    let mut h = Harness::new();
+    let model = MockCompletionModel::from_stream_turns([length_capped_text_turn("cut")]);
+    let outcome = h.run(
+        &h.request("q"),
+        mock_runtime(model),
+        Arc::new(CancelToken::new()),
+    );
+    let stats = outcome
+        .stats
+        .expect("a max-tokens closed round-trip counts as a step");
+    assert_eq!(stats.steps, 1);
+    assert_eq!(stats.ttft_steps, 1, "the text delta carried a first token");
+}
+
+/// ADR-0164 Decision 2: the approval-gate wait is excluded from `tool_ms`
+/// (timing starts at the post-gate `ToolCallStarted`). The clock jumps a
+/// full minute while the gate is pending; the post-gate span on the frozen
+/// clock is zero, so any gate-wait inclusion would read 60_000 ms.
+#[test]
+fn approval_wait_is_excluded_from_tool_time() {
+    let mut h = Harness::new();
+    let cli_tool = pandoc_tool();
+    let model = MockCompletionModel::from_stream_turns([
+        batch_turn(
+            "",
+            None,
+            &[("tu_1", "pandoc", json!({"output": "out.pdf"}))],
+        ),
+        text_turn("allowed, moving on."),
+    ]);
+    let approval = Arc::new(ApprovalState::new());
+    let sink = Arc::new(RecordingSink::default());
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+    let now_ref = Arc::clone(&now);
+    let approval_responder = Arc::clone(&approval);
+    let sink_ref = Arc::clone(&sink);
+    let responder = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(id) = sink_ref.request_ids.lock().unwrap().first().copied() {
+                now.store(61_000, std::sync::atomic::Ordering::SeqCst);
+                approval_responder
+                    .respond(id, ApprovalResponse::AllowOnce)
+                    .expect("respond ok");
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                panic!("no approval request arrived");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let runtime = mock_runtime(model).with_clock(Arc::new(move || {
+        now_ref.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    let outcome = h.run_turn(
+        &h.request_with_tools("call pandoc", &["pandoc"]),
+        runtime,
+        Arc::new(CancelToken::new()),
+        24,
+        None,
+        std::slice::from_ref(&cli_tool),
+        approval.as_ref(),
+        sink.as_ref(),
+    );
+    responder.join().unwrap();
+    let stats = outcome.stats.expect("the tool turn closed steps");
+    assert_eq!(
+        stats.tool_ms, 0,
+        "the 60s approval wait is excluded; the post-gate span is 0 on the frozen clock"
+    );
+}

@@ -32,6 +32,7 @@ use crate::contracts::progress::ProgressClock;
 use crate::model::{OccupancySnapshot, TokenUsage, TraceEntryView, TurnPhase, TurnUsage};
 use crate::persistence::recipe::{summary_detail_for, truncate_trace_summary};
 use crate::runtime::acp::adapter::AdapterSpec;
+use crate::util::{monotonic_clock, ClockFn};
 
 /// The trace-row tool identity for a native codex `commandExecution` item.
 const COMMAND_TOOL_NAME: &str = "shell";
@@ -327,6 +328,12 @@ fn turn_error_detail(turn: &Value) -> String {
         .to_string()
 }
 
+/// Whether an item is a tool execution whose live span the timing stats
+/// track (the channel's two tool item kinds, ADR-0164 Decision 2).
+fn is_tool_item(item_type: &str) -> bool {
+    matches!(item_type, "commandExecution" | "mcpToolCall")
+}
+
 // ---------------------------------------------------------------------------
 // Pump state
 // ---------------------------------------------------------------------------
@@ -341,6 +348,17 @@ struct AppServerPump {
     latest_total: Option<TokenUsage>,
     usage_broken: bool,
     occupancy: Option<OccupancySnapshot>,
+    /// The injectable monotonic clock behind the per-turn timing stats
+    /// (ADR-0164 Decision 2).
+    stat_clock: ClockFn,
+    /// The turn's accumulated timing facts (ADR-0164 Decision 7): `steps`
+    /// counts the `thread/tokenUsage/updated` `last` reports (one per model
+    /// round-trip on this channel), `tool_ms` the item started -> completed
+    /// spans; the stream carries no first-token / decode signal, so those
+    /// stay zero (omitted, never fabricated).
+    stats: crate::model::TurnStats,
+    /// Open tool items' started timestamps, keyed by item id.
+    tool_starts: std::collections::HashMap<String, u64>,
 }
 
 impl AppServerPump {
@@ -355,7 +373,35 @@ impl AppServerPump {
             latest_total: None,
             usage_broken: false,
             occupancy: None,
+            stat_clock: monotonic_clock(),
+            stats: crate::model::TurnStats::default(),
+            tool_starts: std::collections::HashMap::new(),
         }
+    }
+
+    fn stats_now(&self) -> u64 {
+        (self.stat_clock)()
+    }
+
+    /// The boundary snapshot phase (ADR-0164 Decision 7): accumulated stats
+    /// + the current usage / occupancy latches.
+    fn snapshot_phase(&self) -> TurnPhase {
+        let usage = if self.usage_broken {
+            None
+        } else {
+            self.latest_total
+        };
+        TurnPhase::StatsSnapshot {
+            stats: self.stats,
+            usage,
+            occupancy: self.occupancy,
+        }
+    }
+
+    /// The turn's persisted stats: `None` when no round-trip was reported
+    /// (no closed step evidence).
+    fn settle_stats(&self) -> Option<crate::model::TurnStats> {
+        (self.stats.steps > 0).then_some(self.stats)
     }
 
     fn settle_usage(&self) -> Option<TurnUsage> {
@@ -382,10 +428,10 @@ impl AppServerPump {
         }
     }
 
-    fn fold_token_usage(&mut self, params: &Value) {
+    fn fold_token_usage(&mut self, params: &Value) -> bool {
         if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
             if thread_id != self.thread_id {
-                return;
+                return false;
             }
         }
         let Some(token_usage) = params.get("tokenUsage") else {
@@ -393,7 +439,7 @@ impl AppServerPump {
                 target: "toptopduck::acp",
                 "{PROTOCOL_NAME} tokenUsage update carried no tokenUsage object -- usage and occupancy stay fail-closed"
             );
-            return;
+            return false;
         };
         let mut latched_any = false;
         if let Some(total) = token_usage.get("total").and_then(parse_breakdown) {
@@ -422,6 +468,10 @@ impl AppServerPump {
                 crate::provider::context_window::stamp(&mut snapshot, self.model.as_deref());
             }
             self.occupancy = Some(snapshot);
+            // ADR-0164 Decision 2/7: each update carrying `last` is one
+            // round-trip's report -- count it as a closed step (the channel
+            // exposes no timing or token-decode signal beyond this).
+            self.stats.steps = self.stats.steps.saturating_add(1);
             latched_any = true;
         }
         if !latched_any {
@@ -430,6 +480,7 @@ impl AppServerPump {
                 "{PROTOCOL_NAME} tokenUsage update latched neither total nor last -- usage and occupancy stay fail-closed"
             );
         }
+        latched_any
     }
 
     fn handle_notification(
@@ -445,20 +496,33 @@ impl AppServerPump {
                     .pointer("/item/type")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                if matches!(item_type, "commandExecution" | "mcpToolCall") {
+                if is_tool_item(item_type) {
                     self.exec_depth += 1;
                     self.reconcile_exec_freeze();
+                    if let Some(id) = params.pointer("/item/id").and_then(Value::as_str) {
+                        let now = self.stats_now();
+                        self.tool_starts.insert(id.to_string(), now);
+                    }
                 }
                 None
             }
             "item/completed" => {
                 if let Some(item) = params.get("item") {
                     self.fold_item(item, on_phase);
+                    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    if is_tool_item(item_type) {
+                        // ADR-0164 Decision 7: each tool result settled --
+                        // emit the whole-value snapshot.
+                        on_phase(self.snapshot_phase());
+                    }
                 }
                 None
             }
             "thread/tokenUsage/updated" => {
-                self.fold_token_usage(params);
+                if self.fold_token_usage(params) {
+                    // ADR-0164 Decision 7: round-trip settlement boundary.
+                    on_phase(self.snapshot_phase());
+                }
                 None
             }
             "turn/completed" => {
@@ -490,7 +554,8 @@ impl AppServerPump {
     }
 
     fn fold_item(&mut self, item: &Value, on_phase: &mut impl FnMut(TurnPhase)) {
-        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+        let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+        match item_type {
             "agentMessage" => {
                 if let Some(text) = item.get("text").and_then(Value::as_str) {
                     if !text.is_empty() {
@@ -515,6 +580,17 @@ impl AppServerPump {
                 self.fold_mcp_tool_call(item, on_phase);
             }
             _ => {}
+        }
+        // ADR-0164 Decision 2: the tool execution span (item started ->
+        // completed) accumulates into `tool_ms` when a start was observed.
+        if is_tool_item(item_type) {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                if let Some(start) = self.tool_starts.remove(id) {
+                    let now = self.stats_now();
+                    self.stats.tool_ms =
+                        self.stats.tool_ms.saturating_add(now.saturating_sub(start));
+                }
+            }
         }
     }
 
@@ -648,6 +724,7 @@ fn outcome(
     rounds: Vec<LoopRound>,
     usage: Option<TurnUsage>,
     occupancy: Option<OccupancySnapshot>,
+    stats: Option<crate::model::TurnStats>,
 ) -> LoopOutcome {
     LoopOutcome {
         termination,
@@ -656,6 +733,7 @@ fn outcome(
         usage,
         discovered_runtime: None,
         occupancy,
+        stats,
     }
 }
 
@@ -701,6 +779,7 @@ pub(super) fn run_codex_app_server(
                 Vec::new(),
                 None,
                 None,
+                None,
             )
         }
     };
@@ -712,13 +791,15 @@ pub(super) fn run_codex_app_server(
     let result = drive(&mut child, &mut io, &cancel, &clock, input, &mut on_phase);
     super::process::kill_and_reap(&mut child);
     match result {
-        Ok((term, usage, occupancy, rounds)) => outcome(term, rounds, usage, occupancy),
+        Ok((term, usage, occupancy, stats, rounds)) => {
+            outcome(term, rounds, usage, occupancy, stats)
+        }
         Err(term) => {
             let term = match term {
                 Termination::Cancelled => ProgressClock::cancel_landing(clock.as_ref()),
                 other => other,
             };
-            outcome(term, Vec::new(), None, None)
+            outcome(term, Vec::new(), None, None, None)
         }
     }
 }
@@ -727,6 +808,7 @@ type DriveOutcome = (
     Termination,
     Option<TurnUsage>,
     Option<OccupancySnapshot>,
+    Option<crate::model::TurnStats>,
     Vec<LoopRound>,
 );
 
@@ -846,8 +928,9 @@ fn drive(
     pump.tracker.freeze_trailing_thinking(on_phase);
     let usage = pump.settle_usage();
     let occupancy = pump.occupancy();
+    let stats = pump.settle_stats();
     let rounds = pump.tracker.settle_rounds(&term);
-    Ok((term, usage, occupancy, rounds))
+    Ok((term, usage, occupancy, stats, rounds))
 }
 
 #[cfg(test)]
@@ -1064,5 +1147,88 @@ mod tests {
         let empty = AppServerPump::new("thread-2".into(), None, None);
         assert!(empty.settle_usage().is_none());
         assert!(empty.occupancy().is_none());
+    }
+
+    /// ADR-0164 Decision 2/7: each `tokenUsage` update carrying `last`
+    /// counts one round-trip step; an item started -> completed span
+    /// accumulates tool_ms; both boundaries emit a StatsSnapshot. No
+    /// decode/TTFT signal exists on this channel, so those stay zero
+    /// (omitted, never fabricated).
+    #[test]
+    fn pump_measures_steps_tool_time_and_emits_snapshots() {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let reader = Arc::clone(&now);
+        let mut pump = AppServerPump::new("thread-1".into(), None, Some("gpt-5".into()));
+        pump.stat_clock = Arc::new(move || reader.load(std::sync::atomic::Ordering::SeqCst));
+        let mut phases = Vec::new();
+        let mut on_phase = |p: TurnPhase| phases.push(p);
+
+        pump.handle_notification(
+            &json!({
+                "method": "item/started",
+                "params": {
+                    "threadId": "thread-1", "turnId": "turn-1",
+                    "item": {"id": "item_1", "type": "commandExecution", "command": "echo hi"}
+                }
+            }),
+            &mut on_phase,
+        );
+        now.store(130, std::sync::atomic::Ordering::SeqCst);
+        pump.handle_notification(
+            &json!({
+                "method": "item/completed",
+                "params": {
+                    "threadId": "thread-1", "turnId": "turn-1",
+                    "item": {
+                        "id": "item_1", "type": "commandExecution",
+                        "command": "echo hi", "status": "completed", "exitCode": 0
+                    }
+                }
+            }),
+            &mut on_phase,
+        );
+        pump.handle_notification(
+            &json!({
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thread-1", "turnId": "turn-1",
+                    "tokenUsage": {
+                        "total": {"inputTokens": 1000, "outputTokens": 50},
+                        "last": {"inputTokens": 400, "outputTokens": 20},
+                        "modelContextWindow": 200000
+                    }
+                }
+            }),
+            &mut on_phase,
+        );
+
+        assert_eq!(
+            pump.settle_stats(),
+            Some(crate::model::TurnStats {
+                steps: 1,
+                llm_ms: 0,
+                tool_ms: 30,
+                ttft_ms: 0,
+                ttft_steps: 0,
+                decode_ms: 0,
+                decode_tokens: 0,
+            })
+        );
+        let snapshots: Vec<_> = phases
+            .iter()
+            .filter_map(|p| match p {
+                TurnPhase::StatsSnapshot {
+                    stats,
+                    usage,
+                    occupancy,
+                } => Some((*stats, *usage, *occupancy)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(snapshots.len(), 2, "tool result + token-usage boundaries");
+        assert_eq!(snapshots[0].0.tool_ms, 30, "the tool result snapshot");
+        assert_eq!(snapshots[1].0.steps, 1, "the round-trip snapshot");
+        assert_eq!(snapshots[1].1.map(|u| u.input_tokens), Some(1000));
+        assert_eq!(snapshots[1].2.map(|o| o.tokens), Some(420));
     }
 }

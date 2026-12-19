@@ -6,7 +6,7 @@
 // time, outside click + Escape), and the zh-CN catalog wording.
 
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "react-intl";
 
@@ -50,6 +50,7 @@ function renderDock(
   sessionId: string | null,
   entries?: readonly ThreadEntry[],
   locale = "en",
+  live?: import("../../../types/session").StatsSnapshotPayload | null,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -57,7 +58,10 @@ function renderDock(
   if (entries != null) {
     queryClient.setQueryData(sessionKeys.thread("sess-1"), entries);
   }
-  return render(
+  if (live !== undefined) {
+    queryClient.setQueryData(sessionKeys.liveStats("sess-1"), live);
+  }
+  const rendered = render(
     <IntlProvider
       locale={locale}
       messages={locale === "zh-CN" ? catalogFor("zh-CN") : {}}
@@ -70,6 +74,7 @@ function renderDock(
       </TooltipProvider>
     </IntlProvider>,
   );
+  return { ...rendered, queryClient };
 }
 
 function usagePill() {
@@ -254,5 +259,132 @@ describe("Stat pill popover coordination (ADR-0164 Decision 5)", () => {
     expect(occupancyTrigger.classList.contains("bg-transit")).toBe(true);
     expect(occupancyTrigger.classList.contains("text-foreground")).toBe(true);
     expect(usageTrigger.classList.contains("bg-transit")).toBe(false);
+  });
+});
+
+describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () => {
+  const STATS = {
+    steps: 3,
+    llm_ms: 1200,
+    tool_ms: 450,
+    ttft_ms: 300,
+    ttft_steps: 3,
+    decode_ms: 1000,
+    decode_tokens: 40,
+  };
+
+  it("renders activity first, followed by usage and context, with the fixed pill text", () => {
+    const { container } = renderDock("sess-1", [
+      turnEntry({ stats: STATS, usage: { total: usage() }, occupancy: OCCUPANCY }),
+    ]);
+    const dock = container.firstElementChild as HTMLElement;
+    const pills = within(dock).getAllByRole("button");
+    expect(pills).toHaveLength(3);
+    expect(pills[0]).toHaveTextContent("1 turn 3 steps");
+    expect(pills[0]).toHaveTextContent("40 tok/s");
+    expect(pills[1]).toBe(usagePill());
+    expect(pills[2]).toBe(occupancyPill());
+  });
+
+  it("opens the session stats dialog with the four timing rows", () => {
+    renderDock("sess-1", [turnEntry({ stats: STATS })]);
+    const pill = screen.getByRole("button", { name: /1 turn 3 steps/ });
+    expect(pill).toHaveAttribute("aria-haspopup", "dialog");
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Session stats")).toBeInTheDocument();
+    expect(within(dialog).getByText("Model time")).toBeInTheDocument();
+    expect(within(dialog).getByText("1.2 s")).toBeInTheDocument();
+    expect(within(dialog).getByText("Tool time")).toBeInTheDocument();
+    expect(within(dialog).getByText("450 ms")).toBeInTheDocument();
+    expect(within(dialog).getByText("Avg first token")).toBeInTheDocument();
+    expect(within(dialog).getByText("100 ms")).toBeInTheDocument();
+    expect(within(dialog).getByText("Output speed")).toBeInTheDocument();
+    expect(within(dialog).getByText("40 tok/s")).toBeInTheDocument();
+  });
+
+  it("omits missing rows; no speed segment when decode evidence is absent", () => {
+    renderDock("sess-1", [
+      turnEntry({
+        stats: { ...STATS, tool_ms: 0, ttft_steps: 0, decode_ms: 0, decode_tokens: 0 },
+      }),
+    ]);
+    const pill = screen.getByRole("button", { name: /1 turn 3 steps/ });
+    expect(pill).not.toHaveTextContent("tok/s");
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Model time")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Tool time")).toBeNull();
+    expect(within(dialog).queryByText("Avg first token")).toBeNull();
+    expect(within(dialog).queryByText("Output speed")).toBeNull();
+  });
+
+  it("degrades to a non-clickable static span (tooltip only) when all four rows are missing", async () => {
+    renderDock("sess-1", [
+      turnEntry({
+        stats: {
+          steps: 1,
+          llm_ms: 0,
+          tool_ms: 0,
+          ttft_ms: 0,
+          ttft_steps: 0,
+          decode_ms: 0,
+          decode_tokens: 0,
+        },
+      }),
+    ]);
+    const span = screen.getByRole("img", { name: "1 turn 1 step" });
+    expect(span.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button")).toBeNull();
+    fireEvent.pointerMove(span);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("1 turn 1 step");
+  });
+
+  it("hides the activity pill for old sessions without TurnStats", () => {
+    renderDock("sess-1", [turnEntry({ usage: { total: usage() }, occupancy: OCCUPANCY })]);
+    expect(screen.queryByRole("button", { name: /turn/ })).toBeNull();
+  });
+
+  it("overlays the live StatsSnapshot on settled readings and clears when it drops", async () => {
+    const live = {
+      stats: {
+        steps: 2,
+        llm_ms: 500,
+        tool_ms: 0,
+        ttft_ms: 20,
+        ttft_steps: 2,
+        decode_ms: 400,
+        decode_tokens: 10,
+      },
+      usage: usage({ input_tokens: 1000, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 100 }),
+      occupancy: { tokens: 150_000, limit: 200_000 },
+    };
+    const { queryClient } = renderDock("sess-1", [], "en", live);
+    const livePill = screen.getByRole("button", { name: /1 turn 2 steps/ });
+    expect(livePill).toHaveTextContent("25 tok/s");
+    // The live usage (1100 tok) has no cache hit -> only the live total pill
+    // renders alongside the live occupancy percentage.
+    expect(screen.getByRole("button", { name: /1,100 tok/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Context occupancy" })).toHaveTextContent("75%");
+
+    await act(async () => {
+      queryClient.setQueryData(sessionKeys.liveStats("sess-1"), null);
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /turn/ })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Context occupancy" })).toBeNull();
+  });
+
+  it("renders the zh-CN activity copy from the catalog", () => {
+    renderDock("sess-1", [turnEntry({ stats: STATS })], "zh-CN");
+    const pill = screen.getByRole("button", { name: /1 轮 3 步/ });
+    expect(pill).toHaveTextContent("40 tok/s");
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("会话统计")).toBeInTheDocument();
+    expect(within(dialog).getByText("模型用时")).toBeInTheDocument();
+    expect(within(dialog).getByText("工具调用用时")).toBeInTheDocument();
+    expect(within(dialog).getByText("首 token 平均")).toBeInTheDocument();
+    expect(within(dialog).getByText("输出速度")).toBeInTheDocument();
   });
 });

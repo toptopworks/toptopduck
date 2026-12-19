@@ -595,6 +595,7 @@ mod tests {
             artifacts: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
         }
     }
 
@@ -890,6 +891,7 @@ mod tests {
             artifacts: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
         }];
         let payload = assemble("probe", &[], &ws, &history, WINDOW_TURNS, &[]);
         let full = format!("{:?}", payload.history);
@@ -991,6 +993,7 @@ mod tests {
             artifacts: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
         }];
         let payload = assemble("probe", &[], &ws, &history, WINDOW_TURNS, &[]);
         let find = |name: &str| {
@@ -1140,6 +1143,7 @@ mod tests {
             artifacts: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
         }
     }
 
@@ -1160,6 +1164,7 @@ mod tests {
             artifacts: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
         }
     }
 
