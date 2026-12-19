@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 
 import { TruncatingTooltip } from "./TruncatingTooltip";
 
-// The shared stat-dialog skin (ADR-0164 Decision 5): every stats pill's
-// click-open Popover mounts this same face -- title row (left icon +
-// title, right scope representative value) over a hairline 0.5px divider,
-// then either a two-column label/value row set (StatDialogRows) or a custom
-// body (the context progress bar). Token shape follows DESIGN.md: muted
+// The shared stat-dialog skin (ADR-0164 Decision 5): the activity and
+// usage pills' click-open Popovers mount this face -- title row (left icon
+// + title, right scope representative value) over a hairline 0.5px divider,
+// then the two-column label/value row set (StatDialogRows). The context
+// dialog renders its own reference-shaped face (264px, split headline, no
+// divider, composition bar + rows). Token shape follows DESIGN.md: muted
 // labels against foreground tabular figures; Radix Popover owns the
 // portal, dismissal, and focus semantics -- no hand-written CSS anchor.
 
@@ -24,9 +25,6 @@ export type StatDialogRow = {
   key: string;
   label: string;
   value: ReactNode;
-  /** Optional 8×8 color chip ahead of the label (context composition rows,
-   * #1837); shares its color string with the matching bar segment. */
-  swatch?: string;
 };
 
 export function StatDialogContent({
@@ -74,15 +72,8 @@ export function StatDialogRows({ rows }: { rows: readonly StatDialogRow[] }) {
           key={row.key}
           className="flex items-baseline justify-between gap-4"
         >
-          <dt className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            {row.swatch != null && (
-              <span
-                aria-hidden="true"
-                className="inline-block size-2 shrink-0 rounded-sm"
-                style={{ backgroundColor: row.swatch }}
-              />
-            )}
-            <TruncatingTooltip text={row.label} className="block min-w-0 truncate">
+          <dt className="min-w-0 text-muted-foreground">
+            <TruncatingTooltip text={row.label} className="block truncate">
               {row.label}
             </TruncatingTooltip>
           </dt>

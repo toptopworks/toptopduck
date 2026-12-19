@@ -104,6 +104,11 @@
      AA floor for the 12px body). */
   --inverted: #2b2f2c;
   --inverted-foreground: #ffffff;
+  /* Occupancy composition (#1837): mode-invariant, shared by the context
+     dialog's segmented bar segments and its legend swatches. */
+  --occupancy-system: #adb2b8;
+  --occupancy-tools: #a78bfa;
+  --occupancy-messages: #4d93f8;
 }
 
 /* --- shadcn token set, dark (ADR-0050) ----------------------------------- */
@@ -188,6 +193,9 @@
   --color-ring: var(--ring);
   --color-inverted: var(--inverted);
   --color-inverted-foreground: var(--inverted-foreground);
+  --color-occupancy-system: var(--occupancy-system);
+  --color-occupancy-tools: var(--occupancy-tools);
+  --color-occupancy-messages: var(--occupancy-messages);
 
   /* Radius scale derived from the single compact --radius token. */
   --radius-xs: calc(var(--radius) - 2px);

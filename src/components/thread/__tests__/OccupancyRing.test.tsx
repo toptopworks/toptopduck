@@ -11,7 +11,6 @@ import { IntlProvider } from "react-intl";
 
 import { OccupancyRing } from "../OccupancyRing";
 import { TooltipProvider } from "../../ui/tooltip";
-import { CATEGORY_PALETTE } from "../../../theme/vega-theme";
 import type { ThreadEntry, TurnRecord } from "../../../types/thread";
 
 // defaultMessage-only (the UsageFooter precedent): the en literals are the
@@ -159,8 +158,9 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(trigger.classList.contains("bg-transit")).toBe(true);
     expect(trigger.classList.contains("text-foreground")).toBe(true);
-    expect(within(dialog).getByText("Context used 25%")).toBeInTheDocument();
-    expect(within(dialog).getByText("50K / 200K")).toBeInTheDocument();
+    expect(within(dialog).getByText("Context used")).toHaveClass("text-muted-foreground");
+    expect(within(dialog).getByText("25%")).toHaveClass("font-medium", "text-foreground");
+    expect(within(dialog).getByText("50K / 200K")).toHaveClass("font-medium", "text-foreground");
     expect(dialog.textContent).not.toContain("~");
     const bar = within(dialog).getByRole("progressbar", {
       name: "Context occupancy",
@@ -168,15 +168,16 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
     expect(bar.className).toContain("h-1");
     const fill = bar.firstElementChild as HTMLElement;
     expect(fill.style.width).toBe("25%");
-    expect(fill.className).toContain("bg-primary");
-    // The composition breakdown is P3, not part of this ticket.
+    expect(fill.style.backgroundColor).toBe("var(--occupancy-system)");
+    // No composition rows without a breakdown.
     expect(within(dialog).queryByRole("term")).toBeNull();
   });
 
   it("bar length follows the exact percentage while the header stays floored", () => {
     renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
     const { dialog } = openDialog();
-    expect(within(dialog).getByText("Context used 93.7%")).toBeInTheDocument();
+    expect(within(dialog).getByText("Context used")).toBeInTheDocument();
+    expect(within(dialog).getByText("93.7%")).toBeInTheDocument();
     const bar = within(dialog).getByRole("progressbar");
     // The AT values floor like every visible surface -- no rounding throat.
     expect(bar).toHaveAttribute("aria-valuenow", "93");
@@ -219,20 +220,20 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
 // #1837 (ADR-0164 Decision 4 follow-up): the heuristic composition rides
 // the optional snapshot breakdown -- a segmented bar sized at the exact
 // percentage, three tilde-prefixed legend rows with same-source swatches,
-// zero-width segments filtered, and the P1 single-color fallback when the
-// breakdown is absent.
+// zero-width segments filtered, and a single gray fallback segment when
+// the breakdown is absent. The dialog face mirrors the reference context
+// panel (264px, split headline, no icon/divider).
 describe("OccupancyRing composition breakdown (#1837)", () => {
   function openDialog() {
     fireEvent.click(screen.getByRole("button", { name: "Context occupancy" }));
     return screen.getByRole("dialog");
   }
 
-  /** jsdom normalizes inline hex colors to the computed rgb() form. */
-  function cssRgb(hex: string): string {
-    const n = parseInt(hex.slice(1), 16);
-    return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
-  }
-  const paletteRgb = CATEGORY_PALETTE.slice(0, 3).map(cssRgb);
+  const tokenColors = [
+    "var(--occupancy-system)",
+    "var(--occupancy-tools)",
+    "var(--occupancy-messages)",
+  ];
 
   const breakdown = {
     system_tokens: 10_000,
@@ -248,19 +249,15 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
     ]);
     const dialog = openDialog();
     // Header percentage and used / limit scope stay exact (no tilde).
-    expect(within(dialog).getByText("Context used 25%").textContent).not.toContain("~");
+    expect(within(dialog).getByText("Context used").textContent).not.toContain("~");
+    expect(within(dialog).getByText("25%").textContent).not.toContain("~");
     expect(within(dialog).getByText("50K / 200K").textContent).not.toContain("~");
     const bar = within(dialog).getByRole("progressbar");
-    const fill = bar.firstElementChild as HTMLElement;
-    // Total length stays the exact percentage; the segment row clips to it
-    // so the 2px per-segment floor can never bleed past the exact length on
-    // a tiny percentage.
-    expect(fill.style.width).toBe("25%");
-    expect(fill.className).toContain("overflow-hidden");
-    const segments = Array.from(fill.children) as HTMLElement[];
+    const segments = Array.from(bar.children) as HTMLElement[];
     expect(segments).toHaveLength(3);
-    expect(segments.map((s) => s.style.flexGrow)).toEqual(["10000", "20000", "70000"]);
-    expect(segments.map((s) => s.style.backgroundColor)).toEqual(paletteRgb);
+    // Widths are exact percent x share, directly on the track.
+    expect(segments.map((s) => s.style.width)).toEqual(["2.5%", "5%", "17.5%"]);
+    expect(segments.map((s) => s.style.backgroundColor)).toEqual(tokenColors);
     // Every segment carries the 2px floor.
     for (const segment of segments) {
       expect(segment.style.minWidth).toBe("2px");
@@ -273,7 +270,7 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
       "Messages",
     ]);
     expect(terms.map((term) => term.querySelector("span")?.style.backgroundColor)).toEqual(
-      paletteRgb,
+      tokenColors,
     );
     expect(within(dialog).getByText("~10K")).toBeInTheDocument();
     expect(within(dialog).getByText("~20K")).toBeInTheDocument();
@@ -291,9 +288,11 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
       }),
     ]);
     let dialog = openDialog();
-    const fill = within(dialog).getByRole("progressbar").firstElementChild as HTMLElement;
-    expect(fill.children).toHaveLength(2);
-    expect((fill.children[0] as HTMLElement).style.backgroundColor).toBe(paletteRgb[1]);
+    const segments = Array.from(
+      within(dialog).getByRole("progressbar").children,
+    ) as HTMLElement[];
+    expect(segments).toHaveLength(2);
+    expect(segments[0].style.backgroundColor).toBe(tokenColors[1]);
     first.unmount();
 
     renderRing([
@@ -307,19 +306,21 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
     ]);
     dialog = openDialog();
     // No segment is drawn when there is nothing to fill.
-    expect(within(dialog).getByRole("progressbar").firstElementChild).toBeNull();
+    expect(within(dialog).getByRole("progressbar").children).toHaveLength(0);
     // The three rows still read ~0 (honest zero estimate, not a hidden row).
     expect(within(dialog).getAllByRole("term")).toHaveLength(3);
     expect(within(dialog).getAllByText("~0")).toHaveLength(3);
   });
 
-  it("falls back to the P1 single-color bar when breakdown is absent", () => {
+  it("falls back to one gray segment when breakdown is absent", () => {
     renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
     const dialog = openDialog();
-    const fill = within(dialog).getByRole("progressbar")
-      .firstElementChild as HTMLElement;
-    expect(fill.className).toContain("bg-primary");
-    expect(fill.style.width).toBe("25%");
+    const segments = Array.from(
+      within(dialog).getByRole("progressbar").children,
+    ) as HTMLElement[];
+    expect(segments).toHaveLength(1);
+    expect(segments[0].style.width).toBe("25%");
+    expect(segments[0].style.backgroundColor).toBe(tokenColors[0]);
     expect(within(dialog).queryByRole("term")).toBeNull();
   });
 });
