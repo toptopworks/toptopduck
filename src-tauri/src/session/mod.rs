@@ -800,6 +800,9 @@ pub(super) struct TurnAudit {
     /// round-tripping on resume. A separate channel from `usage` (ADR-0130
     /// Decision 3): a reference figure, never billing evidence.
     occupancy: Option<crate::model::OccupancySnapshot>,
+    /// The turn's execution timing facts (ADR-0164 Decision 7): the
+    /// audit-face twin of [`TurnRecord::stats`].
+    stats: Option<crate::model::TurnStats>,
     /// The turn's runtime + skill provenance (ADR-0078/0081/0101). The
     /// PERSISTED shape (recipe::TurnProvenance, aliased here): the runtime
     /// kind + the external adapter id + the mounted skills, for the recipe.json
@@ -823,6 +826,7 @@ impl TurnAudit {
         rounds: Vec<LoopRound>,
         usage: Option<crate::model::TurnUsage>,
         occupancy: Option<crate::model::OccupancySnapshot>,
+        stats: Option<crate::model::TurnStats>,
         skills: Vec<SkillProvenance>,
         runtime: TurnRuntime,
     ) -> Self {
@@ -844,6 +848,7 @@ impl TurnAudit {
                 .collect(),
             usage,
             occupancy,
+            stats,
             provenance: PersistedTurnProvenance {
                 runtime: Some(runtime_kind),
                 adapter_id,
@@ -862,6 +867,7 @@ impl TurnAudit {
             trace: turn.trace.clone(),
             usage: turn.usage.clone(),
             occupancy: turn.occupancy,
+            stats: turn.stats,
             provenance: turn.provenance.clone(),
         }
     }
@@ -890,6 +896,12 @@ impl TurnAudit {
         self.occupancy
     }
 
+    /// Read-only access to the turn's timing facts (ADR-0164 Decision 7; for
+    /// RecipePersister's projection).
+    pub(super) fn stats(&self) -> Option<crate::model::TurnStats> {
+        self.stats
+    }
+
     /// Test-only constructor with explicit trace + provenance (issue #415).
     #[cfg(test)]
     pub(super) fn test_new(
@@ -900,6 +912,7 @@ impl TurnAudit {
             trace,
             usage: None,
             occupancy: None,
+            stats: None,
             provenance,
         }
     }
@@ -1568,6 +1581,7 @@ impl Session {
         presented: Vec<String>,
         usage: Option<crate::model::TurnUsage>,
         occupancy: Option<crate::model::OccupancySnapshot>,
+        stats: Option<crate::model::TurnStats>,
     ) -> TurnOutcome {
         // ADR-0141 D9: mid-turn shared attaches land their timeline entries at
         // settle (the dispatch path cannot reach the timeline directly). They
@@ -1696,6 +1710,7 @@ impl Session {
                 // never folded into the usage).
                 usage: usage.clone(),
                 occupancy,
+                stats,
             },
             // ADR-0078 (issue #319) + ADR-0101: the loop's real multi-call
             // trace (mapped to the recipe form) + the runtime attribution +
@@ -1705,7 +1720,7 @@ impl Session {
             // PERSISTED form rides the Session (the recipe is its recipe.json
             // layer, read by build_recipe); the TurnRecord's display view
             // above is the same bounded shape.
-            audit: TurnAudit::from_execution(rounds, usage, occupancy, skills, runtime),
+            audit: TurnAudit::from_execution(rounds, usage, occupancy, stats, skills, runtime),
             preserved: None,
         });
         // ADR-0034 per-terminal-turn atomic write: the recipe is rewritten
@@ -2893,6 +2908,7 @@ mod tests {
             settled_at: None,
             invocations: Vec::new(),
             artifacts: Vec::new(),
+            stats: None,
             usage: None,
             occupancy: None,
         };
@@ -2964,6 +2980,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         // ADR-0102 (issue #589): the same attribution snapshot stamps the
         // recipe-header `last_runtime` -- here the external turn's adapter.
@@ -2982,6 +2999,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
 
         let external = match &session.timeline[0] {
@@ -3649,6 +3667,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
 
         assert_eq!(
@@ -3764,6 +3783,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(session.session_name(), Some("first question"));
 
@@ -3781,6 +3801,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(
             session.session_name(),
@@ -3807,6 +3828,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         let name = session.session_name().expect("name set");
         let chars: Vec<char> = name.chars().collect();
@@ -3845,6 +3867,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(
             session.session_name(),
@@ -3869,6 +3892,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(
             session.session_name(),
@@ -3907,6 +3931,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(
             session.session_name(),
@@ -3936,6 +3961,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(
             session_a.session_name(),
@@ -3954,6 +3980,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert_eq!(
             session_b.session_name(),
@@ -4004,6 +4031,7 @@ mod tests {
             Vec::new(),
             None, // no usage evidence (test fixture)
             None,
+            None, // no stats evidence (test fixture)
         );
         assert!(
             !session.is_timeline_empty(),
@@ -4934,11 +4962,13 @@ mod tests {
                 artifacts: vec![],
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: super::TurnAudit {
                 trace: vec![],
                 usage: None,
                 occupancy: None,
+                stats: None,
                 provenance: Default::default(),
             },
             preserved: None,

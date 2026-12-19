@@ -47,6 +47,7 @@ fn acp_outcome(trace: Vec<TraceEntry>) -> LoopOutcome {
         trace: LoopRound::flat_wrap(trace),
         usage: None,
         occupancy: None,
+        stats: None,
         discovered_runtime: None,
     }
 }
@@ -344,6 +345,7 @@ fn merge_outcomes_preserves_acp_round_prose_and_thinking() {
         promotions: Vec::new(),
         usage: None,
         occupancy: None,
+        stats: None,
         discovered_runtime: None,
         trace: vec![
             LoopRound {
@@ -390,6 +392,7 @@ fn merge_outcomes_termination_from_acp() {
     let acp = LoopOutcome {
         usage: None,
         occupancy: None,
+        stats: None,
         discovered_runtime: None,
         termination: Termination::Text("done".into()),
         promotions: Vec::new(),
@@ -430,6 +433,7 @@ fn merge_outcomes_replaces_paired_engine_rows_in_place() {
         promotions: Vec::new(),
         usage: None,
         occupancy: None,
+        stats: None,
         discovered_runtime: None,
         trace: vec![LoopRound {
             thinking: Some(ThinkingTrace {
@@ -596,6 +600,7 @@ fn merge_outcomes_drops_hollow_engine_rounds() {
         promotions: Vec::new(),
         usage: None,
         occupancy: None,
+        stats: None,
         discovered_runtime: None,
         trace: vec![LoopRound {
             thinking: None,

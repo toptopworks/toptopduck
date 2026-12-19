@@ -36,7 +36,7 @@
 
 use rig_agent::agent::MultiTurnStreamItem;
 use rig_core::message::{ReasoningContent, ToolResult, ToolResultContent};
-use rig_core::streaming::{StreamedAssistantContent, StreamedUserContent};
+use rig_core::streaming::{StreamedAssistantContent, StreamedUserContent, ToolCallDeltaContent};
 
 use crate::approval::OperationKind;
 use crate::contracts::loop_contract::{push_call, LoopRound, TraceEntry};
@@ -44,6 +44,7 @@ use crate::model::{Protocol, ThinkingTrace, TokenUsage, TurnPhase};
 use crate::util::{is_latched, push_capped, push_capped_emit};
 
 use super::adapter::{emit_phase, CompletionChannel, PhaseSink};
+use super::stats::StatsHub;
 use std::sync::Arc;
 
 /// Normalize rig's crate-level `Usage` onto the app's five-field shape at
@@ -157,6 +158,10 @@ pub(crate) struct EventFold {
     /// hook of ours skips valid calls today; registering one must re-read
     /// this reconciliation.
     pending_results: usize,
+    /// The turn's timing accumulator + snapshot emitter (ADR-0164 Decision
+    /// 7). `None` for sub-agent folds (their stats are not main-chain) and
+    /// for tests that do not exercise timing.
+    hub: Option<Arc<StatsHub>>,
 }
 
 impl EventFold {
@@ -179,6 +184,17 @@ impl EventFold {
             batch_open: false,
             trailing_round: None,
             pending_results: 0,
+            hub: None,
+        }
+    }
+
+    /// The main fold: same as [`Self::new`] plus the timing hub that records
+    /// round-trip / first-token / tool boundaries and emits the boundary
+    /// `StatsSnapshot` phases (ADR-0164 Decision 7).
+    pub(crate) fn with_stats(protocol: Option<Protocol>, hub: Arc<StatsHub>) -> Self {
+        Self {
+            hub: Some(hub),
+            ..Self::new(protocol)
         }
     }
 
@@ -245,6 +261,13 @@ impl EventFold {
                 } else {
                     self.land_synthetic_call(tool_result);
                 }
+                // ADR-0164 Decision 2: the next model round-trip starts once
+                // the batch's results are delivered -- arm the clock here (the
+                // last result of the batch wins, matching when rig next polls
+                // the provider).
+                if let Some(hub) = &self.hub {
+                    hub.arm_round();
+                }
             }
             MultiTurnStreamItem::CompletionCall(call) => {
                 // The model call's usage record -- emitted exactly once per
@@ -259,11 +282,12 @@ impl EventFold {
                 // the close, so a turn cut after this point (a cancel
                 // between rounds) keeps its already-reported round-trips
                 // (Decision 3's cancelled-turn rule).
-                if let Some(round_usage) = normalize_rig_usage(&call.usage, self.protocol) {
+                let round_usage = normalize_rig_usage(&call.usage, self.protocol);
+                if let Some(round_usage) = round_usage {
                     self.usage.add(&round_usage);
                     self.last_roundtrip_usage = Some(round_usage);
                 }
-                self.close_call(phases);
+                self.close_call(phases, round_usage);
             }
             MultiTurnStreamItem::ModelTurnRetried { .. } => {
                 // The turn's provisional deltas are discarded; the round the
@@ -330,6 +354,14 @@ impl EventFold {
     /// `FinalResponse` took the park), so this arm is the cancel and
     /// abort shapes alone.
     pub(crate) fn finish(&mut self) {
+        // ADR-0164 Decision 2: a round-trip still open when the stream ends
+        // (cancel / failure) is a closed step -- it counts as a step but
+        // contributes no model time (no final assistant message).
+        if self.call_open {
+            if let Some(hub) = &self.hub {
+                hub.close_round(false, None, self.usage(), self.occupancy());
+            }
+        }
         if self.call_open && !self.batch_open {
             self.finalize_thinking();
             self.park_unconfirmed();
@@ -365,6 +397,9 @@ impl EventFold {
                 // #1171) -- through the same shared gate the external
                 // paths' `push_prose` uses.
                 self.open_call(phases);
+                if !text.text.is_empty() {
+                    self.note_first_token();
+                }
                 push_capped_emit(&mut self.text_deltas, &text.text, &mut |delta| {
                     emit_phase(
                         phases,
@@ -379,6 +414,7 @@ impl EventFold {
                 // contract): collect the readable text; redacted /
                 // encrypted payloads contribute nothing (honest degrade).
                 self.open_call(phases);
+                let mut had_text = false;
                 for part in &reasoning.content {
                     match part {
                         // Settle-only accumulation (no live reasoning
@@ -386,13 +422,18 @@ impl EventFold {
                         // (issue #1171) -- a crossing block latches the
                         // marker into the finalized thinking.
                         ReasoningContent::Text { text, .. } => {
+                            had_text |= !text.is_empty();
                             push_capped(&mut self.reasoning_committed, text);
                         }
                         ReasoningContent::Summary(summary) => {
+                            had_text |= !summary.is_empty();
                             push_capped(&mut self.reasoning_committed, summary);
                         }
                         ReasoningContent::Encrypted(_) | ReasoningContent::Redacted { .. } => {}
                     }
+                }
+                if had_text {
+                    self.note_first_token();
                 }
             }
             StreamedAssistantContent::ReasoningDelta { reasoning, .. } => {
@@ -406,6 +447,9 @@ impl EventFold {
                 // delta is followed by one final marker delta and later
                 // chunks emit nothing.
                 self.open_call(phases);
+                if !reasoning.is_empty() {
+                    self.note_first_token();
+                }
                 push_capped_emit(&mut self.reasoning_deltas, reasoning, &mut |delta| {
                     emit_phase(
                         phases,
@@ -415,10 +459,17 @@ impl EventFold {
                     );
                 });
             }
-            StreamedAssistantContent::ToolCallDelta { .. } => {
+            StreamedAssistantContent::ToolCallDelta { content, .. } => {
                 // Argument fragments carry no trace payload; a delta-level
                 // cancel checkpoint rides the watcher hook, not the fold.
                 self.open_call(phases);
+                let non_empty = match content {
+                    ToolCallDeltaContent::Name(name) => !name.is_empty(),
+                    ToolCallDeltaContent::Delta(delta) => !delta.is_empty(),
+                };
+                if non_empty {
+                    self.note_first_token();
+                }
             }
             StreamedAssistantContent::ToolCall { .. } => {
                 // The first committed call confirms the batch: the round
@@ -481,12 +532,22 @@ impl EventFold {
             self.reasoning_deltas.clear();
             self.text_deltas.clear();
             self.thinking_trace = None;
+            if let Some(hub) = &self.hub {
+                hub.open_round();
+            }
             emit_phase(
                 phases,
                 TurnPhase::Thinking {
                     attempt: self.round_trips,
                 },
             );
+        }
+    }
+
+    /// Note the active round-trip's first token (idempotent).
+    fn note_first_token(&self) {
+        if let Some(hub) = &self.hub {
+            hub.note_first_token();
         }
     }
 
@@ -497,7 +558,7 @@ impl EventFold {
     /// the turn. The accumulators themselves are cleared at the next open
     /// (the committed-ToolCall batch confirmation reads this turn's text
     /// after the close).
-    fn close_call(&mut self, phases: &PhaseSink) {
+    fn close_call(&mut self, phases: &PhaseSink, round_usage: Option<TokenUsage>) {
         // Defensive open: a close before any content item (an empty turn)
         // still counts and still closes.
         self.open_call(phases);
@@ -515,6 +576,13 @@ impl EventFold {
             self.park_unconfirmed();
         }
         self.call_open = false;
+        // ADR-0164 Decision 7: the round-trip settlement boundary -- close
+        // the step with its assistant message, update the usage/occupancy
+        // latches, and emit the whole-value snapshot.
+        if let Some(hub) = &self.hub {
+            hub.close_round(true, round_usage, self.usage(), self.occupancy());
+            emit_phase(phases, hub.snapshot_phase());
+        }
     }
 
     /// Finalize the turn's thinking off its accumulators: committed
@@ -613,6 +681,11 @@ impl EventFold {
 
     /// Clear the per-call accumulation (turn boundary: a retry).
     fn reset_call(&mut self) {
+        if self.call_open {
+            if let Some(hub) = &self.hub {
+                hub.close_round(false, None, self.usage(), self.occupancy());
+            }
+        }
         self.call_open = false;
         self.reasoning_committed.clear();
         self.reasoning_deltas.clear();
@@ -620,6 +693,11 @@ impl EventFold {
         self.thinking_trace = None;
         self.batch_open = false;
         self.flush_trailing();
+        // The retry opens a fresh turn on the next stream item: arm the clock
+        // at the retry boundary (ADR-0164 Decision 2).
+        if let Some(hub) = &self.hub {
+            hub.arm_round();
+        }
     }
 }
 
@@ -1329,6 +1407,7 @@ mod tests {
                 false,
                 model,
                 None,
+                None,
             )
             .occupancy
         };
@@ -1533,5 +1612,242 @@ mod tests {
         assert_eq!(round.calls.len(), 1, "the synthetic row survived the strip");
         assert_eq!(round.calls[0].name, "explode");
         assert_eq!(fold.final_output.as_deref(), Some("done"));
+    }
+
+    // --- timing stats (ADR-0164 Decision 2/7) ------------------------------------
+
+    fn fake_clock() -> (Arc<std::sync::atomic::AtomicU64>, crate::util::ClockFn) {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = Arc::clone(&now);
+        (
+            now,
+            Arc::new(move || reader.load(std::sync::atomic::Ordering::SeqCst)),
+        )
+    }
+
+    fn set_clock(clock: &std::sync::atomic::AtomicU64, ms: u64) {
+        clock.store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// ADR-0164 Decision 2: a closed round-trip adds one step, llm_ms =
+    /// round start -> close, ttft_ms / ttft_steps on the first non-empty
+    /// token, decode_ms / decode_tokens on the usage-bearing close -- and the
+    /// boundary snapshot carries the whole value with usage + occupancy
+    /// (stamped with the serving model's catalog window).
+    #[test]
+    fn stats_reports_a_closed_round_trip_with_snapshot() {
+        use crate::model::{OccupancySnapshot, TokenUsage, TurnPhase, TurnStats};
+        let (clock, clock_fn) = fake_clock();
+        let hub = Arc::new(super::super::stats::StatsHub::new(
+            clock_fn,
+            Some("claude-sonnet-4-5".into()),
+        ));
+        let mut fold = EventFold::with_stats(Some(Protocol::Anthropic), Arc::clone(&hub));
+        let channel = Arc::new(CompletionChannel::new());
+        let (seen, sink) = recording_sink();
+
+        set_clock(&clock, 100);
+        hub.arm_round();
+        set_clock(&clock, 110);
+        fold.event(&text_item("hi"), &channel, &sink);
+        set_clock(&clock, 160);
+        fold.event(&close_item_with(rig_usage(100, 0, 0, 50)), &channel, &sink);
+        fold.finish();
+
+        let expected = TurnStats {
+            steps: 1,
+            llm_ms: 60,
+            tool_ms: 0,
+            ttft_ms: 10,
+            ttft_steps: 1,
+            decode_ms: 50,
+            decode_tokens: 50,
+        };
+        assert_eq!(hub.final_stats(), Some(expected));
+
+        let seen = seen.lock().unwrap();
+        let snapshot = seen
+            .iter()
+            .find_map(|p| match p {
+                TurnPhase::StatsSnapshot {
+                    stats,
+                    usage,
+                    occupancy,
+                } => Some((*stats, *usage, *occupancy)),
+                _ => None,
+            })
+            .expect("the round-trip settlement emitted a snapshot");
+        assert_eq!(snapshot.0, expected);
+        assert_eq!(
+            snapshot.1,
+            Some(TokenUsage {
+                input_tokens: 100,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                output_tokens: 50,
+                reasoning_tokens: None,
+            })
+        );
+        assert_eq!(
+            snapshot.2,
+            Some(OccupancySnapshot {
+                tokens: 100,
+                limit: Some(200_000),
+            })
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|p| matches!(p, TurnPhase::StatsSnapshot { .. }))
+                .count(),
+            1,
+            "one snapshot per boundary, never per delta"
+        );
+    }
+
+    /// ADR-0164 Decision 2: a round-trip closed by cancel / failure still
+    /// counts as a step but contributes no model time; with no first token
+    /// the TTFT/decode accumulators stay untouched.
+    #[test]
+    fn cancelled_open_round_trip_counts_a_step_without_message_time() {
+        use crate::model::TurnStats;
+        let (clock, clock_fn) = fake_clock();
+        let hub = Arc::new(super::super::stats::StatsHub::new(clock_fn, None));
+        let mut fold = EventFold::with_stats(None, Arc::clone(&hub));
+        let channel = Arc::new(CompletionChannel::new());
+        let sink = noop_sink();
+
+        set_clock(&clock, 10);
+        hub.arm_round();
+        set_clock(&clock, 20);
+        // An empty text item opens the round-trip without a token.
+        fold.event(&text_item(""), &channel, &sink);
+        set_clock(&clock, 90);
+        fold.finish();
+
+        assert_eq!(
+            hub.final_stats(),
+            Some(TurnStats {
+                steps: 1,
+                ..TurnStats::default()
+            })
+        );
+    }
+
+    /// ADR-0164 Decision 2: a round-trip with a first token that is cut
+    /// before its final message counts the step and the TTFT (the first
+    /// token was real) but no model time and no decode speed.
+    #[test]
+    fn cancelled_round_trip_keeps_ttft_but_no_llm_or_decode() {
+        use crate::model::TurnStats;
+        let (clock, clock_fn) = fake_clock();
+        let hub = Arc::new(super::super::stats::StatsHub::new(clock_fn, None));
+        let mut fold = EventFold::with_stats(None, Arc::clone(&hub));
+        let channel = Arc::new(CompletionChannel::new());
+        let sink = noop_sink();
+
+        set_clock(&clock, 5);
+        hub.arm_round();
+        set_clock(&clock, 12);
+        fold.event(&text_item("partial"), &channel, &sink);
+        set_clock(&clock, 80);
+        fold.finish();
+
+        assert_eq!(
+            hub.final_stats(),
+            Some(TurnStats {
+                steps: 1,
+                ttft_ms: 7,
+                ttft_steps: 1,
+                ..TurnStats::default()
+            })
+        );
+    }
+
+    /// ADR-0164 Decision 2: tool-call fragments (the name included) count as
+    /// a first token, and a turn with no closed round-trip records no stats
+    /// at all.
+    #[test]
+    fn tool_call_delta_name_is_a_first_token_and_empty_turn_has_no_stats() {
+        use crate::model::TurnStats;
+        use rig_core::streaming::ToolCallDeltaContent;
+        let (clock, clock_fn) = fake_clock();
+        let hub = Arc::new(super::super::stats::StatsHub::new(clock_fn, None));
+        let mut fold = EventFold::with_stats(None, Arc::clone(&hub));
+        let channel = Arc::new(CompletionChannel::new());
+        let sink = noop_sink();
+
+        set_clock(&clock, 40);
+        hub.arm_round();
+        set_clock(&clock, 45);
+        fold.event(
+            &MultiTurnStreamItem::StreamAssistantItem(StreamedAssistantContent::ToolCallDelta {
+                internal_call_id: "ic".into(),
+                content: ToolCallDeltaContent::Name("explore".into()),
+            }),
+            &channel,
+            &sink,
+        );
+        set_clock(&clock, 75);
+        fold.event(&close_item(), &channel, &sink);
+        fold.finish();
+        assert_eq!(
+            hub.final_stats(),
+            Some(TurnStats {
+                steps: 1,
+                llm_ms: 35,
+                ttft_ms: 5,
+                ttft_steps: 1,
+                // Zero usage (the default close record) skips decode.
+                decode_ms: 0,
+                decode_tokens: 0,
+                ..TurnStats::default()
+            })
+        );
+
+        // No streamed item at all: zero closed steps -> no stats record.
+        let (_, clock_fn) = fake_clock();
+        let hub = Arc::new(super::super::stats::StatsHub::new(clock_fn, None));
+        let mut fold = EventFold::with_stats(None, Arc::clone(&hub));
+        fold.finish();
+        assert_eq!(hub.final_stats(), None);
+    }
+
+    /// ADR-0164 Decision 2: the post-gate tool span accumulates into
+    /// `tool_ms`; a gate-denied completion (no started event) adds nothing.
+    #[test]
+    fn tool_phases_accumulate_tool_time_after_the_gate() {
+        use crate::model::TurnPhase;
+        let (clock, clock_fn) = fake_clock();
+        let hub = super::super::stats::StatsHub::new(clock_fn, Some("m".into()));
+        let started = TurnPhase::ToolCallStarted {
+            id: None,
+            name: "explore".into(),
+            operation_kind: OperationKind::Read,
+            summary: "SELECT 1".into(),
+            summary_detail: None,
+            task: None,
+        };
+        let ok_entry = TraceEntry::succeeded("c1", "explore", OperationKind::Read, "SELECT 1", "");
+        let completed = TurnPhase::ToolCallCompleted(crate::model::TraceEntryView::from(&ok_entry));
+        set_clock(&clock, 10);
+        hub.observe_tool_phase(&started);
+        // A gate-denied completion with no started event adds nothing (its
+        // own start slot is consumed by the first completion).
+        set_clock(&clock, 35);
+        hub.observe_tool_phase(&completed);
+        set_clock(&clock, 100);
+        let denied_entry =
+            TraceEntry::failed("c2", "explore", OperationKind::Read, "SELECT 2", "denied");
+        hub.observe_tool_phase(&TurnPhase::ToolCallCompleted(
+            crate::model::TraceEntryView::from(&denied_entry),
+        ));
+        match hub.snapshot_phase() {
+            TurnPhase::StatsSnapshot { stats, .. } => {
+                assert_eq!(stats.tool_ms, 25, "post-gate span only");
+                assert_eq!(stats.steps, 0);
+            }
+            other => panic!("expected snapshot, got {other:?}"),
+        }
+        assert_eq!(hub.final_stats(), None, "no closed step -> no stats");
     }
 }

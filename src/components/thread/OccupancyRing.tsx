@@ -38,6 +38,10 @@ export type OccupancyRingProps = {
   /** The timeline the reading derives from. Empty /
    * null (cold start, no active session) renders nothing. */
   entries: readonly ThreadEntry[] | null;
+  /** The live snapshot's occupancy (ADR-0164 Decision 7): while a turn is in
+   * flight it supersedes the settled timeline's latest reading; null when
+   * no snapshot carries one. */
+  liveOccupancy?: OccupancySnapshot | null;
 };
 
 /** The latest occupancy reading in the timeline (the freshest measurement
@@ -53,12 +57,12 @@ function latestOccupancy(entries: readonly ThreadEntry[]): OccupancySnapshot | n
   return null;
 }
 
-export function OccupancyRing({ entries }: OccupancyRingProps) {
+export function OccupancyRing({ entries, liveOccupancy = null }: OccupancyRingProps) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   if (entries == null) return null;
-  const occupancy = latestOccupancy(entries);
+  const occupancy = liveOccupancy ?? latestOccupancy(entries);
   // No reading ever reported: no pill at all (the not-rendered state).
   if (occupancy == null) return null;
   // The denominator rides the snapshot itself (a channel-reported window

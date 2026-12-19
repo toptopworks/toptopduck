@@ -525,6 +525,7 @@ impl<'a> Resumer<'a> {
                             artifacts: turn.artifacts.clone(),
                             usage: turn.usage.clone(),
                             occupancy: turn.occupancy,
+                            stats: turn.stats,
                         },
                         // ADR-0078 (issue #319): the persisted audit
                         // round-trips verbatim from the turn row.

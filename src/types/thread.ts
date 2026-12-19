@@ -295,6 +295,27 @@ export interface TurnRecord {
   // ADR-0130 (issue #1272): the turn's occupancy reading -- its own channel,
   // never folded into `usage`. The composer ring reads the LATEST one.
   occupancy?: OccupancySnapshot;
+  // ADR-0164 Decision 7 (issue #1836): the turn's execution timing facts.
+  // Absent for pre-field turns and for turns that closed no model
+  // round-trip (honest degrade -- the activity pill hides; never a
+  // fabricated zero). Mirrors the Rust model::TurnStats.
+  stats?: TurnStats;
+}
+
+// One turn's execution timing facts (ADR-0164 Decision 2/7, issue #1836).
+// Field semantics mirror the Rust model::TurnStats doc: steps = closed model
+// round-trips; llm_ms = round-trip start -> final assistant message; tool_ms
+// = post-gate dispatch -> result settled; ttft_ms / ttft_steps = time to
+// first token over its round-trips; decode_ms / decode_tokens = output
+// speed's numerator/denominator over usage-bearing first-token round-trips.
+export interface TurnStats {
+  steps: number;
+  llm_ms: number;
+  tool_ms: number;
+  ttft_ms: number;
+  ttft_steps: number;
+  decode_ms: number;
+  decode_tokens: number;
 }
 
 // Five-field normalized token usage (ADR-0129, #1270). Mirrors the Rust

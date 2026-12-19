@@ -44,6 +44,14 @@ export const sessionKeys = {
     ["session", sessionId, "workingSet", "lineage", referenceName] as const,
   active: (sessionId: string) => ["session", sessionId, "active"] as const,
   thread: (sessionId: string) => ["session", sessionId, "thread"] as const,
+  /** The in-flight turn's latest StatsSnapshot (ADR-0164 Decision 7,
+   *  issue #1836): the shell-level stats dock reads it alongside the thread
+   *  cache, so the live overlay reaches the dock without a second
+   *  turn-progress listener. Written by useTurnFlow's phase listener, cleared
+   *  at submit (a fresh turn starts with no stale overlay) and at settle
+   *  (the refetched turn row carries the persisted values). Under
+   *  the session prefix: a close's removeQueries drops it with the rest. */
+  liveStats: (sessionId: string) => ["session", sessionId, "liveStats"] as const,
   /** The per-session row tuple (ADR-0051 row pages), read through the
    * useRowPage seam (issue #1079) -- a SNAPSHOT read that never joins an
    * invalidation cascade (narrative: the useRowPage module header). The

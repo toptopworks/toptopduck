@@ -280,7 +280,7 @@ impl super::Session {
         // ADR-0078). `on_phase` moves into exactly one arm (match arms are
         // exclusive), so the built-in closure and the external engine cannot
         // both hold it.
-        let (outcome, trace, usage, occupancy) = match self.external_runtime.clone() {
+        let (outcome, trace, usage, occupancy, stats) = match self.external_runtime.clone() {
             Some(adapter) => self.run_external_turn(
                 question,
                 &turns,
@@ -360,7 +360,7 @@ impl super::Session {
                 // Session fields, so they coexist without widening to
                 // `&mut self`. The block scope drops the borrows before
                 // `record_turn` takes its own `&mut self`.
-                let (outcome, trace, usage, occupancy) = {
+                let (outcome, trace, usage, occupancy, stats) = {
                     // Connect the user's configured external MCP servers
                     // (issue #301 slice C-loop / slice D): same per-turn
                     // lifecycle as the gateway path (ADR-0076 Decision +
@@ -577,6 +577,7 @@ impl super::Session {
                             usage: None,
                             discovered_runtime: None,
                             occupancy: None,
+                            stats: None,
                         },
                         Ok(runner) => runner.run(
                             &request,
@@ -608,6 +609,9 @@ impl super::Session {
                     // move-out-before-mapping pattern (the mapper never
                     // reads it).
                     let occupancy = loop_outcome.occupancy.take();
+                    // ADR-0164 Decision 7: the timing facts ride the same
+                    // move-out-before-mapping pattern.
+                    let stats = loop_outcome.stats;
                     // The loop's real multi-call trace rides alongside the
                     // mapped outcome to record_turn (ADR-0078, issue #319): the
                     // mapper stays focused on the four-way classification, so
@@ -629,9 +633,10 @@ impl super::Session {
                         trace,
                         usage,
                         occupancy,
+                        stats,
                     )
                 };
-                (outcome, trace, usage, occupancy)
+                (outcome, trace, usage, occupancy, stats)
             }
         };
         // ADR-0055 post-turn discard: if `close_session` marked this session
@@ -663,6 +668,7 @@ impl super::Session {
             presented_files,
             usage,
             occupancy,
+            stats,
         )
     }
 
@@ -702,6 +708,7 @@ impl super::Session {
         Vec<LoopRound>,
         Option<crate::model::TurnUsage>,
         Option<crate::model::OccupancySnapshot>,
+        Option<crate::model::TurnStats>,
     ) {
         // 1. Resolve the CLI binary. Not-on-PATH -> an external-runtime
         //    failure (the engine never spawns; nothing to clean up).
@@ -713,6 +720,7 @@ impl super::Session {
                         detail: format!("external runtime `{}` not found on PATH", adapter.id),
                     }),
                     Vec::new(),
+                    None,
                     None,
                     None,
                 );
@@ -731,6 +739,7 @@ impl super::Session {
                     Vec::new(),
                     None,
                     None,
+                    None,
                 );
             }
         };
@@ -746,6 +755,7 @@ impl super::Session {
                 return (
                     TurnOutcome::Failed(TurnFailure::Runtime { detail }),
                     Vec::new(),
+                    None,
                     None,
                     None,
                 );
@@ -786,6 +796,7 @@ impl super::Session {
                 return (
                     TurnOutcome::Failed(TurnFailure::Runtime { detail }),
                     Vec::new(),
+                    None,
                     None,
                     None,
                 );
@@ -1007,6 +1018,9 @@ impl super::Session {
                     // ADR-0130: the occupancy reading the engine collected
                     // before the gap still rides (the same honest-keep).
                     acp_outcome.occupancy,
+                    // ADR-0164 Decision 7: the timing facts ride the same
+                    // honest-keep (None on ACP; measured on claude/codex).
+                    acp_outcome.stats,
                 );
             }
         };
@@ -1017,11 +1031,13 @@ impl super::Session {
         let trace = std::mem::take(&mut merged.trace);
         let usage = std::mem::take(&mut merged.usage);
         let occupancy = merged.occupancy.take();
+        let stats = merged.stats;
         (
             turn_outcome_from_loop(merged, self.session_id.as_ref(), &runtime_face),
             trace,
             usage,
             occupancy,
+            stats,
         )
     }
 }

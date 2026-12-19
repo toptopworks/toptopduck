@@ -471,6 +471,7 @@ impl RecipePersister {
         turn.artifacts = record.artifacts.clone();
         turn.usage = audit.usage().cloned();
         turn.occupancy = audit.occupancy();
+        turn.stats = audit.stats();
         turn
     }
 
@@ -956,6 +957,7 @@ mod tests {
                 artifacts: Vec::new(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: TurnAudit::test_new(
                 Vec::new(),
@@ -1194,6 +1196,7 @@ mod tests {
                 artifacts: Vec::new(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: TurnAudit::test_new(trace.clone(), provenance.clone()),
             preserved: None,
@@ -1238,6 +1241,7 @@ mod tests {
                 artifacts: Vec::new(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: TurnAudit::test_new(Vec::new(), Default::default()),
             preserved: None,
@@ -1308,6 +1312,7 @@ mod tests {
                 artifacts: Vec::new(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: TurnAudit::test_new(Vec::new(), Default::default()),
             preserved: Some(Box::new(original.clone())),
@@ -1375,6 +1380,7 @@ mod tests {
                 artifacts: Vec::new(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: TurnAudit::test_new(Vec::new(), Default::default()),
             preserved: Some(Box::new(original_turn(q, name))),
@@ -1436,6 +1442,7 @@ mod tests {
                 artifacts: Vec::new(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             },
             audit: TurnAudit::test_new(Vec::new(), Default::default()),
             preserved: None,

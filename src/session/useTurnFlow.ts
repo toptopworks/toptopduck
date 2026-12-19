@@ -1123,7 +1123,14 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
       if (!active || ev.session_id !== sessionId) return;
       // applyPhase passes null through: a late event past the ask's finally
       // finds no live turn and drops.
-      commitLive(applyPhase(liveRef.current, ev.phase));
+      const current = liveRef.current;
+      if (current === null) return;
+      if ("StatsSnapshot" in ev.phase) {
+        // ADR-0164 Decision 7: publish the boundary snapshot to the shell
+        // dock's shared read (the refetch converges it at settle).
+        queryClient.setQueryData(sessionKeys.liveStats(sessionId), ev.phase.StatsSnapshot);
+      }
+      commitLive(applyPhase(current, ev.phase));
     }).then((un) => {
       // If the effect already cleaned up before listen resolved, unlisten
       // immediately so the orphan callback cannot fire setters post-unmount.
@@ -1137,7 +1144,7 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
       active = false;
       unlisten?.();
     };
-  }, [sessionId, commitLive]);
+  }, [sessionId, commitLive, queryClient]);
 
   // The round-grouped live trace (tool-call rows + approval cards merged,
   // grouped once -- issue #620's single source). Recomputed on either
@@ -1206,6 +1213,9 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         roundThinkings: [],
         delegations: {},
       });
+      // ADR-0164 Decision 7: a fresh turn starts with no live snapshot --
+      // drop any stale one from the shared dock read.
+      queryClient.setQueryData(sessionKeys.liveStats(sessionId), null);
       // Issue #725: the ask-time runtime choice, fired BEFORE the ask
       // dispatch -- synchronously at submit, no await in between, so it
       // mirrors the turn-top snapshot the backend's ask will consume (see
@@ -1273,6 +1283,10 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         // and the app-level approval hook clears this session's folded cards.
         settledTrace = liveRoundsToTrace(roundsRef.current, outcome);
         commitLive(null);
+        // ADR-0164 Decision 7: the refetched turn row carries the persisted
+        // stats/usage/occupancy -- clear the live overlay so the settled
+        // sum never double-counts.
+        queryClient.setQueryData(sessionKeys.liveStats(sessionId), null);
         onApprovalsSettled?.();
       }
       // The ask-time choice lands here (the turn's own duration dwarfs the

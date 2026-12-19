@@ -800,6 +800,7 @@ mod tests {
                     .collect(),
                 usage: None,
                 occupancy: None,
+                stats: None,
             })
         };
         let entries = vec![

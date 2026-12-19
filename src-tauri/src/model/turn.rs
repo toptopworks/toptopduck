@@ -400,6 +400,52 @@ pub struct TurnProvenance {
     pub runtime: Option<TurnRuntime>,
 }
 
+/// One turn's execution timing facts (ADR-0164 Decision 7): the per-turn
+/// companion to [`TurnUsage`], never folded into it (duration is an execution
+/// fact, usage is a billing fact -- mixing them would pollute ADR-0129's
+/// five-field invariant). Field semantics follow ADR-0164 Decision 2:
+/// - `steps`: closed model round-trips (a round-trip that ended, including
+///   failures / cancellations / max-tokens; matches the live
+///   `Thinking.attempt` numbering). A turn with `steps == 0` records no
+///   `TurnStats` at all (no model call -- `NoModel` / preflight refusals).
+/// - `llm_ms`: round-trip start -> final `assistant/message` (failed /
+///   cancelled round-trips with no message contribute nothing).
+/// - `tool_ms`: post-approval-gate dispatch start -> result settled (approval
+///   wait is excluded).
+/// - `ttft_ms` / `ttft_steps`: time to first token (first non-empty
+///   text/reasoning delta or tool-call fragment) over the round-trips that
+///   produced one; their ratio is the TTFT average.
+/// - `decode_ms` / `decode_tokens`: per-round-trip decode duration and output
+///   tokens over the round-trips with a first token AND a reported usage;
+///   their ratio is the session-accumulated output speed.
+///
+/// Absent on pre-#1836 turns and on channels that cannot measure it (serde
+/// default, zero migration -- strictly additive, like `usage`/`occupancy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TurnStats {
+    /// Closed model round-trips (the turn's step count).
+    #[serde(default)]
+    pub steps: u32,
+    /// Model time: round-trip start -> final assistant message.
+    #[serde(default)]
+    pub llm_ms: u64,
+    /// Tool execution time after the approval gate.
+    #[serde(default)]
+    pub tool_ms: u64,
+    /// Cumulative time to first token, over `ttft_steps` round-trips.
+    #[serde(default)]
+    pub ttft_ms: u64,
+    /// Round-trips that produced a first token (the TTFT denominator).
+    #[serde(default)]
+    pub ttft_steps: u32,
+    /// Cumulative decode time, over the round-trips in `decode_tokens`.
+    #[serde(default)]
+    pub decode_ms: u64,
+    /// Output tokens decoded inside `decode_ms` (the TPS numerator).
+    #[serde(default)]
+    pub decode_tokens: u64,
+}
+
 /// One entry in the conversation thread (ADR-0028/0039): the verbatim user
 /// question paired with its outcome. Every turn appends exactly one -- always
 /// visible, occupying a timeline slot -- regardless of whether the outcome
@@ -480,6 +526,12 @@ pub struct TurnRecord {
     /// channel: never enters [`Self::usage`] or the LLM window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupancy: Option<crate::model::OccupancySnapshot>,
+    /// The turn's execution timing facts (ADR-0164 Decision 7): `None` for
+    /// turns that closed no model round-trip (preflight refusals / `NoModel`)
+    /// and for turns recorded before the field (serde default -- zero
+    /// migration). Display-only: never enters the LLM window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<TurnStats>,
 }
 
 /// One delivered artifact on a turn's manifest (ADR-0124, issue #1087):
@@ -728,6 +780,24 @@ pub enum TurnPhase {
         delegation_id: String,
         phase: Box<TurnPhase>,
     },
+    /// The in-flight turn's boundary snapshot (ADR-0164 Decision 7): the
+    /// current turn's complete accumulated [`TurnStats`] plus the latest
+    /// optional [`TokenUsage`] and [`OccupancySnapshot`]. Fired ONLY at the
+    /// boundaries -- round-trip settlement (`assistant/message` / a usage-
+    /// bearing `assistant/attempt`) and each tool result settling (the
+    /// claude channel defers the tool-result boundary to the next usage-
+    /// bearing assistant frame, its tool_ms riding that snapshot) -- never
+    /// per delta, so the frontend overlays an idempotent whole value and the
+    /// turn-end refetch converges to the persisted record. A delegated turn's
+    /// live usage is the main chain only; sub-agent usage folds in at settle
+    /// via `TurnUsage::compose`.
+    StatsSnapshot {
+        stats: TurnStats,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<crate::model::TokenUsage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occupancy: Option<crate::model::OccupancySnapshot>,
+    },
 }
 
 /// One `turn-progress` side-channel event (ADR-0059, issue #76). Wraps a
@@ -811,5 +881,113 @@ mod tests {
         assert_eq!(v, serde_json::json!({"ThinkingDelta": {"delta": "frag"}}));
         let back: TurnPhase = serde_json::from_value(v).expect("deserialize");
         assert_eq!(back, phase);
+    }
+
+    /// ADR-0164 Decision 7: the boundary snapshot variant rides the
+    /// externally-tagged wire shape and round-trips through serde, absent
+    /// optional members omitted.
+    #[test]
+    fn stats_snapshot_round_trips_through_serde() {
+        let stats = TurnStats {
+            steps: 2,
+            llm_ms: 1200,
+            tool_ms: 40,
+            ttft_ms: 300,
+            ttft_steps: 2,
+            decode_ms: 500,
+            decode_tokens: 90,
+        };
+        let phase = TurnPhase::StatsSnapshot {
+            stats,
+            usage: Some(crate::model::TokenUsage {
+                input_tokens: 100,
+                cache_read_tokens: 20,
+                cache_write_tokens: 0,
+                output_tokens: 40,
+                reasoning_tokens: None,
+            }),
+            occupancy: Some(crate::model::OccupancySnapshot {
+                tokens: 100,
+                limit: Some(200_000),
+            }),
+        };
+        let v = serde_json::to_value(&phase).expect("serialize");
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "StatsSnapshot": {
+                    "stats": {
+                        "steps": 2,
+                        "llm_ms": 1200,
+                        "tool_ms": 40,
+                        "ttft_ms": 300,
+                        "ttft_steps": 2,
+                        "decode_ms": 500,
+                        "decode_tokens": 90
+                    },
+                    "usage": {
+                        "input_tokens": 100,
+                        "cache_read_tokens": 20,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 40
+                    },
+                    "occupancy": {"tokens": 100, "limit": 200000}
+                }
+            })
+        );
+        let back: TurnPhase = serde_json::from_value(v).expect("deserialize");
+        assert_eq!(back, phase);
+
+        let bare = TurnPhase::StatsSnapshot {
+            stats: TurnStats::default(),
+            usage: None,
+            occupancy: None,
+        };
+        let v = serde_json::to_value(&bare).expect("serialize");
+        assert!(v["StatsSnapshot"].get("usage").is_none());
+        assert!(v["StatsSnapshot"].get("occupancy").is_none());
+    }
+
+    /// ADR-0164 Decision 7: `TurnRecord.stats` is absent from pre-field
+    /// records (opens as `None`, zero migration) and omitted on write when
+    /// absent; a measured turn round-trips verbatim.
+    #[test]
+    fn turn_record_stats_round_trips_and_old_records_open_without_it() {
+        let base = serde_json::json!({
+            "question": "q",
+            "outcome": {"kind": "Cancelled", "data": null},
+            "trace": [],
+            "provenance": {"skills": []}
+        });
+        let old: TurnRecord = serde_json::from_value(base.clone()).expect("old record opens");
+        assert_eq!(old.stats, None, "honest absent, no backfill");
+        let written = serde_json::to_value(&old).expect("serialize");
+        assert!(written.get("stats").is_none(), "absent stats omits the key");
+
+        let mut measured = old.clone();
+        measured.stats = Some(TurnStats {
+            steps: 3,
+            llm_ms: 900,
+            tool_ms: 120,
+            ttft_ms: 150,
+            ttft_steps: 3,
+            decode_ms: 400,
+            decode_tokens: 64,
+        });
+        let v = serde_json::to_value(&measured).expect("serialize");
+        assert_eq!(
+            v["stats"],
+            serde_json::json!({
+                "steps": 3,
+                "llm_ms": 900,
+                "tool_ms": 120,
+                "ttft_ms": 150,
+                "ttft_steps": 3,
+                "decode_ms": 400,
+                "decode_tokens": 64
+            })
+        );
+        let back: TurnRecord = serde_json::from_value(v).expect("deserialize");
+        assert_eq!(back, measured);
     }
 }
