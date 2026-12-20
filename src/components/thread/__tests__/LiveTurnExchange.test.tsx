@@ -1810,4 +1810,25 @@ describe("LiveTurnExchange activity line live region mirror (issue #1614)", () =
     expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
     expect(screen.queryByText("boom")).not.toBeInTheDocument();
   });
+
+  it("counts no failure for an unsettled running row on the line head", () => {
+    // null is unsettled, never a failure: a running call in the tail round
+    // must not paint the count on the line head. The sealed failure one
+    // round below rides its own fold head -- the count stays on the round
+    // that owns the failure.
+    const turn = liveTurnWith(undefined);
+    turn.step = 2;
+    turn.rounds = [
+      { rows: [settledRow({ key: "call-0", success: false, resultExcerpt: "boom" })] },
+      { rows: [settledRow({ key: "call-1", running: true, success: null })] },
+    ];
+    const { container } = renderExchange(turn);
+    const head = container.querySelector("button.process-toggle");
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(head?.querySelector(".trace-failed-count")).toBeNull();
+    expect(head).not.toHaveTextContent("失败");
+    expect(container.querySelector("button.trace-toggle")).toHaveTextContent(
+      "轨迹 · explore ×1 · 失败 ×1",
+    );
+  });
 });

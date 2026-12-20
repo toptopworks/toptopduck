@@ -150,7 +150,7 @@ export function FailedCount({ count }: { count: number }) {
 export function FoldLabel({
   calls,
 }: {
-  calls: ReadonlyArray<{ name: string; success: boolean | null }>;
+  calls: ReadonlyArray<{ name: string; success: boolean }>;
 }) {
   const intl = useIntl();
   const failed = countFailedCalls(calls);
