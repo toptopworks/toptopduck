@@ -950,6 +950,7 @@
   "thread.staleChip.noTarget": "源事件已不在当前时间线中",
   "thread.staleChip.replaced": "源已更新",
   "thread.trace.failureAria": "调用失败",
+  "thread.trace.failedCount": "失败 ×{count}",
   "thread.trace.liveVerb.execute": "执行",
   "thread.trace.liveVerb.network": "联网",
   "thread.trace.liveVerb.read": "读取",

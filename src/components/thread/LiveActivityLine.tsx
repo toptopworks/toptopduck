@@ -34,6 +34,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl, type IntlShape } from "react-intl";
 import { FoldToggle } from "./FoldToggle";
+import { FailedCount } from "./TraceRow";
+import { countFailedCalls } from "./turn-visual";
 import { ThinkingFold } from "./ThinkingFold";
 import { THINKING_TEXT_CLASS } from "./thinkingTextStyles";
 import { LiveRow } from "./TraceView";
@@ -396,6 +398,9 @@ export function LiveActivityLine({
           { step },
         )
       : intl.formatMessage({ id: "thread.live.thinkingLead", defaultMessage: "Thinking" });
+  // The failed-call count on the line's head: a failed call in the current
+  // round surfaces here so it is discoverable without expanding the face.
+  const failed = countFailedCalls(lineRows);
   const face = (
     <>
       <span aria-hidden="true" className="activity-live-dot shrink-0" />
@@ -403,6 +408,12 @@ export function LiveActivityLine({
         {phaseText}
         <WaitElapsedSuffix startedAt={liveTurn.askedAt} pausedSince={liveTurn.pausedSince} />
       </span>
+      {failed > 0 && (
+        <span>
+          {" · "}
+          <FailedCount count={failed} />
+        </span>
+      )}
     </>
   );
   // The live region mirror (issue #1614): after #1612 re-hosted the phase

@@ -433,8 +433,11 @@ describe("TraceStepFold fold label (issue #1604)", () => {
       "false",
     );
     expect(
-      screen.getByRole("button", { name: "Trace · explore ×2 · describe ×1" }),
+      screen.getByRole("button", { name: "Trace · explore ×2 · describe ×1 · failed ×1" }),
     ).toBeInTheDocument();
+    // The failed count rides the head tail in the destructive tone so a
+    // failed trace is discoverable without expanding.
+    expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
   });
 
   it("does not reorder alphabetically -- first appearance leads", () => {
