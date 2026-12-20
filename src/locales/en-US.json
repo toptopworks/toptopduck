@@ -405,6 +405,8 @@
   "settings.cli.form.addTitle": "Register CLI tool",
   "settings.cli.form.argv": "Fixed arguments (one per line)",
   "settings.cli.form.backToList": "Back to CLI list",
+  "settings.cli.form.browse": "Choose the executable file",
+  "settings.cli.form.browseAction": "Choose executable file",
   "settings.cli.form.deliveryArgv": "Command line (argv)",
   "settings.cli.form.deliveryFile": "Temp file (path on the command line)",
   "settings.cli.form.deliveryLabel": "Value delivery (row {row})",
