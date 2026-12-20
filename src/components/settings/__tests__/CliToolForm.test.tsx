@@ -30,33 +30,20 @@ function makeTool(overrides: Partial<CliToolConfig> = {}): CliToolConfig {
   return {
     ...blankCliTool(),
     name: "pandoc",
-    description: "Convert documents",
     executable: "pandoc",
-    argv_template: ["{input}"],
-    params: [
-      {
-        name: "input",
-        description: "source file",
-        delivery: "argv" as const,
-        varargs: false,
-      },
-    ],
     ...overrides,
   };
 }
 
 function renderForm(tool: CliToolConfig, isEdit = false) {
-  const onSaved = vi.fn();
-  const onCancel = vi.fn();
   renderSettings(
     <CliToolForm
       initialTool={tool}
       isEdit={isEdit}
-      onSaved={onSaved}
-      onCancel={onCancel}
+      onSaved={vi.fn()}
+      onCancel={vi.fn()}
     />,
   );
-  return { onSaved, onCancel };
 }
 
 const nameField = () =>
@@ -162,6 +149,22 @@ describe("CliToolForm executable picker (issue #1851)", () => {
     );
   });
 
+  it("clears a stale dialog failure from the error line once a later pick succeeds", async () => {
+    vi.mocked(dialogPlugin.open)
+      .mockRejectedValueOnce(new Error("dialog down"))
+      .mockResolvedValue("/usr/bin/ffmpeg");
+    renderForm(blankCliTool());
+
+    fireEvent.click(browseButton());
+    expect(await screen.findByText("dialog down")).toBeInTheDocument();
+
+    fireEvent.click(browseButton());
+    await waitFor(() => {
+      expect(executableField()).toHaveValue("/usr/bin/ffmpeg");
+    });
+    expect(screen.queryByText("dialog down")).not.toBeInTheDocument();
+  });
+
   it("keeps the picker usable in edit mode without touching the locked name", async () => {
     vi.mocked(dialogPlugin.open).mockResolvedValue("/usr/local/bin/pandoc-2");
     renderForm(makeTool(), true);
@@ -177,9 +180,13 @@ describe("CliToolForm executable picker (issue #1851)", () => {
 
   it("sends the derived name through save and shows the backend's conflict refusal", async () => {
     vi.mocked(dialogPlugin.open).mockResolvedValue("C:\\Tools\\pandoc.exe");
-    vi.mocked(upsertCliTool).mockRejectedValue(
-      new Error("duplicate tool name: pandoc"),
-    );
+    // The real command rejects with the serde-tagged StoreCommandError
+    // shape; the formatter renders the generic catalog line for it (the
+    // detail only rides errorDetail(), which this error lane does not call).
+    vi.mocked(upsertCliTool).mockRejectedValue({
+      kind: "InvalidCliTool",
+      data: "name `pandoc` collides with a reserved tool name (built-in tool)",
+    });
     renderForm({ ...blankCliTool(), description: "Convert documents" });
 
     fireEvent.click(browseButton());
@@ -189,7 +196,7 @@ describe("CliToolForm executable picker (issue #1851)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     expect(
-      await screen.findByText("duplicate tool name: pandoc"),
+      await screen.findByText("Invalid CLI tool registration"),
     ).toBeInTheDocument();
     expect(upsertCliTool).toHaveBeenCalledWith(
       expect.objectContaining({

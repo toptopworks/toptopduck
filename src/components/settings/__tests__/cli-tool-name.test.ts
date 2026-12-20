@@ -4,7 +4,7 @@ import { CLI_TOOL_NAME_MAX_LEN, deriveCliToolName } from "../cli-tool-name";
 
 // The pure name-derivation contract behind the CLI tool form's path picker
 // (issue #1851): basename extraction, extension stripping, kebab folding,
-// and the backend length cap.
+// the backend length cap, and the empty return when nothing survives.
 describe("deriveCliToolName (issue #1851)", () => {
   it("takes the basename from POSIX and Windows paths", () => {
     expect(deriveCliToolName("/usr/local/bin/pandoc")).toBe("pandoc");
@@ -32,9 +32,9 @@ describe("deriveCliToolName (issue #1851)", () => {
   });
 
   it("caps at the backend length limit without leaving a trailing hyphen", () => {
-    expect(deriveCliToolName(`/opt/${"a".repeat(80)}`)).toHaveLength(
-      CLI_TOOL_NAME_MAX_LEN,
-    );
+    // Literal 64 (not the constant): a drifted CLI_TOOL_NAME_MAX_LEN value
+    // must turn this red, not ride along as the mirror's tripwire.
+    expect(deriveCliToolName(`/opt/${"a".repeat(80)}`)).toHaveLength(64);
     expect(deriveCliToolName(`/opt/${"a".repeat(CLI_TOOL_NAME_MAX_LEN - 1)}-zz`))
       .toBe("a".repeat(CLI_TOOL_NAME_MAX_LEN - 1));
   });
