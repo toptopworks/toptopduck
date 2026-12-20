@@ -6,14 +6,12 @@
 //! systematically under-estimates CJK text and code. Every surface that shows
 //! these figures carries the `~` prefix and uses them for proportions only.
 //!
-//! The estimate is taken off the ACTUAL assembled request ([`ToolTurnRequest`],
-//! after windowing and every tool-table extension), not the full thread.
-//! That sample is the TURN-OPENING request: later round-trips of the same
-//! turn re-send the accumulated history (the full-resend semantics), and
-//! their additions reach the provider-measured numerator but never these
-//! buckets -- the composition rides the turn-opening sample by design
-//! (the stream exposes no per-roundtrip history to re-estimate), so long
-//! tool turns read a stale, messages-understated ratio.
+//! The estimate is taken off each request the main chain actually
+//! dispatches ([`ToolTurnRequest`], after windowing and every tool-table
+//! extension), not the full thread. Rig re-sends the accumulated history
+//! on every round-trip, so the latest sample -- the last request before
+//! the provider-measured usage -- describes the same context the
+//! occupancy numerator counted.
 
 use crate::provider::tool_calling::{
     ThinkingBlock, ToolDefinition, ToolTurnMessage, ToolTurnRequest,

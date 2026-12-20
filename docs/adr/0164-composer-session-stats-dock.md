@@ -49,5 +49,5 @@
 - 活动药丸的首次出现固定在首个已关闭往返之后；轮内实时跳动发生在往返结算与每个工具结果落定边界，流式生成中读数静止。
 - 委派轮内实时总量暂时只含主链 usage，子代理用量在轮末并入；live 与 settled 的短暂差额在 refetch 后收敛。
 - 外部运行时覆盖：内置全量；claude stream-json 与 codex 按可测部分接入；ACP 仅占用、无 usage。
-- **后续票**：① 上下文弹层组成明细（已落地）：请求组装处启发式估算 system / tools / messages，作为 `OccupancySnapshot.breakdown` 可选字段；估算行 / 分段比例带 `~`，精确表头不带；无估算退回 `occupancy-system` 单色段；② ACP token usage 接入（待 draft 协议稳定或按真实适配器实测后另立 ADR / 修订）。
+- **后续票**：① 上下文弹层组成明细（已落地）：实际派发请求处启发式估算 system / tools / messages（模型探针逐往返采样，末次往返即分子所测的那次请求），作为 `OccupancySnapshot.breakdown` 可选字段；估算行 / 分段比例带 `~`，精确表头不带；无估算退回 `occupancy-system` 单色段；② ACP token usage 接入（待 draft 协议稳定或按真实适配器实测后另立 ADR / 修订）。
 - 测试面：`useSessionStats` 纯派生与格式化；`ComposerStatsDock` 及三枚药丸 / 弹层组件与样式契约；a11y（`aria-haspopup` / `aria-expanded` / tooltip 关闭态）；Rust 计时可用注入时钟，`TurnStats` 持久化 round-trip，`TurnPhase` 快照事件与 live 合并、轮末收敛；外部 runtime 缺字段降级用例。

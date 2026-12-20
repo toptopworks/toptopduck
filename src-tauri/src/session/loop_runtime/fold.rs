@@ -162,10 +162,11 @@ pub(crate) struct EventFold {
     /// 7). `None` for sub-agent folds (their stats are not main-chain) and
     /// for tests that do not exercise timing.
     hub: Option<Arc<StatsHub>>,
-    /// Heuristic composition of the assembled request (#1837), stamped onto
-    /// every occupancy reading this fold latches. `None` when no estimate
-    /// was supplied (tests / sub-agent folds).
-    pub(crate) occupancy_breakdown: Option<crate::model::OccupancyBreakdown>,
+    /// Shared slot carrying the heuristic composition of the latest request
+    /// the loop dispatched (#1837/#1847): read at every occupancy reading this
+    /// fold latches. `None` when no estimate was supplied (tests / sub-agent
+    /// folds).
+    pub(crate) occupancy_breakdown_slot: Option<super::model::BreakdownSlot>,
 }
 
 impl EventFold {
@@ -189,7 +190,7 @@ impl EventFold {
             trailing_round: None,
             pending_results: 0,
             hub: None,
-            occupancy_breakdown: None,
+            occupancy_breakdown_slot: None,
         }
     }
 
@@ -218,7 +219,10 @@ impl EventFold {
         self.last_roundtrip_usage.map(|last| {
             let mut snapshot =
                 crate::model::OccupancySnapshot::from_last_roundtrip(last, self.protocol);
-            snapshot.breakdown = self.occupancy_breakdown;
+            snapshot.breakdown = self
+                .occupancy_breakdown_slot
+                .as_ref()
+                .and_then(super::model::BreakdownSlot::latest);
             snapshot
         })
     }
@@ -1405,7 +1409,9 @@ mod tests {
             message_tokens: 560,
         };
         let mut fold = EventFold::new(Some(Protocol::Anthropic));
-        fold.occupancy_breakdown = Some(breakdown);
+        let slot = super::super::model::BreakdownSlot::new();
+        slot.set(breakdown);
+        fold.occupancy_breakdown_slot = Some(slot);
         fold.event(&close_item_with(rig_usage(100, 0, 0, 20)), &channel, &sink);
         let occupancy = fold.occupancy().expect("the round-trip latched");
         assert_eq!(occupancy.breakdown, Some(breakdown));
