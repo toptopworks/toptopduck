@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { FolderOpen, Loader2, Plus, Trash2 } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 
 import type { AppConfig } from "../../types/app-config";
 import type { CliToolConfig, CliToolParam } from "../../types/cli-tool";
 import { upsertCliTool } from "../../api";
 import { fmtError } from "../../lib/error-presentation";
+import { log } from "../../lib/log";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -29,6 +31,7 @@ import {
   SettingsRow,
 } from "./settings-chrome";
 import { EnvRowsEditor } from "./EnvRowsEditor";
+import { deriveCliToolName } from "./cli-tool-name";
 
 // Add/edit form for one CLI tool registration (issue #671, ADR-0108
 // Decision 2). A full-page replacement for the tool list (the McpServerForm
@@ -132,6 +135,34 @@ export function CliToolForm({
       });
     }
     return null;
+  }
+
+  /** Pick the executable through the system file dialog (issue #1851). The
+   *  chosen absolute path fills `executable` verbatim; a blank `name` derives
+   *  its kebab name from the basename. A dialog failure rides the form's
+   *  error line (the user-runtime editor's browse posture). */
+  async function handleBrowseExecutable() {
+    try {
+      const picked = await openFileDialog({
+        title: intl.formatMessage({
+          id: "settings.cli.form.browse",
+          defaultMessage: "Choose the executable file",
+        }),
+      });
+      if (typeof picked !== "string") return;
+      setError(null);
+      setTool((prev) => ({
+        ...prev,
+        executable: picked,
+        name:
+          prev.name.trim() === ""
+            ? deriveCliToolName(picked)
+            : prev.name,
+      }));
+    } catch (e) {
+      log.warn("CliToolForm", "executable browse failed", e);
+      setError(fmtError(e, intl));
+    }
   }
 
   async function handleSave() {
@@ -254,12 +285,27 @@ export function CliToolForm({
             </Label>
           )}
         >
-          <Input
-            id="cli-tool-executable"
-            value={tool.executable}
-            placeholder="pandoc"
-            onChange={(e) => patch({ executable: e.target.value })}
-          />
+          <div className="flex items-center gap-2">
+            <Input
+              id="cli-tool-executable"
+              className="flex-1 font-mono text-sm"
+              value={tool.executable}
+              placeholder="pandoc"
+              onChange={(e) => patch({ executable: e.target.value })}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={intl.formatMessage({
+                id: "settings.cli.form.browseAction",
+                defaultMessage: "Choose executable file",
+              })}
+              onClick={() => void handleBrowseExecutable()}
+            >
+              <FolderOpen className="size-4" aria-hidden />
+            </Button>
+          </div>
         </SettingsRow>
 
         <SettingsRow

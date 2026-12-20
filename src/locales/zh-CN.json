@@ -405,6 +405,8 @@
   "settings.cli.form.addTitle": "注册 CLI 工具",
   "settings.cli.form.argv": "固定参数（每行一个）",
   "settings.cli.form.backToList": "返回 CLI 列表",
+  "settings.cli.form.browse": "选择可执行程序文件",
+  "settings.cli.form.browseAction": "选择可执行程序文件",
   "settings.cli.form.deliveryArgv": "命令行（argv）",
   "settings.cli.form.deliveryFile": "临时文件（路径进命令行）",
   "settings.cli.form.deliveryLabel": "传入方式（第 {row} 行）",
