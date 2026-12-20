@@ -1775,4 +1775,39 @@ describe("LiveTurnExchange activity line live region mirror (issue #1614)", () =
     // leave the mirror with the visual row, the phase stays announced.
     expect(announcer(view.container)?.textContent).toBe("思考中");
   });
+
+  it("shows the failed-call count on the collapsed activity line", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 1;
+    turn.rounds = [
+      { rows: [settledRow({ success: false, resultExcerpt: "boom" })] },
+    ];
+    const view = renderExchange(turn);
+    const head = view.container.querySelector("button.process-toggle");
+    // The line stays collapsed; the failure count rides its head tail so a
+    // failure during execution is discoverable without expanding.
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(head).toHaveTextContent("失败 ×1");
+    expect(view.container.querySelector(".trace-failed-count")).toHaveClass(
+      "text-destructive",
+    );
+    expect(screen.queryByText("boom")).not.toBeInTheDocument();
+    fireEvent.click(head!);
+    expect(screen.getByText("boom")).toBeInTheDocument();
+  });
+
+  it("shows the failed-call count on a sealed round's collapsed fold head", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 2;
+    turn.rounds = [
+      { rows: [settledRow({ key: "call-0", success: false, resultExcerpt: "boom" })] },
+      { rows: [] },
+    ];
+    const { container } = renderExchange(turn);
+    const fold = container.querySelector("button.trace-toggle");
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(fold).toHaveTextContent("轨迹 · explore ×1 · 失败 ×1");
+    expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
+    expect(screen.queryByText("boom")).not.toBeInTheDocument();
+  });
 });

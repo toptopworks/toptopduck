@@ -652,7 +652,9 @@ describe("TurnCard sub-agent subtotal pairing (ADR-0129, issue #1270)", () => {
     renderCard(record);
     // Issue #1282: the head opens first; the per-round fold lives inside it.
     fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
-    fireEvent.click(screen.getByText("轨迹 · analyst ×2"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "轨迹 · analyst ×2 · 失败 ×1" }),
+    );
     // The refusal renders no sub-trace fold (the row's own gate) --
     // exactly one openable expansion remains.
     const buttons = screen.getAllByText("子智能体轨迹");
@@ -799,6 +801,22 @@ describe("TurnCard turn process fold (issue #1282)", () => {
     expect(head?.textContent).toBe("失败 · 40秒");
     // The terminal story stays outside: the failure card with its reason.
     expect(screen.getByText("boom")).toBeInTheDocument();
+  });
+
+  it("does not attach the failed-call count to the process head; the step fold carries it", () => {
+    const record = tracedRecord();
+    record.trace[0].calls[0].success = false;
+    record.trace[0].calls[0].result_excerpt = "no such table";
+    renderCard(record);
+    const head = screen.getByRole("button", { name: /已完成/ });
+    // The process head stays outcome + duration only (the failure count lives
+    // on the step fold head, one level down).
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(head.textContent).toBe("已完成 · 40秒");
+    fireEvent.click(head);
+    expect(
+      screen.getByRole("button", { name: "轨迹 · explore ×1 · 失败 ×1" }),
+    ).toHaveAttribute("aria-expanded", "false");
   });
 
   it("degrades honestly without stamps: the head carries no duration", () => {

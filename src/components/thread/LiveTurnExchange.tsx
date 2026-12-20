@@ -27,13 +27,13 @@
 // turn-level process fold (the landing spot matches -- issue #1606).
 
 import { useState } from "react";
-import { useIntl } from "react-intl";
 import { FoldToggle } from "./FoldToggle";
+import { FoldLabel } from "./TraceRow";
 import { LiveRow } from "./TraceView";
 import { LiveActivityLine } from "./LiveActivityLine";
 import { TraceList } from "./TraceList";
 import { RoundBody } from "./RoundBody";
-import { foldLabel, type DatasetLabel } from "./turn-visual";
+import { type DatasetLabel } from "./turn-visual";
 import { isSettledRow } from "../../session/useTurnFlow";
 import { TurnExchangeFrame } from "./TurnExchangeFrame";
 import type { LiveRound, LiveTurn } from "../../session/useTurnFlow";
@@ -72,7 +72,6 @@ function LiveRoundBlock({
   onLoadParamValues?: (requestId: string) => Promise<ParamValue[]>;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const intl = useIntl();
   const settled = round.rows.filter(isSettledRow);
   return (
     <RoundBody
@@ -91,7 +90,7 @@ function LiveRoundBlock({
             onToggle={() => setExpanded((v) => !v)}
             className="text-[13px]"
           >
-            {foldLabel(intl, settled)}
+            <FoldLabel calls={settled} />
           </FoldToggle>
           {expanded && (
             <TraceList>

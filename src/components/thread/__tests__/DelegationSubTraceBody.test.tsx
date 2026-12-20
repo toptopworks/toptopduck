@@ -94,9 +94,12 @@ describe("DelegationSubTraceBody inline panel (issue #1355)", () => {
     // step fold (the main trace's posture), collapsed by default.
     expect(screen.getByText("Checking the sheet first.")).toBeInTheDocument();
     expect(screen.queryByText("SELECT count(*) AS n FROM result_1")).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Trace · explore ×1 · materialize ×1" }),
-    );
+    const stepToggle = screen.getByRole("button", {
+      name: "Trace · explore ×1 · materialize ×1 · failed ×1",
+    });
+    expect(stepToggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
+    fireEvent.click(stepToggle);
     expect(screen.getByText("SELECT count(*) AS n FROM result_1")).toBeInTheDocument();
     // The failed sub-call keeps its bounded excerpt -- the cross-turn
     // failure anchor.

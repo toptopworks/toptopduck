@@ -1093,8 +1093,8 @@ describe("Thread", () => {
       );
       // Issue #1282: the head opens first; the per-round folds live inside it.
       fireEvent.click(screen.getByRole("button", { name: /已取消/ }));
-      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" }));
-      const toggle = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" });
+      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" }));
+      const toggle = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" });
       expect(toggle).toHaveAttribute("aria-expanded", "true");
       // Both calls render with their summaries + operation badges.
       expect(screen.getByText("explore")).toBeInTheDocument();
@@ -1327,7 +1327,7 @@ describe("Thread", () => {
       // Thinking + steps folds are per round, both default collapsed.
       const thinking = screen.getByRole("button", { name: "思考 · 1.5s" });
       expect(thinking).toHaveAttribute("aria-expanded", "false");
-      const round1 = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" });
+      const round1 = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" });
       const round2 = screen.getByRole("button", { name: "轨迹 · explore ×1" });
       expect(round1).toHaveAttribute("aria-expanded", "false");
       expect(round2).toHaveAttribute("aria-expanded", "false");
@@ -1341,7 +1341,7 @@ describe("Thread", () => {
       fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
       fireEvent.click(screen.getByRole("button", { name: "思考 · 1.5s" }));
       expect(screen.getByText("先推理一下")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" }));
+      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" }));
       expect(screen.getByText("SELECT 1")).toBeInTheDocument();
       expect(screen.getByText("SELECT 2")).toBeInTheDocument();
       // Round 2's fold stays collapsed -- its call is still hidden.
@@ -1666,7 +1666,7 @@ describe("Thread", () => {
       // their per-round fold lines (heads visible, bodies folded).
       expect(screen.getByText("先看一眼数据。")).toBeInTheDocument();
       expect(screen.getByText("思考 · 0.9s")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "轨迹 · explore ×1" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "轨迹 · explore ×1 · 失败 ×1" })).toHaveAttribute(
         "aria-expanded",
         "false",
       );

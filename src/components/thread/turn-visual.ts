@@ -526,6 +526,18 @@ export function runtimeMarkerName(runtime: TurnRuntime | undefined): RuntimeMark
   return { adapterId, persistedName: displayName };
 }
 
+// Failed-call count for the fold heads: `success` is nullable on live rows
+// (null is unsettled / gate-cancelled, not a failure), so only an explicit
+// false counts. The count rides the collapsed head so a failed trace is
+// discoverable without expanding it.
+export function countFailedCalls(
+  calls: ReadonlyArray<{ success: boolean | null }>,
+): number {
+  let count = 0;
+  for (const call of calls) if (call.success === false) count++;
+  return count;
+}
+
 // The step fold's head label (issue #1604, recalibrated on the device):
 // a trace prefix over per-tool call counts -- "Trace · explore ×3
 // · describe ×1". The counts stay bare of a completion word -- the tool
