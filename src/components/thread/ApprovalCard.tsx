@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { FoldToggle } from "./FoldToggle";
 import { OperationBadge } from "./TraceRow";
 import { TraceSummaryFold } from "./TraceSummaryFold";
+import { summaryLanguage } from "./turn-visual";
 import type { LiveRoundRow } from "../../session/useTurnFlow";
 import { log } from "../../lib/log";
 import type { ApprovalResponse, ParamValue } from "../../types/approval";
@@ -133,6 +134,7 @@ export function ApprovalCard({
         summary={summary}
         summaryDetail={summaryDetail}
         summaryClassName="approval-summary"
+        summaryLang={summaryLanguage(name)}
         onExpandedChange={handleDetailExpand}
         head={(
           <>

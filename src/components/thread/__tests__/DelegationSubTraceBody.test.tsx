@@ -30,6 +30,12 @@ function renderWithProviders(ui: ReactElement) {
   );
 }
 
+// The SQL summaries render as highlighted token spans (ADR-0165), so
+// getByText / queryByText miss them once the spans mount; the summary rows
+// assert on text content instead (plain rows ride the same list).
+const summaryTexts = (container: HTMLElement): string[] =>
+  Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
+
 // A delegation entry carrying one nested sub-round: prose + a succeeded and
 // a failed sub-call, the same shape the Rust slim projection persists.
 const SUB_ROUND: TraceRound = {
@@ -93,14 +99,14 @@ describe("DelegationSubTraceBody inline panel (issue #1355)", () => {
     // The sub-round's prose renders; its tool string sits behind the round's
     // step fold (the main trace's posture), collapsed by default.
     expect(screen.getByText("Checking the sheet first.")).toBeInTheDocument();
-    expect(screen.queryByText("SELECT count(*) AS n FROM result_1")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT count(*) AS n FROM result_1");
     const stepToggle = screen.getByRole("button", {
       name: "Trace · explore ×1 · materialize ×1 · failed ×1",
     });
     expect(stepToggle).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
     fireEvent.click(stepToggle);
-    expect(screen.getByText("SELECT count(*) AS n FROM result_1")).toBeInTheDocument();
+    expect(summaryTexts(container)).toContain("SELECT count(*) AS n FROM result_1");
     // The failed sub-call keeps its bounded excerpt -- the cross-turn
     // failure anchor.
     expect(screen.getByText("no such table")).toBeInTheDocument();
