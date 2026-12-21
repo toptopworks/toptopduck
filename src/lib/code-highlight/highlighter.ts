@@ -7,8 +7,13 @@
 // CSS-variables theme turns every token color into a `--shiki-*` custom
 // property; the palette lives in app.css `:root` / `.dark`.
 
-import { createHighlighterCoreSync, createCssVariablesTheme } from "shiki/core";
-import type { HighlighterCore, ThemedToken } from "shiki/core";
+import {
+  createHighlighterCoreSync,
+  createCssVariablesTheme,
+  getLastGrammarState,
+  splitLines,
+} from "shiki/core";
+import type { GrammarState, HighlighterCore, ThemedToken } from "shiki/core";
 import type { CSSProperties } from "react";
 import {
   createJavaScriptRegexEngine,
@@ -20,7 +25,7 @@ import langShell from "@shikijs/langs/shellscript";
 import langSql from "@shikijs/langs/sql";
 import langTs from "@shikijs/langs/typescript";
 import { log } from "../log";
-import type { HighlightLines, HighlightSpan } from "./types";
+import type { HighlightLine, HighlightLines, HighlightSpan } from "./types";
 
 /** A grammar module's default export (a `LanguageRegistration[]`), taken from
  *  a boot grammar so no direct `@shikijs/types` dependency is needed. */
@@ -338,9 +343,12 @@ export function supportsHighlighting(lang: string | undefined): boolean {
   return grammarForHint(lang) !== undefined;
 }
 
-/** All token colors resolve through `--shiki-*` custom properties (app.css). */
+/** The theme registered on the singleton; every token color resolves through
+ *  `--shiki-*` custom properties (app.css). */
+const THEME_NAME = "css-variables";
+
 const cssVariablesTheme = createCssVariablesTheme({
-  name: "css-variables",
+  name: THEME_NAME,
   variablePrefix: "--shiki-",
   fontStyle: true,
 });
@@ -391,7 +399,7 @@ function createHighlighter(): HighlighterCore {
   for (const sample of BOOT_GRAMMAR_WARMUPS) {
     instance.codeToTokensBase(sample.code, {
       lang: sample.lang,
-      theme: "css-variables",
+      theme: THEME_NAME,
       tokenizeTimeLimit: 0,
     });
   }
@@ -496,6 +504,162 @@ function lineSpans(line: ThemedToken[]): HighlightSpan[] {
   return spans;
 }
 
+/** Tokenize a block of text through the shared singleton. `grammarState` starts
+ *  tokenization from a previous line's grammar state so an append delta can
+ *  continue where the committed prefix left off (issue #1860). */
+function tokenize(code: string, lang: string, grammarState?: GrammarState): ThemedToken[][] {
+  return highlighter().codeToTokensBase(code, {
+    lang,
+    theme: THEME_NAME,
+    tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
+    ...(grammarState === undefined ? {} : { grammarState }),
+  });
+}
+
+/** The grammar state shiki recorded for the last line of `tokens`. */
+function stateAfter(tokens: ThemedToken[][]): GrammarState {
+  const state = getLastGrammarState(highlighter(), tokens);
+  if (state === undefined) {
+    throw new Error("code-highlight: tokenization did not record a grammar state");
+  }
+  return state;
+}
+
+/** The initial grammar state before the first line of `lang`. */
+function initialState(lang: string): GrammarState {
+  return getLastGrammarState(highlighter(), "", {
+    lang,
+    theme: THEME_NAME,
+    tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
+  });
+}
+
+/**
+ * Incremental highlight state for one streaming code block (issue #1860):
+ * `committedLines` holds the token runs of every line except the last (still
+ * growing) one, and `state` is the grammar state right before that last line.
+ * The last line is re-tokenized on every delta; lines are committed once a
+ * newline arrives and never recomputed while the text only appends.
+ */
+export interface HighlightSession {
+  code: string;
+  lang: string;
+  committedLines: HighlightLine[];
+  state: GrammarState;
+}
+
+/** One incremental update: the lines to render and the session to keep. */
+export interface HighlightSessionUpdate {
+  lines: HighlightLines;
+  session: HighlightSession;
+}
+
+/** A source body split the way shiki sees it: every line but the last is
+ *  committed (terminated by a newline), the last line is still growing. */
+interface SourceSplit {
+  lines: string[];
+  committedCount: number;
+  lastLine: string;
+}
+
+function splitSource(code: string): SourceSplit {
+  const lines = splitLines(code).map(([line]) => line);
+  return {
+    lines,
+    committedCount: lines.length - 1,
+    lastLine: lines[lines.length - 1] ?? "",
+  };
+}
+
+/** Assemble the rendered lines and the next session from the committed prefix
+ *  plus a fresh tokenize of the current last line. */
+function sessionUpdate(
+  code: string,
+  lang: string,
+  committedLines: HighlightLine[],
+  state: GrammarState,
+  lastLine: string,
+): HighlightSessionUpdate {
+  const lines: HighlightLines = [
+    ...committedLines,
+    lineSpans(tokenize(lastLine, lang, state)[0] ?? []),
+  ];
+  return { lines, session: { code, lang, committedLines, state } };
+}
+
+/** Full tokenize of `code`, committing every line but the last from the
+ *  initial grammar state. Used on first render, non-append rewrites, and
+ *  language switches. */
+function freshHighlight(
+  code: string,
+  lang: string,
+  source: SourceSplit,
+): HighlightSessionUpdate {
+  let committedLines: HighlightLine[];
+  let state: GrammarState;
+  if (source.committedCount === 0) {
+    committedLines = [];
+    state = initialState(lang);
+  } else {
+    const tokens = tokenize(source.lines.slice(0, source.committedCount).join("\n"), lang);
+    committedLines = tokens.map(lineSpans);
+    state = stateAfter(tokens);
+  }
+  return sessionUpdate(code, lang, committedLines, state, source.lastLine);
+}
+
+/** Append update: reuse the committed prefix, tokenize only newly committed
+ *  lines from the cached grammar state, and re-tokenize the growing last
+ *  line. Produces the same tokens as a full `highlightLines` call. */
+function appendHighlight(
+  previous: HighlightSession,
+  code: string,
+  lang: string,
+  source: SourceSplit,
+): HighlightSessionUpdate {
+  const previousCommitted = previous.committedLines.length;
+  let committedLines = previous.committedLines;
+  let state = previous.state;
+  if (source.committedCount > previousCommitted) {
+    const tokens = tokenize(
+      source.lines.slice(previousCommitted, source.committedCount).join("\n"),
+      lang,
+      previous.state,
+    );
+    committedLines = [...previous.committedLines, ...tokens.map(lineSpans)];
+    state = stateAfter(tokens);
+  }
+  return sessionUpdate(code, lang, committedLines, state, source.lastLine);
+}
+
+/**
+ * Advance a streaming highlight session with the next `code` delta.
+ * `previous` is the session returned for the prior delta (or null on the
+ * first render). Appends (`code` starts with the previous code) reuse the
+ * committed prefix and tokenize only the changed tail; any rewrite or
+ * language switch resets and tokenizes from scratch. Returns `undefined`
+ * while the language is unknown or a lazy grammar is still loading, the same
+ * plain fallback contract as `highlightLines`.
+ */
+export function updateHighlightSession(
+  previous: HighlightSession | null,
+  code: string,
+  lang: string | undefined,
+): HighlightSessionUpdate | undefined {
+  const resolved = grammarForHint(lang);
+  if (resolved === undefined) return undefined;
+  if (!ensureGrammar(resolved)) return undefined;
+  const source = splitSource(code);
+  const canAppend =
+    previous !== null &&
+    previous.lang === resolved &&
+    code.startsWith(previous.code) &&
+    previous.committedLines.length <= source.committedCount;
+  return canAppend
+    ? appendHighlight(previous, code, resolved, source)
+    : freshHighlight(code, resolved, source);
+}
+
 /**
  * Tokenize `code` into per-line highlighted runs when `lang` maps to a
  * registered grammar; `undefined` means the caller renders its plain fallback.
@@ -512,10 +676,5 @@ export function highlightLines(
   const resolved = grammarForHint(lang);
   if (resolved === undefined) return undefined;
   if (!ensureGrammar(resolved)) return undefined;
-  const tokens = highlighter().codeToTokensBase(code, {
-    lang: resolved,
-    theme: "css-variables",
-    tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
-  });
-  return tokens.map(lineSpans);
+  return tokenize(code, resolved).map(lineSpans);
 }
