@@ -421,6 +421,7 @@
   "settings.cli.form.envValue": "Env value (row {row})",
   "settings.cli.form.executable": "Executable (PATH name or absolute path)",
   "settings.cli.form.name": "Name (locked after save)",
+  "settings.cli.form.nameConflict": "A CLI tool named \"{name}\" already exists. Choose another name.",
   "settings.cli.form.nameHint": "The name can only use lowercase letters, digits, and hyphens (like my-tool).",
   "settings.cli.form.paramDescription": "What the agent should pass here",
   "settings.cli.form.paramDescriptionLabel": "Parameter description (row {row})",

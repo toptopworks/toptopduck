@@ -35,11 +35,16 @@ function makeTool(overrides: Partial<CliToolConfig> = {}): CliToolConfig {
   };
 }
 
-function renderForm(tool: CliToolConfig, isEdit = false) {
+function renderForm(
+  tool: CliToolConfig,
+  isEdit = false,
+  existingNames: readonly string[] = [],
+) {
   renderSettings(
     <CliToolForm
       initialTool={tool}
       isEdit={isEdit}
+      existingNames={existingNames}
       onSaved={vi.fn()}
       onCancel={vi.fn()}
     />,
@@ -203,6 +208,97 @@ describe("CliToolForm executable picker (issue #1851)", () => {
         name: "pandoc",
         executable: "C:\\Tools\\pandoc.exe",
       }),
+    );
+  });
+});
+
+describe("CliToolForm duplicate-name guard (issue #1853)", () => {
+  const conflictCopy = /A CLI tool named "pandoc" already exists/;
+
+  it("blocks a create-mode save whose name matches an existing registration", async () => {
+    renderForm(
+      makeTool({ name: "pandoc", description: "Convert documents" }),
+      false,
+      ["pandoc", "ffmpeg"],
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    expect(await screen.findByText(conflictCopy)).toBeInTheDocument();
+    expect(upsertCliTool).not.toHaveBeenCalled();
+  });
+
+  it("blocks a create-mode derived name that matches an existing registration", async () => {
+    vi.mocked(dialogPlugin.open).mockResolvedValue("C:\\Tools\\pandoc.exe");
+    renderForm(
+      { ...blankCliTool(), description: "Convert documents" },
+      false,
+      ["pandoc"],
+    );
+
+    fireEvent.click(browseButton());
+    await waitFor(() => {
+      expect(nameField()).toHaveValue("pandoc");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    expect(await screen.findByText(conflictCopy)).toBeInTheDocument();
+    expect(upsertCliTool).not.toHaveBeenCalled();
+  });
+
+  it("allows an edit-mode save under the same name", async () => {
+    vi.mocked(upsertCliTool).mockResolvedValue({} as never);
+    renderForm(makeTool({ description: "Convert documents" }), true, [
+      "pandoc",
+      "ffmpeg",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(upsertCliTool).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "pandoc" }),
+      );
+    });
+    expect(screen.queryByText(conflictCopy)).not.toBeInTheDocument();
+  });
+
+  it("allows a create-mode save with a distinct name", async () => {
+    vi.mocked(upsertCliTool).mockResolvedValue({} as never);
+    renderForm(
+      makeTool({ name: "my-pandoc", description: "Convert documents" }),
+      false,
+      ["pandoc"],
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => {
+      expect(upsertCliTool).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "my-pandoc" }),
+      );
+    });
+    expect(screen.queryByText(conflictCopy)).not.toBeInTheDocument();
+  });
+
+  it("still sends a reserved name to the backend and shows its refusal", async () => {
+    vi.mocked(upsertCliTool).mockRejectedValue({
+      kind: "InvalidCliTool",
+      data: "name `explore` collides with a reserved tool name",
+    });
+    renderForm(
+      makeTool({ name: "explore", description: "Convert documents" }),
+      false,
+      [],
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    expect(
+      await screen.findByText("Invalid CLI tool registration"),
+    ).toBeInTheDocument();
+    expect(upsertCliTool).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "explore" }),
     );
   });
 });

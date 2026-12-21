@@ -421,6 +421,7 @@
   "settings.cli.form.envValue": "环境变量值（第 {row} 行）",
   "settings.cli.form.executable": "可执行程序（PATH 名称或绝对路径）",
   "settings.cli.form.name": "名称（保存后锁定）",
+  "settings.cli.form.nameConflict": "名为“{name}”的 CLI 工具已存在，请换一个名称。",
   "settings.cli.form.nameHint": "名称只能用小写字母、数字和连字符（如 my-tool）。",
   "settings.cli.form.paramDescription": "智能体应在此传入什么",
   "settings.cli.form.paramDescriptionLabel": "参数描述（第 {row} 行）",

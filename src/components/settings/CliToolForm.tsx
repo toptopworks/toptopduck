@@ -49,11 +49,17 @@ const KEBAB_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export function CliToolForm({
   initialTool,
   isEdit,
+  existingNames,
   onSaved,
   onCancel,
 }: {
   initialTool: CliToolConfig;
   isEdit: boolean;
+  /** Names of the already-registered entries: create-mode saves refuse a
+   *  duplicate here because the backend upsert silently replaces on a name
+   *  match (issue #1853). Edit mode is the replace path's owner and skips
+   *  this check. */
+  existingNames: readonly string[];
   /** Receives the updated FULL app-config the backend command returned
    *  (ADR-0109 Decision 9); the section commits it wholesale. */
   onSaved: (next: AppConfig) => void;
@@ -118,6 +124,20 @@ export function CliToolForm({
         defaultMessage:
           "The name can only use lowercase letters, digits, and hyphens (like my-tool).",
       });
+    }
+    // A create-mode name that collides with an existing registration would
+    // otherwise reach the backend upsert's same-name replace and silently
+    // overwrite that entry (issue #1853). Edit mode is that replace path's
+    // own-user update and stays allowed.
+    if (!isEdit && existingNames.includes(tool.name)) {
+      return intl.formatMessage(
+        {
+          id: "settings.cli.form.nameConflict",
+          defaultMessage:
+            "A CLI tool named \"{name}\" already exists. Choose another name.",
+        },
+        { name: tool.name },
+      );
     }
     if (!tool.description.trim() || !tool.executable.trim()) {
       return intl.formatMessage({

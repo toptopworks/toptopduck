@@ -250,6 +250,33 @@ describe("CliSection", () => {
     });
   });
 
+  it("blocks a create-mode save that reuses a registered tool name (issue #1853)", async () => {
+    renderWithProviders(
+      <CliSection
+        appConfig={makeAppConfig([
+          makeTool(),
+          makeTool({ name: "ffmpeg", executable: "ffmpeg" }),
+        ])}
+        onCliToolsChanged={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(screen.getByLabelText(/Name \(locked after save\)/), {
+      target: { value: "pandoc" },
+    });
+    fireEvent.change(screen.getByLabelText(/Description/), {
+      target: { value: "Convert documents." },
+    });
+    fireEvent.change(screen.getByLabelText(/Executable/), {
+      target: { value: "pandoc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(
+      await screen.findByText(/A CLI tool named "pandoc" already exists/),
+    ).toBeInTheDocument();
+    expect(upsertCliTool).not.toHaveBeenCalled();
+  });
+
   it("shows the Save label on the edit-mode footer (the Add-vs-Save fork)", () => {
     // The create flow pins the Add arm (the description and save-state
     // tests click Add); the edit flow must read Save -- the fork's other

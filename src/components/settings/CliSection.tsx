@@ -202,6 +202,7 @@ export function CliSection({
           key={formTarget.tool.name || "new"}
           initialTool={formTarget.tool}
           isEdit={formTarget.isEdit}
+          existingNames={tools.map((tool) => tool.name)}
           onSaved={handleFormSaved}
           onCancel={() => setFormTarget(null)}
         />
