@@ -6,8 +6,9 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import type { AppConfig } from "../../types/app-config";
 import type { CliToolConfig, CliToolParam } from "../../types/cli-tool";
 import { upsertCliTool } from "../../api";
-import { fmtError } from "../../lib/error-presentation";
+import { errorDetail, fmtError } from "../../lib/error-presentation";
 import { log } from "../../lib/log";
+import { TechnicalDetailsFold } from "../common/TechnicalDetailsFold";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -46,6 +47,14 @@ import { deriveCliToolName } from "./cli-tool-name";
 
 const KEBAB_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
+/** The form error lane: the locale message as the primary row plus the
+ *  backend detail for the technical-details fold (issue #1854). A client
+ *  pre-flight refusal has no detail and stays a single line. */
+interface CliToolFormError {
+  message: string;
+  detail: string | null;
+}
+
 export function CliToolForm({
   initialTool,
   isEdit,
@@ -71,7 +80,7 @@ export function CliToolForm({
   const [envRows, setEnvRows] = useState(
     Object.entries(initialTool.env).map(([key, value]) => ({ key, value })),
   );
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<CliToolFormError | null>(null);
   const [saving, setSaving] = useState(false);
   // The MCP form's KvEditor posture: a section starts collapsed when it has
   // no rows; expanding an empty section seeds one blank row to fill.
@@ -157,6 +166,10 @@ export function CliToolForm({
     return null;
   }
 
+  function presentError(e: unknown) {
+    setError({ message: fmtError(e, intl), detail: errorDetail(e) });
+  }
+
   /** Pick the executable through the system file dialog (issue #1851). The
    *  chosen absolute path fills `executable` verbatim; a blank `name` derives
    *  its kebab name from the basename. A dialog failure rides the form's
@@ -181,14 +194,14 @@ export function CliToolForm({
       }));
     } catch (e) {
       log.warn("CliToolForm", "executable browse failed", e);
-      setError(fmtError(e, intl));
+      presentError(e);
     }
   }
 
   async function handleSave() {
     const problem = preflightProblem();
     if (problem) {
-      setError(problem);
+      setError({ message: problem, detail: null });
       return;
     }
     setSaving(true);
@@ -206,7 +219,7 @@ export function CliToolForm({
       const next = await upsertCliTool({ ...tool, argv_template: argv, env });
       onSaved(next);
     } catch (e) {
-      setError(fmtError(e, intl));
+      presentError(e);
     } finally {
       setSaving(false);
     }
@@ -568,7 +581,10 @@ export function CliToolForm({
         </FoldHead>
 
         {error && (
-          <p className="settings-error text-destructive px-4 py-1.5 text-sm">{error}</p>
+          <div className="px-4 py-1.5">
+            <p className="settings-error text-destructive text-sm">{error.message}</p>
+            <TechnicalDetailsFold detail={error.detail} />
+          </div>
         )}
 
         {/* Save / Cancel (the McpServerForm footer: the save carries the
