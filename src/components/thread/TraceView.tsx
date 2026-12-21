@@ -8,6 +8,7 @@ import { ThinkingFold } from "./ThinkingFold";
 import { TraceList } from "./TraceList";
 import { OperationBadge, TraceRow } from "./TraceRow";
 import { TraceSummaryFold } from "./TraceSummaryFold";
+import { summaryLanguage } from "./turn-visual";
 import {
   isSettledRow,
   traceEntryFromRow,
@@ -86,6 +87,7 @@ function RunningRow({
         summary={row.summary}
         summaryDetail={row.summaryDetail}
         summaryClassName="trace-summary"
+        summaryLang={summaryLanguage(row.name)}
         head={(
           <>
             <Loader2

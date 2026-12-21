@@ -574,6 +574,17 @@ export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }
   ].join(" · ");
 }
 
+// Built-in tools whose summary argument is the SQL they ran (the backend's
+// `summary_field: "sql"` entries: explore / materialize). Every other tool's
+// summary is an argv / reference / framed-args string and stays plain text.
+const SQL_SUMMARY_TOOLS: ReadonlySet<string> = new Set(["explore", "materialize"]);
+
+// The highlighter language for a trace summary (ADR-0165 shared primitive),
+// or null for plain text.
+export function summaryLanguage(name: string): "sql" | null {
+  return SQL_SUMMARY_TOOLS.has(name) ? "sql" : null;
+}
+
 // A step-fold head is a one-glance summary line; an adapter that reports a
 // long title (or a legacy codex command row whose name is the whole script)
 // must not turn it into a wall of wrapped text. Collapse whitespace and cap

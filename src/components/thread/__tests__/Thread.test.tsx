@@ -1336,18 +1336,21 @@ describe("Thread", () => {
     });
 
     it("expands each round's thinking + steps folds independently", () => {
-      renderChat(chatRecord());
+      const { container } = renderChat(chatRecord());
       // Issue #1282: the head opens first; the per-round folds live inside it.
       fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
       fireEvent.click(screen.getByRole("button", { name: "思考 · 1.5s" }));
       expect(screen.getByText("先推理一下")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" }));
-      expect(screen.getByText("SELECT 1")).toBeInTheDocument();
-      expect(screen.getByText("SELECT 2")).toBeInTheDocument();
+      // The SQL summaries render as highlighted token spans (ADR-0165), so
+      // assert on the summary elements' text content rather than one text node.
+      const summaries = () =>
+        Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
+      expect(summaries()).toEqual(["SELECT 1", "SELECT 2"]);
       // Round 2's fold stays collapsed -- its call is still hidden.
-      expect(screen.queryByText("SELECT 3")).not.toBeInTheDocument();
+      expect(summaries()).not.toContain("SELECT 3");
       fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1" }));
-      expect(screen.getByText("SELECT 3")).toBeInTheDocument();
+      expect(summaries()).toContain("SELECT 3");
     });
 
     it("folds an all-prose round (no calls, no thinking) behind the head, with no inner fold chrome", () => {

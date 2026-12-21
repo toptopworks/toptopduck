@@ -85,7 +85,6 @@
 // keeps the inherited direction without the wrapper element.
 
 import {
-  Fragment,
   memo,
   useContext,
   useMemo,
@@ -100,7 +99,7 @@ import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useIntl } from "react-intl";
 import { log } from "../../lib/log";
-import { useHighlightedCode } from "../../lib/code-highlight";
+import { HighlightedText } from "../../lib/code-highlight/HighlightedText";
 import { VizFence, VizFencePending } from "../viz/VizFence";
 import { VizStageLinkContext, type VizStageLink } from "../viz/viz-stage-link";
 import { CopyButton } from "./CopyButton";
@@ -172,7 +171,6 @@ function CodeBlock({ node }: { node?: HastElement }) {
   // text; the copy payload drops it so a paste carries no ghost line.
   const text = hastTextContent(node).replace(/\n$/, "");
   const language = codeLanguage(node);
-  const lines = useHighlightedCode(text, language);
   return (
     <div className="group/code-block rounded-md bg-muted">
       <div className="flex items-center justify-end gap-1 px-2 pt-1.5">
@@ -185,18 +183,7 @@ function CodeBlock({ node }: { node?: HastElement }) {
       </div>
       <pre className="m-0 overflow-x-auto px-2 pb-2 pt-1">
         <code className="font-mono text-[13px] leading-[1.5]">
-          {lines === undefined
-            ? text
-            : lines.map((line, lineIndex) => (
-                <Fragment key={lineIndex}>
-                  {lineIndex > 0 && "\n"}
-                  {line.map((span, spanIndex) => (
-                    <span key={spanIndex} style={span.style}>
-                      {span.text}
-                    </span>
-                  ))}
-                </Fragment>
-              ))}
+          <HighlightedText text={text} lang={language} />
         </code>
       </pre>
     </div>

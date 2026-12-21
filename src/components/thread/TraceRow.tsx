@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { FoldToggle } from "./FoldToggle";
 import { TraceList } from "./TraceList";
 import { TraceSummaryFold } from "./TraceSummaryFold";
-import { countFailedCalls, foldLabel } from "./turn-visual";
+import { countFailedCalls, foldLabel, summaryLanguage } from "./turn-visual";
 import type { OperationKind } from "../../types/approval";
 import type { TraceEntry } from "../../types/thread";
 
@@ -235,6 +235,7 @@ export function TraceRow({
           summary={entry.summary}
           summaryDetail={entry.summary_detail}
           summaryClassName="trace-summary"
+          summaryLang={summaryLanguage(entry.name)}
           resultExcerpt={
             entry.success && entry.result_excerpt !== "" ? entry.result_excerpt : undefined
           }
