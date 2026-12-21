@@ -154,17 +154,6 @@ export function CliToolForm({
         defaultMessage: "Parameter name cannot be empty.",
       });
     }
-    // Create-mode duplicate against the registry prop (issue #1853).
-    if (!isEdit && existingNames.includes(tool.name)) {
-      return intl.formatMessage(
-        {
-          id: "settings.cli.form.nameConflict",
-          defaultMessage:
-            "A CLI tool named \"{name}\" already exists. Choose another name.",
-        },
-        { name: tool.name },
-      );
-    }
     return null;
   }
 
