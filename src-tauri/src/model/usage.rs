@@ -129,8 +129,9 @@ pub struct TurnUsage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubagentUsage>,
     /// The provider label that served the turn (#1862): built-in = the
-    /// active access profile's display name; external = the adapter's
-    /// display name. Snapshotted at settle, display-only attribution --
+    /// active access profile's display name (blank falls back to the stable
+    /// profile id); external = the adapter's display name. Snapshotted at
+    /// settle, display-only attribution --
     /// never part of the billing invariants (the inner [`TokenUsage`]
     /// stays the five-field normalized shape). `None` on turns recorded
     /// before the field or when no label was known (honest absence).
@@ -467,10 +468,10 @@ mod tests {
 
     /// #1862: the provider/model attribution rides the turn usage as
     /// display-only metadata (serde default, absent when unset -- old
-    /// records and attribution-less turns omit the keys), and a channel-
-    /// reported model wins over the caller's fallback.
+    /// records and attribution-less turns omit the keys), and channel-
+    /// reported values win over the caller's fallbacks on both halves.
     #[test]
-    fn attribution_round_trips_and_prefers_a_channel_reported_model() {
+    fn attribution_round_trips_and_prefers_channel_reported_values() {
         let attributed = TurnUsage::compose(usage(10, 5), Vec::new())
             .with_attribution(Some("  DeepSeek Account ".into()), Some("fallback".into()));
         assert_eq!(attributed.provider.as_deref(), Some("DeepSeek Account"));
@@ -479,12 +480,12 @@ mod tests {
         let reported = TurnUsage {
             total: usage(10, 5),
             subagents: Vec::new(),
-            provider: None,
+            provider: Some("reported-provider".into()),
             model: Some("reported-model".into()),
         }
         .with_attribution(Some("cli".into()), Some("fallback".into()));
+        assert_eq!(reported.provider.as_deref(), Some("reported-provider"));
         assert_eq!(reported.model.as_deref(), Some("reported-model"));
-        assert_eq!(reported.provider.as_deref(), Some("cli"));
 
         let blank =
             TurnUsage::compose(usage(10, 5), Vec::new()).with_attribution(Some("  ".into()), None);

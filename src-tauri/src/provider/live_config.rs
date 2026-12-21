@@ -1397,9 +1397,10 @@ impl ProviderConfigSource for LiveProviderConfig {
         self.load().provider.effective_protocol()
     }
     fn provider_label(&self) -> Option<String> {
-        // #1862: the active profile's user-facing name (the same label the
-        // composer's provider readout shows). A blank display name falls back
-        // to the stable profile id -- never an empty attribution row.
+        // #1862: the profile's own display name (the composer readout
+        // prefers the preset's label when the endpoint matches one, so the
+        // two are deliberately not the same string). A blank display name
+        // falls back to the stable profile id -- never an empty row.
         let cfg = self.load();
         let profile = cfg.provider.active()?;
         let name = profile.display_name.trim();

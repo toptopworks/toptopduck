@@ -52,9 +52,8 @@ pub trait ProviderConfigSource: Send + Sync {
     fn protocol(&self) -> Protocol;
     /// The active profile's display label for the turn's usage attribution
     /// (#1862; read per turn, same freshness as the model/protocol reads).
-    /// `None` when no profile is active or the label is blank -- the built-in
-    /// turn's attribution then omits the provider half rather than inventing
-    /// one.
+    /// `None` when no profile is active; a blank display name falls back to
+    /// the stable profile id -- never an empty attribution half.
     fn provider_label(&self) -> Option<String> {
         None
     }
