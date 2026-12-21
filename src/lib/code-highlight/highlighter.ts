@@ -414,23 +414,17 @@ export function warmHighlighter(): void {
 const requested = new Set<string>();
 /** Subscribers re-rendered after a lazy grammar registers (React callers). */
 const listeners = new Set<() => void>();
-/** Bumped on each lazy-grammar load; the `useSyncExternalStore` snapshot. */
-let loadCount = 0;
 
 /** Subscribe to lazy-grammar load completions; `listener` fires after a lazy
  *  grammar finishes registering on the singleton. Uses the
- *  `useSyncExternalStore` subscribe signature; pair it with grammarLoadCount
- *  as the snapshot. Returns an unsubscribe function. */
+ *  `useSyncExternalStore` subscribe signature; the store snapshot lives in
+ *  the facade (../index), whose version also covers the chunk resolving.
+ *  Returns an unsubscribe function. */
 export function subscribeGrammarLoaded(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
-}
-
-/** The lazy-grammar load counter -- a value that changes on every load. */
-export function grammarLoadCount(): number {
-  return loadCount;
 }
 
 /** Ensure the grammar `resolved` names is registered. A boot grammar and an
@@ -447,7 +441,6 @@ function ensureGrammar(resolved: string): boolean {
     void load()
       .then((mod) => {
         highlighter().loadLanguageSync(mod.default);
-        loadCount += 1;
         for (const listener of listeners) listener();
       })
       .catch((error: unknown) => {
