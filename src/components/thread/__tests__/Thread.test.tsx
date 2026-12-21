@@ -78,6 +78,12 @@ function renderThread(ui: ReactElement) {
   );
 }
 
+// The SQL summaries render as highlighted token spans (ADR-0165), so
+// getByText / queryByText miss them once the spans mount; the summary rows
+// assert on text content instead (plain rows ride the same list).
+const summaryTexts = (container: HTMLElement): string[] =>
+  Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
+
 // The rerender tree factory: every settle/swap rerender in this suite
 // rebuilds the full provider stack (RTL's rerender replaces the tree, so
 // the providers must ride every call), and the sites differ only in
@@ -1080,11 +1086,11 @@ describe("Thread", () => {
       expect(head).toHaveAttribute("aria-expanded", "false");
       expect(container.querySelector(".trace-toggle")).toBeNull();
       expect(screen.queryByText("no such table")).not.toBeInTheDocument();
-      expect(screen.queryByText("SELECT count(*) FROM people")).not.toBeInTheDocument();
+      expect(summaryTexts(container)).not.toContain("SELECT count(*) FROM people");
     });
 
     it("expands to the full tool-call chain on toggle (args, badge, failure excerpt)", () => {
-      renderThread(
+      const { container } = renderThread(
         <Thread
           entries={[turnEntry(tracedRecord())]}
           selectedResult={null}
@@ -1099,7 +1105,7 @@ describe("Thread", () => {
       // Both calls render with their summaries + operation badges.
       expect(screen.getByText("explore")).toBeInTheDocument();
       expect(screen.getByText("materialize")).toBeInTheDocument();
-      expect(screen.getByText("SELECT count(*) FROM people")).toBeInTheDocument();
+      expect(summaryTexts(container)).toContain("SELECT count(*) FROM people");
       expect(screen.getByText("读")).toBeInTheDocument(); // read badge
       expect(screen.getByText("写")).toBeInTheDocument(); // write badge
       // The failure excerpt is the retrospection anchor; success carries none.
@@ -2065,7 +2071,7 @@ describe("Thread", () => {
         ],
         provenance: { skills: [] },
       };
-      const { rerender } = renderThread(
+      const { container, rerender } = renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
       const head = screen.getByRole("button", { name: /思考中/ });
@@ -2074,7 +2080,7 @@ describe("Thread", () => {
       rerender(threadTree({ entries: [turnEntry(record)], liveTurn: null }));
       const processHead = screen.getByRole("button", { name: /已取消/ });
       expect(processHead).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+      expect(summaryTexts(container)).not.toContain("SELECT 1");
     });
 
     it("the posture survives identity churn and never leaks across turns (issue #1606)", () => {

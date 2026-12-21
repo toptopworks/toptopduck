@@ -91,8 +91,9 @@ export function TraceSummaryFold({
   summaryClassName: SummaryHookClass;
   /** Highlighter language for the summary text (the SQL of an explore /
    *  materialize call, ADR-0165's shared primitive); null/absent keeps plain
-   *  text. */
-  summaryLang?: string | null;
+   *  text. The literal union keeps a typo'd grammar id a compile error at
+   *  the call site instead of a silent plain fallback. */
+  summaryLang?: "sql" | null;
   /** The site-specific line head (spinner / shield, tool name, badges)
    * rendered before the summary. In the block posture it rides above the
    * block as a plain row (never part of the click target -- the head's
@@ -169,11 +170,7 @@ export function TraceSummaryFold({
             role={expanded ? "region" : undefined}
             aria-label={expanded ? regionLabel : undefined}
           >
-            {expanded ? (
-              <HighlightedText text={expandText} lang={summaryLang} />
-            ) : (
-              <HighlightedText text={summary} lang={summaryLang} />
-            )}
+            <HighlightedText text={expanded ? expandText : summary} lang={summaryLang} />
           </p>
           <SummaryFoldChevron expanded={expanded} className="mt-0.5" />
         </div>
