@@ -536,15 +536,19 @@ function initialState(lang: string): GrammarState {
 
 /**
  * Incremental highlight state for one streaming code block (issue #1860):
- * `committedLines` holds the token runs of every line except the last (still
- * growing) one, and `state` is the grammar state right before that last line.
- * The last line is re-tokenized on every delta; lines are committed once a
- * newline arrives and never recomputed while the text only appends.
+ * `code` is the full source text the session covers and doubles as the append
+ * identity -- the next call appends only if its code starts with this string.
+ * `lang` is the resolved grammar id the session was built with; a different
+ * resolved id resets. `committedLines` holds the token runs of every line
+ * except the last (still growing) one, and `state` is the grammar state
+ * right before that last line. The last line is re-tokenized on every delta;
+ * lines are committed once a newline arrives and never recomputed while the
+ * text only appends.
  */
 export interface HighlightSession {
   code: string;
   lang: string;
-  committedLines: HighlightLine[];
+  committedLines: readonly HighlightLine[];
   state: GrammarState;
 }
 
@@ -576,7 +580,7 @@ function splitSource(code: string): SourceSplit {
 function sessionUpdate(
   code: string,
   lang: string,
-  committedLines: HighlightLine[],
+  committedLines: readonly HighlightLine[],
   state: GrammarState,
   lastLine: string,
 ): HighlightSessionUpdate {
@@ -633,13 +637,15 @@ function appendHighlight(
 }
 
 /**
- * Advance a streaming highlight session with the next `code` delta.
- * `previous` is the session returned for the prior delta (or null on the
- * first render). Appends (`code` starts with the previous code) reuse the
- * committed prefix and tokenize only the changed tail; any rewrite or
- * language switch resets and tokenizes from scratch. Returns `undefined`
- * while the language is unknown or a lazy grammar is still loading, the same
- * plain fallback contract as `highlightLines`.
+ * Advance a streaming highlight session with the next snapshot of the full
+ * accumulated `code`; an append is a snapshot that starts with the previous
+ * one (passing only the newly added fragment is a misuse, not a delta
+ * protocol). `previous` is the session returned for the prior snapshot (or
+ * null on the first render). Appends reuse the committed prefix and
+ * tokenize only the changed tail; any rewrite or language switch resets and
+ * tokenizes from scratch. Returns `undefined` while the language is unknown
+ * or a lazy grammar is still loading, the same plain fallback contract as
+ * `highlightLines`.
  */
 export function updateHighlightSession(
   previous: HighlightSession | null,

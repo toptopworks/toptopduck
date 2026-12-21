@@ -132,4 +132,53 @@ describe("code block viewport activation (issue #1860)", () => {
     expect(codeAfter?.querySelector("span[style]")).toBe(firstSpan);
     expect(codeAfter?.textContent).toBe("def answer():\n    return 1\nprint(2)");
   });
+
+  it("shares one observer across blocks and activates only the intersecting one", async () => {
+    const { container } = render(
+      withIntl(
+        <RoundProse text={"```python\ndef a():\n    return 1\n```\n\n```js\nconst b = 2\n```"} />,
+      ),
+    );
+    // The issue names one shared IntersectionObserver: both off-screen blocks
+    // register through a single instance, and one block's intersection never
+    // activates the other.
+    expect(MockIntersectionObserver.instances).toHaveLength(1);
+    const observer = MockIntersectionObserver.instances[0];
+    expect(observer).toBeDefined();
+    const targets = [...(observer?.targets ?? [])];
+    expect(targets.length).toBe(2);
+    const [first, second] = targets;
+
+    act(() => observer?.emitFor(first as Element, true));
+    const codes = [...container.querySelectorAll("pre code")];
+    await waitFor(() => {
+      expect(codes[0]?.querySelector("span[style]")).not.toBeNull();
+    });
+    expect(codes[1]?.querySelector("span[style]")).toBeNull();
+    // The activated block was released; the unseen one stays observed.
+    expect(observer?.targets.size).toBe(1);
+    expect(observer?.targets.has(second as Element)).toBe(true);
+
+    // A later non-intersecting tick for the second block keeps it plain.
+    act(() => observer?.emitFor(second as Element, false));
+    expect(codes[1]?.querySelector("span[style]")).toBeNull();
+  });
+
+  it("releases an unmounted off-screen block and re-observes through a fresh observer", () => {
+    const view = render(
+      withIntl(<RoundProse text={"```python\ndef answer():\n    return 1\n```"} />),
+    );
+    const first = MockIntersectionObserver.instances.at(-1);
+    expect(first?.targets.size).toBe(1);
+
+    view.unmount();
+    // The cleanup lane releases the element; the emptied callback map
+    // disconnects and nulls the module observer.
+    expect(first?.targets.size).toBe(0);
+
+    const before = MockIntersectionObserver.instances.length;
+    render(withIntl(<RoundProse text={"```python\ndef again():\n    return 2\n```"} />));
+    expect(MockIntersectionObserver.instances.length).toBe(before + 1);
+    expect(MockIntersectionObserver.instances.at(-1)?.targets.size).toBe(1);
+  });
 });
