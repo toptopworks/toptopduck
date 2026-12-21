@@ -366,6 +366,12 @@ export interface OccupancyBreakdown {
 export interface TurnUsage {
   total: TokenUsage;
   subagents?: SubagentUsage[];
+  // #1862: display-only provider/model attribution, snapshotted at settle
+  // (built-in = active profile label + requested model; external = adapter
+  // label + channel-reported model). Absent on pre-field turns and whenever
+  // the label was unknown.
+  provider?: string;
+  model?: string;
 }
 
 // One named built-in sub-agent's usage subtotal (ADR-0129, #1270). The

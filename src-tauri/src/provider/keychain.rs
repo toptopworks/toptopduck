@@ -50,6 +50,14 @@ pub trait ProviderConfigSource: Send + Sync {
     /// fresh each turn so a protocol switch on the active profile lands the
     /// next turn on the new adapter.
     fn protocol(&self) -> Protocol;
+    /// The active profile's display label for the turn's usage attribution
+    /// (#1862; read per turn, same freshness as the model/protocol reads).
+    /// `None` when no profile is active or the label is blank -- the built-in
+    /// turn's attribution then omits the provider half rather than inventing
+    /// one.
+    fn provider_label(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Service/account coordinates for the keychain entries. The API-key account is

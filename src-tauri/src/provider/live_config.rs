@@ -1396,6 +1396,19 @@ impl ProviderConfigSource for LiveProviderConfig {
         // -- matches the keychain/endpoint/locale philosophy.
         self.load().provider.effective_protocol()
     }
+    fn provider_label(&self) -> Option<String> {
+        // #1862: the active profile's user-facing name (the same label the
+        // composer's provider readout shows). A blank display name falls back
+        // to the stable profile id -- never an empty attribution row.
+        let cfg = self.load();
+        let profile = cfg.provider.active()?;
+        let name = profile.display_name.trim();
+        Some(if name.is_empty() {
+            profile.id.0.clone()
+        } else {
+            name.to_string()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2380,6 +2393,30 @@ mod tests {
             resolved,
             ResponseLocale::ZhCN | ResponseLocale::EnUS
         ));
+    }
+
+    #[test]
+    fn provider_source_reads_provider_label_from_active_profile() {
+        // #1862: the built-in turn's attribution provider half is the
+        // active profile's display name, read per turn (a profile switch or
+        // rename lands the next turn); a blank name falls back to the stable
+        // id, and the zero-profile state stays absent.
+        let (_dir, live) = live();
+        let mut cfg = one_profile_cfg();
+        cfg.provider.active_mut().expect("active").display_name = "DeepSeek Account".into();
+        live.store(cfg).expect("store");
+        assert_eq!(live.provider_label().as_deref(), Some("DeepSeek Account"));
+
+        let mut cfg = live.load();
+        cfg.provider.active_mut().expect("active").display_name = "   ".into();
+        live.store(cfg).expect("store");
+        assert_eq!(
+            live.provider_label().as_deref(),
+            Some(crate::model::DEFAULT_PROFILE_ID)
+        );
+
+        live.store(AppConfig::defaults()).expect("store empty");
+        assert_eq!(live.provider_label(), None);
     }
 
     #[test]

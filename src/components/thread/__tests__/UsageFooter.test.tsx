@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 
-import { UsageFooter } from "../UsageFooter";
+import { UsageFooter, type UsageAttribution } from "../UsageFooter";
 import { TooltipProvider } from "../../ui/tooltip";
 import { catalogFor } from "../../../i18n";
 import type { TokenUsage } from "../../../types/thread";
@@ -19,7 +19,11 @@ import type { TokenUsage } from "../../../types/thread";
 // defaultMessage-only for en (the dialog-test precedent): the en literals
 // are the contract under test, so an empty message catalog + a silenced
 // reporter keeps the assertions on the source strings.
-function renderFooter(usage: TokenUsage, locale: "en" | "zh-CN" = "en") {
+function renderFooter(
+  usage: TokenUsage,
+  locale: "en" | "zh-CN" = "en",
+  attribution: UsageAttribution = {},
+) {
   render(
     <IntlProvider
       locale={locale}
@@ -27,7 +31,7 @@ function renderFooter(usage: TokenUsage, locale: "en" | "zh-CN" = "en") {
       onError={() => {}}
     >
       <TooltipProvider delayDuration={0}>
-        <UsageFooter usage={usage} />
+        <UsageFooter usage={usage} {...attribution} />
       </TooltipProvider>
     </IntlProvider>,
   );
@@ -143,11 +147,44 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     expect(within(detail).queryByText(/reasoning/)).not.toBeInTheDocument();
   });
 
+  it("leads with the provider/model row when the turn carries attribution (#1862)", () => {
+    renderFooter(usage(), "en", {
+      provider: "DeepSeek Account",
+      model: "deepseek-flash",
+    });
+    const detail = openDetail();
+    expect(within(detail).getByText("Provider / model")).toBeInTheDocument();
+    expect(
+      within(detail).getByText("DeepSeek Account/deepseek-flash"),
+    ).toBeInTheDocument();
+    expect(within(detail).queryByText("/")).not.toBeInTheDocument();
+  });
+
+  it("renders either attribution half alone and omits blank halves", () => {
+    renderFooter(usage(), "en", { provider: "  ", model: "glm-4.6" });
+    const detail = openDetail();
+    expect(within(detail).getByText("Provider / model")).toBeInTheDocument();
+    expect(within(detail).getByText("glm-4.6")).toBeInTheDocument();
+  });
+
+  it("omits the provider/model row when no attribution was recorded", () => {
+    renderFooter(usage());
+    const detail = openDetail();
+    expect(within(detail).queryByText("Provider / model")).not.toBeInTheDocument();
+  });
+
   it("renders the zh-CN pill and detail rows from the catalog", () => {
-    renderFooter(usage({ reasoning_tokens: 50 }), "zh-CN");
+    renderFooter(usage({ reasoning_tokens: 50 }), "zh-CN", {
+      provider: "deepseek-account",
+      model: "deepseek-flash",
+    });
     const detail = openDetail(/用量 /);
     expect(within(detail).getByText("本轮用量")).toBeInTheDocument();
     expect(within(detail).getByText("1,801 tok")).toBeInTheDocument();
+    expect(within(detail).getByText("提供方 / 模型")).toBeInTheDocument();
+    expect(
+      within(detail).getByText("deepseek-account/deepseek-flash"),
+    ).toBeInTheDocument();
     expect(within(detail).getByText("缓存命中")).toBeInTheDocument();
     expect(within(detail).getByText("64.8%")).toBeInTheDocument();
     expect(within(detail).getByText("未缓存输入")).toBeInTheDocument();
