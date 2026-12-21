@@ -40,7 +40,7 @@ function renderForm(
   isEdit = false,
   existingNames: readonly string[] = [],
 ) {
-  renderSettings(
+  return renderSettings(
     <CliToolForm
       initialTool={tool}
       isEdit={isEdit}
@@ -186,13 +186,17 @@ describe("CliToolForm executable picker (issue #1851)", () => {
   it("sends the derived name through save and shows the backend's conflict refusal", async () => {
     vi.mocked(dialogPlugin.open).mockResolvedValue("C:\\Tools\\pandoc.exe");
     // The real command rejects with the serde-tagged StoreCommandError
-    // shape; the formatter renders the generic catalog line for it (the
-    // detail only rides errorDetail(), which this error lane does not call).
+    // shape; the form renders the generic catalog line as the primary row and
+    // the refusal detail in the technical-details fold (issue #1854).
+    const detail = "name `pandoc` collides with a reserved tool name (built-in tool)";
     vi.mocked(upsertCliTool).mockRejectedValue({
       kind: "InvalidCliTool",
-      data: "name `pandoc` collides with a reserved tool name (built-in tool)",
+      data: detail,
     });
-    renderForm({ ...blankCliTool(), description: "Convert documents" });
+    const { container } = renderForm({
+      ...blankCliTool(),
+      description: "Convert documents",
+    });
 
     fireEvent.click(browseButton());
     await waitFor(() => {
@@ -203,6 +207,8 @@ describe("CliToolForm executable picker (issue #1851)", () => {
     expect(
       await screen.findByText("Invalid CLI tool registration"),
     ).toBeInTheDocument();
+    const fold = container.querySelector("details.error-details");
+    expect(fold?.textContent).toContain(detail);
     expect(upsertCliTool).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "pandoc",
@@ -282,11 +288,12 @@ describe("CliToolForm duplicate-name guard (issue #1853)", () => {
   });
 
   it("still sends a reserved name to the backend and shows its refusal", async () => {
+    const detail = "name `explore` collides with a reserved tool name";
     vi.mocked(upsertCliTool).mockRejectedValue({
       kind: "InvalidCliTool",
-      data: "name `explore` collides with a reserved tool name",
+      data: detail,
     });
-    renderForm(
+    const { container } = renderForm(
       makeTool({ name: "explore", description: "Convert documents" }),
       false,
       [],
@@ -297,8 +304,43 @@ describe("CliToolForm duplicate-name guard (issue #1853)", () => {
     expect(
       await screen.findByText("Invalid CLI tool registration"),
     ).toBeInTheDocument();
+    const fold = container.querySelector<HTMLDetailsElement>(
+      "details.error-details",
+    );
+    expect(fold).not.toBeNull();
+    expect(fold?.open).toBe(false);
+    expect(fold?.textContent).toContain(detail);
+
+    fireEvent.click(screen.getByText("Technical details"));
+    expect(fold?.open).toBe(true);
     expect(upsertCliTool).toHaveBeenCalledWith(
       expect.objectContaining({ name: "explore" }),
     );
+  });
+});
+
+describe("CliToolForm error detail fold (issue #1854)", () => {
+  it("keeps a detail-less dialog failure single-line without a fold", async () => {
+    vi.mocked(dialogPlugin.open).mockRejectedValue(new Error("dialog down"));
+    const { container } = renderForm(blankCliTool());
+
+    fireEvent.click(browseButton());
+
+    expect(await screen.findByText("dialog down")).toBeInTheDocument();
+    expect(container.querySelector("details.error-details")).toBeNull();
+    expect(
+      screen.queryByText("Technical details"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a client-side preflight error single-line without a fold", async () => {
+    const { container } = renderForm(blankCliTool());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    expect(
+      await screen.findByText(/The name can only use lowercase letters/),
+    ).toBeInTheDocument();
+    expect(container.querySelector("details.error-details")).toBeNull();
   });
 });
