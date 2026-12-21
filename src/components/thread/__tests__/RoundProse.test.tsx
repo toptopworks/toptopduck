@@ -481,6 +481,113 @@ describe("RoundProse markdown rendering (issue #746)", () => {
     });
   });
 
+  describe("code block syntax highlighting (ADR-0165)", () => {
+    const codeSpans = (container: HTMLElement): HTMLSpanElement[] =>
+      Array.from(container.querySelectorAll<HTMLSpanElement>("pre code span"));
+
+    it("highlights a boot-language fence with --shiki-* CSS-variable spans", async () => {
+      const { container } = renderProse("```python\ndef answer(x):\n    return x + 1\n```");
+      await waitFor(() => {
+        expect(container.querySelector("pre code span[style]")).not.toBeNull();
+      });
+      const code = container.querySelector("pre code");
+      expect(code?.textContent).toBe("def answer(x):\n    return x + 1");
+      const keyword = codeSpans(container).find((span) => span.textContent === "def");
+      expect(keyword?.getAttribute("style")).toContain("var(--shiki-token-keyword)");
+      // The shell stays the existing muted rounded code block.
+      expect(container.querySelector(".group\\/code-block")?.className).toContain("bg-muted");
+      expect(screen.getByText("python")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["py", "print(1)", "print"],
+      ["TS", "const x: number = 1", "const"],
+      ["js", "const x = 1", "const"],
+      ["sh", "echo hi", "echo"],
+    ])("resolves the fence alias %s to a highlighted grammar", async (alias, code, token) => {
+      const { container } = renderProse("```" + alias + "\n" + code + "\n```");
+      await waitFor(() => {
+        expect(codeSpans(container).some((span) => span.textContent === token)).toBe(true);
+      });
+      expect(screen.getByText(alias)).toBeInTheDocument();
+      expect(container.querySelector("pre code")?.textContent).toBe(code);
+    });
+
+    it.each(["lolcode", "constructor", "__proto__", "toString"])(
+      "keeps the unknown fence label %s as plain text with its label",
+      (label) => {
+        const { container } = renderProse("```" + label + "\nconst x = 1\n```");
+        expect(screen.getByText(label)).toBeInTheDocument();
+        const code = container.querySelector("pre code");
+        expect(code?.textContent).toBe("const x = 1");
+        expect(code?.querySelector("span")).toBeNull();
+      },
+    );
+
+    it("switches a lazy-language fence from plain to highlighted once and never back", async () => {
+      const view = renderProse("```rust\nfn main() {}\n```");
+      const initial = view.container.querySelector("pre code");
+      expect(initial?.textContent).toBe("fn main() {}");
+      expect(initial?.querySelector("span")).toBeNull();
+      await waitFor(() => {
+        const spans = codeSpans(view.container);
+        expect(spans.length).toBeGreaterThan(0);
+        expect(spans.some((span) => span.getAttribute("style")?.includes("var(--shiki-"))).toBe(
+          true,
+        );
+      });
+      // A later delta renders synchronously from the registered grammar,
+      // never falling back to the plain arm.
+      view.rerender(
+        withIntl(<RoundProse text={"```rust\nfn main() {}\nlet x = 1;\n```"} />),
+      );
+      expect(codeSpans(view.container).length).toBeGreaterThan(0);
+      expect(view.container.querySelector("pre code")?.textContent).toBe(
+        "fn main() {}\nlet x = 1;",
+      );
+    });
+
+    it("renders a line of 1000+ UTF-16 units plain while short lines still highlight", async () => {
+      const longLine = `const t = "${"a".repeat(988)}"`;
+      expect(longLine.length).toBe(1000);
+      const { container } = renderProse(
+        ["```typescript", "const short = 1", longLine, "```"].join("\n"),
+      );
+      await waitFor(() => {
+        expect(codeSpans(container).some((span) => span.textContent === "const")).toBe(true);
+      });
+      expect(container.querySelector("pre code")?.textContent).toBe(`const short = 1\n${longLine}`);
+      const longSpan = codeSpans(container).find((span) => span.textContent === longLine);
+      expect(longSpan).toBeDefined();
+      expect(longSpan?.style.color ?? "").toBe("");
+    });
+
+    it("preserves a trailing blank line so highlighted text matches the plain fallback", async () => {
+      const highlighted = renderProse("```python\na = 1\n\n```");
+      const plain = renderProse("```lolcode\na = 1\n\n```");
+      await waitFor(() => {
+        expect(codeSpans(highlighted.container).length).toBeGreaterThan(0);
+      });
+      const highlightedText = highlighted.container.querySelector("pre code")?.textContent;
+      const plainText = plain.container.querySelector("pre code")?.textContent;
+      expect(highlightedText).toBe(plainText);
+      expect(highlightedText).toBe("a = 1\n");
+    });
+
+    it("renders identical highlighted markup for settled and streaming fences", async () => {
+      const text = "```typescript\nconst answer: number = 42\n```";
+      const settled = renderProse(text);
+      const streaming = renderProse(text, "streaming");
+      await waitFor(() => {
+        expect(codeSpans(settled.container).length).toBeGreaterThan(0);
+        expect(codeSpans(streaming.container).length).toBeGreaterThan(0);
+      });
+      expect(streaming.container.querySelector("pre code")?.innerHTML).toBe(
+        settled.container.querySelector("pre code")?.innerHTML,
+      );
+    });
+  });
+
   describe("vega-lite fences (ADR-0120)", () => {
     beforeEach(() => {
       vi.clearAllMocks();

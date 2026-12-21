@@ -1,0 +1,99 @@
+// The lazy-highlighter loader and React binding (ADR-0165). The heavy
+// implementation (shiki core, regex engine, boot grammars, alias table,
+// singleton) lives in ./highlighter and is only reached through the dynamic
+// import below, so the entry chunk carries none of its bytes. The facade
+// carries the version counter that useSyncExternalStore subscribes to:
+// it bumps when the highlighter chunk resolves and when a lazy grammar
+// registers, driving the one-way plain -> highlighted switch.
+
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { log } from "../log";
+import type { HighlightLines } from "./types";
+
+export type { HighlightLine, HighlightLines, HighlightSpan } from "./types";
+
+type HighlighterModule = typeof import("./highlighter");
+
+let impl: HighlighterModule | undefined;
+let loadPromise: Promise<HighlighterModule> | undefined;
+let version = 0;
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  version += 1;
+  for (const listener of listeners) listener();
+}
+
+function loadHighlighter(): Promise<HighlighterModule> {
+  loadPromise ??= import("./highlighter").then(
+    (mod) => {
+      impl = mod;
+      mod.subscribeGrammarLoaded(notify);
+      mod.warmHighlighter();
+      notify();
+      return mod;
+    },
+    (error: unknown) => {
+      loadPromise = undefined;
+      throw error;
+    },
+  );
+  return loadPromise;
+}
+
+function requestHighlighter(): void {
+  void loadHighlighter().catch((error: unknown) => {
+    log.warn("code-highlight", "highlighter chunk load failed", error);
+  });
+}
+
+function subscribeHighlight(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function highlightVersion(): number {
+  return version;
+}
+
+function highlightNow(
+  code: string,
+  lang: string | null,
+  version: number,
+): HighlightLines | undefined {
+  // Version 0 means no load has completed; a non-zero version is the store's
+  // invalidation key for the memoized result.
+  if (version === 0 || impl === undefined || lang === null) return undefined;
+  return impl.highlightLines(code, lang);
+}
+
+/** Schedule the highlighter chunk prefetch and singleton warmup for the first
+ *  idle period (setTimeout fallback). Called once at app startup (main.tsx);
+ *  a code block that appears earlier takes the same lazy path on demand. */
+export function prefetchCodeHighlight(): void {
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(requestHighlighter);
+  } else {
+    setTimeout(requestHighlighter, 0);
+  }
+}
+
+/**
+ * Highlighted lines for a fence body, or `undefined` while the highlighter
+ * chunk or a lazy grammar is still loading, when the language is unknown, or
+ * when the fence has no language. The value moves from `undefined` to
+ * highlighted at most once per (code, lang) and never back: once the module
+ * and grammar are registered, later renders keep returning runs.
+ */
+export function useHighlightedCode(
+  code: string,
+  lang: string | null,
+): HighlightLines | undefined {
+  const version = useSyncExternalStore(subscribeHighlight, highlightVersion, highlightVersion);
+  useEffect(() => {
+    if (lang !== null) requestHighlighter();
+  }, [lang]);
+  return useMemo(() => highlightNow(code, lang, version), [code, lang, version]);
+}
