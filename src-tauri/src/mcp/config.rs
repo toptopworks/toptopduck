@@ -1,5 +1,5 @@
-//! The app-config model for a user-configured MCP server (ADR-0076, issue #301
-//! AC#1).
+//! The model for a user-configured MCP server (ADR-0076, issue #301 AC#1;
+//! persisted in its own `<app_data>/mcp.json` registry since ADR-0166).
 //!
 //! Three types form the contract:
 //! - [`McpServerId`]: stable opaque identity (minted once, never mutated),
@@ -16,11 +16,12 @@
 //!
 //! 1. **Structural**: there is no `api_key` / `token` / `secret` field on any
 //!    type here, so the write path cannot persist one through the type system.
-//! 2. **Read-time scan** ([`crate::app_config::io`]): the existing recursive
-//!    secret-name scan refuses the WHOLE config file if any key under any depth
-//!    matches a secret name -- including a smuggled `env` entry like
+//! 2. **Read-time scan** ([`crate::app_config::io::find_scan_hit`], applied to
+//!    the registry file by [`crate::mcp::store`]): the recursive secret-name
+//!    scan refuses the WHOLE registry file if any key under any depth matches
+//!    a secret name -- including a smuggled `env` entry like
 //!    `{"API_KEY": "sk-..."}`. So a hand-edited file cannot keep a plaintext
-//!    secret behind the type system; the honest-degrade target loads instead.
+//!    secret behind the type system.
 //!
 //! The keychain account scheme for an MCP secret is `mcp-<server_id>-<env_key>`
 //! (one OS entry per server + env name, so two servers both needing `API_KEY`
@@ -276,8 +277,8 @@ fn is_header_tchar(c: char) -> bool {
 /// 3. A configured name must not look like a credential (the expanded
 ///    read-time scan list): the value belongs in the OS keychain behind the
 ///    form's Secret row. A persisted literal would sail through the save and
-///    be refused by the read-time scan at the NEXT launch -- degrading the
-///    whole app-config to defaults -- so the write boundary must reject
+///    be refused by the read-time scan at the NEXT launch -- refusing the
+///    whole MCP registry file -- so the write boundary must reject
 ///    what the read boundary would nuke the file over.
 /// 4. `Accept` and `Content-Type` are protocol-managed: the transports set
 ///    them per request shape (the event-stream Accept on the SSE GET, the
@@ -294,7 +295,7 @@ fn is_header_tchar(c: char) -> bool {
 ///    env BASE list, not the expanded header list (issue #906): the value
 ///    belongs in the OS keychain behind the form's Secret row, and a
 ///    persisted plaintext literal would be refused by the read-time scan at
-///    the next launch, degrading the whole app-config to defaults. The
+///    the next launch, degrading the whole MCP registry file. The
 ///    keychain list is irrelevant here: the read-time scan keys off the env
 ///    name alone, and `keychain_env_keys` entries are array elements, not
 ///    object keys, so they never trip it.
@@ -430,26 +431,41 @@ fn is_protocol_header(name: &str) -> bool {
 // Registry
 // ---------------------------------------------------------------------------
 
-/// The user-configured MCP server registry (issue #301): the named wrapper
-/// [`crate::app_config::AppConfig`] carries as its `mcp_servers` field. Parallels
-/// [`crate::model::ProviderConfig`] as a cohesive sub-structure with its own
-/// invariant + upsert helper. Default is empty -- the app ships
-/// with no preconfigured external servers; the user adds them from settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// MCP registry schema version (ADR-0166 Decision 1): the independent
+/// `<app_data>/mcp.json` document's `format_version`.
+pub const MCP_REGISTRY_FORMAT_VERSION: u32 = 1;
+
+/// The user-configured MCP server registry (issue #301, ADR-0166): the
+/// versioned document stored in `<app_data>/mcp.json`. Default is empty --
+/// the app ships with no preconfigured external servers; the user adds them
+/// from settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerRegistry {
+    /// Schema version of the registry file (`MCP_REGISTRY_FORMAT_VERSION`).
+    pub format_version: u32,
     /// The configured servers, in the order the user added them (the settings
     /// UI renders this order; upsert preserves it).
     #[serde(default)]
     pub servers: Vec<McpServerConfig>,
 }
 
+impl Default for McpServerRegistry {
+    fn default() -> Self {
+        Self {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
+            servers: Vec::new(),
+        }
+    }
+}
+
 impl McpServerRegistry {
     /// Enforce the registry invariant: unique ids. A hand-edited file with
     /// duplicate ids keeps the FIRST occurrence of each and drops the rest
-    /// (ADR-0038 honest-degrade style -- the config does not brick; the
-    /// keychain-account suffix `mcp-<id>-...` stays unambiguous). Called by
-    /// [`crate::app_config::AppConfig::normalize`] on every write.
+    /// (the config does not brick; the keychain-account suffix `mcp-<id>-...`
+    /// stays unambiguous). Called on every registry write
+    /// ([`crate::mcp::store::write_at`]).
     pub fn normalize(&mut self) {
+        self.format_version = MCP_REGISTRY_FORMAT_VERSION;
         let mut seen = std::collections::HashSet::new();
         self.servers.retain(|s| seen.insert(s.id.clone()));
     }
@@ -706,6 +722,7 @@ mod tests {
         // each and drops the rest, so the keychain-account suffix stays
         // unambiguous (mcp-<id>-<env_key> points at one server).
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![
                 McpServerConfig {
                     id: McpServerId("dup".into()),
@@ -753,6 +770,7 @@ mod tests {
         // A clean registry is unaffected; a second normalize on a deduped one
         // changes nothing.
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![McpServerConfig {
                 id: McpServerId("solo".into()),
                 display_name: "Solo".into(),
@@ -860,6 +878,7 @@ mod tests {
     #[test]
     fn registry_upsert_replaces_existing_by_id() {
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![McpServerConfig {
                 id: McpServerId("github-mcp".into()),
                 display_name: "Old".into(),
@@ -897,6 +916,7 @@ mod tests {
     #[test]
     fn registry_upsert_appends_when_id_new() {
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![McpServerConfig {
                 id: McpServerId("alpha".into()),
                 display_name: "Alpha".into(),
@@ -1179,7 +1199,7 @@ mod tests {
     /// credential-name rule. The form's Secret row is the intended route
     /// (the value rides the OS keychain); a persisted plaintext literal
     /// would sail through the save and be refused by the read-time env scan
-    /// at the NEXT launch -- degrading the whole app-config to defaults.
+    /// at the NEXT launch -- degrading the whole MCP registry file.
     #[test]
     fn header_validation_refuses_plaintext_secret_named_env_keys_on_both_transports() {
         // stdio (env's active face): a base-list secret name in plain `env`
@@ -1271,7 +1291,7 @@ mod tests {
     /// A configured header NAME that looks like a credential is refused at
     /// the write boundary (issue #901): a persisted literal would be refused
     /// by the read-time scan at the next launch -- degrading the whole
-    /// app-config to defaults -- so the save must reject it first, pointing
+    /// MCP registry file -- so the save must reject it first, pointing
     /// the user at the Secret row / keychain face. The same name declared in
     /// `keychain_header_keys` is exactly where it belongs and validates.
     #[test]

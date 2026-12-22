@@ -274,7 +274,13 @@ pub(crate) fn parse_at(path: &Path) -> Result<AppConfig, AppConfigReadError> {
     // deserializing. serde would otherwise silently drop an unknown `api_key`
     // field on the floor -- the value would never reach Rust, but the plaintext
     // key would sit on disk. Refusing here makes the invariant enforceable.
-    if let Some(found) = find_scan_hit(&value) {
+    // ADR-0166: the retired top-level `mcp_servers` key is an unknown field
+    // (the registry moved to `<app_data>/mcp.json` with no migration), so a
+    // legacy file carrying it must not degrade app-config -- even when the
+    // abandoned subtree holds a credential-shaped key. Everything else is
+    // still scanned.
+    let found = find_scan_hit_ignoring_top_level(&value, &["mcp_servers"]);
+    if let Some(found) = found {
         return Err(match found {
             ScanHit::Secret(name) => AppConfigReadError::SecretField(name),
             ScanHit::MalformedHeader(name) => AppConfigReadError::InvalidHeader(name),
@@ -313,8 +319,10 @@ pub(crate) fn parse_at(path: &Path) -> Result<AppConfig, AppConfigReadError> {
     Ok(cfg)
 }
 
-/// Why the read-time scan refused a file (issue #901).
-enum ScanHit {
+/// Why the read-time scan refused a file (issue #901). Shared with the MCP
+/// registry store (ADR-0166), which applies the same secret-name and header
+/// scan to `<app_data>/mcp.json`.
+pub(crate) enum ScanHit {
     /// A secret-named key on any face: a smuggled plaintext credential.
     Secret(String),
     /// A header name or value that cannot legally reach the wire (bad token
@@ -344,42 +352,62 @@ enum ScanHit {
 /// raw `set_app_config` mirror write does not validate, so a hand-edited
 /// colliding shape rides any unrelated full-config commit back to disk
 /// unchanged -- accepted, same calculus.
-fn find_scan_hit(value: &Value) -> Option<ScanHit> {
+pub(crate) fn find_scan_hit(value: &Value) -> Option<ScanHit> {
+    scan_value(value)
+}
+
+/// [`find_scan_hit`] with named TOP-LEVEL keys ignored (ADR-0166: the retired
+/// app-config `mcp_servers` field is an unknown field; a legacy subtree must
+/// not degrade the whole config). Nested occurrences are still scanned.
+pub(crate) fn find_scan_hit_ignoring_top_level(
+    value: &Value,
+    ignored_top_level: &[&str],
+) -> Option<ScanHit> {
     match value {
-        Value::Object(map) => {
-            for (k, v) in map {
-                if k == "headers" {
-                    if let Value::Object(headers) = v {
-                        for (name, sub) in headers {
-                            if is_secret_header_name(name) {
-                                return Some(ScanHit::Secret(name.clone()));
-                            }
-                            if !crate::mcp::config::is_valid_header_name(name)
-                                || sub
-                                    .as_str()
-                                    .is_some_and(|value| value.chars().any(char::is_control))
-                            {
-                                return Some(ScanHit::MalformedHeader(name.clone()));
-                            }
-                            if let Some(found) = find_scan_hit(sub) {
-                                return Some(found);
-                            }
-                        }
-                        continue;
-                    }
+        Value::Object(map) => map.iter().find_map(|(k, v)| {
+            if ignored_top_level.contains(&k.as_str()) {
+                None
+            } else {
+                scan_entry(k, v)
+            }
+        }),
+        other => scan_value(other),
+    }
+}
+
+fn scan_value(value: &Value) -> Option<ScanHit> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(k, v)| scan_entry(k, v)),
+        Value::Array(items) => items.iter().find_map(scan_value),
+        _ => None,
+    }
+}
+
+fn scan_entry(k: &str, v: &Value) -> Option<ScanHit> {
+    if k == "headers" {
+        if let Value::Object(headers) = v {
+            for (name, sub) in headers {
+                if is_secret_header_name(name) {
+                    return Some(ScanHit::Secret(name.clone()));
                 }
-                if is_secret_name(k) {
-                    return Some(ScanHit::Secret(k.clone()));
+                if !crate::mcp::config::is_valid_header_name(name)
+                    || sub
+                        .as_str()
+                        .is_some_and(|value| value.chars().any(char::is_control))
+                {
+                    return Some(ScanHit::MalformedHeader(name.clone()));
                 }
-                if let Some(found) = find_scan_hit(v) {
+                if let Some(found) = scan_value(sub) {
                     return Some(found);
                 }
             }
-            None
+            return None;
         }
-        Value::Array(items) => items.iter().find_map(find_scan_hit),
-        _ => None,
     }
+    if is_secret_name(k) {
+        return Some(ScanHit::Secret(k.to_string()));
+    }
+    scan_value(v)
 }
 
 #[cfg(test)]
@@ -683,30 +711,11 @@ mod tests {
     }
 
     #[test]
-    fn read_degrades_when_an_mcp_server_env_smuggles_a_secret() {
-        // Issue #301 AC#1 (secrets-never): a hand-edited config smuggling a
-        // secret-named value into an MCP server's `env` (e.g. `API_KEY`) is
-        // refused -- the recursive secret-name scan reaches into
-        // mcp_servers.servers[].env, catches the key, and honest-degrades to
-        // defaults. The structural defense (no secret field on McpServerConfig)
-        // + this read-time backstop together make secrets-never enforceable:
-        // the plaintext never sits on disk behind the type system. Secret env
-        // values must live in the OS keychain (`mcp-<id>-<env_key>`), never here.
-        let (_dir, path) = temp("config.json");
-        let smuggled = format!(
-            "{{\"format_version\":{v},\"mcp_servers\":{{\"servers\":[{{\"id\":\"github-mcp\",\"display_name\":\"GitHub\",\"transport\":{{\"type\":\"stdio\",\"command\":\"/bin/srv\"}},\"env\":{{\"API_KEY\":\"sk-leak\"}}}}]}}}}",
-            v = APP_CONFIG_FORMAT_VERSION
-        );
-        fs::write(&path, &smuggled).expect("write");
-        assert_eq!(read_at(&path), AppConfig::defaults());
-    }
-
-    #[test]
     fn read_refuses_a_cli_tool_env_with_a_secret_named_key() {
         // The CLI registry's env is non-secret by the same rule (issue #671,
         // ADR-0108): the recursive raw-JSON scan catches a smuggled
         // secret-named key under cli_tools.tools[].env and honest-degrades
-        // to defaults, exactly as it does for mcp_servers.servers[].env.
+        // to defaults.
         let (_dir, path) = temp("config.json");
         let smuggled = format!(
             "{{\"format_version\":{v},\"cli_tools\":{{\"tools\":[{{\"name\":\"pandoc\",\"description\":\"d\",\"executable\":\"pandoc\",\"env\":{{\"API_KEY\":\"sk-leak\"}}}}]}}}}",
@@ -717,75 +726,41 @@ mod tests {
     }
 
     #[test]
-    fn read_refuses_a_secret_named_header_on_a_remote_transport() {
-        // Issue #901: a hand-edited `transport.headers` entry whose NAME
-        // matches the EXPANDED header-secret list (authorization / token /
-        // bearer / jwt / privatekey, on top of the base secret names) is a
-        // smuggled plaintext credential -- the read refuses the whole file
-        // (honest degrade), exactly as it does for a smuggled env entry. The
-        // name belongs in keychain_header_keys; the value in the OS keychain.
-        for header_name in [
-            "Authorization",
-            "X-Api-Token",
-            "X-Bearer-Id",
-            "X-Jwt",
-            "API_KEY",
-            "Cookie",
-            "X-Session-Id",
-        ] {
-            let (_dir, path) = temp("config.json");
-            let smuggled = format!(
-                "{{\"format_version\":{v},\"mcp_servers\":{{\"servers\":[{{\"id\":\"s\",\"display_name\":\"S\",\"transport\":{{\"type\":\"http\",\"url\":\"https://e.test\",\"headers\":{{\"{header_name}\":\"sk-leak\"}}}}}}]}}}}",
-                v = APP_CONFIG_FORMAT_VERSION,
-            );
-            fs::write(&path, &smuggled).expect("write");
-            assert_eq!(
-                read_at(&path),
-                AppConfig::defaults(),
-                "{header_name} must refuse the file"
-            );
-        }
-    }
-
-    #[test]
-    fn read_refuses_a_malformed_header_on_a_remote_transport() {
-        // Issue #901: a hand-edited `transport.headers` entry whose NAME is
-        // not an RFC 7230 token, or whose VALUE carries a control character
-        // (the JSON `\r` escape parses to a real CR), is malformed -- the
-        // read-time backstop mirrors the write boundary's charset checks so
-        // the failure is a named refusal here, not a generic connect-time
-        // `BadHeader`.
-        for (name, value) in [("X Bad", "v"), ("X-Ok", "a\\rb"), ("X-Ok", "a\\nb")] {
-            let (_dir, path) = temp("config.json");
-            let smuggled = format!(
-                "{{\"format_version\":{v},\"mcp_servers\":{{\"servers\":[{{\"id\":\"s\",\"display_name\":\"S\",\"transport\":{{\"type\":\"http\",\"url\":\"https://e.test\",\"headers\":{{\"{name}\":\"{value}\"}}}}}}]}}}}",
-                v = APP_CONFIG_FORMAT_VERSION,
-            );
-            fs::write(&path, &smuggled).expect("write");
-            assert_eq!(
-                parse_at(&path),
-                Err(AppConfigReadError::InvalidHeader(name.into())),
-                "{name:?}={value:?} must refuse the file as malformed"
-            );
-            assert_eq!(read_at(&path), AppConfig::defaults());
-        }
-    }
-
-    #[test]
-    fn read_keeps_a_remote_transport_with_non_secret_headers() {
-        // The complement: ordinary header names (`X-Api-Version`,
-        // `Accept-Language`) are NOT on the expanded list -- a remote server
-        // with non-secret headers reads back faithfully (the header face is
-        // usable, not hostage to the scan).
+    fn legacy_mcp_servers_key_is_ignored_and_dropped_on_rewrite() {
+        // ADR-0166 Decision 1: the MCP registry moved to `<app_data>/mcp.json`
+        // with NO migration. A leftover `mcp_servers` key in app-config is an
+        // unknown field -- serde ignores it, the rest of the prefs load, and a
+        // rewrite converges the file to the preferences-only shape.
         let (_dir, path) = temp("config.json");
-        let legitimate = format!(
-            "{{\"format_version\":{v},\"mcp_servers\":{{\"servers\":[{{\"id\":\"s\",\"display_name\":\"S\",\"transport\":{{\"type\":\"http\",\"url\":\"https://e.test\",\"headers\":{{\"X-Api-Version\":\"2024-11-05\",\"Accept-Language\":\"en\"}}}}}}]}}}}",
-            v = APP_CONFIG_FORMAT_VERSION,
+        let legacy = format!(
+            "{{\"format_version\":{v},\"theme\":\"dark\",\"mcp_servers\":{{\"servers\":[{{\"id\":\"github-mcp\",\"display_name\":\"GitHub\",\"transport\":{{\"type\":\"stdio\",\"command\":\"/bin/srv\"}}}}]}}}}",
+            v = APP_CONFIG_FORMAT_VERSION
         );
-        fs::write(&path, &legitimate).expect("write");
+        fs::write(&path, &legacy).expect("write");
         let cfg = read_at(&path);
-        assert_ne!(cfg, AppConfig::defaults(), "the file reads back");
-        assert_eq!(cfg.mcp_servers.servers.len(), 1);
+        assert_eq!(cfg.theme, Theme::Dark, "the prefs survive the legacy key");
+        write_at(&path, &cfg).expect("rewrite");
+        let on_disk = fs::read_to_string(&path).expect("read back");
+        assert!(
+            !on_disk.contains("mcp_servers"),
+            "rewritten file drops the retired key (got {on_disk})"
+        );
+    }
+
+    #[test]
+    fn legacy_mcp_servers_key_with_credential_shaped_entries_does_not_degrade() {
+        // ADR-0166: the retired top-level key is ignored as an unknown field,
+        // so even a hand-edited leftover with a secret-named env/header or a
+        // malformed header must not degrade the rest of the preferences. The
+        // abandoned subtree is not the live MCP registry anymore.
+        let (_dir, path) = temp("config.json");
+        let legacy = format!(
+            "{{\"format_version\":{v},\"theme\":\"dark\",\"mcp_servers\":{{\"servers\":[{{\"id\":\"s\",\"transport\":{{\"type\":\"http\",\"url\":\"https://e.test\",\"headers\":{{\"Authorization\":\"sk-leak\",\"Bad Header\":\"v\"}}}},\"env\":{{\"API_KEY\":\"sk-leak\"}}}}]}}}}",
+            v = APP_CONFIG_FORMAT_VERSION
+        );
+        fs::write(&path, &legacy).expect("write");
+        let cfg = parse_at(&path).expect("the legacy MCP subtree is ignored");
+        assert_eq!(cfg.theme, Theme::Dark, "the prefs survive the legacy key");
     }
 
     #[test]
@@ -805,29 +780,6 @@ mod tests {
             is_secret_header_name("x-api-key"),
             "base list still applies"
         );
-    }
-
-    #[test]
-    fn read_keeps_an_mcp_server_with_non_secret_env() {
-        // The complement of the smuggle test: an MCP server carrying a
-        // NON-secret env value (`LOG_LEVEL=info` -- no secret-name match) reads
-        // back faithfully. The secret scan is false-positive-free across the
-        // legitimate MCP env surface; only secret-named keys trip it.
-        let (_dir, path) = temp("config.json");
-        let json = format!(
-            "{{\"format_version\":{v},\"mcp_servers\":{{\"servers\":[{{\"id\":\"srv\",\"display_name\":\"Srv\",\"transport\":{{\"type\":\"stdio\",\"command\":\"/bin/srv\"}},\"env\":{{\"LOG_LEVEL\":\"info\"}}}}]}}}}",
-            v = APP_CONFIG_FORMAT_VERSION
-        );
-        fs::write(&path, &json).expect("write");
-        let cfg = read_at(&path);
-        assert_eq!(
-            cfg.mcp_servers.servers.len(),
-            1,
-            "non-secret env reads back"
-        );
-        let srv = &cfg.mcp_servers.servers[0];
-        assert_eq!(srv.id.as_str(), "srv");
-        assert_eq!(srv.env.get("LOG_LEVEL").map(String::as_str), Some("info"));
     }
 
     #[test]

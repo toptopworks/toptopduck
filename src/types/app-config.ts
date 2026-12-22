@@ -8,7 +8,6 @@
 // app-config.
 
 import type { CliToolRegistry } from "./cli-tool";
-import type { McpServerRegistry } from "./mcp";
 import type { ProviderConfig } from "./provider";
 
 // UI theme preference (ADR-0050). Crosses IPC as the bare lowercase variant.
@@ -121,16 +120,13 @@ export interface AppConfig {
   tunables: Tunables;
   // Shell collapse preferences (ADR-0054, issue #84).
   shell: ShellPrefs;
-  // User-configured external MCP servers (issue #301, ADR-0076). Secret env
-  // values live in the OS keychain, never here (ADR-0029/0036). serde(default)
-  // fills an empty registry for a pre-#301 file, but serialization ALWAYS
-  // carries the field, so the wire shape is non-optional here too.
-  mcp_servers: McpServerRegistry;
-  // User-registered CLI tools (issue #671, ADR-0108/0109): the second
-  // external tool source's registry, living next to the MCP registry.
-  // serde(default) fills an empty registry for a pre-#671 file, but
-  // serialization ALWAYS carries the field, so the wire shape is
-  // non-optional here too.
+  // User-registered CLI tools (issue #671, ADR-0108/0109): the external CLI
+  // tool registry. The external MCP server registry lives in its own
+  // `<app_data>/mcp.json` artifact (ADR-0166), read through the dedicated
+  // listMcpServers IPC -- a legacy `mcp_servers` key in app-config is ignored
+  // and dropped on the next write. serde(default) fills an empty registry for
+  // a pre-#671 file, but serialization ALWAYS carries the field, so the wire
+  // shape is non-optional here too.
   cli_tools: CliToolRegistry;
   // Managed sessions directory override (issue #452, ADR-0089 Decision 2).
   // null = runtime-computed default (<Documents>/TOPTOPDuck/sessions/).

@@ -145,7 +145,6 @@ vi.mock("../api", async (importOriginal) => {
       tunables: { window_turns: 6, result_count_cap: 12 },
       shell: { sidebar_collapsed: false },
       cli_tools: { tools: [] },
-      mcp_servers: { servers: [] },
       sessions_dir: null,
       default_runtime: { kind: "built_in" },
       last_model_postures: {},

@@ -215,6 +215,10 @@ describe("fmtError — StoreCommandError", () => {
         en["error.store.noActiveProfile"],
       ],
       [{ kind: "UnknownAdapter", data: "no-such-cli" }, en["error.store.unknownAdapter"]],
+      [
+        { kind: "McpRegistryUnreadable", data: "mcp.json corrupt" },
+        en["error.store.mcpRegistryUnreadable"],
+      ],
     ];
     for (const [err, expected] of cases) {
       expect(fmtError(err, intl)).toBe(expected);
@@ -314,6 +318,9 @@ describe("errorDetail", () => {
     expect(errorDetail({ kind: "KeychainFailure", data: "kc-fail" })).toBe("kc-fail");
     expect(errorDetail({ kind: "ConfigWriteFailure", data: "cfg-fail" })).toBe("cfg-fail");
     expect(errorDetail({ kind: "UnknownAdapter", data: "no-such-cli" })).toBe("no-such-cli");
+    expect(errorDetail({ kind: "McpRegistryUnreadable", data: "mcp.json corrupt" })).toBe(
+      "mcp.json corrupt",
+    );
   });
 
   it("returns null for self-contained StoreCommandError kinds (issue #130)", () => {

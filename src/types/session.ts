@@ -186,7 +186,8 @@ export type StoreCommandError =
   | { kind: "ConfigWriteFailure"; data: string }
   | { kind: "NoActiveProfile" }
   | { kind: "UnknownAdapter"; data: string }
-  | { kind: "InvalidCliTool"; data: string };
+  | { kind: "InvalidCliTool"; data: string }
+  | { kind: "McpRegistryUnreadable"; data: string };
 
 // A non-blocking source status notice from the resume watermark hit path
 // (ADR-0136): the hit opens even when a source file was moved/deleted/changed
