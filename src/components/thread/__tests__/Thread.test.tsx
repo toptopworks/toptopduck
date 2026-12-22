@@ -2473,10 +2473,10 @@ describe("Thread", () => {
             turnEntry(runtimeTurn({ kind: "built_in" })),
             turnEntry(runtimeTurn({ kind: "built_in" })),
             turnEntry(
-              runtimeTurn({ kind: "external", data: { adapter_id: "gemini-cli", display_name: null } }),
+              runtimeTurn({ kind: "external", data: { adapter_id: "antigravity-cli", display_name: null } }),
             ),
             turnEntry(
-              runtimeTurn({ kind: "external", data: { adapter_id: "gemini-cli", display_name: null } }),
+              runtimeTurn({ kind: "external", data: { adapter_id: "antigravity-cli", display_name: null } }),
             ),
           ]}
           selectedResult={null}
@@ -2485,7 +2485,7 @@ describe("Thread", () => {
       );
       // Per-turn attribution: both external turns carry the marker (an
       // unmarked stretch reads as the default runtime), never the built-in.
-      expect(screen.getAllByText("gemini-cli")).toHaveLength(2);
+      expect(screen.getAllByText("antigravity-cli")).toHaveLength(2);
       expect(screen.queryByText("内置")).not.toBeInTheDocument();
     });
 

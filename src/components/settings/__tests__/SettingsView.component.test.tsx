@@ -165,7 +165,7 @@ describe("SettingsView (ADR-0075 per-control persistence + rail chrome)", () => 
   // every test must have the mock resolve.
   const mockAdapters: AdapterEntry[] = [
     { id: "qwen-code", display_name: "qwen-code", detected: true, binary_path: "/usr/local/bin/qwen", stream_format: "acp" },
-    { id: "gemini-cli", display_name: "gemini-cli", detected: false, binary_path: null, stream_format: "acp" },
+    { id: "antigravity-cli", display_name: "antigravity-cli", detected: false, binary_path: null, stream_format: "acp" },
   ];
 
   beforeEach(() => {

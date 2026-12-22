@@ -1933,12 +1933,15 @@ mod tests {
         // cycle -- the recipe.json written on save reads back identically on resume.
         let provenance = TurnProvenance {
             runtime: Some(RuntimeKind::External),
-            adapter_id: Some("gemini-cli".into()),
+            adapter_id: Some("antigravity-cli".into()),
             adapter_display_name: None,
             skills: Vec::new(),
         };
         let json = serde_json::to_string(&provenance).expect("serialize");
-        assert_eq!(json, r#"{"runtime":"External","adapter_id":"gemini-cli"}"#);
+        assert_eq!(
+            json,
+            r#"{"runtime":"External","adapter_id":"antigravity-cli"}"#
+        );
         let back: TurnProvenance = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, provenance);
     }
@@ -2207,9 +2210,9 @@ mod tests {
                 current_thought_level: Some("high".into()),
                 model_config_id: Some("model".into()),
                 thought_level_config_id: Some("thought".into()),
-                adapter_id: Some("gemini-cli".into()),
+                adapter_id: Some("antigravity-cli".into()),
             }),
-            Some(LastRuntime::External("gemini-cli".into())),
+            Some(LastRuntime::External("antigravity-cli".into())),
         );
         let v = serde_json::to_value(&layered).expect("serialize");
         assert_eq!(v["model"], "fake-opus");
@@ -2223,7 +2226,7 @@ mod tests {
         assert_eq!(back.cached_discovered, layered.cached_discovered);
         assert_eq!(
             back.cached_discovered.and_then(|d| d.adapter_id),
-            Some("gemini-cli".to_string())
+            Some("antigravity-cli".to_string())
         );
     }
 
@@ -2249,17 +2252,17 @@ mod tests {
             None,
             None,
             None,
-            Some(LastRuntime::External("gemini-cli".into())),
+            Some(LastRuntime::External("antigravity-cli".into())),
         );
         let v = serde_json::to_value(&stamped).expect("serialize");
         assert_eq!(
             v["last_runtime"],
-            serde_json::json!({"kind": "external", "data": "gemini-cli"})
+            serde_json::json!({"kind": "external", "data": "antigravity-cli"})
         );
         let back: Recipe = serde_json::from_value(v).expect("round-trip");
         assert_eq!(
             back.last_runtime,
-            Some(LastRuntime::External("gemini-cli".into()))
+            Some(LastRuntime::External("antigravity-cli".into()))
         );
 
         // The built-in variant serializes contentless, same as the wire form.

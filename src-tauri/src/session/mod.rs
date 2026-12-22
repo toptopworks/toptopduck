@@ -2971,10 +2971,10 @@ mod tests {
             Vec::new(),
             Vec::new(),
             TurnRuntime::External {
-                adapter_id: Some("gemini-cli".into()),
+                adapter_id: Some("antigravity-cli".into()),
                 // Issue #1351: a display name distinct from the id pins the
                 // passthrough (an equal pair could pass by coincidence).
-                display_name: Some("Gemini CLI".into()),
+                display_name: Some("Antigravity CLI".into()),
             },
             None,
             Vec::new(),
@@ -2986,7 +2986,7 @@ mod tests {
         // recipe-header `last_runtime` -- here the external turn's adapter.
         assert_eq!(
             session.runtime_facts().last_runtime,
-            Some(LastRuntime::External("gemini-cli".into())),
+            Some(LastRuntime::External("antigravity-cli".into())),
             "the header stamp follows the recorded turn's runtime"
         );
         session.record_turn(
@@ -3022,8 +3022,8 @@ mod tests {
         assert_eq!(
             external.0.provenance.runtime,
             Some(TurnRuntime::External {
-                adapter_id: Some("gemini-cli".into()),
-                display_name: Some("Gemini CLI".into()),
+                adapter_id: Some("antigravity-cli".into()),
+                display_name: Some("Antigravity CLI".into()),
             }),
             "the external turn's wire provenance names the adapter"
         );
@@ -3036,7 +3036,7 @@ mod tests {
         assert_eq!(external.1.provenance().runtime, Some(RuntimeKind::External));
         assert_eq!(
             external.1.provenance().adapter_id.as_deref(),
-            Some("gemini-cli"),
+            Some("antigravity-cli"),
             "the external turn's audit persists the adapter id"
         );
         assert_eq!(builtin.1.provenance().runtime, Some(RuntimeKind::BuiltIn));
@@ -3056,8 +3056,8 @@ mod tests {
             turns.next(),
             Some(PersistedTurnProvenance {
                 runtime: Some(RuntimeKind::External),
-                adapter_id: Some("gemini-cli".into()),
-                adapter_display_name: Some("Gemini CLI".into()),
+                adapter_id: Some("antigravity-cli".into()),
+                adapter_display_name: Some("Antigravity CLI".into()),
                 skills: Vec::new(),
             })
         );

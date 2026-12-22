@@ -1345,12 +1345,12 @@ mod tests {
         // is not currently detected (ADR-0098 Decision 3: no write-time
         // validation; degradation is per-startup resolution, never a rewrite).
         let mut cfg = AppConfig::defaults();
-        cfg.default_runtime = DefaultRuntime::External("gemini-cli".into());
+        cfg.default_runtime = DefaultRuntime::External("antigravity-cli".into());
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: AppConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(
             back.default_runtime,
-            DefaultRuntime::External("gemini-cli".into())
+            DefaultRuntime::External("antigravity-cli".into())
         );
     }
 
@@ -1381,7 +1381,7 @@ mod tests {
         // re-enables automatically once the environment returns.
         let mut cfg = AppConfig::defaults();
         cfg.last_model_postures.insert(
-            "gemini-cli".into(),
+            "antigravity-cli".into(),
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -1408,7 +1408,7 @@ mod tests {
         // preference (issue #581 AC5).
         let mut cfg = AppConfig::defaults();
         cfg.last_model_postures.insert(
-            "  gemini-cli  ".into(),
+            "  antigravity-cli  ".into(),
             ModelPosture {
                 model: Some("  gemini-2.5-pro  ".into()),
                 thought_level: Some("   ".into()),
@@ -1438,7 +1438,7 @@ mod tests {
         cfg.normalize();
         let expected: BTreeMap<String, ModelPosture> = [
             (
-                "gemini-cli",
+                "antigravity-cli",
                 ModelPosture {
                     model: Some("gemini-2.5-pro".into()),
                     thought_level: None,

@@ -1023,11 +1023,11 @@ fn turn_provenance_runtime_attribution_shapes() {
         &TurnProvenance {
             skills: vec![],
             runtime: Some(TurnRuntime::External {
-                adapter_id: Some("gemini-cli".into()),
+                adapter_id: Some("antigravity-cli".into()),
                 display_name: None,
             }),
         },
-        r#"{"skills":[],"runtime":{"kind":"external","data":{"adapter_id":"gemini-cli","display_name":null}}}"#,
+        r#"{"skills":[],"runtime":{"kind":"external","data":{"adapter_id":"antigravity-cli","display_name":null}}}"#,
     );
 
     // External with the stamp-time display name (issue #1351): the tombstone
@@ -2060,8 +2060,8 @@ fn session_runtime_choice_wire_shape() {
     use toptopduck_lib::commands::SessionRuntimeChoice;
     assert_wire(&SessionRuntimeChoice::BuiltIn, r#"{"kind":"built_in"}"#);
     assert_wire(
-        &SessionRuntimeChoice::External("gemini-cli".into()),
-        r#"{"kind":"external","data":"gemini-cli"}"#,
+        &SessionRuntimeChoice::External("antigravity-cli".into()),
+        r#"{"kind":"external","data":"antigravity-cli"}"#,
     );
 }
 
@@ -2076,8 +2076,8 @@ fn default_runtime_wire_shape() {
     use toptopduck_lib::app_config::DefaultRuntime;
     assert_wire(&DefaultRuntime::BuiltIn, r#"{"kind":"built_in"}"#);
     assert_wire(
-        &DefaultRuntime::External("gemini-cli".into()),
-        r#"{"kind":"external","data":"gemini-cli"}"#,
+        &DefaultRuntime::External("antigravity-cli".into()),
+        r#"{"kind":"external","data":"antigravity-cli"}"#,
     );
 }
 
@@ -2152,13 +2152,13 @@ fn adapter_entry_wire_shape() {
     use toptopduck_lib::runtime::acp::adapter::StreamFormat;
     assert_wire(
         &AdapterEntry {
-            id: "gemini-cli".into(),
-            display_name: "gemini-cli".into(),
+            id: "antigravity-cli".into(),
+            display_name: "antigravity-cli".into(),
             detected: true,
-            binary_path: Some(PathBuf::from("/usr/local/bin/gemini")),
+            binary_path: Some(PathBuf::from("/usr/local/bin/antigravity-cli")),
             stream_format: StreamFormat::Acp,
         },
-        r#"{"id":"gemini-cli","display_name":"gemini-cli","detected":true,"binary_path":"/usr/local/bin/gemini","stream_format":"acp"}"#,
+        r#"{"id":"antigravity-cli","display_name":"antigravity-cli","detected":true,"binary_path":"/usr/local/bin/antigravity-cli","stream_format":"acp"}"#,
     );
     assert_wire(
         &AdapterEntry {
@@ -2239,11 +2239,11 @@ fn session_model_config_wire_shape() {
                 current_thought_level: None,
                 model_config_id: Some("model".into()),
                 thought_level_config_id: Some("reasoning_effort".into()),
-                adapter_id: Some("gemini-cli".into()),
+                adapter_id: Some("antigravity-cli".into()),
             }),
             in_scope: true,
         },
-        r#"{"model":"fake-opus","thought_level":"high","cached_discovered":{"models":["fake-opus","fake-sonnet"],"current_model":"fake-opus","thought_levels":["low"],"current_thought_level":null,"model_config_id":"model","thought_level_config_id":"reasoning_effort","adapter_id":"gemini-cli"},"in_scope":true}"#,
+        r#"{"model":"fake-opus","thought_level":"high","cached_discovered":{"models":["fake-opus","fake-sonnet"],"current_model":"fake-opus","thought_levels":["low"],"current_thought_level":null,"model_config_id":"model","thought_level_config_id":"reasoning_effort","adapter_id":"antigravity-cli"},"in_scope":true}"#,
     );
 }
 
@@ -2340,10 +2340,10 @@ fn probe_ok_wire_shape() {
                 current_thought_level: None,
                 model_config_id: Some("model".into()),
                 thought_level_config_id: None,
-                adapter_id: Some("gemini-cli".into()),
+                adapter_id: Some("antigravity-cli".into()),
             },
         },
-        r#"{"kind":"acp","data":{"discovered":{"models":["fake-opus"],"current_model":"fake-opus","thought_levels":["low","high"],"current_thought_level":null,"model_config_id":"model","adapter_id":"gemini-cli"}}}"#,
+        r#"{"kind":"acp","data":{"discovered":{"models":["fake-opus"],"current_model":"fake-opus","thought_levels":["low","high"],"current_thought_level":null,"model_config_id":"model","adapter_id":"antigravity-cli"}}}"#,
     );
     assert_wire_out(
         &ProbeOk::CodexAppServer {

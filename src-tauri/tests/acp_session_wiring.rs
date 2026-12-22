@@ -50,8 +50,8 @@ fn last_persisted_turn(session: &Session) -> RecipeTurn {
 
 /// The fake-CLI adapter: the fixture binary (named `acp-fake-cli`) driven with
 /// no argv prefix -- it reads its scenario from `ACP_FAKE_SCENARIO`. A bespoke
-/// adapter (not `gemini_cli()`) so the PATH scan resolves the fixture, not any
-/// real gemini-cli install on the dev box.
+/// adapter (not `antigravity_cli()`) so the PATH scan resolves the fixture, not any
+/// real antigravity-cli install on the dev box.
 fn fake_cli_adapter() -> AdapterSpec {
     AdapterSpec {
         id: AdapterId::new("fake-cli"),

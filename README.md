@@ -38,7 +38,7 @@ TOPTOPDuck is a desktop data analysis agent. Ask a question in plain language an
 ### Agent & runtimes
 
 - **Tool selection**: the agent picks tools per question. Tabular work goes to DuckDB SQL first; when a task needs more, it uses configured MCP servers or CLI tools.
-- **Two runtimes**: use the built-in BYOK loop or an external CLI agent (Claude Code, Codex, Gemini CLI, Qwen Code, opencode, or a custom ACP-compatible adapter). You can switch runtimes between turns.
+- **Two runtimes**: use the built-in BYOK loop or an external CLI agent (Claude Code, Codex, Antigravity CLI, Qwen Code, opencode, or a custom ACP-compatible adapter). You can switch runtimes between turns.
 - **Sub-agents**: the built-in runtime can hand work to sub-agents, each defined in a single Markdown file.
 
 ### Extensibility

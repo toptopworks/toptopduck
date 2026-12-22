@@ -2,9 +2,10 @@
 //!
 //! The external runtime is the second of the two coexisting runtimes (the built-in is
 //! the loop runtime, [`crate::session::loop_runtime`]). The app spawns a third-party CLI
-//! agent process and drives it over stdio: the ACP adapters (gemini-cli,
+//! agent process and drives it over stdio: the ACP adapters (antigravity-cli,
 //! qwen-code, opencode) speak ACP v1 JSON-RPC; codex speaks its native
-//! `codex app-server` protocol (ADR-0162). The engine here is the **generic,
+//! `codex app-server` protocol (ADR-0162); claude-code drives its headless
+//! stream-json surface (ADR-0097). The engine here is the **generic,
 //! data-driven**
 //! half of ADR-0081 Decision: every CLI is a pure data definition
 //! ([`acp::adapter::AdapterSpec`]); the engine does detection / launch / parse

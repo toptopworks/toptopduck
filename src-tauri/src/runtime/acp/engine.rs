@@ -1793,12 +1793,13 @@ fn name_summary(title: Option<&str>, id: &str) -> (String, String, Option<String
 /// Strip an external CLI's gateway-rename decoration from a tool-call title
 /// (issue #1222, the #299 follow-up). ACP agents report gateway-routed MCP
 /// tools under their own flattened rename -- the canonical app form
-/// `mcp__toptopduck-gateway__<tool>` or gemini-cli's `<server>_<tool>`
-/// flattening -- and the fold layer has no arguments to recover the name
-/// from, only that title. Returns the bare remainder (the built-in name, or
-/// the namespaced external handle -- the same key the gateway's authoritative
-/// trace rows pair by in the settle merge), or `None` for a native tool's
-/// title / a decoration with nothing under it.
+/// `mcp__toptopduck-gateway__<tool>` or the `<server>_<tool>` flattening
+/// observed on the retired gemini-cli, presumed inherited by antigravity-cli
+/// pending the real-CLI E2E (#342) -- and the fold layer has no arguments to
+/// recover the name from, only that title. Returns the bare remainder (the
+/// built-in name, or the namespaced external handle -- the same key the
+/// gateway's authoritative trace rows pair by in the settle merge), or
+/// `None` for a native tool's title / a decoration with nothing under it.
 fn strip_gateway_rename(title: &str) -> Option<&str> {
     let rest = title.strip_prefix(GATEWAY_TOOL_PREFIX).or_else(|| {
         title
@@ -1948,11 +1949,11 @@ fn decide_permission(
                 .clone()
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| tool_name.clone());
-            // Issue #312: adapter ids are controlled literals (codex /
-            // gemini), never the reserved builtin name — `expect` is safe
-            // and keeps the type-level invariant visible. (`tool_name` is
-            // cloned so the pre-mapping name stays available for the card
-            // body below.)
+            // Issue #312: adapter ids are controlled literals (the built-in
+            // ACP ids, e.g. antigravity-cli), never the reserved builtin
+            // name — `expect` is safe and keeps the type-level invariant
+            // visible. (`tool_name` is cloned so the pre-mapping name stays
+            // available for the card body below.)
             ToolKey::try_external(adapter.id.as_str(), external_tool)
                 .expect("ACP adapter id is not the reserved builtin name")
         }
@@ -3065,7 +3066,7 @@ mod tests {
     #[test]
     fn decide_permission_no_confirmation_selects_allow() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new();
         approval.set_auth_mode(crate::approval::AuthMode::NoConfirmation);
         let params = RequestPermissionParams {
@@ -3117,7 +3118,7 @@ mod tests {
     #[test]
     fn decide_permission_per_call_untrusted_parks_on_card() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
         let params = RequestPermissionParams {
             session_id: "s".into(),
@@ -3147,7 +3148,7 @@ mod tests {
         };
         assert_eq!(
             park.key,
-            ToolKey::external("gemini-cli", "bash"),
+            ToolKey::external("antigravity-cli", "bash"),
             "the stable tool name is the trust key"
         );
         assert_eq!(
@@ -3173,7 +3174,7 @@ mod tests {
     #[test]
     fn decide_permission_gateway_tool_allows_under_per_call() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
         let params = RequestPermissionParams {
             session_id: "s".into(),
@@ -3235,7 +3236,7 @@ mod tests {
     #[test]
     fn decide_permission_gated_builtin_parks_under_per_call() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
         let params = RequestPermissionParams {
             session_id: "s".into(),
@@ -3273,7 +3274,7 @@ mod tests {
     #[test]
     fn decide_permission_foreign_mcp_tool_parks_under_external_lane() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
         let params = RequestPermissionParams {
             session_id: "s".into(),
@@ -3308,7 +3309,7 @@ mod tests {
         };
         assert_eq!(
             park.key,
-            ToolKey::external("gemini-cli", "mcp__some-other-server__explore")
+            ToolKey::external("antigravity-cli", "mcp__some-other-server__explore")
         );
     }
 
@@ -3320,7 +3321,7 @@ mod tests {
     #[test]
     fn decide_permission_gateway_shaped_miss_parks_under_external_lane() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new(); // PerCall, empty trust
         let params = RequestPermissionParams {
             session_id: "s".into(),
@@ -3355,7 +3356,7 @@ mod tests {
         };
         assert_eq!(
             park.key,
-            ToolKey::external("gemini-cli", "mcp__toptopduck-gateway-explore")
+            ToolKey::external("antigravity-cli", "mcp__toptopduck-gateway-explore")
         );
     }
 
@@ -3376,7 +3377,7 @@ mod tests {
     /// name -> title -> tool_call_id chain).
     #[test]
     fn decide_permission_key_falls_back_to_tool_call_id() {
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = crate::approval::ApprovalState::new();
         let params = RequestPermissionParams {
             session_id: "s".into(),
@@ -3398,13 +3399,13 @@ mod tests {
         let PermissionDecision::Park(park) = decision else {
             panic!("untrusted external tool must park");
         };
-        assert_eq!(park.key, ToolKey::external("gemini-cli", "tc_42"));
+        assert_eq!(park.key, ToolKey::external("antigravity-cli", "tc_42"));
     }
 
     /// A cancel in flight short-circuits permission to Cancelled.
     #[test]
     fn decide_permission_cancel_short_circuits() {
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = crate::approval::ApprovalState::new();
         let cancel = CancelToken::new();
         cancel.request();
@@ -3480,7 +3481,7 @@ mod tests {
     #[test]
     fn decide_permission_body_matches_the_trace_row_identity() {
         use crate::approval::ApprovalState;
-        let adapter = crate::runtime::acp::adapter::gemini_cli();
+        let adapter = crate::runtime::acp::adapter::antigravity_cli();
         let approval = ApprovalState::new();
         approval.set_auth_mode(crate::approval::AuthMode::NoConfirmation);
         let title = "x".repeat(1000);

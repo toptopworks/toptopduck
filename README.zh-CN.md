@@ -38,7 +38,7 @@ TOPTOPDuck 是一款桌面端数据分析 agent。用自然语言提问，它会
 ### Agent 与运行时
 
 - **自主选工具**：agent 按问题选择工具。表格类分析优先用 DuckDB SQL；超出其能力时，再调用已配置的 MCP 服务器或 CLI 工具。
-- **两种运行时**：可以用内置的 BYOK agent 循环，也可以用外部 CLI agent（Claude Code、Codex、Gemini CLI、Qwen Code、opencode 或自定义 ACP 兼容适配器）。轮次之间可以切换。
+- **两种运行时**：可以用内置的 BYOK agent 循环，也可以用外部 CLI agent（Claude Code、Codex、Antigravity CLI、Qwen Code、opencode 或自定义 ACP 兼容适配器）。轮次之间可以切换。
 - **子智能体**：内置运行时可以把任务委派给子智能体，每个子智能体就是一个 Markdown 文件。
 
 ### 扩展能力

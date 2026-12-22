@@ -2601,21 +2601,21 @@ mod tests {
     #[test]
     fn set_default_runtime_persists_verbatim_across_a_reload() {
         // The IPC round-trip: set external -> the returned config carries it ->
-        // a reload reads it back verbatim. gemini-cli is NOT installed on CI,
+        // a reload reads it back verbatim. antigravity-cli is NOT installed on CI,
         // which is the point: the store path has no detected-state validation
         // (ADR-0098 Decision 3) -- an undetected adapter's preference persists
         // so an environment restore re-enables it with no re-configuration.
         let (_dir, live) = live();
         let stored = live
-            .set_default_runtime(DefaultRuntime::External("gemini-cli".into()))
+            .set_default_runtime(DefaultRuntime::External("antigravity-cli".into()))
             .expect("set_default_runtime");
         assert_eq!(
             stored.default_runtime,
-            DefaultRuntime::External("gemini-cli".into())
+            DefaultRuntime::External("antigravity-cli".into())
         );
         assert_eq!(
             live.load().default_runtime,
-            DefaultRuntime::External("gemini-cli".into())
+            DefaultRuntime::External("antigravity-cli".into())
         );
         // Setting BuiltIn resets the start to the built-in loop.
         let reset = live
@@ -2924,11 +2924,11 @@ mod tests {
     fn set_last_model_posture_round_trips_and_keeps_siblings() {
         // The write lands on ONE map entry; a sibling adapter's entry and an
         // unrelated pref (default_runtime) survive the read-modify-write.
-        // gemini-cli is NOT installed on CI, which is the point: the store
+        // antigravity-cli is NOT installed on CI, which is the point: the store
         // path has no detection validation (ADR-0100 Decision 4 keeps
         // dangling entries).
         let (_dir, live) = live();
-        live.set_default_runtime(DefaultRuntime::External("gemini-cli".into()))
+        live.set_default_runtime(DefaultRuntime::External("antigravity-cli".into()))
             .expect("seed default_runtime");
         live.set_last_model_posture(
             "codex",
@@ -2940,15 +2940,15 @@ mod tests {
         .expect("set codex posture");
         let stored = live
             .set_last_model_posture(
-                "gemini-cli",
+                "antigravity-cli",
                 ModelPosture {
                     model: Some("gemini-2.5-pro".into()),
                     thought_level: Some("high".into()),
                 },
             )
-            .expect("set gemini-cli posture");
+            .expect("set antigravity-cli posture");
         assert_eq!(
-            stored.last_model_postures.get("gemini-cli"),
+            stored.last_model_postures.get("antigravity-cli"),
             Some(&ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -2970,7 +2970,7 @@ mod tests {
         );
         assert_eq!(
             back.default_runtime,
-            DefaultRuntime::External("gemini-cli".into()),
+            DefaultRuntime::External("antigravity-cli".into()),
             "an unrelated pref survives the read-modify-write"
         );
     }
@@ -2982,22 +2982,22 @@ mod tests {
         // so a later read returns "unselected" without a missing-key branch.
         let (_dir, live) = live();
         live.set_last_model_posture(
-            "gemini-cli",
+            "antigravity-cli",
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             },
         )
         .expect("seed posture");
-        live.set_last_model_posture("gemini-cli", ModelPosture::default())
+        live.set_last_model_posture("antigravity-cli", ModelPosture::default())
             .expect("clear posture");
         assert_eq!(
-            live.load().last_model_postures.get("gemini-cli"),
+            live.load().last_model_postures.get("antigravity-cli"),
             Some(&ModelPosture::default()),
             "the cleared entry stays in the map"
         );
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture::default(),
             "a cleared entry reads back unselected"
         );
@@ -3009,7 +3009,7 @@ mod tests {
         // the cleared form, both mean an unselected startup.
         let (_dir, live) = live();
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture::default()
         );
     }
