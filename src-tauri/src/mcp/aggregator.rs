@@ -15,7 +15,7 @@
 //!
 //! Turn-local (issue #301 Q2): the gateway constructs one `McpAggregator` per
 //! turn via [`McpAggregator::connect_all`] and drops it at turn end, tearing
-//! down every transport (killing stdio children, firing the SSE stop signal).
+//! down every transport (cancelling each rmcp session; stdio children die with their tree).
 //! A failed connect (transport fault, spawn fault, tools/list error) logs +
 //! skips that server rather than failing the turn -- a misconfigured server
 //! must not brick the gateway. The search catalog holds only the connected
@@ -59,9 +59,8 @@ const CANCEL_TEARDOWN_POLL: Duration = Duration::from_millis(25);
 
 /// How long the deadline side waits after the kill for the call to unwind
 /// before dropping it (issue #889 review). The kill unwinds a
-/// single-process stdio child immediately, an SSE transport through its stop
-/// wake (immediate since #1455's async carry), and an HTTP read at its 30 s
-/// per-read bound -- but shapes the kill cannot reach (a wrapper stdio shim
+/// stdio child and an rmcp session immediately (the lifecycle cancellation
+/// closes the transport) -- but shapes the kill cannot reach (a wrapper stdio shim
 /// whose grandchild inherits the stdout pipe) would otherwise park the call
 /// forever, and waiting for it would re-wedge the turn on the join, the
 /// exact state this deadline exists to close. Dropping the call (and with
@@ -224,7 +223,7 @@ pub fn extract_tool_info(tools: &[Value]) -> Vec<McpToolInfo> {
 
 /// The merged view over every connected external MCP server (ADR-0076). Owns
 /// the transport clients; `Drop` tears down each one (kills the child for
-/// stdio, drops the SSE stream and its pump, no-op for HTTP).
+/// stdio / cancels the rmcp session for HTTP).
 pub struct McpAggregator {
     servers: Vec<AggregatedServer>,
     /// Every attempted connect this turn (successes + failures), feeding
@@ -293,15 +292,13 @@ impl McpAggregator {
 
     /// Connect + initialize one server (any transport), list its tools, and
     /// add it under a unique slug derived from its display name (issue #301
-    /// slice D + issue #389 SSE/HTTP). A failure (connect fault, tools/list
+    /// slice D + issue #389 remote transports). A failure (connect fault, tools/list
     /// fault, per-call deadline expiry -- issue #889) logs + skips the
     /// server -- the turn is not failed by a misconfigured server -- and the
     /// returned [`ConnectResult`] carries `connected: false` + the reason.
     /// The whole connect phase runs under the server's deadline; on expiry
-    /// the transport is terminated through its kill handle so the parked
-    /// handshake read returns (an idle-read park on stdio/SSE -- the HTTP
-    /// kill is a no-op, that half unwinds by its per-read bound and this
-    /// deadline instead).
+    /// the transport is terminated through its kill handle (the rmcp lifecycle
+    /// cancellation), which unblocks the parked handshake read.
     pub fn connect_one(
         &mut self,
         config: &McpServerConfig,
@@ -740,10 +737,13 @@ impl McpAggregator {
                 server.client = Some(client);
                 // A `ServerClosed` (EOF / disconnected channel) means the
                 // transport is gone regardless of WHO ended it -- deadline,
-                // cancel teardown, or the server dying on its own -- and a
-                // `Framing(BrokenPipe)` is the SAME death on a platform
-                // whose pipe write fails before the read can EOF (Linux
-                // EPIPE vs the Windows buffered write + EOF read). Latch
+                // cancel teardown, or the server dying on its own. Under
+                // rmcp a wire-level broken pipe arrives as a transport-send
+                // error and is string-classified into `ServerClosed`
+                // upstream (the client's closed-message matcher), so that
+                // arm is the reachable one; the `Framing(BrokenPipe)` twin
+                // below is a defensive holdover from the hand-rolled client
+                // kept for the same normalization. Latch
                 // `dead` on either so the turn's remaining calls fail fast
                 // instead of re-parking against a corpse (and so the
                 // error shape normalizes to ServerClosed from the NEXT
@@ -799,9 +799,7 @@ impl McpAggregator {
     /// (user stop or a watchdog kill -- under ADR-0115 both are a token
     /// fire) while the turn is still live, every registry slot is expired --
     /// a completed transport's kill fires, an in-flight connect's parked
-    /// handshake read is killed (stdio/SSE idle-read parks; the HTTP kill
-    /// is a no-op -- that transport unwinds by its read bound and the phase
-    /// budget instead) -- so blocking reads parked inside the
+    /// handshake read is cancelled -- so blocking reads parked inside the
     /// dispatch freeze OR the connect phase return, the engine's
     /// `thread::scope` can end, and the session lock is released. Arming
     /// BEFORE `connect_all` additionally activates the between-attempts gap
@@ -957,12 +955,11 @@ fn effective_timeout(config: &McpServerConfig) -> Duration {
 /// against `tokio::time::timeout`. On expiry `kill` terminates the
 /// transport, which USUALLY makes the parked read complete -- but a
 /// kill-resistant server shape (a wrapper stdio shim whose grandchild
-/// inherits the stdout pipe, an SSE slow-drip under the reader's wake
-/// interval) can outlive the kill, and waiting for such a call forever
+/// inherits the stdout pipe) can outlive the kill, and waiting for such a call forever
 /// would re-wedge the turn. So after the kill the face waits
 /// [`KILL_JOIN_GRACE`] for the same future to complete and then DROPS it:
 /// a dropped future releases its borrow, the caller still owns the client,
-/// and its `Drop` (the stdio tree kill, the SSE connection close) re-kills
+/// and its `Drop` (the rmcp lifecycle cancellation / stdio tree kill) re-kills
 /// idempotently -- the retired worker-thread design instead leaked a parked
 /// thread + transport, a shape the async face cannot reproduce. A result
 /// that lands inside the grace is discarded -- an in-flight response is
@@ -997,10 +994,9 @@ async fn with_deadline_in<T>(
         Err(_expired) => {
             kill();
             // Bounded unwind wait: a kill that lands completes the call well
-            // inside the grace (a stdio EOF is immediate, the SSE reader
-            // wakes through its stop signal, immediate since #1455); one
-            // that cannot land leaves it parked, and dropping it beats
-            // re-wedging the turn.
+            // inside the grace (the lifecycle cancellation closes the
+            // transport and unblocks the read); one that cannot land leaves
+            // it parked, and dropping it beats re-wedging the turn.
             match tokio::time::timeout(grace, fut).await {
                 Ok(_) => None,
                 Err(_) => {
@@ -1121,8 +1117,9 @@ pub fn slugify(display_name: &str, id: &McpServerId) -> String {
 /// string via this helper, but in different roles whose asymmetry is
 /// deliberate:
 /// - The bridge face uses it for the flattened `ToolResult` and the turn
-///   **trace excerpt**; the full envelope is relayed to the model VERBATIM
-///   (structured content blocks preserved -- see `external_call_outcome` in
+///   **trace excerpt**; the full envelope is relayed to the model (the
+///   known-fields reconstruction the rmcp client produces, structured
+///   content blocks included -- see `external_call_outcome` in
 ///   `session::turn_dispatch`).
 /// - The built-in agent loop uses it for the **model-facing
 ///   `ToolResult.content` itself**, which is a flat `String` on that path, so

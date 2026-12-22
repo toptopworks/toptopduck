@@ -142,13 +142,17 @@ fn detect_claude(source: &Path, manifest_path: &Path) -> Result<DetectedSource, 
     if let Some(dir) = resolve_dir(source, ".claude/skills")? {
         skills_dirs.push(dir);
     }
+    let (mcp_servers, mut mcp_unsupported) = read_claude_mcp(source)?;
+    let mut unsupported = claude_unsupported(source)?;
+    unsupported.append(&mut mcp_unsupported);
+    sort_unsupported(&mut unsupported);
     Ok(DetectedSource {
         format: SourceFormat::ClaudePlugin,
         skills_dirs,
         name,
         version,
-        unsupported: claude_unsupported(source)?,
-        mcp_servers: read_claude_mcp(source)?,
+        unsupported,
+        mcp_servers,
     })
 }
 
@@ -170,13 +174,15 @@ fn detect_agent(source: &Path, manifest_path: &Path) -> Result<DetectedSource, P
         manifest_string(&manifest, "version", manifest_path)?,
         manifest_path,
     )?;
+    let (mcp_servers, mut unsupported) = read_agent_mcp(source)?;
+    sort_unsupported(&mut unsupported);
     Ok(DetectedSource {
         format: SourceFormat::AgentPlugins,
         skills_dirs: resolve_dir(source, "skills")?.into_iter().collect(),
         name,
         version,
-        unsupported: Vec::new(),
-        mcp_servers: read_agent_mcp(source)?,
+        unsupported,
+        mcp_servers,
     })
 }
 
@@ -363,13 +369,17 @@ fn claude_unsupported(root: &Path) -> Result<Vec<PluginUnsupportedComponent>, Pl
             )))
         }
     }
+    sort_unsupported(&mut out);
+    Ok(out)
+}
+
+/// Stable order for the consent face (wire kind, then component name); a
+/// component declared in both root and `.claude/` locations is named once.
+fn sort_unsupported(out: &mut Vec<PluginUnsupportedComponent>) {
     out.sort_by(|a, b| {
         (kind_wire(&a.kind), a.name.as_str()).cmp(&(kind_wire(&b.kind), b.name.as_str()))
     });
-    // The root and `.claude/` locations may list the same component; the
-    // consent face names each component once.
     out.dedup_by(|a, b| a.kind == b.kind && a.name == b.name);
-    Ok(out)
 }
 
 /// The wire label of a kind, used for a stable alphabetical listing.
@@ -378,6 +388,7 @@ fn kind_wire(kind: &PluginUnsupportedKind) -> &'static str {
         PluginUnsupportedKind::Command => "command",
         PluginUnsupportedKind::Agent => "agent",
         PluginUnsupportedKind::Hook => "hook",
+        PluginUnsupportedKind::McpSse => "mcp_sse",
     }
 }
 
@@ -423,10 +434,12 @@ fn collect_component_entries(
 /// Read Claude's root `.mcp.json`: the server map is either the document
 /// itself or the `mcpServers` wrapper Claude Code itself writes -- the
 /// official plugins use both shapes. A missing file declares no servers.
-fn read_claude_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
+fn read_claude_mcp(
+    root: &Path,
+) -> Result<(Vec<PluginMcpServer>, Vec<PluginUnsupportedComponent>), PluginError> {
     let path = root.join(CLAUDE_MCP_FILE);
     if !marker_exists(&path)? {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let doc = read_manifest(root, &path)?;
     let map = match doc.get("mcpServers") {
@@ -450,10 +463,12 @@ fn read_claude_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
 /// Read Agent Plugins' root `mcp.json`: the server map sits under
 /// `mcpServers` (its schema requires the wrapper). A missing file declares
 /// no servers.
-fn read_agent_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
+fn read_agent_mcp(
+    root: &Path,
+) -> Result<(Vec<PluginMcpServer>, Vec<PluginUnsupportedComponent>), PluginError> {
     let path = root.join(AGENT_MCP_FILE);
     if !marker_exists(&path)? {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let doc = read_manifest(root, &path)?;
     let map = doc
@@ -473,13 +488,27 @@ fn read_agent_mcp(root: &Path) -> Result<Vec<PluginMcpServer>, PluginError> {
 fn parse_mcp_map(
     map: &serde_json::Map<String, serde_json::Value>,
     path: &Path,
-) -> Result<Vec<PluginMcpServer>, PluginError> {
+) -> Result<(Vec<PluginMcpServer>, Vec<PluginUnsupportedComponent>), PluginError> {
     let mut servers = Vec::with_capacity(map.len());
+    let mut unsupported = Vec::new();
     for (name, value) in map {
+        // ADR-0166: legacy SSE declarations are unsupported components, not
+        // servers -- reported on the consent face and skipped (the rest of
+        // the package still installs). The entry's other fields are not
+        // validated: nothing will connect to it.
+        let declared_type = value.get("type").and_then(serde_json::Value::as_str);
+        if declared_type == Some("sse") {
+            unsupported.push(PluginUnsupportedComponent {
+                kind: PluginUnsupportedKind::McpSse,
+                name: name.clone(),
+            });
+            continue;
+        }
         servers.push(parse_mcp_server(name, value, path)?);
     }
     servers.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(servers)
+    unsupported.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((servers, unsupported))
 }
 
 /// Normalize one declared server into the internal transport model. Only the
@@ -526,11 +555,6 @@ fn parse_mcp_server(
             let headers = mcp_string_map(server.get("headers"), "headers", name, path)?;
             (McpTransport::Http { url, headers }, BTreeMap::new())
         }
-        "sse" => {
-            let url = required_mcp_string(server, "url", name, path)?;
-            let headers = mcp_string_map(server.get("headers"), "headers", name, path)?;
-            (McpTransport::Sse { url, headers }, BTreeMap::new())
-        }
         other => {
             return Err(invalid_mcp(
                 path,
@@ -548,8 +572,8 @@ fn parse_mcp_server(
 }
 
 /// The transport a `type`-less declaration implies: `command` -> stdio,
-/// `url` -> http (streamable HTTP is the current default for remote servers;
-/// the legacy SSE transport must still name itself). Key presence decides, so
+/// `url` -> http (Streamable HTTP is the default for remote servers; a
+/// declared `"type":"sse"` is reported as an unsupported component). Key presence decides, so
 /// a malformed `command` still routes to the stdio arm and is refused there
 /// with a precise message instead of being silently ignored.
 fn infer_transport(server: &serde_json::Map<String, serde_json::Value>) -> Option<&'static str> {
@@ -630,7 +654,7 @@ fn validate_mcp_strings(
                 check(PluginMcpConfigFace::Field, "cwd", cwd, "cwd")?;
             }
         }
-        McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+        McpTransport::Http { url, headers } => {
             check(PluginMcpConfigFace::Field, "url", url, "url")?;
             for (key, value) in headers {
                 check(PluginMcpConfigFace::Header, key, value, "headers")?;
@@ -1164,6 +1188,52 @@ mod tests {
         ]);
         let detected = detect(source.path()).unwrap();
         assert_eq!(detected.mcp_servers.len(), 2);
+    }
+
+    #[test]
+    fn sse_mcp_declarations_are_unsupported_components_and_skipped() {
+        // ADR-0166 / issue #1867: legacy SSE is retired. An sse declaration is
+        // reported as an unsupported component (name = server name) and stays
+        // out of mcp_servers; the rest of the package still parses.
+        let source = manifest_source(&[
+            (".claude-plugin/plugin.json", r#"{"name":"Tools"}"#),
+            (
+                ".mcp.json",
+                r#"{"legacy":{"type":"sse","url":"https://x.test/sse"},"remote":{"type":"http","url":"https://x.test/mcp"}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 1);
+        assert_eq!(detected.mcp_servers[0].name, "remote");
+        let got: Vec<(&str, &str)> = detected
+            .unsupported
+            .iter()
+            .map(|c| (kind_wire(&c.kind), c.name.as_str()))
+            .collect();
+        assert_eq!(got, vec![("mcp_sse", "legacy")]);
+    }
+
+    #[test]
+    fn agent_mcp_sse_declarations_are_unsupported_too() {
+        let source = manifest_source(&[
+            (
+                "plugin.json",
+                r#"{"$schema":"https://agent-plugins.org/spec/1.0.0/plugin.schema.json","name":"Agent Bundle"}"#,
+            ),
+            (
+                "mcp.json",
+                r#"{"mcpServers":{"old":{"type":"sse","url":"https://x.test/sse"},"web":{"type":"streamable-http","url":"https://x.test/mcp"}}}"#,
+            ),
+        ]);
+        let detected = detect(source.path()).unwrap();
+        assert_eq!(detected.mcp_servers.len(), 1);
+        assert_eq!(detected.mcp_servers[0].name, "web");
+        let got: Vec<(&str, &str)> = detected
+            .unsupported
+            .iter()
+            .map(|c| (kind_wire(&c.kind), c.name.as_str()))
+            .collect();
+        assert_eq!(got, vec![("mcp_sse", "old")]);
     }
 
     #[test]

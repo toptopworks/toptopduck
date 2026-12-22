@@ -76,7 +76,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 /** Type guard: validates that an unknown value is a well-formed McpTransport
  *  (per-variant fields checked: stdio needs string command + string[] args;
- *  sse/http needs string url +, when present, a record-valued `headers` -- a
+ *  http needs string url +, when present, a record-valued `headers` -- a
  *  config written before the field existed carries none and fills empty). */
 function isMcpTransport(v: unknown): v is McpTransport {
   if (!isRecord(v) || typeof v.type !== "string") return false;
@@ -87,7 +87,7 @@ function isMcpTransport(v: unknown): v is McpTransport {
       v.args.every((a) => typeof a === "string")
     );
   }
-  if (v.type === "sse" || v.type === "http") {
+  if (v.type === "http") {
     return typeof v.url === "string" && (v.headers === undefined || isRecord(v.headers));
   }
   return false;
@@ -163,7 +163,7 @@ export function normalizeJsonToConfig(
 
 /** Build a McpServerDraft from a flat web-format server entry
  *  ({command, args, env, url, type, headers}). For stdio the key-value map
- *  field is "env" and lands on the env face; for http/sse it is "headers"
+ *  field is "env" and lands on the env face; for http it is "headers"
  *  (with "env" as a non-standard fallback spelling) and lands on the
  *  transport's header face + keychain_header_keys (issue #901) -- secret
  *  detection is the same isSecretEnvKey scan either way. */
@@ -174,7 +174,7 @@ function buildConfigFromFlat(
 ): McpServerDraft {
   const transport = parseTransport(name, config);
 
-  // stdio → "env"; http/sse → "headers" (with "env" fallback for non-standard
+  // stdio → "env"; http → "headers" (with "env" fallback for non-standard
   // formats that put headers under "env").
   const kvSource =
     transport.type === "stdio" ? config.env : (config.headers ?? config.env);
@@ -239,9 +239,15 @@ function parseTransport(
     return transport;
   }
   if (typeof config.url === "string") {
-    const rawType = typeof config.type === "string" ? config.type : "http";
-    const type = rawType === "sse" ? "sse" : "http";
-    return { type, url: config.url, headers: {} };
+    // Legacy SSE is retired (ADR-0166): an explicit sse declaration is
+    // refused (its endpoint needs the retired transport); a bare url or any
+    // other type defaults to Streamable HTTP.
+    if (config.type === "sse") {
+      throw new Error(
+        `Server "${name}" uses the retired SSE transport; use a Streamable HTTP endpoint`,
+      );
+    }
+    return { type: "http", url: config.url, headers: {} };
   }
   throw new Error(`Server "${name}" has no "command" or "url" field`);
 }

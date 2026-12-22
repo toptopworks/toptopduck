@@ -275,14 +275,18 @@ pub struct PluginSkillComponent {
 }
 
 /// A component kind a source declares but this build does not import
-/// (ADR-0161 Decision 9): commands / agents / hooks are reported on the
-/// consent face, never imported or executed.
+/// (ADR-0161 Decision 9, ADR-0166): commands / agents / hooks and legacy SSE
+/// MCP servers are reported on the consent face, never imported or executed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginUnsupportedKind {
     Command,
     Agent,
     Hook,
+    /// A legacy SSE MCP server declaration (`"type":"sse"`): SSE is retired,
+    /// so the server is reported as unsupported and skipped; the rest of the
+    /// package installs normally.
+    McpSse,
 }
 
 /// One declared-but-unsupported component row in the consent preview. The

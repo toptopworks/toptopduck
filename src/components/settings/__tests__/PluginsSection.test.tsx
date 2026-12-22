@@ -920,6 +920,7 @@ describe("PluginsSection", () => {
         { kind: "command", name: "review" },
         { kind: "agent", name: "helper" },
         { kind: "hook", name: "hooks.json" },
+        { kind: "mcp_sse", name: "legacy-sse" },
       ],
     });
 
@@ -935,6 +936,10 @@ describe("PluginsSection", () => {
     expect(screen.getByText("Agents are not imported or executed.")).toBeTruthy();
     expect(screen.getByText("Hooks are not imported or executed.")).toBeTruthy();
     expect(screen.getByText("hooks.json")).toBeTruthy();
+    expect(
+      screen.getByText("Legacy SSE MCP servers are not imported."),
+    ).toBeTruthy();
+    expect(screen.getByText("legacy-sse")).toBeTruthy();
   });
 
   it("refuses install when the preview reports duplicate skill names", async () => {

@@ -16,6 +16,8 @@
 //   --orphan         spawn a grandchild that inherits this process's stdio
 //                    and outlives it (reader-reap tests: the held pipe ends
 //                    produce no EOF when this process exits)
+//   --orphan-pid PATH  with --orphan: write the spawned grandchild's pid to
+//                    PATH (process-tree termination tests)
 //   --stdin          read stdin to EOF and echo it verbatim (stdin-delivery
 //                    tests, issue #672)
 //   --cat FILE       print FILE's raw bytes to stdout (file-delivery tests,
@@ -28,6 +30,11 @@ use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let orphan_pid_path = args
+        .iter()
+        .position(|a| a == "--orphan-pid")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     let mut exit_code = 0;
     let mut i = 0;
     while i < args.len() {
@@ -66,10 +73,15 @@ fn main() {
                 // sleeps long past this process's exit, so the pipe's write
                 // end stays open with no parent to close it.
                 let exe = std::env::current_exe().expect("fixture exe");
-                let _ = std::process::Command::new(exe)
+                if let Ok(child) = std::process::Command::new(exe)
                     .arg("--sleep")
                     .arg("30000")
-                    .spawn();
+                    .spawn()
+                {
+                    if let Some(path) = &orphan_pid_path {
+                        let _ = std::fs::write(path, child.id().to_string());
+                    }
+                }
             }
             "--stdin" => {
                 let mut buf = String::new();

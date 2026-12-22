@@ -628,6 +628,7 @@
   "settings.plugins.installDialog.unsupported.agent": "Agents are not imported or executed.",
   "settings.plugins.installDialog.unsupported.command": "Commands are not imported or executed.",
   "settings.plugins.installDialog.unsupported.hook": "Hooks are not imported or executed.",
+  "settings.plugins.installDialog.unsupported.mcpSse": "Legacy SSE MCP servers are not imported.",
   "settings.plugins.installDialog.unsupportedHeading": "Not supported yet",
   "settings.plugins.installGithub": "Install from GitHub…",
   "settings.plugins.loadError": "Couldn't read this plugin's files: {detail}",

@@ -923,9 +923,10 @@ impl super::Session {
             // (`serve_connection`'s loop-top check, below). A token fire
             // while the pump is still parked (the whole CLI -> bridge ->
             // serve chain waits on a frozen MCP call) kills the transports
-            // (stdio/SSE idle-read parks; the HTTP kill is a no-op -- that
-            // half unwinds by its read bound and the phase budget), the
-            // parked read returns `ServerClosed`, serve unwinds, and
+            // (every transport cancels its rmcp session since #1867 -- stdio
+            // and Streamable HTTP alike; a stdio child's whole process tree
+            // dies with the cancellation), the parked read returns
+            // `ServerClosed`, serve unwinds, and
             // the scope can end -- the session lock is released.
             let mcp_turn_done = crate::mcp::aggregator::TurnDoneFlag::new();
             mcp.arm_cancel_teardown(Arc::clone(&self.cancel), mcp_turn_done.flag());

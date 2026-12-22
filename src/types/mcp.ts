@@ -7,17 +7,17 @@
 // The MCP transport for a configured server. Internally tagged on `type` with
 // snake_case variant names, mirroring the Rust McpTransport serde shape
 // (crate::mcp::config). stdio = the app spawns `command` with `args` and speaks
-// newline-delimited JSON-RPC over the child's stdin/stdout; sse / http carry a
-// single endpoint url plus NON-SECRET request headers (issue #901) -- secret
-// header values ride in the keychain via keychain_header_keys, never here.
-// Rust always serializes `headers` (serde default, no skip), so the field is
-// NOT optional.
+// newline-delimited JSON-RPC over the child's stdin/stdout; http (Streamable
+// HTTP) carries a single endpoint url plus NON-SECRET request headers (issue
+// #901) -- secret header values ride in the keychain via
+// keychain_header_keys, never here. Legacy SSE is retired (ADR-0166). Rust
+// always serializes `headers` (serde default, no skip), so the field is NOT
+// optional.
 export type McpTransport =
   // `cwd` is the optional working directory Agent Plugins packages declare;
   // a plugin install expands ${PLUGIN_ROOT} / ${PLUGIN_DATA} to absolute
   // paths before persisting. Rust omits the field when absent.
   | { type: "stdio"; command: string; args: string[]; cwd?: string | null }
-  | { type: "sse"; url: string; headers: Record<string, string> }
   | { type: "http"; url: string; headers: Record<string, string> };
 
 // One user-configured MCP server (ADR-0076, issue #301). The connection
@@ -46,7 +46,7 @@ export interface McpServerConfig {
   // serde(default) -- empty serializes as [] (the project convention), so
   // this field is `string[]`, NOT optional.
   keychain_env_keys: string[];
-  // The header names (on an sse/http transport) whose VALUES live in the OS
+  // The header names (on an http transport) whose VALUES live in the OS
   // keychain under `mcp-<id>-header-<name>` (issue #901) -- the header-face
   // counterpart of `keychain_env_keys`. The client merges each resolved value
   // into the transport's request headers at connect time; the values NEVER

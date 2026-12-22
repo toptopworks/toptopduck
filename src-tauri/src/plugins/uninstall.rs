@@ -234,8 +234,8 @@ mod tests {
         let transport = if header_keys.is_empty() {
             McpTransport::stdio("/bin/srv", Vec::new())
         } else {
-            McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             }
         };

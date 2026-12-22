@@ -99,10 +99,10 @@ describe("McpServerForm (issue #388)", () => {
     expect(screen.getByText("Add")).not.toBeDisabled();
   });
 
-  it("disables Add when name is filled but url is empty (sse)", () => {
+  it("disables Add when name is filled but url is empty (http)", () => {
     renderWithProviders(
       <McpServerForm
-        initialServer={makeServer({ id: "", display_name: "My Server", transport: { type: "sse", url: "", headers: {} } })}
+        initialServer={makeServer({ id: "", display_name: "My Server", transport: { type: "http", url: "", headers: {} } })}
         isEdit={false}
         onSaved={vi.fn()}
         onCancel={vi.fn()}
@@ -183,11 +183,11 @@ describe("McpServerForm (issue #388)", () => {
     ).toBe("Stored in credential store");
   });
 
-  it("conditionally renders url field for sse transport", () => {
+  it("conditionally renders url field for http transport", () => {
     renderWithProviders(
       <McpServerForm
         initialServer={makeServer({
-          transport: { type: "sse", url: "http://localhost:8080/sse", headers: {} },
+          transport: { type: "http", url: "http://localhost:8080/mcp", headers: {} },
         })}
         isEdit={true}
         onSaved={vi.fn()}
@@ -197,9 +197,9 @@ describe("McpServerForm (issue #388)", () => {
 
     expect(screen.getByLabelText("URL")).toBeInTheDocument();
     expect((screen.getByLabelText("URL") as HTMLInputElement).value).toBe(
-      "http://localhost:8080/sse",
+      "http://localhost:8080/mcp",
     );
-    // Command field should NOT be present for sse.
+    // Command field should NOT be present for http.
     expect(screen.queryByLabelText("Command")).not.toBeInTheDocument();
   });
 
@@ -1051,8 +1051,8 @@ describe("McpServerForm (issue #388)", () => {
       <McpServerForm
         initialServer={makeServer({
           transport: {
-            type: "sse",
-            url: "https://example.com/sse",
+            type: "http",
+            url: "https://example.com/mcp",
             headers: {},
           },
           env: {},
@@ -1088,14 +1088,14 @@ describe("McpServerForm (issue #388)", () => {
     // The header-face twin of the env clear test, plus the mode-switch
     // survival the module doc claims: the recorded deletion rides the
     // Form -> JSON switch and clears at the JSON-mode save (either mode).
-    const sseTransport = {
-      type: "sse",
-      url: "https://example.com/sse",
+    const httpTransport = {
+      type: "http",
+      url: "https://example.com/mcp",
       headers: {},
     } as const;
     vi.mocked(upsertMcpServer).mockResolvedValue(
       makeServer({
-        transport: sseTransport,
+        transport: httpTransport,
         env: {},
         keychain_env_keys: [],
         keychain_header_keys: [],
@@ -1106,7 +1106,7 @@ describe("McpServerForm (issue #388)", () => {
     renderWithProviders(
       <McpServerForm
         initialServer={makeServer({
-          transport: sseTransport,
+          transport: httpTransport,
           env: {},
           keychain_env_keys: [],
           keychain_header_keys: ["Authorization"],

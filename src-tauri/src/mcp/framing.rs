@@ -1,11 +1,11 @@
 //! Newline-delimited JSON-RPC framing (ADR-0085).
 //!
-//! The MCP stdio transport carries one JSON-RPC message per line. The bridge
-//! is a byte-stream proxy because it forwards the same framing on both sides
-//! (stdio + TCP), so it never parses JSON. Both ends of the MCP wire -- the
-//! stdio client and the gateway server -- must parse + emit these frames to
-//! drive MCP `initialize` / `tools/list` / `tools/call`; this module is their
-//! shared read/write pair.
+//! The MCP stdio wire carries one JSON-RPC message per line. The bridge is
+//! a byte-stream proxy because it forwards the same framing on both sides
+//! (stdio + TCP), so it never parses JSON. Since the rmcp migration (#1867)
+//! the outbound MCP client frames inside the SDK; this module serves the
+//! gateway server's serve loop, which parses + emits these frames to answer
+//! MCP `initialize` / `tools/list` / `tools/call`.
 //!
 //! Read returns `None` at clean EOF (the peer closed the stream), letting the
 //! caller distinguish "stream ended" from "malformed line".
@@ -14,7 +14,9 @@
 //! faces historically shared -- the move is byte-for-byte, so log consumers
 //! keep their filters (`contracts/panic.rs` makes the same call).
 
-use std::io::{self, BufRead, Write};
+use std::io;
+#[cfg(test)]
+use std::io::{BufRead, Write};
 
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
@@ -45,21 +47,22 @@ use crate::bounded_line::{BoundedLineReader, LineRead, LINE_MAX_BYTES};
 ///
 /// Line state is call-local (issue #649): a partial line is discarded when a
 /// read error propagates. That is correct for callers whose reads cannot
-/// time out (the MCP client); the gateway serve loop, which retries on read
-/// timeouts, reads through [`FrameReader`] so the partial frame survives the
-/// retry.
-// Sync codec twins: exercised by in-crate unit tests; the async twins are the
-// production path for both the stdio client and the gateway server (#1741).
-#[allow(dead_code)]
+/// time out; the gateway serve loop, which retries on read timeouts, reads
+/// through [`FrameReader`] so the partial frame survives the retry.
+// The sync codec twins are exercised by in-crate unit tests only (the rmcp
+// migration moved the outbound client's framing into the SDK, #1867); the
+// async write twin remains the gateway server's production path (#1741).
+#[cfg(test)]
 pub fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     FrameReader::new(reader).read_message()
 }
 
-/// The stateful [`read_message`] (issue #649): the partial frame stays with
-/// the reader, so a caller that retries after a read timeout (`TimedOut` /
+/// The stateful reader (issue #649): the partial frame stays with the
+/// reader, so a caller that retries after a read timeout (`TimedOut` /
 /// `WouldBlock`) resumes the same frame instead of re-framing the tail as a
 /// new line -- a peer pausing mid-frame longer than the read timeout still
-/// completes the frame.
+/// completes the frame. The async read below is the gateway serve loop's
+/// production face; the sync twin is test-only.
 pub struct FrameReader<R> {
     lines: BoundedLineReader<R>,
 }
@@ -73,10 +76,10 @@ impl<R> FrameReader<R> {
     }
 }
 
+#[cfg(test)]
 impl<R: BufRead> FrameReader<R> {
     /// Same contract as [`read_message`]; a read timeout propagates as `Err`
     /// with the partial frame retained -- call again to resume it.
-    #[allow(dead_code)]
     pub fn read_message(&mut self) -> io::Result<Option<Value>> {
         loop {
             match self.lines.read_line_bounded(LINE_MAX_BYTES)? {
@@ -142,27 +145,28 @@ impl<R: tokio::io::AsyncBufRead + Unpin> FrameReader<R> {
 /// Write one newline-delimited JSON-RPC message. Serializes `msg` as compact
 /// JSON + a trailing `\n`; serde_json's compact emitter produces no embedded
 /// newlines, so the whole message stays on one line.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn write_message(writer: &mut impl Write, msg: &Value) -> io::Result<()> {
     serde_json::to_writer(&mut *writer, msg)?;
     writer.write_all(b"\n")
 }
 
-// The async twins (ADR-0139, #1456): the MCP stdio transport's pipe reads
-// ride `tokio::process` handles, so the frame layer needs the same contract
-// on `AsyncBufRead` / `AsyncWrite`. The loop bodies mirror the sync faces
+// The async faces (ADR-0139, #1456): the gateway serve loop reads and
+// writes over async streams, so the frame layer offers the same contract on
+// `AsyncBufRead` / `AsyncWrite`. The loop bodies mirror the sync faces
 // statement for statement -- only the line-read and write calls are awaited;
 // the equivalence tests below pin the two in lockstep, so a semantic change
 // must land on both or the pins break. Like the sync `read_message`, the
-// async entry is stateless per call (a partial line is discarded on a read
-// error -- the MCP client's call-local line-state contract, which does not
-// retry reads).
+// stateless async entry discards a partial line on a read error (its
+// callers do not retry reads).
 
 /// The async twin of [`read_message`]: one newline-delimited JSON-RPC
 /// message from an async buffered reader, `None` at clean EOF, `Err` on an
 /// invalid or over-long line -- the stateless form delegating to
 /// [`FrameReader::read_message_async`], the same delegation shape as the
-/// sync twin.
+/// sync twin. Kept for the equivalence tests: production async readers (the
+/// gateway serve loop) use `FrameReader::read_message_async` directly.
+#[cfg(test)]
 pub async fn read_message_async(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
 ) -> io::Result<Option<Value>> {
