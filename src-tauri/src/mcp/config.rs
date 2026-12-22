@@ -25,9 +25,9 @@
 //!
 //! The keychain account scheme for an MCP secret is `mcp-<server_id>-<env_key>`
 //! (one OS entry per server + env name, so two servers both needing `API_KEY`
-//! never collide). The store methods that read/write those entries land in a
-//! later slice; this module pins the addressing anchor (the id) the scheme
-//! composes onto.
+//! never collide). The store methods that read/write those entries live in
+//! [`crate::mcp::secrets`]; this module pins the addressing anchor (the id)
+//! the scheme composes onto.
 //!
 //! ## Remote headers (issue #901)
 //!
@@ -95,8 +95,8 @@ impl AsRef<str> for McpServerId {
 /// ACP wire [`crate::runtime::acp::wire::McpServer`] convention so the
 /// hand-edited config form reads identically to the ACP-injected descriptor:
 /// `{"type":"stdio","command":"...","args":[...]}`. The http / sse variants
-/// carry a single `url`; the MCP client (later slice) differentiates the
-/// transport at connect time.
+/// carry a single `url`; the MCP client differentiates the transport at
+/// connect time.
 ///
 /// `command` / `args` on [`McpTransport::Stdio`] default empty so a partial
 /// hand-edit (a server under construction) deserializes rather than rejecting
@@ -228,8 +228,8 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub keychain_header_keys: Vec<String>,
     /// Per-server call timeout in milliseconds (issue #301). `None` = the
-    /// gateway's default timeout applies (the gateway client lands in a later
-    /// slice); `Some(ms)` overrides per server. `#[serde(default)]` so a config
+    /// gateway's default timeout applies; `Some(ms)` overrides per server.
+    /// `#[serde(default)]` so a config
     /// written before this field existed deserializes to `None` (forward-compat,
     /// mirroring `AppConfig.last_dir`). The gateway enforces the value at
     /// connect / call time -- this layer does NOT validate it (0 / huge values

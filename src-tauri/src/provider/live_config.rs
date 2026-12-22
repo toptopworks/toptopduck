@@ -3223,6 +3223,43 @@ mod tests {
     }
 
     #[test]
+    fn remove_mcp_server_deletes_by_id_returns_survivors_and_is_idempotent() {
+        // ADR-0166: the settings delete IPC's happy path. The wrapper
+        // removes by id under the write lock, RETURNS the updated full
+        // list (the pane syncs without a re-fetch), the file agrees with
+        // the return value, and an unknown id is a no-op leaving the
+        // registry intact.
+        let (_dir, live) = live();
+        let make = |name: &str| McpServerConfig {
+            id: McpServerId(String::new()),
+            display_name: name.into(),
+            transport: McpTransport::stdio("/bin/srv", Vec::new()),
+            env: BTreeMap::new(),
+            keychain_env_keys: Vec::new(),
+            keychain_header_keys: Vec::new(),
+            timeout_ms: None,
+            enabled: true,
+        };
+        let a = live.upsert_mcp_server(make("Alpha")).expect("upsert a");
+        let b = live.upsert_mcp_server(make("Beta")).expect("upsert b");
+
+        let left = live.remove_mcp_server(&a.id).expect("remove");
+        assert_eq!(
+            left.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec![b.id.as_str()],
+            "the return value is the surviving full list"
+        );
+        let on_disk = live.mcp_servers();
+        assert_eq!(on_disk.len(), 1, "the file agrees with the return value");
+        assert_eq!(on_disk[0].id, b.id);
+
+        let again = live
+            .remove_mcp_server(&McpServerId("no-such-id".into()))
+            .expect("an unknown id is a no-op");
+        assert_eq!(again.len(), 1, "the intact list comes back");
+    }
+
+    #[test]
     fn rmw_read_failure_refuses_every_non_missing_variant() {
         // The corrupt-seed test pins the Parse variant through all six
         // entries; this pins the REST of the catch-all arm on one entry.

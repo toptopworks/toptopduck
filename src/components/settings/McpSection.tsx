@@ -28,7 +28,7 @@ import {
   resetMcpRegistry,
   upsertMcpServer,
 } from "../../api";
-import { fmtError } from "../../lib/error-presentation";
+import { errorDetail, fmtError } from "../../lib/error-presentation";
 import { MCP_SERVERS_QUERY_KEY } from "../../lib/mcp-query";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { cn } from "../../lib/utils";
@@ -58,6 +58,7 @@ import { McpImportDialog } from "./McpImportDialog";
 import { McpServerForm } from "./McpServerForm";
 import { upsertMirror } from "./mcp-mirror";
 import { clearRemovedServerSecrets } from "./mcp-finalize";
+import { TechnicalDetailsFold } from "../common/TechnicalDetailsFold";
 
 // The pane's navigation name: the list header and the create/edit form share
 // it -- the form keeps the name for section context, without the list-only
@@ -125,6 +126,10 @@ export function McpSection() {
   // internal step/state) without a setState-in-effect (react-hooks lint).
   const [importEpoch, setImportEpoch] = useState(0);
   const [resetting, setResetting] = useState(false);
+  // The corrupt-registry reset confirms first (like the per-server delete):
+  // overwriting the file destroys every configured server, so the raw
+  // action never fires from a single click.
+  const [resetOpen, setResetOpen] = useState(false);
 
   // The MCP list comes from its own IPC (ADR-0166), not the app-config
   // snapshot: a corrupt/unknown-version registry rejects here with the typed
@@ -337,6 +342,7 @@ export function McpSection() {
       return null;
     });
     setResetting(false);
+    setResetOpen(false);
   }
 
   async function handleConfirmDelete() {
@@ -461,13 +467,18 @@ export function McpSection() {
                 defaultMessage="Other settings are unaffected. Reset the MCP server list to recover."
               />
             </p>
+            {/* The typed read error's technical reason (parse error, unknown
+                version, secret-named field, IO) folds below the localized
+                title so the user can tell a one-character typo apart from a
+                file written by a newer app before choosing to reset. */}
+            <TechnicalDetailsFold detail={errorDetail(serversQuery.error)} />
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="mt-3"
               disabled={resetting}
-              onClick={() => void handleResetRegistry()}
+              onClick={() => setResetOpen(true)}
             >
               <FormattedMessage
                 id="settings.mcp.resetRegistry"
@@ -610,6 +621,55 @@ export function McpSection() {
                     defaultMessage="Delete"
                   />
                 )}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+
+      {resetOpen && (
+        <AlertDialog
+          defaultOpen
+          onOpenChange={(open) => {
+            if (!open && !resetting) setResetOpen(false);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                <FormattedMessage
+                  id="settings.mcp.resetConfirmTitle"
+                  defaultMessage="Reset the MCP server list?"
+                />
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                <FormattedMessage
+                  id="settings.mcp.resetConfirmBody"
+                  defaultMessage="This overwrites the MCP registry file with an empty list, removing every configured server. This cannot be undone."
+                />
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={resetting}>
+                <FormattedMessage
+                  id="common.cancel"
+                  defaultMessage="Cancel"
+                />
+              </AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive text-white hover:bg-destructive/90"
+                disabled={resetting}
+                onClick={(e) => {
+                  // Prevent Radix auto-close so the resetting state renders
+                  // while the IPC runs (the per-server delete pattern).
+                  e.preventDefault();
+                  void handleResetRegistry();
+                }}
+              >
+                <FormattedMessage
+                  id="settings.mcp.resetConfirmAction"
+                  defaultMessage="Reset"
+                />
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

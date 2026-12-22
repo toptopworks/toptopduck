@@ -108,7 +108,8 @@ const MANAGED_HINT =
 // TooltipProvider (mirrors App ancestor — McpServerRow now uses Tooltip).
 // `renderSection` seeds the shared MCP server-list cache with the test's
 // servers so the pane renders synchronously; `staleTime: Infinity` mirrors
-// the production client (explicit invalidation/refetch only).
+// the production client (explicit invalidation/refetch only). `retry:
+// false` is test-only -- production retries once (queryClient.ts).
 function renderSection(servers: McpServerConfig[] = []) {
   vi.mocked(listMcpServers).mockResolvedValue(servers);
   const queryClient = new QueryClient({
@@ -1036,6 +1037,10 @@ describe("McpSection (issue #387)", () => {
     expect(screen.getByTestId("mcp-server-list-error")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Reset MCP servers" }));
+
+    // The destructive overwrite confirms first -- the card button alone
+    // must not reset the registry.
+    fireEvent.click(await screen.findByRole("button", { name: "Reset" }));
 
     await waitFor(() => expect(resetMcpRegistry).toHaveBeenCalledTimes(1));
     expect(

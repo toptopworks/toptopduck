@@ -159,8 +159,9 @@ pub(crate) fn parse_at(path: &Path) -> Result<McpServerRegistry, McpStoreReadErr
     serde_json::from_value(value).map_err(|e| McpStoreReadError::Parse(e.to_string()))
 }
 
-/// Read the registry, honest-degrading to an empty registry on ANY failure
-/// (missing/corrupt/version mismatch/secret carrying) with a `log::warn!`
+/// Read the registry, honest-degrading to an empty registry on any failure.
+/// A missing file is the silent first-launch state; every other failure
+/// (corrupt / version mismatch / secret carrying) logs a `log::warn!`
 /// naming the reason. The turn path and read-only snapshots use this so a
 /// broken MCP file never blocks other preferences or a turn.
 pub(crate) fn read_at(path: &Path) -> McpServerRegistry {
