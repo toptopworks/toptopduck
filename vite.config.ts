@@ -24,7 +24,16 @@ export default defineConfig({
   // chart on the page degrades. Pinning it into the initial batch removes
   // the mid-session re-optimize entirely.
   optimizeDeps: { include: ["vega-embed"] },
-  server: { port: 1420, strictPort: true },
+  server: {
+    port: 1420,
+    strictPort: true,
+    // Cargo's `target/` sits under the watched root and holds tens of
+    // thousands of build artifacts; chokidar would register a watch per file
+    // and starve the dev server, leaving the webview on a black window while
+    // the first request waits. Vite's defaults ignore node_modules and .git
+    // but not target.
+    watch: { ignored: ["**/target/**"] },
+  },
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test-setup.ts"],
