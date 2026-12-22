@@ -411,6 +411,10 @@ impl AppServerPump {
         self.latest_total.map(|total| TurnUsage {
             total,
             subagents: Vec::new(),
+            provider: None,
+            // #1862: `thread/start`'s reported model (or the requested
+            // selection); the caller fills the provider label.
+            model: self.model.clone(),
         })
     }
 
@@ -1085,6 +1089,10 @@ mod tests {
         let usage = pump.settle_usage().expect("usage latched");
         assert_eq!(usage.total.input_tokens, 1000);
         assert_eq!(usage.total.output_tokens, 50);
+        // #1862: the settled usage carries the thread/start model as its
+        // attribution half; the caller fills the adapter provider label.
+        assert_eq!(usage.model.as_deref(), Some("gpt-5"));
+        assert_eq!(usage.provider, None);
         assert_eq!(
             pump.occupancy(),
             Some(OccupancySnapshot {

@@ -128,6 +128,22 @@ pub struct TurnUsage {
     /// turns that never delegated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubagentUsage>,
+    /// The provider label that served the turn (#1862): built-in = the
+    /// active access profile's display name (blank falls back to the stable
+    /// profile id); external = the adapter's display name. Snapshotted at
+    /// settle, display-only attribution --
+    /// never part of the billing invariants (the inner [`TokenUsage`]
+    /// stays the five-field normalized shape). `None` on turns recorded
+    /// before the field or when no label was known (honest absence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The model id the turn ran on (#1862): built-in = the requested
+    /// model (session posture selection over the profile's pinned model);
+    /// external = the model the channel reported (claude `system{init}` /
+    /// codex `thread/start`), falling back to the session selection.
+    /// Display-only attribution alongside [`Self::provider`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// One named built-in sub-agent's usage subtotal (ADR-0129 Decision 6).
@@ -221,7 +237,26 @@ impl TurnUsage {
         for sub in &subagents {
             total.add(&sub.usage);
         }
-        Self { total, subagents }
+        Self {
+            total,
+            subagents,
+            provider: None,
+            model: None,
+        }
+    }
+
+    /// Attach the turn's provider/model attribution (#1862): blank
+    /// labels collapse to `None` (honest absence), and an already-set
+    /// channel-reported value wins over the caller's fallback.
+    pub fn with_attribution(mut self, provider: Option<String>, model: Option<String>) -> Self {
+        fn clean(value: Option<String>) -> Option<String> {
+            value
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        }
+        self.provider = clean(self.provider).or_else(|| clean(provider));
+        self.model = clean(self.model).or_else(|| clean(model));
+        self
     }
 }
 
@@ -429,6 +464,43 @@ mod tests {
         assert_eq!(composed.total.input_tokens, 135);
         assert_eq!(composed.total.output_tokens, 52);
         assert_eq!(composed.subagents.len(), 2);
+    }
+
+    /// #1862: the provider/model attribution rides the turn usage as
+    /// display-only metadata (serde default, absent when unset -- old
+    /// records and attribution-less turns omit the keys), and channel-
+    /// reported values win over the caller's fallbacks on both halves.
+    #[test]
+    fn attribution_round_trips_and_prefers_channel_reported_values() {
+        let attributed = TurnUsage::compose(usage(10, 5), Vec::new())
+            .with_attribution(Some("  DeepSeek Account ".into()), Some("fallback".into()));
+        assert_eq!(attributed.provider.as_deref(), Some("DeepSeek Account"));
+        assert_eq!(attributed.model.as_deref(), Some("fallback"));
+
+        let reported = TurnUsage {
+            total: usage(10, 5),
+            subagents: Vec::new(),
+            provider: Some("reported-provider".into()),
+            model: Some("reported-model".into()),
+        }
+        .with_attribution(Some("cli".into()), Some("fallback".into()));
+        assert_eq!(reported.provider.as_deref(), Some("reported-provider"));
+        assert_eq!(reported.model.as_deref(), Some("reported-model"));
+
+        let blank =
+            TurnUsage::compose(usage(10, 5), Vec::new()).with_attribution(Some("  ".into()), None);
+        assert_eq!(blank.provider, None);
+        assert_eq!(blank.model, None);
+        let json = serde_json::to_string(&blank).expect("serializes");
+        assert!(
+            !json.contains("provider") && !json.contains("model"),
+            "{json}"
+        );
+
+        let round_trip: TurnUsage =
+            serde_json::from_str(&serde_json::to_string(&attributed).expect("serializes"))
+                .expect("deserializes");
+        assert_eq!(round_trip, attributed);
     }
 
     /// The normalization contract's subset invariants (ADR-0129 Decision 1):

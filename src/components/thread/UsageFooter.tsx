@@ -17,7 +17,15 @@ import {
   usageRowLabel,
 } from "./statDialogSkin";
 import { formatExactTokens, formatPercent, formatTokens } from "./tokenFormat";
+import { TruncatingTooltip } from "./TruncatingTooltip";
 import type { TokenUsage } from "../../types/thread";
+
+/** The turn's display-only model identity (#1862), snapshotted on
+ * `TurnUsage` at settle. Either half may be absent. */
+export type UsageAttribution = {
+  provider?: string;
+  model?: string;
+};
 
 // The turn card's usage pill (ADR-0129 Decision 5 as recalibrated by issue
 // #1278, aligned with the session dock's Token usage dialog): the
@@ -34,8 +42,35 @@ import type { TokenUsage } from "../../types/thread";
  * three prompt-side buckets (uncached input = input - cache read - cache
  * write, floored at 0), and output with the reasoning subset appended when
  * reported (an inline muted suffix). */
-function usageDetailRows(usage: TokenUsage, intl: IntlShape): StatDialogRow[] {
+function usageDetailRows(
+  usage: TokenUsage,
+  attribution: UsageAttribution,
+  intl: IntlShape,
+): StatDialogRow[] {
   const rows: StatDialogRow[] = [];
+  // #1862: the provider/model line leads the bucket rows when the turn
+  // recorded either half (blank halves collapse; old turns omit the row).
+  const attributionText = [attribution.provider, attribution.model]
+    .map((part) => part?.trim())
+    .filter((part): part is string => !!part)
+    .join("/");
+  if (attributionText) {
+    rows.push({
+      key: "attribution",
+      label: intl.formatMessage({
+        id: "thread.usage.model",
+        defaultMessage: "Provider / model",
+      }),
+      value: (
+        <TruncatingTooltip
+          text={attributionText}
+          className="block max-w-[280px] truncate"
+        >
+          {attributionText}
+        </TruncatingTooltip>
+      ),
+    });
+  }
   if (usage.input_tokens > 0) {
     rows.push({
       key: "cacheHit",
@@ -88,12 +123,16 @@ function usageDetailRows(usage: TokenUsage, intl: IntlShape): StatDialogRow[] {
  * component at all -- the fail-closed rule runs upstream (a turn without
  * provider evidence carries no `usage` field, so the caller's conditional
  * is the whole guard). */
-export function UsageFooter({ usage }: { usage: TokenUsage }) {
+export function UsageFooter({
+  usage,
+  provider,
+  model,
+}: { usage: TokenUsage } & UsageAttribution) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   // The derived grand total (ADR-0129 Decision 1: no stored total field).
   const total = usage.input_tokens + usage.output_tokens;
-  const rows = usageDetailRows(usage, intl);
+  const rows = usageDetailRows(usage, { provider, model }, intl);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

@@ -352,6 +352,16 @@ impl super::Session {
                     .stamped_posture()
                     .scoped_to(facts.as_ref());
                 request.thought_level = turn_posture.thought_level.clone();
+                // #1862: the turn's usage attribution, resolved up front off
+                // the same per-turn facts the loop is built from -- the
+                // provider is the active profile's label, the model is the
+                // requested one (the posture selection overrides the pinned
+                // profile model, the same precedence the loop applies).
+                let provider_label = self.provider.provider_label();
+                let serving_model = turn_posture
+                    .model
+                    .clone()
+                    .or_else(|| facts.as_ref().and_then(|f| f.model.clone()));
                 // Disjoint field borrows: `DispatchDeps` borrows
                 // `&self.admin_engine` / `&mut self.source_files` /
                 // `&mut self.working_set` / `&self.temp_path` and the loop
@@ -604,7 +614,8 @@ impl super::Session {
                     // the trace, the same move-out-before-mapping pattern
                     // (`turn_outcome_from_loop` reads only `termination` +
                     // `promotions`).
-                    let usage = std::mem::take(&mut loop_outcome.usage);
+                    let usage = std::mem::take(&mut loop_outcome.usage)
+                        .map(|u| u.with_attribution(provider_label, serving_model));
                     // ADR-0130: the occupancy reading rides the same
                     // move-out-before-mapping pattern (the mapper never
                     // reads it).
@@ -712,6 +723,13 @@ impl super::Session {
     ) {
         // 1. Resolve the CLI binary. Not-on-PATH -> an external-runtime
         //    failure (the engine never spawns; nothing to clean up).
+        // #1862: the external turn's usage attribution -- the adapter's
+        // display name is the provider half; the model comes from the
+        // channel's report (claude system{init} / codex thread/start), with
+        // the session selection as the fallback captured before the engine
+        // takes the adapter by value.
+        let provider_label = adapter.display_name.clone();
+        let session_model = self.runtime_facts.model.clone();
         let binary = match detect_adapter(&adapter) {
             Some(p) => p,
             None => {
@@ -1014,7 +1032,9 @@ impl super::Session {
                     // ADR-0129 (issue #1270): the engine already ran -- its
                     // reported round-trips still count (a failed turn keeps
                     // its evidence, Decision 3).
-                    acp_outcome.usage.clone(),
+                    acp_outcome.usage.clone().map(|u| {
+                        u.with_attribution(Some(provider_label.clone()), session_model.clone())
+                    }),
                     // ADR-0130: the occupancy reading the engine collected
                     // before the gap still rides (the same honest-keep).
                     acp_outcome.occupancy,
@@ -1029,7 +1049,8 @@ impl super::Session {
         self.snapshot_discovered_runtime(&acp_outcome);
         let mut merged = merge_outcomes(gateway_outcome, acp_outcome);
         let trace = std::mem::take(&mut merged.trace);
-        let usage = std::mem::take(&mut merged.usage);
+        let usage = std::mem::take(&mut merged.usage)
+            .map(|u| u.with_attribution(Some(provider_label), session_model));
         let occupancy = merged.occupancy.take();
         let stats = merged.stats;
         (

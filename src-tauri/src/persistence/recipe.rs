@@ -1780,10 +1780,16 @@ mod tests {
                     reasoning_tokens: None,
                 },
             }],
+            provider: Some("DeepSeek Account".into()),
+            model: Some("deepseek-flash".into()),
         });
         let json = serde_json::to_string(&turn).expect("serialize");
+        assert!(json.contains("\"provider\"") && json.contains("\"model\""));
         let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.usage, turn.usage, "the aggregate round-trips verbatim");
+        let back_usage = back.usage.expect("usage round-trips");
+        assert_eq!(back_usage.provider.as_deref(), Some("DeepSeek Account"));
+        assert_eq!(back_usage.model.as_deref(), Some("deepseek-flash"));
         // A pre-field turn (usage key absent) opens with None.
         let mut legacy_value: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         legacy_value

@@ -915,6 +915,11 @@ impl ClaudePump {
         Some(crate::model::TurnUsage {
             total,
             subagents: Vec::new(),
+            provider: None,
+            // #1862: the model is the `system{init}` report (the same
+            // honest-rendering source the occupancy stamp keys on); the
+            // caller fills the provider label and any absent-model fallback.
+            model: self.current_model.clone(),
         })
     }
 
@@ -2685,6 +2690,29 @@ mod tests {
             &mut |_| {},
         );
         assert_eq!(pump.current_model.as_deref(), Some("claude-sonnet-4"));
+    }
+
+    /// #1862: the settled usage carries the `system{init}` model as its
+    /// attribution half (the caller fills the adapter provider label).
+    #[test]
+    fn settle_usage_carries_the_reported_model() {
+        let mut pump = pump_with_bridge();
+        pump.fold(
+            ClaudeEvent::SystemInit {
+                model: Some("claude-sonnet-4".into()),
+            },
+            &mut |_| {},
+        );
+        pump.usage = crate::model::TokenUsage {
+            input_tokens: 10,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 5,
+            reasoning_tokens: None,
+        };
+        let usage = pump.settle_usage().expect("reported usage settles");
+        assert_eq!(usage.model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(usage.provider, None);
     }
 
     /// Pending rows finalize honestly at turn end (issue #630): a row the

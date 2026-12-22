@@ -262,7 +262,13 @@ export function TurnCard({
               always-visible usage pill -- outside the hover-reveal span by
               decision (usage is primary reading surface, not a hover
               fact). */}
-          {record.usage !== undefined && <UsageFooter usage={record.usage.total} />}
+          {record.usage !== undefined && (
+            <UsageFooter
+              usage={record.usage.total}
+              provider={record.usage.provider}
+              model={record.usage.model}
+            />
+          )}
           <span className={cn("meta-reveal flex items-center gap-1.5", HOVER_REVEAL_CLASS)}>
             {replyText !== null && (
               <CopyButton

@@ -319,6 +319,13 @@ pub trait Provider: Send + Sync {
     fn turn_model_facts(&self) -> Option<TurnModelFacts> {
         None
     }
+
+    /// The provider's display label for the built-in turn's usage
+    /// attribution (#1862). Read per turn like [`Self::turn_model_facts`];
+    /// `None` for facts-less providers (the scripted fake / unwired default).
+    fn provider_label(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Default provider before the real LLM is wired (#29): refuses every turn
@@ -377,6 +384,10 @@ impl<C: ProviderConfigSource + 'static> Provider for LiveProvider<C> {
             model: self.config.model(),
             api_key: self.config.api_key(),
         })
+    }
+
+    fn provider_label(&self) -> Option<String> {
+        self.config.provider_label()
     }
 }
 
