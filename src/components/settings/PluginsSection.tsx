@@ -68,13 +68,7 @@ import {
 // records, never directory-derived guesses. Row feedback rules live in
 // plugin-row-state.ts; post-write refreshes in lib/plugins-query.ts.
 
-export function PluginsSection({
-  onAppConfigChanged,
-}: {
-  /** Re-read the shell's app-config after an install wrote MCP servers in
-   *  Rust (issue #1757); absent in isolated tests. */
-  onAppConfigChanged?: () => void;
-}) {
+export function PluginsSection() {
   const intl = useIntl();
   const queryClient = useQueryClient();
   const { data: listing, error, refetch, isFetching } = useQuery({
@@ -124,7 +118,7 @@ export function PluginsSection({
       setPluginEnabled(id, enabled),
     onMutate: () => dispatchRow({ type: "paneWriteStarted" }),
     onSuccess: (fresh) => {
-      applyPluginWrite(queryClient, { fresh }, { onAppConfigChanged });
+      applyPluginWrite(queryClient, { fresh });
       dispatchRow({ type: "writeLanded", kind: "toggle" });
     },
     onError: (toggleError) =>
@@ -184,8 +178,7 @@ export function PluginsSection({
     onSuccess: (fresh, id) => {
       applyPluginWrite(
         queryClient,
-        { fresh, notifyAppConfig: true },
-        { onAppConfigChanged },
+        { fresh, touchesMcp: true },
       );
       setRollbackTarget(null);
       dispatchRow({ type: "writeLanded", kind: "rollback", id });
@@ -202,8 +195,7 @@ export function PluginsSection({
     onSuccess: (fresh) => {
       applyPluginWrite(
         queryClient,
-        { fresh, notifyAppConfig: true },
-        { onAppConfigChanged },
+        { fresh, touchesMcp: true },
       );
       dispatchRow({ type: "writeLanded", kind: "repair" });
     },
@@ -224,7 +216,7 @@ export function PluginsSection({
   const resetMutation = useMutation({
     mutationFn: resetPluginRecord,
     onSuccess: (fresh) => {
-      applyPluginWrite(queryClient, { fresh }, { onAppConfigChanged });
+      applyPluginWrite(queryClient, { fresh });
       setResetOpen(false);
       dispatchRow({ type: "writeLanded", kind: "reset" });
     },
@@ -254,8 +246,7 @@ export function PluginsSection({
     onSuccess: (fresh, id) => {
       applyPluginWrite(
         queryClient,
-        { fresh, notifyAppConfig: true },
-        { onAppConfigChanged },
+        { fresh, touchesMcp: true },
       );
       setUninstallTarget(null);
       dispatchRow({ type: "writeLanded", kind: "uninstall", id });
@@ -270,8 +261,7 @@ export function PluginsSection({
     setUpdateTarget(null);
     applyPluginWrite(
       queryClient,
-      { notifyAppConfig: true },
-      { onAppConfigChanged },
+      { touchesMcp: true },
     );
     dispatchRow({ type: "writeLanded", kind: "update" });
   }
@@ -599,11 +589,7 @@ export function PluginsSection({
           onInstalled={(skipped) => {
             setInstallFlow(null);
             setLastSkipped(skipped);
-            applyPluginWrite(
-              queryClient,
-              { notifyAppConfig: true },
-              { onAppConfigChanged },
-            );
+            applyPluginWrite(queryClient, { touchesMcp: true });
             dispatchRow({ type: "writeLanded", kind: "install" });
           }}
         />

@@ -69,7 +69,7 @@ pub fn list_plugins(
                 ))
             });
             // A degraded live-config read must not diagnose every record-owned
-            // server as missing (issue #1761): an unreadable app-config keeps
+            // server as missing (issue #1761): an unreadable MCP registry keeps
             // the drift list silent; only the version probe still reports.
             let live_servers: Option<
                 std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>,

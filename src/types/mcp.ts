@@ -80,13 +80,6 @@ export interface McpServerConfig {
 // placeholder value impossible: consumers of a Draft cannot read `enabled`.
 export type McpServerDraft = Omit<McpServerConfig, "enabled">;
 
-// The user-configured MCP server registry carried by AppConfig.mcp_servers
-// (issue #301). Mirrors the Rust McpServerRegistry: insertion-ordered server
-// list, unique-id invariant enforced server-side on every write.
-export interface McpServerRegistry {
-  servers: McpServerConfig[];
-}
-
 // One tool entry a connected server advertised, projected to just the fields
 // the UI needs (issue #387). Mirrors the Rust McpToolInfo -- the server-native
 // name (no namespace prefix) + human-readable description.

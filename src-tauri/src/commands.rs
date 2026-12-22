@@ -141,6 +141,13 @@ pub enum StoreCommandError {
     /// Carries the validation detail.
     #[error("{0}")]
     InvalidCliTool(String),
+    /// The independent MCP registry (`<app_data>/mcp.json`, ADR-0166) could
+    /// not be read: corrupt JSON, unknown `format_version`, a secret-named
+    /// field, or a malformed header. Carries the English technical detail;
+    /// the settings page surfaces it with the reset entry. Other preferences
+    /// are unaffected (app-config is a separate file).
+    #[error("{0}")]
+    McpRegistryUnreadable(String),
 }
 
 /// The CLI-tool registry's typed error folds into the command lane once:
@@ -157,6 +164,22 @@ impl From<crate::provider::live_config::CliToolWriteError> for StoreCommandError
             crate::provider::live_config::CliToolWriteError::Write(e) => {
                 StoreCommandError::ConfigWriteFailure(e.to_string())
             }
+        }
+    }
+}
+
+/// The MCP registry's typed error folds into the command lane once: a read
+/// half failure (corrupt/unreadable file) surfaces as
+/// [`StoreCommandError::McpRegistryUnreadable`] so the settings page can
+/// offer the reset entry, while every other stage / validation keeps the
+/// existing `ConfigWriteFailure` lane.
+impl From<crate::mcp::store::McpStoreWriteError> for StoreCommandError {
+    fn from(e: crate::mcp::store::McpStoreWriteError) -> Self {
+        match e {
+            crate::mcp::store::McpStoreWriteError::Read(detail) => {
+                StoreCommandError::McpRegistryUnreadable(detail)
+            }
+            other => StoreCommandError::ConfigWriteFailure(other.to_string()),
         }
     }
 }
@@ -2183,12 +2206,12 @@ pub fn clear_profile_key(
         .map_err(StoreCommandError::KeychainFailure)
 }
 
-/// Upsert one MCP server into app-config (issue #301, ADR-0076). The frontend
-/// sends a [`McpServerConfig`] with an EMPTY id for a new server (Rust mints a
-/// uuid v4) or the existing id for an edit; Rust fills an empty `display_name`
-/// from the id, then replaces/appends. Returns the finalized config (with the
-/// stable id) so the frontend can reference the server in subsequent secret /
-/// remove calls.
+/// Upsert one MCP server into the independent registry (issue #301, ADR-0076,
+/// ADR-0166). The frontend sends a [`McpServerConfig`] with an EMPTY id for a
+/// new server (Rust mints a uuid v4) or the existing id for an edit; Rust
+/// fills an empty `display_name` from the id, then replaces/appends. Returns
+/// the finalized config (with the stable id) so the frontend can reference
+/// the server in subsequent secret / remove calls.
 #[tauri::command]
 pub fn upsert_mcp_server(
     live: State<'_, LiveProviderConfig>,
@@ -2199,7 +2222,41 @@ pub fn upsert_mcp_server(
     // server refuses an invalid header face, and the user-correctable
     // message surfaces through ConfigWriteFailure.
     live.upsert_mcp_server(server)
-        .map_err(|e| StoreCommandError::ConfigWriteFailure(e.to_string()))
+        .map_err(StoreCommandError::from)
+}
+
+/// List every configured MCP server (ADR-0166). A missing registry file is
+/// the empty list; a corrupt/unknown-version file surfaces as the typed
+/// [`StoreCommandError::McpRegistryUnreadable`] so the settings page renders
+/// the error + reset entry instead of mistaking the failure for an empty
+/// registry.
+#[tauri::command]
+pub fn list_mcp_servers(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<Vec<McpServerConfig>, StoreCommandError> {
+    live.try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)
+}
+
+/// Delete one MCP server by id (ADR-0166). Idempotent: an unknown id is
+/// ignored. Returns the updated full list so the settings page syncs without
+/// a re-fetch.
+#[tauri::command]
+pub fn delete_mcp_server(
+    live: State<'_, LiveProviderConfig>,
+    id: McpServerId,
+) -> Result<Vec<McpServerConfig>, StoreCommandError> {
+    live.remove_mcp_server(&id).map_err(StoreCommandError::from)
+}
+
+/// Reset the MCP registry to the empty document (ADR-0166). The explicit
+/// healing entry for a corrupt/unknown-version registry: overwrites the file
+/// atomically and returns the empty list.
+#[tauri::command]
+pub fn reset_mcp_registry(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<Vec<McpServerConfig>, StoreCommandError> {
+    live.reset_mcp_registry().map_err(StoreCommandError::from)
 }
 
 /// Upsert one CLI tool registration (issue #671, ADR-0108). Validates the

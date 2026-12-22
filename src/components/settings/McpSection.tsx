@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
-import type { AppConfig } from "../../types/app-config";
 import type {
   McpProbeResult,
   McpServerConfig,
@@ -22,13 +21,18 @@ import type {
 import {
   clearMcpServerSecret,
   clearMcpServerHeaderSecret,
+  deleteMcpServer,
+  listMcpServers,
   listPlugins,
   probeMcpServer,
+  resetMcpRegistry,
   upsertMcpServer,
 } from "../../api";
-import { fmtError } from "../../lib/error-presentation";
+import { errorDetail, fmtError } from "../../lib/error-presentation";
+import { MCP_SERVERS_QUERY_KEY } from "../../lib/mcp-query";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -52,8 +56,9 @@ import {
 import { useRegistryPane } from "./useRegistryPane";
 import { McpImportDialog } from "./McpImportDialog";
 import { McpServerForm } from "./McpServerForm";
-import { upsertMirror, withMcpServers } from "./mcp-mirror";
+import { upsertMirror } from "./mcp-mirror";
 import { clearRemovedServerSecrets } from "./mcp-finalize";
+import { TechnicalDetailsFold } from "../common/TechnicalDetailsFold";
 
 // The pane's navigation name: the list header and the create/edit form share
 // it -- the form keeps the name for section context, without the list-only
@@ -66,6 +71,10 @@ const NAV_TITLE = (
 // its identity is stable across renders and the visible memo holds
 // (issue #1126).
 const SEARCHABLE = (s: McpServerConfig) => s.display_name;
+
+// Stable empty list for the pre-load / error render (keeps the useMemo
+// dependency identity steady while the query has no data).
+const EMPTY_SERVERS: McpServerConfig[] = [];
 
 // MCP servers settings pane (issue #387 + #388). Two sub-views managed by local
 // state: "list" shows every configured server with a connection status dot,
@@ -97,14 +106,9 @@ type FormTarget = {
   isCredentialsOnly?: boolean;
 };
 
-export function McpSection({
-  appConfig,
-  onCommit,
-}: {
-  appConfig: AppConfig;
-  onCommit: (mutate: (cfg: AppConfig) => AppConfig) => Promise<string | null>;
-}) {
+export function McpSection() {
   const intl = useIntl();
+  const queryClient = useQueryClient();
 
   // Sub-view: "list" (server list) or "form" (add/edit one server).
   const [formTarget, setFormTarget] = useState<FormTarget | null>(null);
@@ -121,8 +125,30 @@ export function McpSection({
   // as the dialog's `key` so React creates a fresh instance (resetting all
   // internal step/state) without a setState-in-effect (react-hooks lint).
   const [importEpoch, setImportEpoch] = useState(0);
+  const [resetting, setResetting] = useState(false);
+  // The corrupt-registry reset confirms first (like the per-server delete):
+  // overwriting the file destroys every configured server, so the raw
+  // action never fires from a single click.
+  const [resetOpen, setResetOpen] = useState(false);
 
-  const servers = appConfig.mcp_servers.servers;
+  // The MCP list comes from its own IPC (ADR-0166), not the app-config
+  // snapshot: a corrupt/unknown-version registry rejects here with the typed
+  // McpRegistryUnreadable and surfaces as a local error + reset entry.
+  const serversQuery = useQuery({
+    queryKey: MCP_SERVERS_QUERY_KEY,
+    queryFn: listMcpServers,
+  });
+  const servers = serversQuery.data ?? EMPTY_SERVERS;
+
+  function setCachedServers(next: McpServerConfig[]) {
+    queryClient.setQueryData(MCP_SERVERS_QUERY_KEY, next);
+  }
+  function upsertCached(finalized: McpServerConfig) {
+    queryClient.setQueryData<McpServerConfig[]>(
+      MCP_SERVERS_QUERY_KEY,
+      (prev) => upsertMirror(prev ?? [], finalized),
+    );
+  }
   // Plugin ownership annotation (ADR-0161 Decision 6, #1757): the owner lives
   // in the plugin record's component list, never on McpServerConfig. The
   // listing shares its cache with the plugins pane, so an install refreshes
@@ -201,25 +227,22 @@ export function McpSection({
    *  upsert path the form uses (no dedicated switch IPC -- the toggle is an
    *  upsert, nothing more). Enabled = the server enters every session's
    *  effective tool surface; disabled = dormant (no connect, no spawn, no
-   *  keychain secret read). Persists on disk, then syncs the React-state
-   *  mirror like every other write here. */
+   *  keychain secret read). Persists on disk, then updates the shared cache. */
   async function handleToggleEnabled(
     server: McpServerConfig,
     enabled: boolean,
   ) {
     await toggle(server.id, async () => {
       const finalized = await upsertMcpServer({ ...server, enabled });
-      return onCommit((cfg) =>
-        withMcpServers(cfg, upsertMirror(cfg.mcp_servers.servers, finalized)),
-      );
+      upsertCached(finalized);
+      return null;
     });
   }
 
   /** Called by the form after its save — an upsert on a full save, none on
    *  a credentials-only one — plus secrets and probe. Stores the probe
-   *  result and returns to the list; a full save also syncs the finalized
-   *  config into React state, handling both onCommit rejection and
-   *  resolve-to-error so no failure path is silently swallowed (C3). */
+   *  result, syncs a full save into the shared list cache in place (#659),
+   *  and returns to the list. */
   async function handleFormSaved(
     finalized: McpServerConfig,
     probeResult: McpProbeResult,
@@ -232,25 +255,17 @@ export function McpSection({
       setExpandedRows((prev) => new Set(prev).add(finalized.id));
     }
     // A credentials-only save (#1781) changed nothing in the config entry:
-    // the keychain write and the probe are the whole write. Committing the
-    // config back would only add a no-op file write.
+    // the keychain write and the probe are the whole write.
     if (formTarget?.isCredentialsOnly !== true) {
-      // Sync the finalized config into React state so the list shows the
-      // new/updated entry immediately. Both rejection and resolve-to-error
-      // are surfaced so the user knows the commit failed (C3). The mirror
-      // upserts in place — an edited row keeps its position (#659).
-      await runCommit(() =>
-        onCommit((cfg) =>
-          withMcpServers(cfg, upsertMirror(cfg.mcp_servers.servers, finalized)),
-        ),
-      );
+      upsertCached(finalized);
     }
     setFormTarget(null);
   }
 
   /** Called by the import dialog after batch upsert + probe complete. Syncs
-   *  each finalized config into React state and stores probe results so the
-   *  list shows the new entries + status dots immediately (issue #390). */
+   *  each finalized config into the shared list cache (row order preserved,
+   *  #659) and stores probe results so the list shows the new entries +
+   *  status dots immediately (issue #390). */
   async function handleImported(
     results: { config: McpServerConfig; probeResult: McpProbeResult }[],
   ) {
@@ -270,20 +285,16 @@ export function McpSection({
       }
       return next;
     });
-    // Sync all imported configs into React state (one commit for the batch).
     // Upsert semantics per entry: new ids append, existing ids replace in
     // place — an imported id that matches a configured row keeps its
     // position (#659).
-    await runCommit(() =>
-      onCommit((cfg) =>
-        withMcpServers(
-          cfg,
-          results.reduce(
-            (acc, r) => upsertMirror(acc, r.config),
-            cfg.mcp_servers.servers,
-          ),
+    queryClient.setQueryData<McpServerConfig[]>(
+      MCP_SERVERS_QUERY_KEY,
+      (prev) =>
+        results.reduce(
+          (acc, r) => upsertMirror(acc, r.config),
+          prev ?? [],
         ),
-      ),
     );
   }
 
@@ -323,6 +334,17 @@ export function McpSection({
     }
   }
 
+  async function handleResetRegistry() {
+    setResetting(true);
+    await runCommit(async () => {
+      await resetMcpRegistry();
+      await serversQuery.refetch();
+      return null;
+    });
+    setResetting(false);
+    setResetOpen(false);
+  }
+
   async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -330,14 +352,11 @@ export function McpSection({
     // the server is still intact — secrets are preserved (reversed from
     // the original clear-then-remove order to avoid a partial-failure
     // window where secrets are wiped but the config persists).
-    const err = await runConfirm(() =>
-      onCommit((cfg) =>
-        withMcpServers(
-          cfg,
-          cfg.mcp_servers.servers.filter((s) => s.id !== deleteTarget.id),
-        ),
-      ),
-    );
+    const err = await runConfirm(async () => {
+      const next = await deleteMcpServer(deleteTarget.id);
+      setCachedServers(next);
+      return null;
+    });
     if (err === null) {
       // Config removed — clean up local state for the removed server.
       const removedId = deleteTarget.id;
@@ -411,7 +430,7 @@ export function McpSection({
             defaultMessage="Add external tool servers the agent can use. Test a server to see the tools it provides."
           />
         )}
-        action={(
+        action={serversQuery.isError ? undefined : (
           <div className="flex items-center gap-1.5">
             <HeaderActionButton
               label={intl.formatMessage({
@@ -436,78 +455,115 @@ export function McpSection({
         )}
       />
 
-      {/* The search + status filter ride the shared list posture (the
-          skills / agents pane row). */}
-      <PaneFilterBar
-        idPrefix="mcp"
-        placeholder={intl.formatMessage({
-          id: "settings.mcp.searchPlaceholder",
-          defaultMessage: "Search servers…",
-        })}
-        search={search}
-        onSearchChange={setSearch}
-        filter={filter}
-        onFilterChange={setFilter}
-      />
-
-      {servers.length > 0 && (
-        <p className="mb-2 text-sm">
-          <FormattedMessage
-            id="settings.mcp.configuredCount"
-            defaultMessage="Configured MCP servers <muted>{count}</muted>"
-            values={{
-              count: servers.length,
-              muted: (chunks: ReactNode) => (
-                <span className="text-muted-foreground">{chunks}</span>
-              ),
-            }}
-          />
-        </p>
-      )}
-
-      <SettingsCard data-testid="mcp-server-list">
-        {servers.length === 0 ? (
-          <div className="text-muted-foreground px-4 py-8 text-center text-sm">
-            <FormattedMessage
-              id="settings.mcp.empty"
-              defaultMessage="No MCP servers configured yet. Click Add to set one up."
-            />
-          </div>
-        ) : filteredServers.length === 0 ? (
-          <div className="text-muted-foreground px-4 py-8 text-center text-sm">
-            <FormattedMessage
-              id="settings.mcp.noResults"
-              defaultMessage="No servers match the current search and filter."
-            />
-          </div>
-        ) : (
-          filteredServers.map((server) => {
-            const owner = owners.get(server.id);
-            return (
-              <McpServerRow
-                key={server.id}
-                server={server}
-                owner={owner?.displayName}
-                ownerDisabled={owner?.pluginEnabled === false}
-                probeState={probeStates[server.id] ?? { kind: "idle" }}
-                expanded={expandedRows.has(server.id)}
-                toggling={togglingId === server.id}
-                onToggleRow={() => toggleRow(server.id)}
-                onToggleEnabled={(next) => void handleToggleEnabled(server, next)}
-                onProbe={() => void handleProbe(server)}
-                onEdit={() => handleEdit(server, owner !== undefined)}
-                onDelete={() =>
-                  setDeleteTarget({
-                    id: server.id,
-                    displayName: server.display_name,
-                    keychainEnvKeys: server.keychain_env_keys,
-                    keychainHeaderKeys: server.keychain_header_keys,
-                  })}
+      {serversQuery.isError ? (
+        <SettingsCard data-testid="mcp-server-list-error">
+          <div className="px-4 py-6 text-sm">
+            <p className="text-destructive">
+              {fmtError(serversQuery.error, intl)}
+            </p>
+            <p className="text-muted-foreground mt-1">
+              <FormattedMessage
+                id="settings.mcp.loadErrorHint"
+                defaultMessage="Other settings are unaffected. Reset the MCP server list to recover."
               />
-            );
-          })
-        )}
-      </SettingsCard>
+            </p>
+            {/* The typed read error's technical reason (parse error, unknown
+                version, secret-named field, IO) folds below the localized
+                title so the user can tell a one-character typo apart from a
+                file written by a newer app before choosing to reset. */}
+            <TechnicalDetailsFold detail={errorDetail(serversQuery.error)} />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-3"
+              disabled={resetting}
+              onClick={() => setResetOpen(true)}
+            >
+              <FormattedMessage
+                id="settings.mcp.resetRegistry"
+                defaultMessage="Reset MCP servers"
+              />
+            </Button>
+          </div>
+        </SettingsCard>
+      ) : (
+        <>
+          {/* The search + status filter ride the shared list posture (the
+              skills / agents pane row). */}
+          <PaneFilterBar
+            idPrefix="mcp"
+            placeholder={intl.formatMessage({
+              id: "settings.mcp.searchPlaceholder",
+              defaultMessage: "Search servers…",
+            })}
+            search={search}
+            onSearchChange={setSearch}
+            filter={filter}
+            onFilterChange={setFilter}
+          />
+
+          {servers.length > 0 && (
+            <p className="mb-2 text-sm">
+              <FormattedMessage
+                id="settings.mcp.configuredCount"
+                defaultMessage="Configured MCP servers <muted>{count}</muted>"
+                values={{
+                  count: servers.length,
+                  muted: (chunks: ReactNode) => (
+                    <span className="text-muted-foreground">{chunks}</span>
+                  ),
+                }}
+              />
+            </p>
+          )}
+
+          <SettingsCard data-testid="mcp-server-list">
+            {servers.length === 0 ? (
+              <div className="text-muted-foreground px-4 py-8 text-center text-sm">
+                <FormattedMessage
+                  id="settings.mcp.empty"
+                  defaultMessage="No MCP servers configured yet. Click Add to set one up."
+                />
+              </div>
+            ) : filteredServers.length === 0 ? (
+              <div className="text-muted-foreground px-4 py-8 text-center text-sm">
+                <FormattedMessage
+                  id="settings.mcp.noResults"
+                  defaultMessage="No servers match the current search and filter."
+                />
+              </div>
+            ) : (
+              filteredServers.map((server) => {
+                const owner = owners.get(server.id);
+                return (
+                  <McpServerRow
+                    key={server.id}
+                    server={server}
+                    owner={owner?.displayName}
+                    ownerDisabled={owner?.pluginEnabled === false}
+                    probeState={probeStates[server.id] ?? { kind: "idle" }}
+                    expanded={expandedRows.has(server.id)}
+                    toggling={togglingId === server.id}
+                    onToggleRow={() => toggleRow(server.id)}
+                    onToggleEnabled={(next) =>
+                      void handleToggleEnabled(server, next)}
+                    onProbe={() => void handleProbe(server)}
+                    onEdit={() => handleEdit(server, owner !== undefined)}
+                    onDelete={() =>
+                      setDeleteTarget({
+                        id: server.id,
+                        displayName: server.display_name,
+                        keychainEnvKeys: server.keychain_env_keys,
+                        keychainHeaderKeys: server.keychain_header_keys,
+                      })}
+                  />
+                );
+              })
+            )}
+          </SettingsCard>
+        </>
+      )}
 
       {error && (
         <p className="settings-error mt-3 text-destructive text-sm">{error}</p>
@@ -565,6 +621,55 @@ export function McpSection({
                     defaultMessage="Delete"
                   />
                 )}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+
+      {resetOpen && (
+        <AlertDialog
+          defaultOpen
+          onOpenChange={(open) => {
+            if (!open && !resetting) setResetOpen(false);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                <FormattedMessage
+                  id="settings.mcp.resetConfirmTitle"
+                  defaultMessage="Reset the MCP server list?"
+                />
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                <FormattedMessage
+                  id="settings.mcp.resetConfirmBody"
+                  defaultMessage="This overwrites the MCP registry file with an empty list, removing every configured server. This cannot be undone."
+                />
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={resetting}>
+                <FormattedMessage
+                  id="common.cancel"
+                  defaultMessage="Cancel"
+                />
+              </AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive text-white hover:bg-destructive/90"
+                disabled={resetting}
+                onClick={(e) => {
+                  // Prevent Radix auto-close so the resetting state renders
+                  // while the IPC runs (the per-server delete pattern).
+                  e.preventDefault();
+                  void handleResetRegistry();
+                }}
+              >
+                <FormattedMessage
+                  id="settings.mcp.resetConfirmAction"
+                  defaultMessage="Reset"
+                />
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

@@ -59,7 +59,6 @@ export function baseAppConfig(overrides?: Partial<AppConfig>): AppConfig {
     export: { last_dir: null, default_format: "csv" },
     tunables: { window_turns: 6, result_count_cap: 12 },
     shell: { sidebar_collapsed: false },
-    mcp_servers: { servers: [] },
     cli_tools: { tools: [] },
     sessions_dir: null,
     default_runtime: { kind: "built_in" },

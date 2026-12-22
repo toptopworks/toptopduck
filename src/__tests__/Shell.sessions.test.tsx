@@ -9,7 +9,7 @@ import { askQuestion, closeSession, closeSessionAndWaitRelease, conversation, cr
 import { open } from "@tauri-apps/plugin-dialog";
 import { skillEntry } from "../test-fixtures";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
-import { baseAppConfig, mcpServer, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
+import { baseAppConfig, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
 import App from "../App";
 
 // Black-box shell tests. Drives the rendered three-column App
@@ -529,7 +529,6 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
       cli_tools: { tools: [] },
-      mcp_servers: { servers: [mcpServer("srv")] },
     });
     vi.mocked(listSkills).mockResolvedValue({
       skills: [skillEntry("charting")],

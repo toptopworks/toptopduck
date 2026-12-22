@@ -8,7 +8,7 @@ import type { ThreadEntry } from "../types/thread";
 import { activeDataset, askQuestion, conversation, createSession, getAppConfig, getAuthorizationMode, getSessionRuntime, ingestFile, listAdapters, listProviderProfiles, listSessions, listWorkingSet, openRecipe, readRows, rescanAdapters, setAuthorizationMode, setSessionRuntime } from "../api";
 import { open } from "@tauri-apps/plugin-dialog";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
-import { baseAppConfig, mcpServer, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
+import { baseAppConfig, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
 import App from "../App";
 
 // Black-box shell tests. Drives the rendered three-column App
@@ -241,15 +241,14 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     expect(ingestFile).not.toHaveBeenCalled();
   });
 
-  it("no trigger chips render with configured MCP servers (ADR-0106, #962)", async () => {
+  it("no MCP or skills trigger chips render in the composer (ADR-0106, #962)", async () => {
     // ADR-0106: the composer MCP mount chip is retired (config-level
-    // enablement replaced per-session mounting). #962: the Skills trigger
-    // chip retired with the mount popover. With servers configured neither
-    // trigger chip exists anywhere in the bar.
+    // enablement replaced per-session mounting; the registry is its own
+    // file since ADR-0166). #962: the Skills trigger chip retired with the
+    // mount popover. Neither trigger chip exists anywhere in the bar.
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
       cli_tools: { tools: [] },
-      mcp_servers: { servers: [mcpServer("srv")] },
     });
     render(<App />);
     await openSession();

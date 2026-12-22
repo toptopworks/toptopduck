@@ -2253,8 +2253,9 @@ mod tests {
         );
 
         // The rollback removed the registry entry and the materialized
-        // directory; the plugins root holds only the live config fixture
-        // and the blocking temp dir (no record was ever renamed into place).
+        // directory; the plugins root holds only the MCP registry file (now
+        // empty, ADR-0166) and the blocking temp dir (no record was ever
+        // renamed into place; app-config was never written).
         assert!(live.mcp_servers().is_empty());
         let mut entries: Vec<String> = fs::read_dir(plugins.path())
             .unwrap()
@@ -2263,10 +2264,7 @@ mod tests {
         entries.sort();
         assert_eq!(
             entries,
-            vec![
-                "app-config.json".to_string(),
-                format!("{INSTALLED_FILE_NAME}.tmp")
-            ]
+            vec![format!("{INSTALLED_FILE_NAME}.tmp"), "mcp.json".to_string()]
         );
     }
 

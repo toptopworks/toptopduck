@@ -484,6 +484,23 @@ fn store_command_error_serializes_adjacently_tagged() {
         &StoreCommandError::UnknownAdapter("no-such-cli".into()),
         r#"{"kind":"UnknownAdapter","data":"no-such-cli"}"#,
     );
+    assert_wire(
+        &StoreCommandError::McpRegistryUnreadable("mcp.json corrupt".into()),
+        r#"{"kind":"McpRegistryUnreadable","data":"mcp.json corrupt"}"#,
+    );
+}
+
+#[test]
+fn app_config_does_not_serialize_mcp_servers() {
+    // ADR-0166 Decision 1: the MCP registry moved to its own mcp.json file;
+    // app-config is preferences-only, so the legacy key never appears on the
+    // wire again.
+    use toptopduck_lib::app_config::AppConfig;
+    let value = serde_json::to_value(AppConfig::defaults()).expect("serialize");
+    assert!(
+        value.get("mcp_servers").is_none(),
+        "app-config must not carry mcp_servers"
+    );
 }
 
 #[test]
