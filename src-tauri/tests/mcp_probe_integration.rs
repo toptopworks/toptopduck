@@ -11,6 +11,10 @@
 //! 4. **Process tree** (`cli-fake-tool --orphan`): cancelling a stdio
 //!    session takes the grandchild down with it (rmcp's Windows job object /
 //!    Unix process group cleanup).
+//! 5. **Drop teardown** (`mcp-fake-server` + `FAKE_ORPHAN_PID_FILE`):
+//!    dropping a CONNECTED client (no explicit kill) takes the spawned
+//!    grandchild down too -- the turn-end teardown half of the tree
+//!    contract.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -177,6 +181,35 @@ fn cancel_takes_the_spawned_grandchild_down_with_the_tree() {
         let _ = tokio::time::timeout(Duration::from_secs(10), &mut task).await;
     });
 
+    wait_for_process_exit(pid);
+}
+
+/// Dropping the connected client without any explicit kill still takes the
+/// stdio process tree down: the rmcp session's DropGuard cancels the
+/// lifecycle and the transport close runs the process-tree cleanup (the
+/// turn-end teardown half of the tree-kill contract; the tests above cover
+/// the explicit deadline/cancel legs).
+#[test]
+fn dropping_the_client_takes_the_tree_down_without_an_explicit_kill() {
+    let pid_file = tempfile::NamedTempFile::new().expect("pid file");
+    let pid_path = pid_file.path().to_string_lossy().into_owned();
+    let mut config = stdio_config("test-drop-tree", FAKE_BIN, Vec::new());
+    config
+        .env
+        .insert("FAKE_ORPHAN_PID_FILE".into(), pid_path.clone());
+    let client = block_on(connect_transport_with_kill(
+        &config,
+        &[],
+        &[],
+        None,
+        &slot(),
+    ))
+    .expect("connect the orphan-spawning server");
+
+    let pid = wait_for_pid(&pid_path);
+    assert!(process_exists(pid), "grandchild is alive before the drop");
+
+    drop(client);
     wait_for_process_exit(pid);
 }
 

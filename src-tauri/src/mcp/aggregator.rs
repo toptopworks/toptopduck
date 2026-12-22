@@ -737,10 +737,13 @@ impl McpAggregator {
                 server.client = Some(client);
                 // A `ServerClosed` (EOF / disconnected channel) means the
                 // transport is gone regardless of WHO ended it -- deadline,
-                // cancel teardown, or the server dying on its own -- and a
-                // `Framing(BrokenPipe)` is the SAME death on a platform
-                // whose pipe write fails before the read can EOF (Linux
-                // EPIPE vs the Windows buffered write + EOF read). Latch
+                // cancel teardown, or the server dying on its own. Under
+                // rmcp a wire-level broken pipe arrives as a transport-send
+                // error and is string-classified into `ServerClosed`
+                // upstream (the client's closed-message matcher), so that
+                // arm is the reachable one; the `Framing(BrokenPipe)` twin
+                // below is a defensive holdover from the hand-rolled client
+                // kept for the same normalization. Latch
                 // `dead` on either so the turn's remaining calls fail fast
                 // instead of re-parking against a corpse (and so the
                 // error shape normalizes to ServerClosed from the NEXT
@@ -1114,8 +1117,9 @@ pub fn slugify(display_name: &str, id: &McpServerId) -> String {
 /// string via this helper, but in different roles whose asymmetry is
 /// deliberate:
 /// - The bridge face uses it for the flattened `ToolResult` and the turn
-///   **trace excerpt**; the full envelope is relayed to the model VERBATIM
-///   (structured content blocks preserved -- see `external_call_outcome` in
+///   **trace excerpt**; the full envelope is relayed to the model (the
+///   known-fields reconstruction the rmcp client produces, structured
+///   content blocks included -- see `external_call_outcome` in
 ///   `session::turn_dispatch`).
 /// - The built-in agent loop uses it for the **model-facing
 ///   `ToolResult.content` itself**, which is a flat `String` on that path, so

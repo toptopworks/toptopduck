@@ -392,9 +392,11 @@ fn list_tools_fails_on_a_non_string_cursor() {
     .expect("connect bad-cursor server");
     let err = drive(client.list_tools("BadCursorMCP"))
         .expect_err("a non-string cursor must fail the traversal");
+    use toptopduck_lib::mcp::client::ClientError;
     assert!(
-        !err.to_string().is_empty(),
-        "the failure carries an attribution: {err}"
+        matches!(err, ClientError::Transport(ref e) if !e.is_empty()),
+        "a non-string cursor fails the rmcp response decode and surfaces as a \
+         transport fault with attribution, got {err:?}"
     );
 }
 
@@ -1338,6 +1340,45 @@ fn connect_deadline_skips_a_never_responding_stdio_server() {
     assert_eq!(catalog_handles(&agg.search_catalog("")).len(), 0);
 }
 
+/// A zero budget deterministically exercises the kill rendezvous the
+/// aggregator's comment contracts ("a 0 ms budget surfaces as this gateway
+/// fault", issue #899 note): the deadline fires before the transport's
+/// handle exists, and whichever side lands second performs the kill -- the
+/// connect self-terminates instead of parking. Pinned per the #1872 review:
+/// the mutation removing the publish-side expired re-check survived a quiet
+/// run, so the probabilistic coverage needed a deterministic leg.
+#[test]
+fn zero_budget_connect_self_terminates_through_the_kill_rendezvous() {
+    use std::time::Instant;
+
+    let config = McpServerConfig {
+        id: McpServerId("srv-zero-budget".into()),
+        display_name: "ZeroBudgetMCP".into(),
+        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
+        env: BTreeMap::new(),
+        keychain_env_keys: Vec::new(),
+        keychain_header_keys: Vec::new(),
+        timeout_ms: Some(0),
+        enabled: true,
+    };
+    let started = Instant::now();
+    let mut agg = McpAggregator::empty();
+    let results = agg.connect_all(&[config], &common::keychain());
+
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "a zero budget does not park the connect"
+    );
+    assert_eq!(results.len(), 1);
+    let r = &results[0];
+    assert!(!r.connected, "a zero-budget server is skipped");
+    let error = r.error.as_deref().expect("the timeout reason");
+    assert!(
+        error.contains("timed out") && error.contains("ZeroBudgetMCP"),
+        "attribution names the server + the timeout, got: {error}"
+    );
+}
+
 /// A `tools/call` parked on a swallowing server returns at the deadline with
 /// server + tool attribution, and the server is unavailable for the rest of
 /// the turn: the next call fails fast instead of re-parking for the full
@@ -1348,8 +1389,11 @@ fn route_deadline_attributed_and_server_unavailable_for_the_turn() {
     use toptopduck_lib::mcp::client::ClientError;
 
     let mut agg = McpAggregator::empty();
+    // The budget is generous (not 2 s): the cold-start full-suite run spawns
+    // every fixture at once and the handshake can queue past a tight budget
+    // on Windows; the pinned behaviors below do not depend on its value.
     let results = agg.connect_all(
-        &[hang_call_config("hang-2", "HangCall", 2_000)],
+        &[hang_call_config("hang-2", "HangCall", 8_000)],
         &common::keychain(),
     );
     // The mounted-name count holds even when a connect failed (the trio
@@ -1357,7 +1401,8 @@ fn route_deadline_attributed_and_server_unavailable_for_the_turn() {
     // observable that actually distinguishes a healthy handshake.
     assert!(
         results[0].connected,
-        "the handshake answered normally -- only tools/call swallows"
+        "the handshake answered normally -- only tools/call swallows; error was: {:?}",
+        results[0].error
     );
 
     let started = Instant::now();
@@ -1367,7 +1412,7 @@ fn route_deadline_attributed_and_server_unavailable_for_the_turn() {
         Err(other) => panic!("expected RouteError::Client, got {other:?}"),
     };
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(11),
         "the call park is bounded by the deadline"
     );
     let msg = err.to_string();

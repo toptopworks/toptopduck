@@ -43,12 +43,24 @@
 //! Pagination-cap fixture (issue #900): `FAKE_CURSOR_LOOP=1` answers
 //! `tools/list` with one tool plus a `nextCursor` on EVERY page, so the
 //! client's traversal can never complete -- the page-cap shape.
+//!
+//! Process-tree fixture (#1872 review): with `FAKE_ORPHAN_PID_FILE=<path>`
+//! in the child env the server spawns a grandchild (this binary re-entered
+//! under `FAKE_GRANDCHILD=1`, a plain 30 s sleep) and writes its pid to the
+//! path before serving -- the drop-teardown test proves the client's Drop
+//! (the rmcp session cancellation) takes the whole tree down.
 
 use std::io::{self, BufRead, BufReader, Write};
 
 use serde_json::{json, Value};
 
 fn main() {
+    // The spawned-orphan mode (see the header doc): no JSON-RPC loop, just
+    // outlive the parent so the process-tree kill has something to reach.
+    if std::env::var("FAKE_GRANDCHILD").ok().as_deref() == Some("1") {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        return;
+    }
     let modern = std::env::var("FAKE_MODERN").ok().as_deref() == Some("1");
     let hang_on_call = std::env::var("FAKE_HANG_ON_CALL").ok().as_deref() == Some("1");
     let hang_on_list = std::env::var("FAKE_HANG_ON_LIST").ok().as_deref() == Some("1");
@@ -57,6 +69,19 @@ fn main() {
     let flood_tools = std::env::var("FAKE_FLOOD_TOOLS").ok().as_deref() == Some("1");
     let dup_tools = std::env::var("FAKE_DUP_TOOLS").ok().as_deref() == Some("1");
     let bad_cursor = std::env::var("FAKE_BAD_CURSOR").ok().as_deref() == Some("1");
+    // Spawn the grandchild before serving so the pid file is published
+    // ahead of the handshake (the drop-teardown fixture contract).
+    if let Ok(path) = std::env::var("FAKE_ORPHAN_PID_FILE") {
+        if let Ok(child) = std::process::Command::new(std::env::current_exe().expect("fixture exe"))
+            .env("FAKE_GRANDCHILD", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            let _ = std::fs::write(&path, child.id().to_string());
+        }
+    }
     let mut flood_page: u32 = 0;
     let mut out = io::stdout();
     let stdin = io::stdin();

@@ -11,10 +11,10 @@
 //!   issue #301 AC#1) + the upsert/remove CRUD helpers (slice B).
 //! - [`secrets`]: the OS keychain secret store for a server's secret env values
 //!   (slice B, issue #301).
-//! - [`client`]: the stdio JSON-RPC client the gateway drives per turn (slice
-//!   C1, issue #301).
+//! - [`client`]: the rmcp client (stdio + Streamable HTTP) the gateway drives
+//!   per turn (slice C1, issue #301; rmcp core since #1867).
 //! - [`framing`]: newline-delimited JSON-RPC read/write (MCP stdio framing),
-//!   shared by the stdio client and the gateway server.
+//!   consumed by the gateway server's serve loop.
 //! - [`aggregator`]: the merged tool-surface view + `tools/call` router over
 //!   connected external servers (slice C-gw, issue #301).
 //! - [`meta_tools`]: the fixed discovery trio (`mcp_list_servers` /

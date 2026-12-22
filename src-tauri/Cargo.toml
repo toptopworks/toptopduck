@@ -181,9 +181,9 @@ flate2 = "1"
 # runs. Already in the tree transitively; declared directly so the traversal
 # and link rejection rules are pinned at the call site (ADR-0161 Decision 3).
 tar = "0.4"
-# Body chunk type the MCP transports read through (the pump channel's
-# payload; reqwest's `Response::chunk` yields it). A transitive dep of the
-# reqwest/rustls graph, declared explicitly since the transport names it.
+# Byte-chunk type the provider streaming faces read through (reqwest's
+# `Response::chunk` yields it). A transitive dep of the reqwest/rustls
+# graph, declared explicitly since the loop runtime names it.
 bytes = "1"
 # Percent-decoding for markdown link targets in the turn-artifact scan
 # (external CLIs URI-encode non-ASCII file names inside `[label](href)`).
@@ -193,8 +193,7 @@ percent-encoding = "2"
 # URL parsing for the provider base_url scheme check (issue #244). `url::Url::parse`
 # rejects malformed / scheme-less base_urls and exposes the scheme so the provider
 # can admit only `http`/`https`, ruling out `file:` and other exfiltration vectors
-# before any request is built (the MCP SSE transport resolves its advertised
-# POST url through the same parser, issue #389). Declared explicitly so the
+# before any request is built. Declared explicitly so the
 # call sites are intentional, not accidental.
 url = "2"
 # OS keychain access (ADR-0029 invariant 3): the decrypted API key lives only
@@ -256,11 +255,11 @@ tauri-plugin-log = "2"
 # `rt` + `sync` (ADR-0116, issue #917): the loop runtime drives the upstream agent loop
 # on a dedicated per-turn current-thread runtime and parks/wakes through
 # `tokio::sync::Notify`; `macros` backs the runner's `select!` race floor.
-# `io-util` (ADR-0139, #1455): the MCP remote transports read body streams
-# through AsyncBufRead (the bounded-line async face over the chunk pump).
-# `process` (ADR-0139, #1456): the MCP stdio transport spawns its server
-# child through tokio::process so the pipe reads ride the async face.
-tokio = { version = "1", features = ["time", "rt", "sync", "macros", "io-util", "process"] }
+# `io-util` (ADR-0139, #1455): the gateway server's serve loop frames
+# newline-delimited JSON-RPC over async streams (the bounded-line async
+# face). The MCP transports' own process/async needs ride rmcp's tokio
+# declarations through feature unification (#1867).
+tokio = { version = "1", features = ["time", "rt", "sync", "macros", "io-util"] }
 # Cancellation token shared with the rmcp client lifecycle (issue #1867):
 # deadline expiry and cancel teardown fire it from any thread to end a parked
 # handshake or call and tear the transport down.
@@ -310,7 +309,7 @@ sys-locale = "0.3"
 # `[mcp_servers.*]` tables from `~/.codex/config.toml`. MSRV 1.76 (<= 1.80).
 toml = "0.9"
 # Bounded single-line reader (workspace member `crates/bounded-line`): shared
-# by the gateway framing / MCP SSE / ACP stdout readers here and by the
+# by the gateway framing / bridge-auth / ACP stdout readers here and by the
 # zero-dependency ACP bridge binary (ADR-0085 pure-std constraint, #1295).
 bounded-line = { path = "../crates/bounded-line", features = ["async"] }
 # Builtin runtime (ADR-0116, issue #917): the in-process loop borrows rig's
@@ -345,9 +344,9 @@ rmcp = { version = "3.16", features = [
 # desktop apps rarely carry proxy env vars), HTTP/2, and charset decoding.
 # `blocking` + `json` serve the preflight probes (ADR-0139): the probe runs
 # on a `spawn_blocking` thread where the blocking flavor fits without an
-# async runtime; `json` also carries the MCP transports' request sends
-# (the retired ureq face's `send_json`; the parse side is serde_json over
-# the raw body bytes). Both singletons live in
+# async runtime; `json` carries the probes' request sends (the retired
+# ureq face's `send_json`; the parse side is serde_json over the raw body
+# bytes). Both singletons live in
 # `src/egress.rs` (ADR-0139's shared construction seam): the async face
 # serves the live turns (issue #926) and the MCP remote transports (#1455),
 # the blocking face the preflight probes -- so each proxy snapshot freezes

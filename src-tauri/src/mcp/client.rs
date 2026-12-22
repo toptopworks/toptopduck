@@ -170,9 +170,12 @@ fn empty_kill_slot() -> KillSlot {
 pub trait McpClient {
     /// List the server's tools, following `nextCursor` pagination (issue
     /// #900). `server` is the configured display name, carried for log / error
-    /// attribution. Returns the raw `tools` array entries in their
-    /// server-native `{name, description, inputSchema}` shape; the gateway
-    /// namespaces them (`mcp__<server_slug>__<tool>`) at aggregation time.
+    /// attribution. Returns the `tools` array entries as reconstructed
+    /// through rmcp's typed `Tool` model (the known-field subset: `name`,
+    /// `description`, `inputSchema`; unknown extension fields are dropped,
+    /// and an entry missing a spec-required field fails the whole page); the
+    /// gateway namespaces them (`mcp__<server_slug>__<tool>`) at aggregation
+    /// time.
     ///
     /// Deduplicates by tool name (first sight wins) and bounds the traversal:
     /// a server still paging at the page cap, or at the tool cap with a
@@ -183,7 +186,10 @@ pub trait McpClient {
 
     /// Call one tool by its server-native name (the gateway already stripped
     /// the `mcp__<server_slug>__` prefix). Returns the `tools/call` result
-    /// envelope (`content` / `isError` / `structuredContent`) verbatim.
+    /// envelope (`content` / `isError` / `structuredContent`) as a faithful
+    /// reconstruction through rmcp's typed `CallToolResult`: the standard
+    /// fields round-trip losslessly, unknown extension fields are dropped,
+    /// and a content block the typed model cannot decode fails the call.
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<Value, ClientError>;
 }
 
@@ -736,9 +742,10 @@ fn map_init_error(e: ClientInitializeError, is_http: bool) -> ClientError {
         }
         ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
             let mapped = map_init_error(*fallback, is_http);
-            log::debug!(
+            log::warn!(
                 target: "toptopduck::mcp",
-                "server/discover probe failed ({discover}); legacy initialize also failed"
+                "server/discover probe failed ({discover}); the legacy initialize fallback \
+                 failed too (its error is returned)"
             );
             mapped
         }
