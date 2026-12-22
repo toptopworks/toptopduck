@@ -1793,12 +1793,13 @@ fn name_summary(title: Option<&str>, id: &str) -> (String, String, Option<String
 /// Strip an external CLI's gateway-rename decoration from a tool-call title
 /// (issue #1222, the #299 follow-up). ACP agents report gateway-routed MCP
 /// tools under their own flattened rename -- the canonical app form
-/// `mcp__toptopduck-gateway__<tool>` or antigravity-cli's `<server>_<tool>`
-/// flattening -- and the fold layer has no arguments to recover the name
-/// from, only that title. Returns the bare remainder (the built-in name, or
-/// the namespaced external handle -- the same key the gateway's authoritative
-/// trace rows pair by in the settle merge), or `None` for a native tool's
-/// title / a decoration with nothing under it.
+/// `mcp__toptopduck-gateway__<tool>` or the `<server>_<tool>` flattening
+/// observed on the retired gemini-cli, presumed inherited by antigravity-cli
+/// pending the real-CLI E2E (#342) -- and the fold layer has no arguments to
+/// recover the name from, only that title. Returns the bare remainder (the
+/// built-in name, or the namespaced external handle -- the same key the
+/// gateway's authoritative trace rows pair by in the settle merge), or
+/// `None` for a native tool's title / a decoration with nothing under it.
 fn strip_gateway_rename(title: &str) -> Option<&str> {
     let rest = title.strip_prefix(GATEWAY_TOOL_PREFIX).or_else(|| {
         title
@@ -1948,10 +1949,10 @@ fn decide_permission(
                 .clone()
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| tool_name.clone());
-            // Issue #312: adapter ids are controlled literals (codex /
-            // antigravity-cli), never the reserved builtin name — `expect`
-            // is safe and keeps the type-level invariant visible.
-            // (`tool_name` is cloned so the pre-mapping name stays
+            // Issue #312: adapter ids are controlled literals (the built-in
+            // ACP ids, e.g. antigravity-cli), never the reserved builtin
+            // name — `expect` is safe and keeps the type-level invariant
+            // visible. (`tool_name` is cloned so the pre-mapping name stays
             // available for the card body below.)
             ToolKey::try_external(adapter.id.as_str(), external_tool)
                 .expect("ACP adapter id is not the reserved builtin name")

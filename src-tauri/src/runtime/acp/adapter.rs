@@ -202,10 +202,10 @@ fn owned(vs: &[&str]) -> Vec<String> {
 /// exposes ACP via the `["acp"]` SUBCOMMAND: `antigravity-cli acp` starts the
 /// Agent Client Protocol stdio server.
 ///
-/// NOTE: the `acp` subcommand spelling is pinned by antigravity-cli's own CLI
-/// (`antigravity-cli acp --help`). If antigravity-cli renames the subcommand
-/// or adds a flag alias, ONLY this constant changes -- the engine is untouched
-/// (ADR-0081 zero per-CLI code).
+/// NOTE: the `acp` subcommand spelling is pinned by antigravity-cli's own
+/// CLI; live E2E verifies it against a real install. If antigravity-cli
+/// renames the subcommand or adds a flag alias, ONLY this constant changes --
+/// the engine is untouched (ADR-0081 zero per-CLI code).
 pub fn antigravity_cli() -> AdapterSpec {
     AdapterSpec {
         id: AdapterId::new("antigravity-cli"),
@@ -269,11 +269,11 @@ pub fn qwen_code() -> AdapterSpec {
 }
 
 /// The opencode adapter (issue #343). The npm package ships a single `opencode`
-/// binary; the argv prefix `["acp"]` puts it into ACP stdio mode. Unlike the
-/// other v1 adapters, opencode uses a SUBCOMMAND (`opencode acp`), not a
-/// `--flag` -- the first v1 adapter whose argv prefix is not a flag. The launch
-/// shape is still `<binary> <argv-prefix...>`, so the engine spawns it the same
-/// way; the subcommand-vs-flag distinction lives entirely in this constant
+/// binary; the argv prefix `["acp"]` puts it into ACP stdio mode: its ACP entry
+/// is a SUBCOMMAND (`opencode acp`), not a `--flag` -- the same shape as
+/// antigravity-cli's `acp` and codex's `app-server`. The launch shape is still
+/// `<binary> <argv-prefix...>`, so the engine spawns it the same way; the
+/// subcommand-vs-flag distinction lives entirely in this constant
 /// (ADR-0081 zero per-CLI code).
 ///
 /// NOTE: the `acp` subcommand is pinned by opencode's own CLI; live E2E
@@ -1074,9 +1074,10 @@ mod tests {
     }
 
     /// opencode uses the `opencode` binary plus an `["acp"]` SUBCOMMAND, not a
-    /// `--flag` -- the first v1 adapter whose argv prefix is not a flag. The
-    /// engine's `<binary> <argv...>` spawn drives it verbatim; the
-    /// subcommand-vs-flag distinction lives in this data, not a code branch.
+    /// `--flag` -- the same shape as antigravity-cli's `acp` and codex's
+    /// `app-server`. The engine's `<binary> <argv...>` spawn drives it
+    /// verbatim; the subcommand-vs-flag distinction lives in this data, not a
+    /// code branch.
     #[test]
     fn opencode_spec_uses_acp_subcommand_not_a_flag() {
         let spec = opencode();

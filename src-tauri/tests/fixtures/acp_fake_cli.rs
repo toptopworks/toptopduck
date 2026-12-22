@@ -487,8 +487,9 @@ fn play_scenario(
             respond_prompt(out, &id, StopReason::EndTurn);
         }
         // Issue #1222: the tool_call notification carries the CLI's own
-        // flattened gateway rename (`<server>_<tool>`, the real antigravity-cli
-        // wire shape) plus a misleading kind -- the fold layer must
+        // flattened gateway rename (`<server>_<tool>`, the shape observed on
+        // the retired gemini-cli and presumed inherited by antigravity-cli
+        // pending #342) plus a misleading kind -- the fold layer must
         // normalize the identity AND override the badge with the gateway's
         // classification.
         "gateway_rename_title" => {

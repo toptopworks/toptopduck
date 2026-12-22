@@ -4208,8 +4208,10 @@ fn resolve_default_runtime(
         DefaultRuntime::BuiltIn => None,
         DefaultRuntime::External(id) => {
             let Some(spec) = resolve_adapter(id, merged) else {
-                // Only a hand-edited config reaches here (set_default_runtime
-                // rejects unknown ids), so warn on the config anomaly.
+                // A hand-edited config (set_default_runtime rejects unknown
+                // ids) or a retired id set while it was in the v1 table (e.g.
+                // gemini-cli, replaced by antigravity-cli) reaches here; warn
+                // on the out-of-table id either way.
                 log::warn!(
                     "default_runtime names an adapter outside the v1 table ({id}); \
                      degrading this start to the built-in runtime"
@@ -4268,9 +4270,11 @@ fn resume_runtime_choice(
         Some(LastRuntime::BuiltIn) => None,
         Some(LastRuntime::External(id)) => {
             let Some(spec) = resolve_adapter(id, merged) else {
-                // Only a hand-edited recipe reaches here (the stamp records a
-                // v1-table id), so warn on the anomaly. The field is kept on
-                // disk -- resolution degrades, never rewrites.
+                // A hand-edited recipe (the stamp records a v1-table id) or a
+                // retired id stamped while it was in the table (e.g.
+                // gemini-cli, replaced by antigravity-cli) reaches here; warn
+                // on the out-of-table id. The field is kept on disk --
+                // resolution degrades, never rewrites.
                 log::warn!(
                     "recipe last_runtime names an adapter outside the v1 table ({id}); \
                      degrading this resume to the built-in runtime"

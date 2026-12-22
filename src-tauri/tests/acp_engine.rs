@@ -6,8 +6,8 @@
 //! stop_reason ceilings, cooperative cancel, permission handshake, runaway
 //! step-cap trip, and mid-turn crash (EOF). The fake CLI + the engine share
 //! the `wire` types, so this is a faithful ACP v1 stdio round-trip -- the same
-//! path the real antigravity-cli drive will take in slice 9c (manual E2E only, per
-//! the PRD's testing decisions; real-CLI E2E verification is tracked by #342).
+//! path the real antigravity-cli drive takes (manual E2E only, per the PRD's
+//! testing decisions; real-CLI E2E verification is tracked by #342).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -208,7 +208,8 @@ fn tool_calls_yields_trace_with_one_successful_entry() {
 }
 
 /// Issue #1222: a tool_call notification whose title is the CLI's flattened
-/// gateway rename (`<server>_<tool>`, the real antigravity-cli wire shape) folds
+/// gateway rename (`<server>_<tool>`, the shape observed on the retired
+/// gemini-cli and presumed inherited by antigravity-cli pending #342) folds
 /// to the bare authoritative identity -- name + summary the bare name (this
 /// wire carries no arguments), badge the gateway's classification (Read for
 /// `explore`) overriding the CLI's own Execute kind.

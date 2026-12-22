@@ -68,11 +68,12 @@ pub struct GatewayOutcome {
 ///
 /// A real ACP CLI drive (e.g. antigravity-cli) re-names MCP tool calls in its
 /// `session/update` notifications (the canonical `mcp__<server>__` form or
-/// antigravity-cli's `<server>_<tool>` flattening); the ACP fold layer normalizes
-/// those titles to the bare name before they reach this merge (issue #1222),
-/// so the by-name pairing still hits. The slice 9c integration test drives a
-/// fake CLI that replays the observed renamed shapes; real-CLI naming is
-/// verified in the manual E2E checklist.
+/// the `<server>_<tool>` flattening observed on the retired gemini-cli, issue
+/// #1222; presumed inherited by antigravity-cli pending the real-CLI E2E
+/// tracked by #342); the ACP fold layer normalizes those titles to the bare
+/// name before they reach this merge, so the by-name pairing still hits. The
+/// slice 9c integration test drives a fake CLI that replays the observed
+/// renamed shapes; real-CLI naming is verified in the manual E2E checklist.
 pub fn merge_outcomes(gateway: GatewayOutcome, mut acp: LoopOutcome) -> LoopOutcome {
     acp.promotions = gateway.promotions;
     // ADR-0103 (issues #608 + #611, calibrated by #817): the gateway's
