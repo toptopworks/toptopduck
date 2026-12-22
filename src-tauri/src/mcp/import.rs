@@ -228,7 +228,7 @@ fn discover_claude_desktop() -> Result<DiscoveryResult, String> {
 /// the filesystem). Extracted from [`discover_claude_desktop`] so unit tests can
 /// exercise the parse + mapping logic + malformed-input rejection.
 ///
-/// Non-stdio entries (SSE/HTTP with `url` instead of `command`) have an empty
+/// Non-stdio entries (remote servers with `url` instead of `command`) have an empty
 /// `command` after serde default-fills and are skipped -- the import wizard
 /// only supports stdio servers in v1 (review M1).
 fn parse_claude_desktop_config(content: &str) -> Result<Vec<DiscoveredServer>, String> {
@@ -312,7 +312,7 @@ fn discover_codex() -> Result<DiscoveryResult, String> {
 /// filesystem). Extracted from [`discover_codex`] so unit tests can exercise
 /// the parse + mapping logic + malformed-input rejection.
 ///
-/// Non-stdio entries (SSE/HTTP with `url` instead of `command`) have an empty
+/// Non-stdio entries (remote servers with `url` instead of `command`) have an empty
 /// `command` after serde default-fills and are skipped -- the import wizard
 /// only supports stdio servers in v1 (review M1).
 fn parse_codex_config(content: &str) -> Result<Vec<DiscoveredServer>, String> {
@@ -617,7 +617,7 @@ args = ["mcp-server-fetch"]
 
     #[test]
     fn empty_command_entries_skipped_in_claude_desktop() {
-        // Non-stdio entries (SSE/HTTP with `url` instead of `command`) have an
+        // Non-stdio entries (remote servers with `url` instead of `command`) have an
         // empty `command` after serde default-fills -- they are skipped because
         // the import wizard only supports stdio (review M1).
         let json = r#"{

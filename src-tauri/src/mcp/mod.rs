@@ -21,15 +21,13 @@
 //!   `mcp_search_tools` / `mcp_invoke`) that replaces the flattened
 //!   per-tool advertisement (ADR-0105, issue #657).
 
-/// The MCP protocol version the gateway speaks on both ends (ADR-0076). The
-/// client ([`client`]) advertises it at `initialize`; the server-side initialize
-/// response ([`crate::session::gateway`]) echoes it. Pinned in one place so the
-/// gateway's two ends never diverge; the server may negotiate via its
-/// initialize result, which the gateway logs but does not otherwise act on in
-/// slice C1. The `mcp-fake-server` test fixture mirrors this literal (see
-/// `tests/fixtures/mcp_fake_server.rs`) -- it is a separate `[[bin]]` with no
-/// lib import, so it cannot reference this constant and must be bumped in
-/// lock-step when this value changes.
+/// The MCP protocol version the app's own gateway server advertises to its
+/// external clients (ADR-0076). The outbound client ([`client`]) negotiates
+/// through rmcp instead (Auto: 2026-07-28 preferred, 2025-11-25 legacy
+/// fallback, ADR-0166). Pinned in one place so the gateway server's initialize
+/// response and its tests never diverge. The `mcp-fake-server` fixture mirrors
+/// the legacy version (see `tests/fixtures/mcp_fake_server.rs`) -- it is a
+/// separate `[[bin]]` with no lib import.
 pub(crate) const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub mod aggregator;

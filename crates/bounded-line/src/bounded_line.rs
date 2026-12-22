@@ -1,14 +1,12 @@
 //! The bounded single-line reader every untrusted-input surface shares
 //! (issues #629/#639/#643/#647).
 //!
-//! Five faces read untrusted peer output through this one implementation:
+//! Four faces read untrusted peer output through this one implementation:
 //! the ACP adapter stdout readers (`spawn_line_reader` in the ACP process
-//! module), the gateway's NDJSON frame reader (`read_message` in the
-//! gateway framing module), the gateway's bridge-auth check, the
-//! acp_bridge handshake, and the MCP client's SSE event reader
-//! (`read_sse_event_bounded` in the MCP client module). The cap is a
-//! security invariant against untrusted peer output, not a tunable -- it
-//! stays a compile-time constant (see [`LINE_MAX_BYTES`]).
+//! module), the gateway's NDJSON / MCP frame readers (`read_message` in the
+//! MCP framing module), the gateway's bridge-auth check, and the acp_bridge
+//! handshake. The cap is a security invariant against untrusted peer output,
+//! not a tunable -- it stays a compile-time constant (see [`LINE_MAX_BYTES`]).
 //!
 //! This file's sync faces are deliberately pure std. The bridge binary
 //! must not link the app crate (ADR-0085: no app-crate linkage, so release
@@ -20,11 +18,9 @@
 //!
 //! An over-long line is drained and surfaced as [`LineRead::Overlong`]; the
 //! disposition is the caller's -- the ACP readers drop it with a warning, the
-//! gateway framing fails the connection (issue #646), both bridge-auth
+//! gateway framing fails the connection (issue #646), and both bridge-auth
 //! handshakes refuse (the log target is domain-specific, and the bridge has
-//! no logging surface at all), and the MCP SSE reader voids the whole
-//! in-progress event and resyncs at the next event boundary, the stream
-//! continuing (issue #647).
+//! no logging surface at all).
 //!
 //! There are two consumption shapes sharing one implementation (issue #649):
 //! the stateless [`read_line_bounded`] (a fresh line per call -- for callers

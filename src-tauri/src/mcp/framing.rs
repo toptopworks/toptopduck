@@ -162,7 +162,9 @@ pub fn write_message(writer: &mut impl Write, msg: &Value) -> io::Result<()> {
 /// message from an async buffered reader, `None` at clean EOF, `Err` on an
 /// invalid or over-long line -- the stateless form delegating to
 /// [`FrameReader::read_message_async`], the same delegation shape as the
-/// sync twin.
+/// sync twin. Kept for the equivalence tests: production async readers (the
+/// gateway serve loop) use `FrameReader::read_message_async` directly.
+#[cfg(test)]
 pub async fn read_message_async(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
 ) -> io::Result<Option<Value>> {

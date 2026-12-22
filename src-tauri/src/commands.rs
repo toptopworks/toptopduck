@@ -33,7 +33,7 @@ use crate::approval::{
 };
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::DiscoveredRuntime;
-use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
+use crate::mcp::config::{McpServerConfig, McpServerId};
 use crate::mcp::McpClient;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, GuidanceRequest,
@@ -2391,12 +2391,10 @@ pub struct McpProbeResult {
 /// initialize + tools/list cycle on a cold start.
 const PROBE_DEFAULT_TIMEOUT_MS: u32 = 30_000;
 
-/// Map a timeout-bounded probe outcome to an [`McpProbeResult`]. Both the
-/// stdio and SSE/HTTP branches produce the same shape after flattening:
-/// `Result<Vec<Value>, String>` (tools on success, error string on failure)
-/// wrapped in `tokio::time::timeout`. This helper consolidates the three-arm
-/// match (success / error / timeout) so the two transport branches share one
-/// mapping.
+/// Map a timeout-bounded probe outcome to an [`McpProbeResult`]. Every
+/// transport produces the same shape: `Result<Vec<Value>, String>` (tools on
+/// success, error string on failure) wrapped in `tokio::time::timeout`. This
+/// helper consolidates the three-arm match (success / error / timeout).
 fn probe_result_from_outcome(
     outcome: Result<Result<Vec<serde_json::Value>, String>, tokio::time::error::Elapsed>,
     server_id: &str,
@@ -2432,8 +2430,8 @@ fn probe_result_from_outcome(
 
 /// Probe one MCP server's connectivity (issue #387). Global (not
 /// session-scoped): the settings page calls this to test a configured server
-/// without starting a turn. Connects via the transport dispatcher
-/// (issue #389: stdio / SSE / HTTP), performs initialize + tools/list, then
+/// without starting a turn. Connects via the rmcp transport dispatcher
+/// (stdio / Streamable HTTP), negotiates the lifecycle + lists tools, then
 /// tears down. Receives the full [`McpServerConfig`], resolves the server's
 /// secret env values from the keychain
 /// ([`McpServerConfig::keychain_env_keys`], ADR-0029 -- values never cross
@@ -2442,11 +2440,9 @@ fn probe_result_from_outcome(
 ///
 /// Async + deadline-bounded (issue #392): the entire spawn + initialize +
 /// tools/list cycle is wrapped in `tokio::time::timeout` with a deadline
-/// from `server.timeout_ms` (or the 30 s default). For stdio the child
-/// handle is held outside the deadline race so a timeout still owns the
-/// kill: the handshake future is dropped at expiry (a dropped future
-/// cannot kill anything), while the handle's tree kill + reap run after
-/// it.
+/// from `server.timeout_ms` (or the 30 s default). The connect task rides
+/// the bridge runtime and the kill slot cancels its rmcp lifecycle on
+/// expiry, which terminates a stdio child's whole process tree.
 #[tauri::command]
 pub async fn probe_mcp_server(
     live: State<'_, LiveProviderConfig>,
@@ -2456,83 +2452,42 @@ pub async fn probe_mcp_server(
     let header_secrets = crate::mcp::aggregator::collect_header_secrets(live.keychain(), &server);
     let deadline_ms = server.timeout_ms.unwrap_or(PROBE_DEFAULT_TIMEOUT_MS);
     let deadline = Duration::from_millis(deadline_ms as u64);
-    let server_id = server.id.as_str();
+    let server_id = server.id.as_str().to_string();
+    let server_label = server.display_name.clone();
 
-    // Stdio: spawn the child in the async scope so we own the handle (and
-    // its tree guard) for kill-on-timeout. The handshake is natively async
-    // since #1457 (the retired spawn_blocking closure existed only to host
-    // the then-synchronous wire calls), so the deadline races it directly.
-    if let McpTransport::Stdio { .. } = &server.transport {
-        let mut child = match crate::mcp::client::spawn_stdio_child(&server, &secrets) {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!(target: "toptopduck::mcp", "probe for server {server_id} spawn failed: {e}");
-                return Ok(McpProbeResult {
-                    connected: false,
-                    tools: Vec::new(),
-                    error: Some(e.to_string()),
-                });
-            }
-        };
-        let stdin = child.take_stdin();
-        let stdout = child.take_stdout();
-        // The task needs an owned attribution label (issue #900).
-        let server_label = server.display_name.clone();
-
-        // The handshake rides a spawned bridge task so its polls land on
-        // the runtime the pipes registered on (`spawn_on_bridge`); the
-        // deadline race stays on this command's runtime, and an expiry
-        // merely detaches the task -- the kill + reap below end it.
-        // (`block_on` itself is not an option here: it panics from inside
-        // an async context.)
-        let outcome = tokio::time::timeout(deadline, async {
-            match (stdin, stdout) {
-                (Some(stdin), Some(stdout)) => {
-                    crate::mcp::client::spawn_transport_task(async move {
-                        crate::mcp::client::stdio_handshake(stdin, stdout, &server_label)
-                            .await
-                            .map_err(|e| e.to_string())
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?
-                }
-                _ => Err("child stdin/stdout not available".to_string()),
-            }
-        })
-        .await;
-
-        // Kill the whole tree (a wrapper's grandchildren die with it, #1456)
-        // and reap the direct child -- on the bridge runtime, for the same
-        // registration/polling pairing as the handshake.
-        let mut child = child;
-        crate::mcp::client::spawn_transport_task(async move { child.kill_and_reap().await })
-            .await
-            .expect("the reap task joins");
-        return Ok(probe_result_from_outcome(outcome, server_id, deadline_ms));
-    }
-
-    // SSE/HTTP: natively async since #1457 -- the deadline races the connect
-    // + tools/list directly (the retired spawn_blocking wrapper existed only
-    // to host the synchronous wire calls; its uncancellable-thread caveat is
-    // gone with it). HTTP bodies carry a per-read bound (HTTP_READ_TIMEOUT)
-    // so a hung read still resolves under the deadline. The SSE face's
-    // time-bounded parks (GET headers, endpoint event, POST acks)
-    // self-resolve the same way; its response-wait park carries no bound of
-    // its own and the probe path fires no stop signal -- a server that
-    // acks POSTs but never streams responses stays parked until the outer
-    // deadline drops the connect future, which closes the connection and
-    // ends the park (the timeout, not a transport kill, answers the user).
-    let result = tokio::time::timeout(deadline, async {
-        crate::mcp::client::connect_transport(&server, &secrets, &header_secrets, None)
-            .await
-            .map_err(|e| e.to_string())?
-            .list_tools(&server.display_name)
+    // Every transport rides the bridge runtime (the rmcp worker task and any
+    // stdio child register there), so the connect + tools/list cycle is
+    // spawned as a task and the deadline races the join. On expiry the kill
+    // slot cancels the lifecycle (terminating a stdio child's whole process
+    // tree); the task is then awaited briefly so teardown settles before we
+    // return.
+    let kill_slot: crate::mcp::client::KillSlot =
+        std::sync::Arc::new(crate::mcp::client::ConnectKill::default());
+    let slot_for_task = std::sync::Arc::clone(&kill_slot);
+    let server_for_task = server.clone();
+    let mut task = crate::mcp::client::spawn_transport_task(async move {
+        let mut client = crate::mcp::client::connect_transport_with_kill(
+            &server_for_task,
+            &secrets,
+            &header_secrets,
+            None,
+            &slot_for_task,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        client
+            .list_tools(&server_label)
             .await
             .map_err(|e| e.to_string())
-    })
-    .await;
-
-    Ok(probe_result_from_outcome(result, server_id, deadline_ms))
+    });
+    let outcome = tokio::time::timeout(deadline, &mut task)
+        .await
+        .map(|joined| joined.map_err(|e| e.to_string()).and_then(|result| result));
+    if outcome.is_err() {
+        kill_slot.expire();
+        let _ = tokio::time::timeout(crate::mcp::client::PROBE_REAP_TIMEOUT, &mut task).await;
+    }
+    Ok(probe_result_from_outcome(outcome, &server_id, deadline_ms))
 }
 
 /// Discover MCP servers from an external tool's config (issue #390). Reads the

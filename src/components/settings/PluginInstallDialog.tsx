@@ -63,6 +63,13 @@ function UnsupportedReason({ kind }: { kind: PluginUnsupportedKind }) {
           defaultMessage="Hooks are not imported or executed."
         />
       );
+    case "mcp_sse":
+      return (
+        <FormattedMessage
+          id="settings.plugins.installDialog.unsupported.mcpSse"
+          defaultMessage="Legacy SSE MCP servers are not imported."
+        />
+      );
     default: {
       const unhandled: never = kind;
       throw new Error(

@@ -6,8 +6,8 @@
 //! `fetch_page2` with no cursor (traversal complete). The gateway integration
 //! tests pin that `McpClient::list_tools` folds every page into the
 //! aggregated catalog (pre-#900 the second page was silently dropped); the
-//! probe integration test lists through `stdio_handshake` the same way, the
-//! exact building blocks `probe_mcp_server` composes.
+//! probe integration test lists through the same rmcp client entry
+//! `probe_mcp_server` composes.
 //!
 //! Pure `serde_json` (no `toptopduck_lib` import), mirroring the
 //! `mcp-fake-server` fixture's transport-only stance. A blank or malformed
@@ -41,6 +41,13 @@ fn main() {
         let id = v.get("id").cloned();
         let method = v.get("method").and_then(Value::as_str);
         let resp = match method {
+            // Legacy server: reject the modern discovery probe so rmcp's
+            // Auto lifecycle falls back to `initialize`.
+            Some("server/discover") => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": "Method not found"}
+            })),
             Some("initialize") => Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,

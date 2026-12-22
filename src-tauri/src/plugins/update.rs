@@ -624,13 +624,6 @@ fn repoint_version_dir(
             args: args.iter().map(|arg| repoint(arg)).collect(),
             cwd: cwd.map(|cwd| repoint(&cwd)),
         },
-        McpTransport::Sse { url, headers } => McpTransport::Sse {
-            url: repoint(&url),
-            headers: headers
-                .into_iter()
-                .map(|(key, value)| (key, repoint(&value)))
-                .collect(),
-        },
         McpTransport::Http { url, headers } => McpTransport::Http {
             url: repoint(&url),
             headers: headers

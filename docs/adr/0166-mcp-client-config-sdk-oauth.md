@@ -46,7 +46,7 @@
 - **校准 ADR-0076**：MCP 网关的服务器配置存储改为独立文件；客户端协议内核改为官方 Rust SDK，SSE 传输退役；工具面命名、每轮连接、审批与结果透传语义不变。
 - **校准 ADR-0116**：MSRV 由 1.86 提升为 1.88（`rmcp 3.16` 的最低要求）。
 - **校准 ADR-0029**：OAuth token 存入 keychain 账号 `mcp-<id>-oauth`，不进配置、日志、错误文案与工具结果；登出与删除 server 的清理语义明确。
-- **新增依赖与工具链**：新增 `rmcp 3.16`（`client`、`transport-child-process`、`transport-streamable-http-client-reqwest`、`auth` feature）；reqwest 仍为 0.13 同线；MSRV 1.88。
+- **新增依赖与工具链**：新增 `rmcp 3.16`（`client`、`transport-child-process`、`transport-streamable-http-client-reqwest`、`auth` feature；`auth` 随后续 OAuth 票启用）；reqwest 仍为 0.13 同线；MSRV 1.88。
 - **兼容面**：不迁移旧 `mcp_servers`；旧 `mcp.json` 含 `sse` 走类型化读取错误与重置；插件导入的 sse 声明按不支持组件呈现并跳过，不阻断整包安装。
 - **行为不变面**：`mcp__<slug>__<tool>` 命名、每轮连接模型、超时与取消（stdio 整棵进程树终止）、`tools/call` 结果信封透传、分页上限与插件归属诊断。
 - **测试面**：协议协商的现代与 legacy 回退、stdio 进程树终止、OAuth 401 识别、回调 `state` 与 `iss` 校验、端口占用回退、刷新与失效转需要授权、登出与删除清理、URL 变更失效、静态 `Authorization` 互斥、插件 sse 预览。

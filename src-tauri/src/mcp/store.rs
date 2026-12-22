@@ -272,6 +272,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_sse_transport_is_a_typed_parse_error_not_a_crash() {
+        // ADR-0166 / issue #1867: an old registry entry carrying the retired
+        // SSE transport surfaces as the typed read error (settings offer the
+        // reset entry) and honest-degrades to an empty list on the turn path.
+        let (_dir, path) = temp();
+        let json = format!(
+            "{{\"format_version\":{v},\"servers\":[{{\"id\":\"old\",\"display_name\":\"Old\",\"transport\":{{\"type\":\"sse\",\"url\":\"https://example.test/sse\"}}}}]}}",
+            v = MCP_REGISTRY_FORMAT_VERSION
+        );
+        fs::write(&path, json).expect("write");
+        assert!(matches!(parse_at(&path), Err(McpStoreReadError::Parse(_))));
+        assert!(read_at(&path).servers.is_empty());
+    }
+
+    #[test]
     fn secret_named_env_key_is_refused_at_read_time() {
         let (_dir, path) = temp();
         let json = format!(

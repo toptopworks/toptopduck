@@ -4,7 +4,7 @@
 //! Three types form the contract:
 //! - [`McpServerId`]: stable opaque identity (minted once, never mutated),
 //!   the keychain-account suffix anchor.
-//! - [`McpTransport`]: the connection shape (stdio subprocess / sse / http).
+//! - [`McpTransport`]: the connection shape (stdio subprocess / streamable http).
 //! - [`McpServerConfig`]: one server's descriptor + NON-SECRET env values.
 //!
 //! ## Secrets-never (ADR-0029/0036/0038)
@@ -31,7 +31,7 @@
 //!
 //! ## Remote headers (issue #901)
 //!
-//! The sse / http transport variants carry `headers` -- NON-SECRET request
+//! The http transport variant carries `headers` -- NON-SECRET request
 //! header values attached to every request on that transport (the remote
 //! counterpart of the stdio env face). A SECRET header value (an
 //! `Authorization: Bearer` token) lives in the OS keychain under
@@ -94,9 +94,10 @@ impl AsRef<str> for McpServerId {
 /// Internally tagged (`type` field) + snake_case variant names, matching the
 /// ACP wire [`crate::runtime::acp::wire::McpServer`] convention so the
 /// hand-edited config form reads identically to the ACP-injected descriptor:
-/// `{"type":"stdio","command":"...","args":[...]}`. The http / sse variants
-/// carry a single `url`; the MCP client differentiates the transport at
-/// connect time.
+/// `{"type":"stdio","command":"...","args":[...]}`. The http variant
+/// carries a single `url`; the MCP client differentiates the transport at
+/// connect time. Legacy SSE was retired (ADR-0166): an old `mcp.json` entry
+/// with `"type":"sse"` fails deserialization as a typed parse error.
 ///
 /// `command` / `args` on [`McpTransport::Stdio`] default empty so a partial
 /// hand-edit (a server under construction) deserializes rather than rejecting
@@ -125,28 +126,17 @@ pub enum McpTransport {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
-    /// A Server-Sent-Events MCP transport: the client opens `url` for a
-    /// bidirectional SSE channel; JSON-RPC requests are POSTed to the
-    /// server-advertised endpoint (issue #389).
-    Sse {
-        url: String,
-        /// NON-SECRET request header values attached to the SSE GET stream and
-        /// every POST on this transport (issue #901). Secret header values
-        /// live in the OS keychain (`McpServerConfig::keychain_header_keys`);
-        /// a header name matching the secret-name scan is refused at config
-        /// read time. `BTreeMap` so serialization is deterministic (same
-        /// convention as [`McpServerConfig::env`]). `#[serde(default)]` so a
-        /// config written before this field existed deserializes to empty.
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-    },
     /// A streamable-HTTP MCP transport (MCP spec rev): the client POSTs JSON-RPC
     /// to `url` (issue #389).
     Http {
         url: String,
-        /// NON-SECRET request header values attached to every POST on this
-        /// transport (issue #901; same contract as [`McpTransport::Sse`]'s
-        /// `headers`).
+        /// NON-SECRET request header values attached to every request on this
+        /// transport (issue #901). Secret header values live in the OS
+        /// keychain (`McpServerConfig::keychain_header_keys`); a header name
+        /// matching the secret-name scan is refused at config read time.
+        /// `BTreeMap` so serialization is deterministic (same convention as
+        /// [`McpServerConfig::env`]). `#[serde(default)]` so a config written
+        /// before this field existed deserializes to empty.
         #[serde(default)]
         headers: BTreeMap<String, String>,
     },
@@ -209,7 +199,7 @@ pub struct McpServerConfig {
     /// the server still runs with its non-secret env).
     #[serde(default)]
     pub keychain_env_keys: Vec<String>,
-    /// The header names (on an sse/http transport) whose VALUES live in the OS
+    /// The header names (on an http transport) whose VALUES live in the OS
     /// keychain under `mcp-<id>-header-<key>` (issue #901) -- the header-face
     /// counterpart of [`Self::keychain_env_keys`]. The client merges each
     /// keychain-resolved value into the transport's request headers at connect
@@ -280,10 +270,10 @@ fn is_header_tchar(c: char) -> bool {
 ///    be refused by the read-time scan at the NEXT launch -- refusing the
 ///    whole MCP registry file -- so the write boundary must reject
 ///    what the read boundary would nuke the file over.
-/// 4. `Accept` and `Content-Type` are protocol-managed: the transports set
-///    them per request shape (the event-stream Accept on the SSE GET, the
-///    JSON Content-Type on every POST), and a configured copy silently
-///    breaks the protocol handshake with a far-away error.
+/// 4. `Accept` and `Content-Type` are protocol-managed: the transport sets
+///    them per request shape (the event-stream + JSON Accept, the JSON
+///    Content-Type on every POST), and a configured copy silently breaks the
+///    protocol handshake with a far-away error.
 /// 5. Header names are unique case-insensitively across the configured map
 ///    and the keychain list: HTTP header names fold to lowercase, and a
 ///    case-variant pair would send two headers on the wire.
@@ -346,7 +336,7 @@ pub fn validate_mcp_server_headers(server: &McpServerConfig) -> Result<(), Strin
             }
             return Ok(());
         }
-        McpTransport::Sse { headers, .. } | McpTransport::Http { headers, .. } => headers,
+        McpTransport::Http { headers, .. } => headers,
     };
     for (name, value) in headers {
         if !is_valid_header_name(name) {
@@ -420,9 +410,9 @@ pub(crate) fn is_valid_header_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_header_tchar)
 }
 
-/// Protocol-managed header names the transports set per request shape
-/// (issue #901): a configured copy silently overrides the SSE stream's
-/// `Accept: text/event-stream` or the POST's JSON `Content-Type`.
+/// Protocol-managed header names the transport sets per request shape
+/// (issue #901): a configured copy silently overrides the `Accept` or the
+/// POST's JSON `Content-Type`.
 fn is_protocol_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("accept") || name.eq_ignore_ascii_case("content-type")
 }
@@ -541,19 +531,19 @@ mod tests {
     }
 
     #[test]
-    fn sse_transport_serializes_url_and_default_empty_headers() {
-        let t = McpTransport::Sse {
-            url: "https://example.test/sse".into(),
-            headers: BTreeMap::new(),
-        };
-        let json = serde_json::to_value(&t).unwrap();
-        assert_eq!(json["type"], "sse");
-        assert_eq!(json["url"], "https://example.test/sse");
-        // serde(default) on the field, no skip_serializing_if: an empty
-        // header map still serializes as {} (the project's stable on-disk
-        // shape convention), and a config written without the field
-        // deserializes to the same empty map.
-        assert_eq!(json["headers"], serde_json::json!({}));
+    fn retired_sse_transport_is_refused_at_deserialize() {
+        // Issue #1867 / ADR-0166: SSE is retired. An old mcp.json entry with
+        // "type":"sse" fails deserialization (the typed registry read error
+        // + reset path, #1866) instead of resurrecting the retired transport.
+        let err = serde_json::from_value::<McpTransport>(serde_json::json!({
+            "type": "sse",
+            "url": "https://example.test/sse"
+        }))
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("sse"),
+            "the refusal names the unknown variant, got: {err}"
+        );
     }
 
     #[test]
@@ -1047,8 +1037,8 @@ mod tests {
         };
         validate_mcp_server_headers(&remote).expect("legal headers validate");
         let empty = McpServerConfig {
-            transport: McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             },
             ..remote
@@ -1153,8 +1143,8 @@ mod tests {
         let mut remote = McpServerConfig {
             id: McpServerId("remote".into()),
             display_name: "Remote".into(),
-            transport: McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             },
             env: BTreeMap::new(),
@@ -1235,8 +1225,8 @@ mod tests {
         // The same refusal on a remote transport: the dormant env face
         // outlives transport flips, so the guard is transport-independent.
         let mut remote = McpServerConfig {
-            transport: McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             },
             ..stdio
@@ -1349,8 +1339,8 @@ mod tests {
             let configured = McpServerConfig {
                 id: McpServerId("remote".into()),
                 display_name: "Remote".into(),
-                transport: McpTransport::Sse {
-                    url: "https://example.test/sse".into(),
+                transport: McpTransport::Http {
+                    url: "https://example.test/mcp".into(),
                     headers,
                 },
                 env: BTreeMap::new(),

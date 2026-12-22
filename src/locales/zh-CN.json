@@ -628,6 +628,7 @@
   "settings.plugins.installDialog.unsupported.agent": "不会导入或执行 agent。",
   "settings.plugins.installDialog.unsupported.command": "不会导入或执行命令。",
   "settings.plugins.installDialog.unsupported.hook": "不会导入或执行 hook。",
+  "settings.plugins.installDialog.unsupported.mcpSse": "暂不导入旧版 SSE MCP 服务器。",
   "settings.plugins.installDialog.unsupportedHeading": "暂不支持",
   "settings.plugins.installGithub": "从 GitHub 安装…",
   "settings.plugins.loadError": "无法读取该插件的文件：{detail}",

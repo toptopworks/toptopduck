@@ -3,10 +3,10 @@ name = "toptopduck"
 version = "0.9.0"
 description = "Local-first AI data analysis desktop tool"
 edition = "2021"
-# MSRV 1.86 (ADR-0116): rig's edition-2024 crates floor at 1.85, and one step
-# of headroom is kept deliberately (top-out risk recorded there). CI
-# runs stable (no toolchain pin), so the declaration is the only gate.
-rust-version = "1.86"
+# MSRV 1.88 (ADR-0166): rmcp 3.16 declares 1.88 as its floor (edition 2024);
+# ADR-0116's prior 1.86 floor is superseded. CI runs stable (no toolchain
+# pin), so the declaration is the only gate.
+rust-version = "1.88"
 # The crate declares multiple [[bin]] fixture targets below (acp-fake-cli /
 # mcp-fake-server and friends), so a bare `cargo run` -- and
 # `tauri dev`, which shells out to cargo for the main app binary -- cannot infer
@@ -261,6 +261,10 @@ tauri-plugin-log = "2"
 # `process` (ADR-0139, #1456): the MCP stdio transport spawns its server
 # child through tokio::process so the pipe reads ride the async face.
 tokio = { version = "1", features = ["time", "rt", "sync", "macros", "io-util", "process"] }
+# Cancellation token shared with the rmcp client lifecycle (issue #1867):
+# deadline expiry and cancel teardown fire it from any thread to end a parked
+# handshake or call and tear the transport down.
+tokio-util = "0.7"
 # `sqlparser` parses provider SQL to extract the FROM/JOIN reference-name set
 # for the stale-cascade provenance graph (issue #40, ADR-0013/0025/0040): each
 # materialized result_N records which working-set members its SQL named, so a
@@ -318,6 +322,15 @@ bounded-line = { path = "../crates/bounded-line", features = ["async"] }
 # kernel, not the framework.
 rig-core = { version = "0.42", default-features = false, features = ["rustls"] }
 rig-agent = { version = "0.42", default-features = false }
+# Official MCP Rust SDK (ADR-0166, issue #1867): stdio (TokioChildProcess) and
+# Streamable HTTP clients with protocol negotiation (2026-07-28 preferred,
+# 2025-11-25 legacy fallback), standard HTTP headers, sessions and
+# cancellation. No legacy SSE client transport -- SSE was retired.
+rmcp = { version = "3.16", features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+] }
 # The live turn path (ADR-0116 Decision 6, issue #918): the app constructs
 # the reqwest client injected into rig's client builder -- redirects pinned
 # off at the client (`Policy::none`), so a cross-host 3xx lands as an

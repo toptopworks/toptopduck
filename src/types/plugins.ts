@@ -181,7 +181,7 @@ export interface PluginListing {
 // A component kind a source declares but this build does not import
 // (ADR-0161 Decision 9). The backend sends the kind; the frontend maps it to
 // the localized reason.
-export type PluginUnsupportedKind = "command" | "agent" | "hook";
+export type PluginUnsupportedKind = "command" | "agent" | "hook" | "mcp_sse";
 
 // One declared-but-unsupported component row in the consent preview.
 export interface PluginUnsupportedComponent {
