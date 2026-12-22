@@ -5856,7 +5856,7 @@ mod tests {
             resolve_default_runtime(
                 &DefaultRuntime::BuiltIn,
                 v1_adapters(),
-                detected_ids(&["gemini-cli"])
+                detected_ids(&["antigravity-cli"])
             ),
             None
         );
@@ -5867,12 +5867,12 @@ mod tests {
         // A default naming a DETECTED adapter starts every session on that
         // exact CLI (issue #569 AC2).
         let spec = resolve_default_runtime(
-            &DefaultRuntime::External("gemini-cli".into()),
+            &DefaultRuntime::External("antigravity-cli".into()),
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         )
         .expect("detected default resolves external");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
     }
 
     #[test]
@@ -5880,25 +5880,26 @@ mod tests {
         // AC3/AC4: an undetected default degrades this start to built-in;
         // re-detection (the environment restored) makes the very same config
         // value resolve external again -- the field was never rewritten.
-        let default = DefaultRuntime::External("gemini-cli".into());
+        let default = DefaultRuntime::External("antigravity-cli".into());
         assert_eq!(
             resolve_default_runtime(&default, v1_adapters(), detected_ids(&[])),
             None,
             "undetected default degrades to built-in for this start"
         );
-        let spec = resolve_default_runtime(&default, v1_adapters(), detected_ids(&["gemini-cli"]))
-            .expect("re-detected default resolves external again");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        let spec =
+            resolve_default_runtime(&default, v1_adapters(), detected_ids(&["antigravity-cli"]))
+                .expect("re-detected default resolves external again");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
     }
 
     #[test]
     fn default_runtime_never_resolves_to_a_different_detected_cli() {
         // AC4: the default names a SPECIFIC CLI -- a missing one degrades to
         // built-in, never silently to another detected adapter (here codex is
-        // detected but the default names gemini-cli).
+        // detected but the default names antigravity-cli).
         assert_eq!(
             resolve_default_runtime(
-                &DefaultRuntime::External("gemini-cli".into()),
+                &DefaultRuntime::External("antigravity-cli".into()),
                 v1_adapters(),
                 detected_ids(&["codex"])
             ),
@@ -5910,7 +5911,18 @@ mod tests {
             resolve_default_runtime(
                 &DefaultRuntime::External("no-such-cli".into()),
                 v1_adapters(),
-                detected_ids(&["gemini-cli", "codex"])
+                detected_ids(&["antigravity-cli", "codex"])
+            ),
+            None
+        );
+        // The retired gemini-cli id is outside the table the same way: a
+        // persisted default degrades to built-in even with antigravity-cli
+        // detected.
+        assert_eq!(
+            resolve_default_runtime(
+                &DefaultRuntime::External("gemini-cli".into()),
+                v1_adapters(),
+                detected_ids(&["antigravity-cli"])
             ),
             None
         );
@@ -5924,19 +5936,19 @@ mod tests {
         // that exact CLI, and a recorded built-in runtime resumes built-in --
         // the machine-level default never overrides the session's own state.
         let spec = resume_runtime_choice(
-            Some(&LastRuntime::External("gemini-cli".into())),
+            Some(&LastRuntime::External("antigravity-cli".into())),
             None,
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         )
         .expect("a recorded detected runtime continues the session");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
         assert_eq!(
             resume_runtime_choice(
                 Some(&LastRuntime::BuiltIn),
                 Some(spec.clone()),
                 v1_adapters(),
-                detected_ids(&["gemini-cli"]),
+                detected_ids(&["antigravity-cli"]),
             ),
             None,
             "a recorded built-in runtime resumes built-in, default ignored"
@@ -5948,7 +5960,7 @@ mod tests {
         // Old-recipe compatibility (AC5): a pre-#589 recipe carries no
         // `last_runtime`, so the resume keeps the ADR-0098 Decision 2
         // semantics -- the RESOLVED default runtime, whatever it resolved to.
-        let fallback = crate::runtime::acp::adapter::gemini_cli();
+        let fallback = crate::runtime::acp::adapter::antigravity_cli();
         assert_eq!(
             resume_runtime_choice(
                 None,
@@ -5960,7 +5972,12 @@ mod tests {
             "no recorded runtime -> the resolved default lands verbatim"
         );
         assert_eq!(
-            resume_runtime_choice(None, None, v1_adapters(), detected_ids(&["gemini-cli"])),
+            resume_runtime_choice(
+                None,
+                None,
+                v1_adapters(),
+                detected_ids(&["antigravity-cli"])
+            ),
             None,
             "no recorded runtime + built-in default -> built-in"
         );
@@ -5972,7 +5989,7 @@ mod tests {
         // start (the persisted value itself is disk-side, untouched here);
         // re-detection makes the same recorded value resolve external again.
         // Resolution also never substitutes a different detected CLI.
-        let last = LastRuntime::External("gemini-cli".into());
+        let last = LastRuntime::External("antigravity-cli".into());
         assert_eq!(
             resume_runtime_choice(Some(&last), None, v1_adapters(), detected_ids(&[])),
             None,
@@ -5987,10 +6004,10 @@ mod tests {
             Some(&last),
             None,
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         )
         .expect("re-detected runtime resolves external again");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
         // An id outside the v1 table (hand-edited recipe) degrades the same
         // way -- resolution is total, the persisted field stays as written.
         assert_eq!(
@@ -5998,7 +6015,18 @@ mod tests {
                 Some(&LastRuntime::External("no-such-cli".into())),
                 None,
                 v1_adapters(),
-                detected_ids(&["gemini-cli", "codex"])
+                detected_ids(&["antigravity-cli", "codex"])
+            ),
+            None
+        );
+        // The retired gemini-cli id resolves the same way: a persisted recipe
+        // value degrades to built-in without blocking the resume.
+        assert_eq!(
+            resume_runtime_choice(
+                Some(&LastRuntime::External("gemini-cli".into())),
+                None,
+                v1_adapters(),
+                detected_ids(&["antigravity-cli"])
             ),
             None
         );
@@ -6050,7 +6078,7 @@ mod tests {
             )
             .expect("create session");
         let handle = store.get(&id).expect("get handle");
-        let gemini = crate::runtime::acp::adapter::gemini_cli();
+        let antigravity = crate::runtime::acp::adapter::antigravity_cli();
 
         // A stale pre-resume external choice + model -- the batch overwrites
         // both, never merges.
@@ -6066,13 +6094,13 @@ mod tests {
         apply_resumed_postures(
             &handle,
             SessionRuntimeFacts {
-                last_runtime: Some(LastRuntime::External("gemini-cli".into())),
+                last_runtime: Some(LastRuntime::External("antigravity-cli".into())),
                 model: Some("fake-opus".into()),
                 ..Default::default()
             },
             Some(crate::runtime::acp::adapter::codex()),
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         );
         assert_eq!(
             handle
@@ -6080,7 +6108,7 @@ mod tests {
                 .expect("the continuation lands")
                 .id
                 .as_str(),
-            "gemini-cli",
+            "antigravity-cli",
             "the recorded detected runtime overwrites the stale choice"
         );
         assert_eq!(
@@ -6094,7 +6122,7 @@ mod tests {
         apply_resumed_postures(
             &handle,
             SessionRuntimeFacts::default(),
-            Some(gemini.clone()),
+            Some(antigravity.clone()),
             v1_adapters(),
             detected_ids(&[]),
         );
@@ -6104,7 +6132,7 @@ mod tests {
                 .expect("the fallback lands")
                 .id
                 .as_str(),
-            "gemini-cli",
+            "antigravity-cli",
             "a pre-#589 recipe resumes on the resolved default"
         );
 
@@ -6114,10 +6142,10 @@ mod tests {
         apply_resumed_postures(
             &handle,
             SessionRuntimeFacts {
-                last_runtime: Some(LastRuntime::External("gemini-cli".into())),
+                last_runtime: Some(LastRuntime::External("antigravity-cli".into())),
                 ..Default::default()
             },
-            Some(gemini.clone()),
+            Some(antigravity.clone()),
             v1_adapters(),
             detected_ids(&[]),
         );
@@ -6180,7 +6208,7 @@ mod tests {
         // machine): a fresh-install config resolves to built-in regardless of
         // what is installed, and a hand-edited unknown adapter id degrades
         // without the PATH scan ever deciding anything. The
-        // detected-external case is environment-bound (gemini-cli may or may
+        // detected-external case is environment-bound (antigravity-cli may or may
         // not be on the dev box's PATH) and stays covered by the injected
         // seam tests above.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6356,16 +6384,16 @@ mod tests {
         // Decision 2).
         let (_dir, live) = posture_live();
         live.set_last_model_posture(
-            "gemini-cli",
+            "antigravity-cli",
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             },
         )
-        .expect("seed gemini-cli posture");
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        .expect("seed antigravity-cli posture");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         assert_eq!(
-            segment_start_posture(Some(&gemini), &live),
+            segment_start_posture(Some(&antigravity), &live),
             StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -6465,21 +6493,21 @@ mod tests {
         // (the pre-#590 dangling state the re-seed replaces).
         let (_dir, live) = posture_live();
         live.set_last_model_posture(
-            "gemini-cli",
+            "antigravity-cli",
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             },
         )
-        .expect("seed gemini-cli posture");
+        .expect("seed antigravity-cli posture");
         let (_store, handle) = posture_handle();
         handle.set_external_model_config(StampedPosture::unscoped(PosturePair {
             model: Some("claude-opus-4-5".into()),
             thought_level: Some("max".into()),
         }));
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
-        apply_runtime_switch(&handle, Some(gemini.clone()), &live);
-        assert_eq!(handle.runtime_choice(), Some(gemini));
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
+        apply_runtime_switch(&handle, Some(antigravity.clone()), &live);
+        assert_eq!(handle.runtime_choice(), Some(antigravity));
         assert_eq!(
             handle.external_model_config(),
             PosturePair {
@@ -6496,7 +6524,7 @@ mod tests {
         assert_eq!(stored.len(), 1, "the switch adds no backfill entries");
         assert_eq!(
             stored
-                .get("gemini-cli")
+                .get("antigravity-cli")
                 .map(|p| (&p.model, &p.thought_level)),
             Some((&Some("gemini-2.5-pro".into()), &Some("high".into()))),
             "the switch never writes the backfill map"
@@ -6543,14 +6571,14 @@ mod tests {
         // the last selection back.
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
-        apply_runtime_switch(&handle, Some(gemini.clone()), &live);
-        // An explicit selection while on gemini lands on its entry (the
+        apply_runtime_switch(&handle, Some(antigravity.clone()), &live);
+        // An explicit selection while on antigravity lands on its entry (the
         // same helper the set command calls -- the write point stays ONE).
         record_last_model_posture(
             &live,
-            Some(&gemini),
+            Some(&antigravity),
             &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
@@ -6559,7 +6587,7 @@ mod tests {
         // Switch away (codex has no entry -> the slot clears) and back.
         apply_runtime_switch(&handle, Some(codex), &live);
         assert_eq!(handle.external_model_config(), PosturePair::default());
-        apply_runtime_switch(&handle, Some(gemini), &live);
+        apply_runtime_switch(&handle, Some(antigravity), &live);
         assert_eq!(
             handle.external_model_config(),
             PosturePair {
@@ -6586,8 +6614,8 @@ mod tests {
                 thought_level: Some("old-level".into()),
             }));
         }
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
-        apply_runtime_switch(&handle, Some(gemini), &live);
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
+        apply_runtime_switch(&handle, Some(antigravity), &live);
         let s = handle.session_lock().expect("session lock");
         assert_eq!(
             s.runtime_facts().model.as_deref(),
@@ -6606,17 +6634,17 @@ mod tests {
         // The single write point: the post-set pair lands on the runtime
         // adapter's entry and survives a reload (issue #581 AC2).
         let (_dir, live) = posture_live();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         record_last_model_posture(
             &live,
-            Some(&gemini),
+            Some(&antigravity),
             &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             }),
         );
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -6686,10 +6714,10 @@ mod tests {
             crate::provider::keychain::KeychainStore::new(),
             dir.path().join("nonexistent").join("config.json"),
         );
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         record_last_model_posture(
             &live,
-            Some(&gemini),
+            Some(&antigravity),
             &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -6715,9 +6743,9 @@ mod tests {
         // are the observable.
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         handle.set_runtime_and_posture(
-            Some(gemini),
+            Some(antigravity),
             StampedPosture::unscoped(PosturePair {
                 model: Some("old-model".into()),
                 thought_level: Some("low".into()),
@@ -6742,7 +6770,7 @@ mod tests {
         assert_eq!(s.runtime_facts().thought_level.as_deref(), None);
         assert_eq!(
             s.runtime_facts().last_runtime,
-            Some(LastRuntime::External("gemini-cli".into()))
+            Some(LastRuntime::External("antigravity-cli".into()))
         );
         drop(s);
         // The handle slot serves the new pair to the lock-light reads.
@@ -6761,7 +6789,7 @@ mod tests {
         // The backfill entry lands under the READ runtime's namespace
         // (ADR-0100 Decision 3).
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
@@ -6790,7 +6818,7 @@ mod tests {
             }
         );
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: Some("high".into()),
@@ -6862,9 +6890,9 @@ mod tests {
         // external pair restored onto a degraded built-in start) is never
         // in scope.
         let scoped = StampedPosture::scoped(PosturePair::default(), TEST_ENDPOINT);
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         assert!(
-            posture_in_scope(Some(&gemini), &scoped, || None),
+            posture_in_scope(Some(&antigravity), &scoped, || None),
             "an external runtime's pair needs no endpoint"
         );
         assert!(posture_in_scope(None, &scoped, || Some(
@@ -6937,10 +6965,10 @@ mod tests {
         // switch's segment while a matching runtime lets the write land.
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
         handle.set_runtime_and_posture(
-            Some(gemini),
+            Some(antigravity),
             StampedPosture::unscoped(PosturePair {
                 model: Some("old-model".into()),
                 thought_level: None,

@@ -3,7 +3,7 @@
 //! ADR-0081 Decision: every external CLI is a **pure data definition** -- the
 //! engine ([`crate::runtime::acp::engine`]) has zero per-CLI code branches.
 //! Adding a CLI = adding one [`AdapterSpec`] constructor here. The v1 engine
-//! drives every external CLI (gemini-cli, codex, qwen-code, opencode)
+//! drives every external CLI (antigravity-cli, codex, qwen-code, opencode)
 //! through the SAME engine -- per-format dispatch ([`StreamFormat`],
 //! ADR-0094), never per-CLI -- so the AC "the adapter engine has zero per-CLI
 //! code branches" is structural: the engine takes a `&AdapterSpec` and never
@@ -97,7 +97,7 @@ pub struct AdapterId(String);
 impl AdapterId {
     /// Build a new adapter id. `pub` so the slice-9c integration test can mint a
     /// fake-CLI adapter (and issue #1341 mints `user:<uuid>` rows); production
-    /// code still uses the constructors below ([`gemini_cli`], etc.), so a
+    /// code still uses the constructors below ([`antigravity_cli`], etc.), so a
     /// stray id fails review rather than the type system.
     pub fn new(name: impl Into<String>) -> Self {
         Self(name.into())
@@ -194,24 +194,24 @@ fn owned(vs: &[&str]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// The v1 adapters (gemini-cli, codex, qwen-code, opencode, claude-code)
+// The v1 adapters (antigravity-cli, codex, qwen-code, opencode, claude-code)
 // ---------------------------------------------------------------------------
 
-/// The gemini-cli adapter (ADR-0081 v1 validation set, issue #300). The npm
-/// package `@google/gemini-cli` ships a single `gemini` binary; the argv prefix
-/// `["--experimental-acp"]` puts it into ACP stdio mode. gemini-cli names its
-/// flag `--experimental-acp` (ACP support is still experimental upstream).
+/// The antigravity-cli adapter (ADR-0081 v1 validation set, issue #300;
+/// replaces the retired gemini-cli adapter). The `antigravity-cli` binary
+/// exposes ACP via the `["acp"]` SUBCOMMAND: `antigravity-cli acp` starts the
+/// Agent Client Protocol stdio server.
 ///
-/// NOTE: the `--experimental-acp` spelling is pinned by gemini-cli's own CLI
-/// (its `config.js` option table; no alias). Live E2E verifies it against a
-/// real install. If gemini-cli renames or graduates the flag, ONLY this
-/// constant changes -- the engine is untouched (ADR-0081 zero per-CLI code).
-pub fn gemini_cli() -> AdapterSpec {
+/// NOTE: the `acp` subcommand spelling is pinned by antigravity-cli's own CLI
+/// (`antigravity-cli acp --help`). If antigravity-cli renames the subcommand
+/// or adds a flag alias, ONLY this constant changes -- the engine is untouched
+/// (ADR-0081 zero per-CLI code).
+pub fn antigravity_cli() -> AdapterSpec {
     AdapterSpec {
-        id: AdapterId::new("gemini-cli"),
-        display_name: "gemini-cli".into(),
-        binary_names: owned(&["gemini"]),
-        argv: owned(&["--experimental-acp"]),
+        id: AdapterId::new("antigravity-cli"),
+        display_name: "antigravity-cli".into(),
+        binary_names: owned(&["antigravity-cli"]),
+        argv: owned(&["acp"]),
         stream_format: StreamFormat::Acp,
         probe_argv: None,
         model_arg: None,
@@ -247,10 +247,9 @@ pub fn codex() -> AdapterSpec {
 }
 
 /// The qwen-code adapter (issue #343). The npm package ships a single `qwen`
-/// binary; the argv prefix `["--acp"]` puts it into ACP stdio mode. Unlike
-/// gemini-cli's still-experimental `--experimental-acp`, qwen-code has graduated
-/// to the stable `--acp` spelling, so the prefix differs even though the launch
-/// shape is the same `<binary> <flag>` form.
+/// binary; the argv prefix `["--acp"]` puts it into ACP stdio mode. Its launch
+/// shape is `<binary> <flag>` (antigravity-cli and opencode use a subcommand
+/// instead).
 ///
 /// NOTE: the `--acp` spelling is pinned by qwen-code's own CLI; live E2E
 /// verifies it against a real install. If qwen-code renames the flag, ONLY this
@@ -391,7 +390,7 @@ pub fn v1_adapters() -> &'static [AdapterSpec] {
     // drift -- is the backing store.
     static V1_ADAPTERS: LazyLock<Vec<AdapterSpec>> = LazyLock::new(|| {
         vec![
-            gemini_cli(),
+            antigravity_cli(),
             codex(),
             qwen_code(),
             opencode(),
@@ -851,7 +850,7 @@ mod tests {
     /// this test pins WHICH surface each adapter picked.
     #[test]
     fn adapters_declare_per_format_injection_fields() {
-        for spec in [gemini_cli(), qwen_code(), opencode()] {
+        for spec in [antigravity_cli(), qwen_code(), opencode()] {
             assert_eq!(spec.stream_format, StreamFormat::Acp);
             assert!(spec.model_arg.is_none(), "{}", spec.id);
             assert!(spec.effort.is_none(), "{}", spec.id);
@@ -976,16 +975,15 @@ mod tests {
         }
     }
 
-    /// gemini-cli uses the `gemini` binary plus the `["--experimental-acp"]`
-    /// argv prefix (gemini-cli's experimental ACP flag). The engine reads this
-    /// as data.
+    /// antigravity-cli uses the `antigravity-cli` binary plus the `["acp"]`
+    /// subcommand. The engine reads this as data.
     #[test]
-    fn gemini_cli_spec_carries_gemini_binary_and_experimental_acp_flag() {
-        let spec = gemini_cli();
-        assert_eq!(spec.id.as_str(), "gemini-cli");
-        assert_eq!(spec.display_name, "gemini-cli");
-        assert_eq!(spec.binary_names, &["gemini"]);
-        assert_eq!(spec.argv, &["--experimental-acp"]);
+    fn antigravity_cli_spec_carries_binary_and_acp_subcommand() {
+        let spec = antigravity_cli();
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
+        assert_eq!(spec.display_name, "antigravity-cli");
+        assert_eq!(spec.binary_names, &["antigravity-cli"]);
+        assert_eq!(spec.argv, &["acp"]);
         assert_eq!(spec.stream_format, StreamFormat::Acp);
     }
 
@@ -1062,9 +1060,9 @@ mod tests {
         assert!(!spec.argv.iter().any(|a| *a == "--session-id"));
     }
 
-    /// qwen-code uses the `qwen` binary plus the stable `["--acp"]` flag
-    /// (graduated from gemini-cli's experimental `--experimental-acp`). The
-    /// launch shape is the same `<binary> <flag>` form.
+    /// qwen-code uses the `qwen` binary plus the stable `["--acp"]` flag. The
+    /// launch shape is the same `<binary> <flag>` form (unlike antigravity-cli
+    /// and opencode, whose ACP entry is a subcommand).
     #[test]
     fn qwen_code_spec_carries_qwen_binary_and_stable_acp_flag() {
         let spec = qwen_code();
@@ -1094,10 +1092,10 @@ mod tests {
     /// panic on an absent CLI).
     #[test]
     fn detect_adapter_returns_option_regardless_of_install() {
-        let spec = gemini_cli();
-        // `gemini` is not on the CI runner's PATH. A dev box with gemini-cli
-        // installed may resolve to Some; the assertion pins the Option shape,
-        // not the absence, so the test is portable.
+        let spec = antigravity_cli();
+        // `antigravity-cli` is not on the CI runner's PATH. A dev box with
+        // antigravity-cli installed may resolve to Some; the assertion pins
+        // the Option shape, not the absence, so the test is portable.
         let _ = detect_adapter(&spec);
     }
 
@@ -1109,7 +1107,7 @@ mod tests {
     #[test]
     fn an_absolute_path_candidate_resolves_verbatim_or_not_at_all() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut spec = gemini_cli();
+        let mut spec = antigravity_cli();
 
         let exe = dir.path().join("cli");
         std::fs::write(&exe, b"stub").expect("write");
@@ -1136,8 +1134,8 @@ mod tests {
     /// AdapterId round-trips through Display + as_str (provenance + IPC).
     #[test]
     fn adapter_id_displays_as_its_str() {
-        let id = AdapterId::new("gemini-cli");
-        assert_eq!(id.as_str(), "gemini-cli");
-        assert_eq!(id.to_string(), "gemini-cli");
+        let id = AdapterId::new("antigravity-cli");
+        assert_eq!(id.as_str(), "antigravity-cli");
+        assert_eq!(id.to_string(), "antigravity-cli");
     }
 }

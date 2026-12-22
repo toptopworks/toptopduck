@@ -66,9 +66,9 @@ pub struct GatewayOutcome {
 /// leaves them empty by design, slice 9a); termination is ACP-only
 /// (the gateway serves tools, it does not produce a turn termination).
 ///
-/// A real ACP CLI drive (e.g. gemini-cli) re-names MCP tool calls in its
+/// A real ACP CLI drive (e.g. antigravity-cli) re-names MCP tool calls in its
 /// `session/update` notifications (the canonical `mcp__<server>__` form or
-/// gemini-cli's `<server>_<tool>` flattening); the ACP fold layer normalizes
+/// antigravity-cli's `<server>_<tool>` flattening); the ACP fold layer normalizes
 /// those titles to the bare name before they reach this merge (issue #1222),
 /// so the by-name pairing still hits. The slice 9c integration test drives a
 /// fake CLI that replays the observed renamed shapes; real-CLI naming is

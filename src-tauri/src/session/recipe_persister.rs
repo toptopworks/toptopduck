@@ -1175,7 +1175,7 @@ mod tests {
         }];
         let provenance = PersistedTurnProvenance {
             runtime: Some(RuntimeKind::External),
-            adapter_id: Some("gemini-cli".into()),
+            adapter_id: Some("antigravity-cli".into()),
             adapter_display_name: None,
             skills: vec![],
         };

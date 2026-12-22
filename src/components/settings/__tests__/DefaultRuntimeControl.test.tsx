@@ -24,7 +24,7 @@ vi.mock("../../../api", async (importOriginal) => {
 });
 
 const mockAdapters: AdapterEntry[] = [
-  { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/bin/gemini", stream_format: "acp" },
+  { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/bin/antigravity-cli", stream_format: "acp" },
   { id: "codex", display_name: "codex", detected: false, binary_path: null, stream_format: "codex_app_server" },
   { id: "opencode", display_name: "opencode", detected: true, binary_path: "/opt/homebrew/bin/opencode", stream_format: "acp" },
 ];
@@ -76,7 +76,7 @@ describe("DefaultRuntimeControl (issue #571, ADR-0098)", () => {
     expect(screen.getByText("Local CLI")).toBeInTheDocument();
 
     expect(screen.getByRole("option", { name: "Built-in" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "gemini-cli" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "antigravity-cli" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "opencode" })).toBeInTheDocument();
     // The undetected adapter is not selectable.
     expect(screen.queryByRole("option", { name: "codex" })).not.toBeInTheDocument();
@@ -116,8 +116,8 @@ describe("DefaultRuntimeControl (issue #571, ADR-0098)", () => {
     await waitFor(() => expect(combobox).toHaveTextContent("codex (Not installed)"));
 
     openSelect(combobox);
-    chooseOption("gemini-cli");
-    await waitFor(() => expect(combobox).toHaveTextContent("gemini-cli"));
+    chooseOption("antigravity-cli");
+    await waitFor(() => expect(combobox).toHaveTextContent("antigravity-cli"));
 
     openSelect(combobox);
     expect(
@@ -149,14 +149,14 @@ describe("DefaultRuntimeControl (issue #571, ADR-0098)", () => {
     expect(save).toBeDisabled();
 
     openSelect(combobox);
-    chooseOption("gemini-cli");
+    chooseOption("antigravity-cli");
     await waitFor(() => expect(save).toBeEnabled());
 
     fireEvent.click(save);
     await waitFor(() =>
       expect(vi.mocked(setDefaultRuntime)).toHaveBeenCalledWith({
         kind: "external",
-        data: "gemini-cli",
+        data: "antigravity-cli",
       }),
     );
     // The returned config feeds back through onSaved and the draft clears.
@@ -165,9 +165,9 @@ describe("DefaultRuntimeControl (issue #571, ADR-0098)", () => {
   });
 
   it("persists the built_in payload when switching back from an external default", async () => {
-    renderControl({ defaultRuntime: { kind: "external", data: "gemini-cli" } });
+    renderControl({ defaultRuntime: { kind: "external", data: "antigravity-cli" } });
     const combobox = await screen.findByRole("combobox", { name: "Default runtime" });
-    await waitFor(() => expect(combobox).toHaveTextContent("gemini-cli"));
+    await waitFor(() => expect(combobox).toHaveTextContent("antigravity-cli"));
 
     openSelect(combobox);
     chooseOption("Built-in");
@@ -186,14 +186,14 @@ describe("DefaultRuntimeControl (issue #571, ADR-0098)", () => {
     await waitFor(() => expect(combobox).toHaveTextContent("Built-in"));
 
     openSelect(combobox);
-    chooseOption("gemini-cli");
+    chooseOption("antigravity-cli");
     const save = screen.getByRole("button", { name: "Save" });
     fireEvent.click(save);
 
     expect(await screen.findByText("disk full")).toBeInTheDocument();
     // The draft survives the failure (no revert to the persisted value) and
     // Save stays enabled for a retry.
-    expect(combobox).toHaveTextContent("gemini-cli");
+    expect(combobox).toHaveTextContent("antigravity-cli");
     expect(save).toBeEnabled();
   });
 

@@ -51,7 +51,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const mockAdapters: AdapterEntry[] = [
   { id: "qwen-code", display_name: "qwen-code", detected: true, binary_path: "/usr/local/bin/qwen", stream_format: "acp" },
   { id: "codex", display_name: "codex", detected: true, binary_path: "/usr/local/bin/codex", stream_format: "codex_app_server" },
-  { id: "gemini-cli", display_name: "gemini-cli", detected: false, binary_path: null, stream_format: "acp" },
+  { id: "antigravity-cli", display_name: "antigravity-cli", detected: false, binary_path: null, stream_format: "acp" },
 ];
 
 const okCatalog: DiscoveredRuntime = {
@@ -185,10 +185,10 @@ describe("LocalCliTab probe (issue #534/#535, ADR-0096)", () => {
   it("renders the Test button for detected adapters of either format", async () => {
     renderTab();
     // qwen-code (acp) + codex (codex_app_server) each get one button; the
-    // undetected gemini-cli gets none.
+    // undetected antigravity-cli gets none.
     const buttons = await screen.findAllByRole("button", { name: /^Test adapter/ });
     expect(buttons).toHaveLength(2);
-    expect(screen.getByText("gemini-cli")).toBeInTheDocument();
+    expect(screen.getByText("antigravity-cli")).toBeInTheDocument();
   });
 
   // --- In-flight contract --------------------------------------------------
@@ -439,7 +439,7 @@ describe("LocalCliTab probe (issue #534/#535, ADR-0096)", () => {
     renderTab();
 
     // The claude-code row is the third DETECTED adapter -- click its
-    // button (the undetected gemini-cli has none).
+    // button (the undetected antigravity-cli has none).
     const buttons = await screen.findAllByRole("button", { name: /^Test adapter/ });
     fireEvent.click(buttons[2]);
     expect(
@@ -752,7 +752,7 @@ describe("LocalCliTab fold (issue #552)", () => {
     await screen.findAllByRole("button", { name: /^Test adapter/ });
     expect(screen.queryByRole("button", { name: "qwen-code" })).toBeNull();
     expect(screen.queryByRole("button", { name: "codex" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "gemini-cli" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "antigravity-cli" })).toBeNull();
   });
 
   it("renders no chevron while probing, and one after the probe settles", async () => {
@@ -1070,7 +1070,7 @@ describe("LocalCliTab fold (issue #552)", () => {
     expect(screen.queryByText("Test failed")).toBeNull();
     release(acpOk);
 
-    // The undetected gemini-cli row: no badge either (only the pre-existing
+    // The undetected antigravity-cli row: no badge either (only the pre-existing
     // Available / Not installed badges exist).
     await screen.findByText("2 models");
     expect(screen.queryByText("Test failed")).toBeNull();

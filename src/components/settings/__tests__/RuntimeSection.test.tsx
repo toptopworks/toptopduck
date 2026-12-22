@@ -28,7 +28,7 @@ vi.mock("../../../api", async (importOriginal) => {
 });
 
 const mockAdapters: AdapterEntry[] = [
-  { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/bin/gemini", stream_format: "acp" },
+  { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/bin/antigravity-cli", stream_format: "acp" },
   { id: "codex", display_name: "codex", detected: false, binary_path: null, stream_format: "codex_app_server" },
   { id: "qwen-code", display_name: "qwen-code", detected: false, binary_path: null, stream_format: "acp" },
   { id: "opencode", display_name: "opencode", detected: true, binary_path: "/opt/homebrew/bin/opencode", stream_format: "acp" },
@@ -91,7 +91,7 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
     renderSection();
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
     // The adapter list is rendered from the mock data.
-    expect(await screen.findByText("gemini-cli")).toBeInTheDocument();
+    expect(await screen.findByText("antigravity-cli")).toBeInTheDocument();
     expect(screen.getByText("codex")).toBeInTheDocument();
   });
 
@@ -146,12 +146,12 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
     await waitFor(() => expect(combobox).toHaveTextContent("Built-in"));
 
     openSelect(combobox);
-    chooseOption("gemini-cli");
-    await waitFor(() => expect(combobox).toHaveTextContent("gemini-cli"));
+    chooseOption("antigravity-cli");
+    await waitFor(() => expect(combobox).toHaveTextContent("antigravity-cli"));
 
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
     // The control does not remount: the draft survives with Save still armed.
-    expect(combobox).toHaveTextContent("gemini-cli");
+    expect(combobox).toHaveTextContent("antigravity-cli");
     const save = screen.getAllByRole("button", { name: "Save" }).find(
       (b) => !(b as HTMLButtonElement).disabled,
     );
@@ -205,14 +205,14 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
   it("detected adapters show the binary path", async () => {
     renderSection();
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
-    expect(await screen.findByText("/usr/bin/gemini")).toBeInTheDocument();
+    expect(await screen.findByText("/usr/bin/antigravity-cli")).toBeInTheDocument();
     expect(screen.getByText("/opt/homebrew/bin/opencode")).toBeInTheDocument();
   });
 
   it("detected adapters show an Available badge, undetected show Not installed", async () => {
     renderSection();
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
-    await screen.findByText("gemini-cli");
+    await screen.findByText("antigravity-cli");
     expect(screen.getAllByText("Available")).toHaveLength(2);
     expect(screen.getAllByText("Not installed")).toHaveLength(2);
   });
@@ -230,7 +230,7 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
     expect(await screen.findByText("Reading current config…")).toBeInTheDocument();
 
     resolveList(mockAdapters);
-    await waitFor(() => expect(screen.getByText("gemini-cli")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("antigravity-cli")).toBeInTheDocument());
   });
 
   it("surfaces an inline error when the initial adapter list fails to load", async () => {
@@ -259,7 +259,7 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
 
     renderSection();
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
-    await screen.findByText("gemini-cli");
+    await screen.findByText("antigravity-cli");
     // codex is initially undetected.
     expect(screen.getAllByText("Not installed")).toHaveLength(2);
 
@@ -279,7 +279,7 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
 
     renderSection();
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
-    await screen.findByText("gemini-cli");
+    await screen.findByText("antigravity-cli");
 
     const rescanButton = screen.getByRole("button", { name: "Rescan" });
     fireEvent.click(rescanButton);
@@ -299,7 +299,7 @@ describe("RuntimeSection (issue #489, ADR-0091)", () => {
 
     renderSection();
     fireEvent.click(screen.getByRole("tab", { name: "Local CLI" }));
-    await screen.findByText("gemini-cli");
+    await screen.findByText("antigravity-cli");
 
     fireEvent.click(screen.getByRole("button", { name: "Rescan" }));
     expect(await screen.findByText("scan timeout")).toBeInTheDocument();

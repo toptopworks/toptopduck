@@ -240,12 +240,12 @@ describe("useShellSessions", () => {
     });
     await act(async () => {
       await result.current.createSessionWithQuestion("q", [], {
-        runtime: { kind: "external", data: "gemini" },
+        runtime: { kind: "external", data: "antigravity" },
         modelPosture: null,
         authMode: "no_confirmation",
       }, [], []);
     });
-    expect(setSessionRuntime).toHaveBeenCalledWith("s1", { kind: "external", data: "gemini" });
+    expect(setSessionRuntime).toHaveBeenCalledWith("s1", { kind: "external", data: "antigravity" });
     expect(setAuthorizationMode).toHaveBeenCalledWith("s1", "no_confirmation");
     expect(sessionsWhenRuntimeApplied).toBe(0);
     expect(result.current.openSessions).toHaveLength(1);
