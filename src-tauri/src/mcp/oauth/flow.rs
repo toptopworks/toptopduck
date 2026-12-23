@@ -24,11 +24,8 @@ use url::Url;
 
 use crate::mcp::config::McpServerId;
 use crate::mcp::oauth::http::EgressOAuthHttpClient;
-use crate::mcp::oauth::record::{
-    load_record, update_record, KeychainCredentialStore, McpOAuthRecord, SecretStore,
-    StoredOAuthClient,
-};
-use crate::mcp::oauth::sanitize_auth_error;
+use crate::mcp::oauth::record::{SecretStore, StoredOAuthClient};
+use crate::mcp::oauth::{sanitize_auth_error, OAuthBinding};
 
 /// Preferred loopback callback port (ADR-0166 Decision 4).
 pub(crate) const OAUTH_CALLBACK_PORT: u16 = 47821;
@@ -400,41 +397,6 @@ enum Stage {
     Callback,
 }
 
-fn persist_binding(
-    store: &dyn SecretStore,
-    server_id: &McpServerId,
-    server_url: &str,
-    metadata: &rmcp::transport::auth::AuthorizationMetadata,
-    client: StoredOAuthClient,
-) -> Result<(), OAuthFlowError> {
-    let url = server_url.to_string();
-    let metadata = metadata.clone();
-    update_record(store, server_id, move |current| {
-        // A record bound to a different URL belongs to an old grant: reset
-        // it. A matching record keeps its credentials until the new token
-        // exchange replaces them, unless the client registration itself
-        // changed (e.g. the fallback port forced a new DCR client): those
-        // credentials belong to the old client and must not linger.
-        let mut record = match current {
-            Some(record) if record.server_url == url => record,
-            _ => McpOAuthRecord::default(),
-        };
-        let client_changed = record
-            .client
-            .as_ref()
-            .is_some_and(|old| old.client_id != client.client_id);
-        if client_changed {
-            record.credentials = None;
-            record.refresh_rejected = false;
-        }
-        record.server_url = url;
-        record.metadata = Some(metadata);
-        record.client = Some(client);
-        Some(record)
-    })
-    .map_err(OAuthFlowError::Store)
-}
-
 /// Run one explicit sign-in attempt. On success a fresh grant is stored in
 /// `mcp-<id>-oauth` and the caller reconnects.
 pub async fn sign_in(
@@ -451,6 +413,7 @@ pub async fn sign_in(
         .await
         .map_err(|e| OAuthFlowError::Listener(e.to_string()))?;
     let redirect_uri = format!("http://127.0.0.1:{port}{OAUTH_CALLBACK_PATH}");
+    let binding = OAuthBinding::new(store.clone(), server_id.clone(), server_url.to_string());
 
     let http_client = Arc::new(
         EgressOAuthHttpClient::new(&base_url).map_err(|e| map_auth_error(Stage::Discovery, e))?,
@@ -458,15 +421,11 @@ pub async fn sign_in(
     let mut manager = AuthorizationManager::new_with_oauth_http_client(base_url, http_client)
         .await
         .map_err(|e| map_auth_error(Stage::Discovery, e))?;
-    manager.set_credential_store(KeychainCredentialStore::new(
-        store.clone(),
-        server_id.clone(),
-        server_url.to_string(),
-    ));
+    manager.set_credential_store(binding.credential_store());
     manager.set_state_store(InMemoryStateStore::new());
 
     let challenge = fetch_auth_challenge(server_url, headers).await;
-    let cached = load_record(store.as_ref(), server_id).map_err(OAuthFlowError::Store)?;
+    let cached = binding.bound_record().map_err(OAuthFlowError::Store)?;
     let metadata = match manager
         .resolve_metadata_from_challenge(challenge.as_deref())
         .await
@@ -520,17 +479,16 @@ pub async fn sign_in(
         .as_ref()
         .filter(|c| c.client_id == client_id)
         .and_then(|c| c.client_secret.clone());
-    persist_binding(
-        store.as_ref(),
-        server_id,
-        server_url,
-        &metadata,
-        StoredOAuthClient {
-            client_id,
-            client_secret,
-            redirect_uri,
-        },
-    )?;
+    binding
+        .persist_binding(
+            &metadata,
+            StoredOAuthClient {
+                client_id,
+                client_secret,
+                redirect_uri,
+            },
+        )
+        .map_err(OAuthFlowError::Store)?;
 
     let auth_url = session.get_authorization_url().to_string();
     let (listener_task, mut url_rx, verdict_tx) =

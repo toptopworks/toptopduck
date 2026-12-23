@@ -434,7 +434,7 @@ impl CredentialStore for KeychainCredentialStore {
         let record = load_record(self.store.as_ref(), &self.server_id)
             .map_err(AuthError::CredentialStoreError)?;
         Ok(record
-            .filter(|r| r.server_url == self.server_url)
+            .filter(|r| super::binding::is_bound_to(r, &self.server_url))
             .and_then(|r| r.credentials))
     }
 
