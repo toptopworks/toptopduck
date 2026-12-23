@@ -31,7 +31,8 @@ use serde_json::Value;
 
 use crate::cancel::CancelToken;
 use crate::mcp::client::{
-    ClientError, ConnectKill, ConnectRequest, KillSlot, SecretEnv, TransportClient, TransportKill,
+    connect_bounded, with_deadline, ClientError, ConnectKill, ConnectRequest, KillSlot, SecretEnv,
+    TransportClient, TransportKill,
 };
 use crate::mcp::config::{McpServerConfig, McpServerId};
 use crate::mcp::meta_tools;
@@ -336,7 +337,7 @@ impl McpAggregator {
             kill_slot: Some(Arc::clone(&kill_slot)),
             oauth_store: self.oauth_store.clone(),
         };
-        let (client, tools) = match crate::mcp::client::connect_bounded(config, request, timeout) {
+        let (client, tools) = match connect_bounded(config, request, timeout) {
             Ok(pair) => pair,
             Err(e) => {
                 log::warn!(
@@ -691,11 +692,8 @@ impl McpAggregator {
         // approval gate's human-unbounded park), so this seam bridges once
         // at the boundary instead of per wire operation.
         let call = client.call(&tool, &arguments);
-        let outcome = crate::mcp::client::block_on(crate::mcp::client::with_deadline(
-            timeout,
-            move || kill.kill(),
-            call,
-        ));
+        let outcome =
+            crate::mcp::client::block_on(with_deadline(timeout, move || kill.kill(), call));
         match outcome {
             Some(result) => {
                 server.client = Some(client);

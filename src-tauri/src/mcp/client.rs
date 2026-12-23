@@ -678,12 +678,14 @@ pub(crate) fn connect_bounded(
 /// inherits the stdout pipe) can outlive the kill, and waiting for such a call forever
 /// would re-wedge the turn. So after the kill the face waits
 /// [`KILL_JOIN_GRACE`] for the same future to complete and then DROPS it:
-/// a dropped future releases its borrow, the caller still owns the client,
-/// and its `Drop` (the rmcp lifecycle cancellation / stdio tree kill) re-kills
-/// idempotently -- the retired worker-thread design instead leaked a parked
-/// thread + transport, a shape the async face cannot reproduce. A result
-/// that lands inside the grace is discarded -- an in-flight response is
-/// invalidated by the kill (deadline-abort convention, see `route`). A
+/// a dropped future releases its borrow -- on the call face the caller
+/// keeps its client, on the connect face the client dies with the future --
+/// and the transport's `Drop` (the rmcp lifecycle cancellation / stdio tree
+/// kill) re-kills idempotently -- the retired worker-thread design instead
+/// leaked a parked thread + transport, a shape the async face cannot
+/// reproduce. A result that lands inside the grace is discarded -- an
+/// in-flight response is invalidated by the kill (deadline-abort
+/// convention, see the aggregator's `route`). A
 /// panic inside the call propagates inline to the bridging thread (the
 /// retired design caught it on a worker and resumed it here; one thread
 /// fewer, the same propagation semantics).
@@ -723,7 +725,7 @@ async fn with_deadline_in<T>(
                     log::warn!(
                         target: "toptopduck::mcp",
                         "deadline kill failed to unwind the MCP call within \
-                         {KILL_JOIN_GRACE:?}; dropping the call and its transport \
+                         {grace:?}; dropping the call and its transport \
                          (a server shape defeated the kill)"
                     );
                     None

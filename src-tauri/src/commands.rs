@@ -2406,7 +2406,6 @@ const PROBE_DEFAULT_TIMEOUT_MS: u32 = 30_000;
 fn probe_result_from_outcome(
     outcome: Result<Vec<serde_json::Value>, crate::mcp::client::ClientError>,
     server_id: &str,
-    deadline_ms: u32,
 ) -> McpProbeResult {
     match outcome {
         Ok(tools) => McpProbeResult {
@@ -2415,15 +2414,15 @@ fn probe_result_from_outcome(
             error: None,
             auth_status: None,
         },
-        Err(crate::mcp::client::ClientError::Timeout { .. }) => {
+        Err(crate::mcp::client::ClientError::Timeout { timeout_ms, .. }) => {
             log::warn!(
                 target: "toptopduck::mcp",
-                "probe for server {server_id} timed out after {deadline_ms} ms"
+                "probe for server {server_id} timed out after {timeout_ms} ms"
             );
             McpProbeResult {
                 connected: false,
                 tools: Vec::new(),
-                error: Some(format!("probe timed out after {deadline_ms} ms")),
+                error: Some(format!("probe timed out after {timeout_ms} ms")),
                 auth_status: None,
             }
         }
@@ -2497,7 +2496,7 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
     .await
     .map_err(|e| crate::mcp::client::ClientError::Transport(e.to_string()))
     .and_then(|result| result);
-    let mut result = probe_result_from_outcome(outcome, &server_id, deadline_ms);
+    let mut result = probe_result_from_outcome(outcome, &server_id);
     if result.auth_status.is_none() {
         result.auth_status = if result.connected {
             match crate::mcp::oauth::McpAuthMode::of(&server) {
@@ -7628,7 +7627,7 @@ mod tests {
     #[test]
     fn probe_outcome_success_maps_to_connected_with_tools() {
         let tools = vec![serde_json::json!({"name": "echo", "description": "d"})];
-        let result = probe_result_from_outcome(Ok(tools), "srv", 30_000);
+        let result = probe_result_from_outcome(Ok(tools), "srv");
         assert!(result.connected);
         assert!(result.error.is_none());
         assert_eq!(result.tools.len(), 1);
@@ -7641,7 +7640,6 @@ mod tests {
                 "handshake failed".to_string(),
             )),
             "srv",
-            30_000,
         );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
@@ -7660,7 +7658,6 @@ mod tests {
                 timeout_ms: 5000,
             }),
             "srv",
-            5000,
         );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
@@ -7678,7 +7675,6 @@ mod tests {
                 status: crate::mcp::oauth::McpAuthStatus::Expired,
             }),
             "srv",
-            30_000,
         );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
