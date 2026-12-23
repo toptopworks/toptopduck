@@ -57,10 +57,16 @@ use crate::mcp::oauth::{self, AuthFailure, SecretStore};
 const TOOLS_LIST_PAGE_CAP: usize = 32;
 const TOOLS_LIST_TOOL_CAP: usize = 2048;
 
-/// Bound on the probe's post-kill settle wait (#1456 review): a healthy kill
-/// settles well under a second; a child that somehow survives both kill legs
-/// must not park the probe command forever.
-pub(crate) const PROBE_REAP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the deadline side waits after the kill for the call to unwind
+/// before dropping it (issue #889 review). The kill unwinds a
+/// stdio child and an rmcp session immediately (the lifecycle cancellation
+/// closes the transport) -- but shapes the kill cannot reach (a wrapper stdio shim
+/// whose grandchild inherits the stdout pipe) would otherwise park the call
+/// forever, and waiting for it would re-wedge the turn on the join, the
+/// exact state this deadline exists to close. Dropping the call (and with
+/// it, at the caller's frame, the transport whose `Drop` re-kills
+/// idempotently) trades one transport for a bounded turn.
+const KILL_JOIN_GRACE: Duration = Duration::from_secs(5);
 
 /// The transport-side tokio runtime (ADR-0139, #1455): hosts the rmcp worker
 /// tasks and the stdio children, and the one-shot [`block_on`] drives the
@@ -75,8 +81,8 @@ pub fn block_on<T>(fut: impl Future<Output = T>) -> T {
 }
 
 /// Spawn a detached task on the bridge runtime (the gateway's keep-alive
-/// companion, the probe's transport cycle). Callable from plain threads,
-/// unlike the async-context-only `tokio::spawn`.
+/// companion and the sign-in flow's transport cycle). Callable from plain
+/// threads, unlike the async-context-only `tokio::spawn`.
 pub fn spawn_transport_task<F>(fut: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
@@ -631,6 +637,102 @@ pub async fn connect_transport(
     }
 }
 
+/// Connect + negotiate the lifecycle + list tools under one deadline, with the
+/// deadline -> kill -> grace-reap protocol shared by the turn gateway and the
+/// settings probe (issue #889 / #892 / #1878).
+///
+/// Synchronous: drives the async connect on the transport runtime through
+/// [`block_on`], so an async caller (the probe) wraps it in `spawn_blocking`.
+/// `request.kill_slot` being `Some` reuses the caller's pre-registered slot
+/// (the aggregator's cancel-teardown watcher expires it mid-handshake);
+/// `None` mints a private slot. Expiry is normalized to
+/// [`ClientError::Timeout`] for the connect phase.
+pub(crate) fn connect_bounded(
+    config: &McpServerConfig,
+    mut request: ConnectRequest,
+    timeout: Duration,
+) -> Result<(TransportClient, Vec<Value>), ClientError> {
+    let kill_slot = request.kill_slot.clone().unwrap_or_default();
+    request.kill_slot = Some(Arc::clone(&kill_slot));
+    let outcome = block_on(with_deadline(timeout, move || kill_slot.expire(), async {
+        let mut client = connect_transport(config, &request).await?;
+        let tools = client.list_tools(&config.display_name).await?;
+        Ok::<(TransportClient, Vec<Value>), ClientError>((client, tools))
+    }));
+    match outcome {
+        Some(result) => result,
+        None => Err(ClientError::Timeout {
+            server: config.display_name.clone(),
+            call: "connect (initialize/tools/list)".into(),
+            timeout_ms: timeout.as_millis() as u64,
+        }),
+    }
+}
+
+/// Race `fut` against `timeout` and enforce the per-call deadline natively
+/// (issue #889; async since #1457, ADR-0139). The transports are async reads
+/// with no per-call deadline of their own; this wrapper races the call
+/// against `tokio::time::timeout`. On expiry `kill` terminates the
+/// transport, which USUALLY makes the parked read complete -- but a
+/// kill-resistant server shape (a wrapper stdio shim whose grandchild
+/// inherits the stdout pipe) can outlive the kill, and waiting for such a call forever
+/// would re-wedge the turn. So after the kill the face waits
+/// [`KILL_JOIN_GRACE`] for the same future to complete and then DROPS it:
+/// a dropped future releases its borrow, the caller still owns the client,
+/// and its `Drop` (the rmcp lifecycle cancellation / stdio tree kill) re-kills
+/// idempotently -- the retired worker-thread design instead leaked a parked
+/// thread + transport, a shape the async face cannot reproduce. A result
+/// that lands inside the grace is discarded -- an in-flight response is
+/// invalidated by the kill (deadline-abort convention, see `route`). A
+/// panic inside the call propagates inline to the bridging thread (the
+/// retired design caught it on a worker and resumed it here; one thread
+/// fewer, the same propagation semantics).
+pub(crate) async fn with_deadline<T>(
+    timeout: Duration,
+    kill: impl FnOnce(),
+    fut: impl Future<Output = T>,
+) -> Option<T> {
+    with_deadline_in(timeout, KILL_JOIN_GRACE, kill, fut).await
+}
+
+/// The test seam under [`with_deadline`] (#1457 review): the grace bound
+/// is injectable so the unwind stage's own semantics -- the bound exists,
+/// an in-grace result is discarded, a kill-resistant call drops at the
+/// bound -- can be pinned without sleeping the production 5 s.
+async fn with_deadline_in<T>(
+    timeout: Duration,
+    grace: Duration,
+    kill: impl FnOnce(),
+    fut: impl Future<Output = T>,
+) -> Option<T> {
+    // `pin!` + `as_mut` so the budget-stage timeout consumes only a
+    // reborrow: on expiry the future itself survives (Pin's drop does not
+    // drop the pointee) and the grace stage re-awaits the SAME call.
+    let mut fut = std::pin::pin!(fut);
+    match tokio::time::timeout(timeout, fut.as_mut()).await {
+        Ok(value) => Some(value),
+        Err(_expired) => {
+            kill();
+            // Bounded unwind wait: a kill that lands completes the call well
+            // inside the grace (the lifecycle cancellation closes the
+            // transport and unblocks the read); one that cannot land leaves
+            // it parked, and dropping it beats re-wedging the turn.
+            match tokio::time::timeout(grace, fut).await {
+                Ok(_) => None,
+                Err(_) => {
+                    log::warn!(
+                        target: "toptopduck::mcp",
+                        "deadline kill failed to unwind the MCP call within \
+                         {KILL_JOIN_GRACE:?}; dropping the call and its transport \
+                         (a server shape defeated the kill)"
+                    );
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// Merge a transport's configured non-secret headers with its keychain
 /// resolved secret values (issue #901).
 fn merged_headers(
@@ -856,4 +958,95 @@ pub enum ClientError {
         pages: usize,
         tools: usize,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- with_deadline grace stage (#1457 review) ------------------------------
+
+    /// A kill that lands on nothing (the kill-resistant wrapper shape)
+    /// must still end the call: the grace bound drops it, not never. The
+    /// drive sits on a worker behind a bounded receive -- under a
+    /// deleted-grace mutation the failure shape is a park, which must
+    /// land as a red at the bound, not a hung suite.
+    #[test]
+    fn with_deadline_drops_a_kill_resistant_call_at_the_grace_bound() {
+        let (tx, rx) = std::sync::mpsc::channel::<Option<()>>();
+        let start = std::time::Instant::now();
+        std::thread::spawn(move || {
+            let outcome = block_on(with_deadline_in(
+                Duration::from_millis(20),
+                Duration::from_millis(80),
+                || {},
+                std::future::pending::<()>(),
+            ));
+            let _ = tx.send(outcome);
+        });
+        let outcome = rx.recv_timeout(Duration::from_secs(2)).expect(
+            "the grace bound dropped the parked call (a park past 2s is the grace stage gone)",
+        );
+        assert!(outcome.is_none(), "the grace bound drops the parked call");
+        assert!(
+            start.elapsed() >= Duration::from_millis(80),
+            "the drop waited out the grace, not an instant return"
+        );
+    }
+
+    /// A call the kill releases but which completes inside the grace is
+    /// discarded -- an in-flight response is invalidated by the kill (the
+    /// deadline-abort convention `route` records).
+    #[test]
+    fn with_deadline_discards_a_call_that_lands_inside_the_grace() {
+        let released = std::sync::Arc::new(tokio::sync::Notify::new());
+        let released_for_kill = std::sync::Arc::clone(&released);
+        let outcome = block_on(with_deadline_in(
+            Duration::from_millis(20),
+            Duration::from_secs(2),
+            move || released_for_kill.notify_one(),
+            async move {
+                released.notified().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                "landed"
+            },
+        ));
+        assert!(
+            outcome.is_none(),
+            "an in-grace result is discarded, not returned"
+        );
+    }
+
+    /// A call that lands inside the budget passes through untouched -- the
+    /// kill must not even fire.
+    #[test]
+    fn with_deadline_returns_a_call_that_lands_inside_the_budget() {
+        let outcome = block_on(with_deadline_in(
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            || panic!("the kill must not fire inside the budget"),
+            async { "landed" },
+        ));
+        assert_eq!(outcome, Some("landed"));
+    }
+
+    /// A panicking call propagates inline through the bridge (the retired
+    /// worker caught and resumed it; the async face must keep the same
+    /// propagation).
+    #[test]
+    fn with_deadline_propagates_a_call_panic_inline() {
+        let result = std::panic::catch_unwind(|| {
+            block_on(with_deadline_in(
+                Duration::from_secs(5),
+                Duration::from_millis(50),
+                || {},
+                async { panic!("the server call panicked") },
+            ))
+        });
+        let payload = result.expect_err("the panic crosses the block_on boundary");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the server call panicked"),
+        );
+    }
 }
