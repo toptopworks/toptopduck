@@ -2451,14 +2451,15 @@ fn probe_result_from_outcome(
 }
 
 fn probe_stored_status(
-    store: &dyn crate::mcp::oauth::SecretStore,
+    store: std::sync::Arc<dyn crate::mcp::oauth::SecretStore>,
     server: &McpServerConfig,
 ) -> Option<crate::mcp::oauth::McpAuthStatus> {
     let url = match crate::mcp::oauth::McpAuthMode::of(server) {
         crate::mcp::oauth::McpAuthMode::Oauth(url) => url,
         _ => return None,
     };
-    match crate::mcp::oauth::stored_status(store, &server.id, url) {
+    let binding = crate::mcp::oauth::OAuthBinding::new(store, server.id.clone(), url.to_string());
+    match binding.status() {
         Ok(status) => status,
         Err(e) => {
             log::warn!(
@@ -2522,19 +2523,18 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
     if result.auth_status.is_none() {
         result.auth_status = if result.connected {
             match crate::mcp::oauth::McpAuthMode::of(&server) {
-                crate::mcp::oauth::McpAuthMode::Oauth(url) => {
-                    crate::mcp::oauth::success_auth_status(
-                        live.oauth_store().as_ref(),
-                        &server.id,
-                        url,
-                    )
-                    .ok()
-                    .flatten()
-                }
+                crate::mcp::oauth::McpAuthMode::Oauth(url) => crate::mcp::oauth::OAuthBinding::new(
+                    live.oauth_store(),
+                    server.id.clone(),
+                    url.to_string(),
+                )
+                .success_status()
+                .ok()
+                .flatten(),
                 _ => None,
             }
         } else {
-            probe_stored_status(live.oauth_store().as_ref(), &server)
+            probe_stored_status(live.oauth_store(), &server)
         };
     }
     result
@@ -2642,7 +2642,9 @@ pub async fn mcp_oauth_sign_in(
             }
     });
     if !still_candidate {
-        crate::mcp::oauth::clear_account(live.oauth_store().as_ref(), &id)
+        // Account-level transfer: the whole record goes regardless of URL.
+        crate::mcp::oauth::OAuthBinding::account(live.oauth_store(), id.clone())
+            .clear()
             .map_err(StoreCommandError::KeychainFailure)?;
         return Err(StoreCommandError::McpOAuthFailed(
             "the server configuration changed during sign-in; the OAuth grant was not kept"
@@ -2668,8 +2670,12 @@ pub fn mcp_oauth_sign_out(
     live: State<'_, LiveProviderConfig>,
     id: McpServerId,
 ) -> Result<crate::mcp::oauth::McpAuthStatus, StoreCommandError> {
-    let store = live.oauth_store();
-    crate::mcp::oauth::sign_out(store.as_ref(), &id).map_err(StoreCommandError::KeychainFailure)?;
+    // Account-level transfer: sign-out ignores the URL binding, so no server
+    // lookup is needed to clear the stored credentials.
+    let binding = crate::mcp::oauth::OAuthBinding::account(live.oauth_store(), id);
+    binding
+        .sign_out()
+        .map_err(StoreCommandError::KeychainFailure)?;
     Ok(crate::mcp::oauth::McpAuthStatus::Unauthorized)
 }
 
@@ -2689,11 +2695,14 @@ pub fn list_mcp_oauth_statuses(
     let mut statuses = std::collections::BTreeMap::new();
     for server in servers {
         let status = match crate::mcp::oauth::McpAuthMode::of(&server) {
-            crate::mcp::oauth::McpAuthMode::Oauth(url) => {
-                crate::mcp::oauth::stored_status(store.as_ref(), &server.id, url)
-                    .map_err(StoreCommandError::KeychainFailure)?
-                    .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired)
-            }
+            crate::mcp::oauth::McpAuthMode::Oauth(url) => crate::mcp::oauth::OAuthBinding::new(
+                store.clone(),
+                server.id.clone(),
+                url.to_string(),
+            )
+            .status()
+            .map_err(StoreCommandError::KeychainFailure)?
+            .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired),
             _ => crate::mcp::oauth::McpAuthStatus::NotRequired,
         };
         statuses.insert(server.id.as_str().to_string(), status);

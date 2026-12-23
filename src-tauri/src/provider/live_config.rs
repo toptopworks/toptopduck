@@ -299,7 +299,16 @@ impl LiveProviderConfig {
         {
             return Ok(());
         }
-        let has_grant = crate::mcp::oauth::has_stored_grant(self.oauth_store.as_ref(), &server.id)
+        let crate::mcp::config::McpTransport::Http { url, .. } = &server.transport else {
+            return Ok(());
+        };
+        let binding = crate::mcp::oauth::OAuthBinding::new(
+            self.oauth_store.clone(),
+            server.id.clone(),
+            url.clone(),
+        );
+        let has_grant = binding
+            .has_grant()
             .map_err(McpStoreWriteError::Validation)?;
         if has_grant {
             return Err(McpStoreWriteError::Validation(format!(
@@ -328,12 +337,16 @@ impl LiveProviderConfig {
             return;
         }
         let result = match new_url {
-            Some(url) => crate::mcp::oauth::invalidate_for_url_change(
-                self.oauth_store.as_ref(),
-                &next.id,
-                url,
-            ),
-            None => crate::mcp::oauth::clear_account(self.oauth_store.as_ref(), &next.id),
+            Some(url) => crate::mcp::oauth::OAuthBinding::new(
+                self.oauth_store.clone(),
+                next.id.clone(),
+                url.to_string(),
+            )
+            .invalidate_url(),
+            None => {
+                crate::mcp::oauth::OAuthBinding::account(self.oauth_store.clone(), next.id.clone())
+                    .clear()
+            }
         };
         if let Err(e) = result {
             log::warn!(
@@ -346,7 +359,10 @@ impl LiveProviderConfig {
 
     fn clear_mcp_oauth_accounts(&self, ids: &[McpServerId]) {
         for id in ids {
-            if let Err(e) = crate::mcp::oauth::clear_account(self.oauth_store.as_ref(), id) {
+            // Account-level clear: the URL binding is irrelevant.
+            let binding =
+                crate::mcp::oauth::OAuthBinding::account(self.oauth_store.clone(), id.clone());
+            if let Err(e) = binding.clear() {
                 log::warn!(
                     target: "toptopduck::mcp",
                     "MCP server {} OAuth account cleanup on delete failed: {e}",

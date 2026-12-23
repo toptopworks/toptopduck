@@ -753,6 +753,10 @@ fn credential_tokens(record: &oauth::McpOAuthRecord) -> (String, String) {
     )
 }
 
+fn binding(store: Arc<dyn SecretStore>, id: &McpServerId, url: &str) -> oauth::OAuthBinding {
+    oauth::OAuthBinding::new(store, id.clone(), url.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -787,7 +791,9 @@ fn sign_in_flow_persists_record_and_connects_with_tools_and_call() {
     assert!(client.redirect_uri.starts_with("http://127.0.0.1:"));
     assert!(client.redirect_uri.ends_with("/oauth/callback"));
     assert_eq!(
-        oauth::stored_status(store.as_ref(), &id, server.resource_url()).unwrap(),
+        binding(store.clone(), &id, server.resource_url())
+            .status()
+            .unwrap(),
         Some(McpAuthStatus::Authorized)
     );
 
@@ -938,7 +944,9 @@ fn expired_or_rejected_token_refreshes_with_rotation_and_persists_new_grant() {
     let record = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
     assert!(record.refresh_rejected);
     assert_eq!(
-        oauth::stored_status(store.as_ref(), &id, server.resource_url()).unwrap(),
+        binding(store.clone(), &id, server.resource_url())
+            .status()
+            .unwrap(),
         Some(McpAuthStatus::Rejected)
     );
 }
@@ -963,13 +971,17 @@ fn sign_out_keeps_client_registration_and_next_sign_in_reuses_it() {
     let first_record = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
     let first_client = first_record.client.clone().unwrap();
 
-    oauth::sign_out(store.as_ref(), &id).expect("sign out");
+    binding(store.clone(), &id, server.resource_url())
+        .sign_out()
+        .expect("sign out");
     let after_sign_out = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
     assert!(after_sign_out.credentials.is_none());
     assert_eq!(after_sign_out.client, Some(first_client.clone()));
     assert!(after_sign_out.metadata.is_some());
     assert_eq!(
-        oauth::stored_status(store.as_ref(), &id, server.resource_url()).unwrap(),
+        binding(store.clone(), &id, server.resource_url())
+            .status()
+            .unwrap(),
         Some(McpAuthStatus::Unauthorized)
     );
 
@@ -995,6 +1007,33 @@ fn sign_out_keeps_client_registration_and_next_sign_in_reuses_it() {
         first_client.client_id
     );
     assert!(second_record.credentials.is_some());
+
+    // A record re-bound to a stale URL is not a cache for this URL: the next
+    // sign-in skips its client registration and metadata and registers fresh.
+    let mut stale_bound = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
+    stale_bound.server_url = "https://stale.example.test/mcp".into();
+    oauth::write_record(store.as_ref(), &id, &stale_bound).unwrap();
+    let (browser_three, _, _) = TestBrowser::new(&server, BrowserMode::Normal);
+    drive(oauth::sign_in(
+        store.clone(),
+        &id,
+        server.resource_url(),
+        &BTreeMap::new(),
+        sign_in_options(browser_three, port, Duration::from_secs(10)),
+    ))
+    .expect("third sign-in over a stale-bound record");
+    assert_eq!(
+        server.registrations().len(),
+        2,
+        "a stale-bound record forces a fresh dynamic registration"
+    );
+    let third_record = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
+    assert_ne!(
+        third_record.client.as_ref().unwrap().client_id,
+        first_client.client_id
+    );
+    assert_eq!(third_record.server_url, server.resource_url());
+    assert!(third_record.credentials.is_some());
 }
 
 #[test]
@@ -1182,7 +1221,9 @@ fn aggregator_marks_authorization_required_without_blocking_and_connects_after_s
         "typed auth-required hint, got: {error}"
     );
     assert_eq!(
-        oauth::stored_status(store.as_ref(), &config.id, server.resource_url()).unwrap(),
+        binding(store.clone(), &config.id, server.resource_url())
+            .status()
+            .unwrap(),
         Some(McpAuthStatus::Unauthorized)
     );
 
@@ -1270,7 +1311,8 @@ fn save_validation_rejects_static_authorization_with_grant_and_lifecycle_cleans_
     )
     .unwrap();
 
-    // A static Authorization header cannot coexist with a stored OAuth grant.
+    // A static Authorization header on the same URL cannot coexist with the
+    // stored OAuth grant.
     let mut with_static_auth = make(old_url);
     with_static_auth.keychain_header_keys = vec!["Authorization".into()];
     let err = live
@@ -1281,16 +1323,23 @@ fn save_validation_rejects_static_authorization_with_grant_and_lifecycle_cleans_
         "refusal names mutual exclusion, got: {err}"
     );
 
-    // Changing the URL invalidates the old grant and marks needs-auth.
-    live.upsert_mcp_server(make(new_url))
-        .expect("url change upsert");
+    // A record bound to another URL is not a valid grant for the new URL:
+    // changing the URL while adding a static Authorization header saves, and
+    // the URL-change transition then resets the old record to a needs-auth
+    // marker.
+    assert!(binding(store.clone(), &id, old_url).has_grant().unwrap());
+    assert!(!binding(store.clone(), &id, new_url).has_grant().unwrap());
+    let mut moved_with_static_auth = make(new_url);
+    moved_with_static_auth.keychain_header_keys = vec!["Authorization".into()];
+    live.upsert_mcp_server(moved_with_static_auth)
+        .expect("URL change + static Authorization must not be blocked by the old grant");
     let record = oauth::load_record(store.as_ref(), &id)
         .unwrap()
         .expect("record kept as needs-auth marker");
     assert!(record.credentials.is_none());
     assert_eq!(record.server_url, new_url);
     assert_eq!(
-        oauth::stored_status(store.as_ref(), &id, new_url).unwrap(),
+        binding(store.clone(), &id, new_url).status().unwrap(),
         Some(McpAuthStatus::Unauthorized)
     );
 

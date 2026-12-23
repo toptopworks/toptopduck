@@ -48,7 +48,7 @@ use rmcp::ClientLifecycleMode;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
+use crate::mcp::config::{McpServerConfig, McpTransport};
 use crate::mcp::oauth::{self, AuthFailure, SecretStore};
 
 /// The `tools/list` pagination guardrails (issue #900): at most
@@ -155,16 +155,6 @@ impl ConnectKill {
 /// The shared handle form passed into a `_with_kill` connect.
 pub type KillSlot = Arc<ConnectKill>;
 
-/// The OAuth context for one Streamable HTTP connect: the secret store that
-/// holds the server's record (`mcp-<id>-oauth`), the server id and its bound
-/// URL. Built only when the server carries no static `Authorization` header.
-#[derive(Clone)]
-pub(crate) struct OAuthConnectContext {
-    pub(crate) store: Arc<dyn SecretStore>,
-    pub(crate) server_id: McpServerId,
-    pub(crate) server_url: String,
-}
-
 /// An unfilled [`KillSlot`] -- the no-kill default for the plain `connect`
 /// entry (tests and callers that do not need deadline cancellation).
 fn empty_kill_slot() -> KillSlot {
@@ -215,7 +205,7 @@ struct LiveClient {
     service: RunningService<RoleClient, ClientConfig>,
     token: CancellationToken,
     is_http: bool,
-    oauth_ctx: Option<OAuthConnectContext>,
+    oauth_ctx: Option<oauth::OAuthBinding>,
 }
 
 impl LiveClient {
@@ -421,19 +411,15 @@ fn http_transport(
 /// 401 by refreshing once before surfacing the challenge. The transport
 /// itself adds no static `Authorization` header (mutual exclusion).
 async fn http_transport_oauth(
-    url: &str,
     headers: &BTreeMap<String, String>,
-    ctx: &OAuthConnectContext,
+    binding: &oauth::OAuthBinding,
 ) -> Result<StreamableHttpClientTransport<AuthClient<reqwest::Client>>, ClientError> {
+    let url = binding.server_url();
     let client = crate::egress::async_client()
         .map_err(|e| ClientError::Http(format!("egress client construction failed: {e}")))?;
-    let manager = oauth::build_authorization_manager(
-        ctx.store.clone(),
-        ctx.server_id.clone(),
-        url.to_string(),
-    )
-    .await
-    .map_err(|e| ClientError::OAuth(oauth::sanitize_auth_error(&e)))?;
+    let manager = oauth::build_authorization_manager(binding)
+        .await
+        .map_err(|e| ClientError::OAuth(oauth::sanitize_auth_error(&e)))?;
     let config =
         StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom_headers(headers)?);
     Ok(StreamableHttpClientTransport::with_client(
@@ -449,7 +435,7 @@ async fn serve_live<T, E, A>(
     transport: T,
     is_http: bool,
     kill_slot: &KillSlot,
-    oauth_ctx: Option<&OAuthConnectContext>,
+    oauth_ctx: Option<&oauth::OAuthBinding>,
 ) -> Result<LiveClient, ClientError>
 where
     T: IntoTransport<RoleClient, E, A>,
@@ -556,11 +542,11 @@ impl HttpClient {
         url: &str,
         headers: &BTreeMap<String, String>,
         kill_slot: &KillSlot,
-        oauth_ctx: Option<&OAuthConnectContext>,
+        oauth_ctx: Option<&oauth::OAuthBinding>,
     ) -> Result<Self, ClientError> {
         let inner = match oauth_ctx {
             Some(ctx) => {
-                let transport = http_transport_oauth(url, headers, ctx).await?;
+                let transport = http_transport_oauth(headers, ctx).await?;
                 serve_live(transport, true, kill_slot, Some(ctx)).await?
             }
             None => {
@@ -764,11 +750,11 @@ pub(crate) async fn connect_transport_with_kill_and_oauth(
             // the same rule), never silently flipping to OAuth.
             let oauth_ctx = match oauth_store {
                 Some(store) => match oauth::McpAuthMode::of(config) {
-                    oauth::McpAuthMode::Oauth(_) => Some(OAuthConnectContext {
+                    oauth::McpAuthMode::Oauth(url) => Some(oauth::OAuthBinding::new(
                         store,
-                        server_id: config.id.clone(),
-                        server_url: url.clone(),
-                    }),
+                        config.id.clone(),
+                        url.to_string(),
+                    )),
                     oauth::McpAuthMode::Static | oauth::McpAuthMode::NotApplicable => None,
                 },
                 None => None,
@@ -878,18 +864,12 @@ fn init_error_auth_error(e: &ClientInitializeError) -> Option<&AuthError> {
 /// Turn an OAuth verdict into the typed [`ClientError`] when the connect had
 /// an OAuth context. `None` leaves the existing static-transport mapping.
 fn oauth_failure(
-    oauth_ctx: Option<&OAuthConnectContext>,
+    oauth_ctx: Option<&oauth::OAuthBinding>,
     challenge: Option<&str>,
     auth_error: Option<&AuthError>,
 ) -> Option<ClientError> {
-    let ctx = oauth_ctx?;
-    match oauth::classify_auth_failure(
-        ctx.store.as_ref(),
-        &ctx.server_id,
-        &ctx.server_url,
-        challenge,
-        auth_error,
-    ) {
+    let binding = oauth_ctx?;
+    match oauth::classify_auth_failure(binding, challenge, auth_error) {
         Some(AuthFailure::Required(status)) => Some(ClientError::AuthorizationRequired { status }),
         Some(AuthFailure::Other(message)) => Some(ClientError::OAuth(message)),
         None => None,
@@ -900,7 +880,7 @@ fn oauth_failure(
 fn map_service_error(
     e: ServiceError,
     is_http: bool,
-    oauth_ctx: Option<&OAuthConnectContext>,
+    oauth_ctx: Option<&oauth::OAuthBinding>,
 ) -> ClientError {
     if oauth_ctx.is_some() {
         let challenge = e.auth_challenge();
@@ -924,7 +904,7 @@ fn map_service_error(
 fn map_init_error(
     e: ClientInitializeError,
     is_http: bool,
-    oauth_ctx: Option<&OAuthConnectContext>,
+    oauth_ctx: Option<&oauth::OAuthBinding>,
 ) -> ClientError {
     if oauth_ctx.is_some() {
         let challenge = e.auth_challenge();
