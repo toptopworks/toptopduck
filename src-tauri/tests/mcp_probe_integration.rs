@@ -22,7 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use toptopduck_lib::mcp::client::{
-    block_on, connect_transport_with_kill, spawn_transport_task, ClientError, ConnectKill, KillSlot,
+    block_on, connect_transport, spawn_transport_task, ClientError, ConnectKill, ConnectRequest,
+    KillSlot,
 };
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::mcp::McpClient;
@@ -60,12 +61,12 @@ fn slot() -> KillSlot {
 #[test]
 fn probe_succeeds_on_responsive_server() {
     let config = stdio_config("test-ok", FAKE_BIN, Vec::new());
-    let mut client = block_on(connect_transport_with_kill(
+    let mut client = block_on(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        &slot(),
+        &ConnectRequest {
+            kill_slot: Some(slot()),
+            ..Default::default()
+        },
     ))
     .expect("connect fake server");
     let tools = block_on(client.list_tools("test-ok")).expect("list tools");
@@ -80,12 +81,12 @@ fn probe_succeeds_on_responsive_server() {
 #[test]
 fn probe_lists_all_tools_across_pages() {
     let config = stdio_config("test-pages", PAGINATED_BIN, Vec::new());
-    let mut client = block_on(connect_transport_with_kill(
+    let mut client = block_on(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        &slot(),
+        &ConnectRequest {
+            kill_slot: Some(slot()),
+            ..Default::default()
+        },
     ))
     .expect("connect paginated server");
     let tools = block_on(client.list_tools("test-pages")).expect("list tools");
@@ -108,9 +109,15 @@ fn probe_times_out_and_kills_child_when_server_hangs() {
     let kill_slot = slot();
     let slot_for_task = Arc::clone(&kill_slot);
     let mut task = spawn_transport_task(async move {
-        connect_transport_with_kill(&config, &[], &[], None, &slot_for_task)
-            .await
-            .map(|_| ())
+        connect_transport(
+            &config,
+            &ConnectRequest {
+                kill_slot: Some(slot_for_task),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|_| ())
     });
 
     let pid = wait_for_pid(&pid_path);
@@ -168,9 +175,15 @@ fn cancel_takes_the_spawned_grandchild_down_with_the_tree() {
     let kill_slot = slot();
     let slot_for_task = Arc::clone(&kill_slot);
     let mut task = spawn_transport_task(async move {
-        connect_transport_with_kill(&config, &[], &[], None, &slot_for_task)
-            .await
-            .map(|_| ())
+        connect_transport(
+            &config,
+            &ConnectRequest {
+                kill_slot: Some(slot_for_task),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|_| ())
     });
 
     let pid = wait_for_pid(&pid_path);
@@ -197,12 +210,12 @@ fn dropping_the_client_takes_the_tree_down_without_an_explicit_kill() {
     config
         .env
         .insert("FAKE_ORPHAN_PID_FILE".into(), pid_path.clone());
-    let client = block_on(connect_transport_with_kill(
+    let client = block_on(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        &slot(),
+        &ConnectRequest {
+            kill_slot: Some(slot()),
+            ..Default::default()
+        },
     ))
     .expect("connect the orphan-spawning server");
 
@@ -258,12 +271,12 @@ fn process_exists(pid: u32) -> bool {
 #[test]
 fn kill_handle_is_idempotent() {
     let config = stdio_config("test-idem", FAKE_BIN, Vec::new());
-    let client = block_on(connect_transport_with_kill(
+    let client = block_on(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        &slot(),
+        &ConnectRequest {
+            kill_slot: Some(slot()),
+            ..Default::default()
+        },
     ))
     .expect("connect fake server");
     let kill = client.kill_handle();

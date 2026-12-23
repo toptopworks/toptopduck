@@ -152,11 +152,11 @@ impl ConnectKill {
     }
 }
 
-/// The shared handle form passed into a `_with_kill` connect.
+/// The shared handle form a connect publishes its kill handle into.
 pub type KillSlot = Arc<ConnectKill>;
 
-/// An unfilled [`KillSlot`] -- the no-kill default for the plain `connect`
-/// entry (tests and callers that do not need deadline cancellation).
+/// An unfilled [`KillSlot`] -- the no-kill default for a [`ConnectRequest`]
+/// without a slot (tests and callers that do not need deadline cancellation).
 fn empty_kill_slot() -> KillSlot {
     Arc::new(ConnectKill::default())
 }
@@ -222,7 +222,7 @@ impl LiveClient {
     }
 }
 
-impl McpClient for LiveClient {
+impl LiveClient {
     async fn list_tools(&mut self, server: &str) -> Result<Vec<Value>, ClientError> {
         let mut tools: Vec<Value> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -463,19 +463,19 @@ where
     })
 }
 
-/// A connected stdio MCP client (ADR-0076, issue #301 C1; rmcp core since
-/// #1867). Owns the rmcp session; dropping it cancels the service, which
-/// terminates the child's process tree.
-pub struct StdioClient {
-    inner: LiveClient,
+/// A connected MCP client (stdio or Streamable HTTP). Owns the rmcp session;
+/// dropping it cancels the service, which terminates a stdio child's process
+/// tree. `None` is the test-only unreachable stand-in.
+pub struct TransportClient {
+    inner: Option<LiveClient>,
+    #[cfg(test)]
+    url: String,
 }
 
-impl StdioClient {
+impl TransportClient {
     /// Spawn the configured stdio server, negotiate the MCP lifecycle, and
-    /// return the connected client. `secrets` are the keychain-resolved
-    /// `(env_key, value)` pairs injected into the child env alongside
-    /// [`McpServerConfig::env`].
-    pub async fn connect_with_kill(
+    /// return the connected client.
+    async fn connect_stdio(
         config: &McpServerConfig,
         secrets: &[SecretEnv],
         tool_output_dir: Option<&str>,
@@ -483,62 +483,18 @@ impl StdioClient {
     ) -> Result<Self, ClientError> {
         let transport = stdio_transport(config, secrets, tool_output_dir)?;
         let inner = serve_live(transport, false, kill_slot, None).await?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner: Some(inner),
+            #[cfg(test)]
+            url: String::new(),
+        })
     }
 
-    pub fn kill_handle(&self) -> TransportKill {
-        self.inner.kill_handle()
-    }
-
-    pub fn negotiated_protocol_version(&self) -> Option<String> {
-        self.inner.negotiated_protocol_version()
-    }
-
-    fn live(&mut self) -> Result<&mut LiveClient, ClientError> {
-        Ok(&mut self.inner)
-    }
-}
-
-impl McpClient for StdioClient {
-    async fn list_tools(&mut self, server: &str) -> Result<Vec<Value>, ClientError> {
-        self.live()?.list_tools(server).await
-    }
-
-    async fn call(&mut self, name: &str, arguments: &Value) -> Result<Value, ClientError> {
-        self.live()?.call(name, arguments).await
-    }
-}
-
-/// A connected Streamable HTTP MCP client (ADR-0166; rmcp core since #1867).
-pub struct HttpClient {
-    inner: Option<LiveClient>,
-    #[cfg(test)]
-    url: String,
-}
-
-impl HttpClient {
-    /// Connect to the HTTP endpoint and negotiate the MCP lifecycle.
-    pub async fn connect(
-        url: &str,
-        headers: &BTreeMap<String, String>,
-    ) -> Result<Self, ClientError> {
-        Self::connect_with_kill(url, headers, &empty_kill_slot()).await
-    }
-
-    /// [`Self::connect`] with a [`KillSlot`] (issue #889).
-    pub async fn connect_with_kill(
-        url: &str,
-        headers: &BTreeMap<String, String>,
-        kill_slot: &KillSlot,
-    ) -> Result<Self, ClientError> {
-        Self::connect_with_kill_and_oauth(url, headers, kill_slot, None).await
-    }
-
-    /// [`Self::connect_with_kill`] with an optional OAuth context: when
-    /// present the transport is the SDK's `AuthClient` (bearer from the
-    /// keychain record + automatic refresh); when absent the plain transport
+    /// Connect to the HTTP endpoint and negotiate the MCP lifecycle. With an
+    /// OAuth binding the transport is the SDK's `AuthClient` (bearer from the
+    /// keychain record + automatic refresh); without one the plain transport
     /// carries the configured headers only (static-auth path).
-    async fn connect_with_kill_and_oauth(
+    async fn connect_http(
         url: &str,
         headers: &BTreeMap<String, String>,
         kill_slot: &KillSlot,
@@ -572,6 +528,7 @@ impl HttpClient {
         }
     }
 
+    /// The cross-thread kill handle for the live transport (issue #889).
     pub fn kill_handle(&self) -> TransportKill {
         self.inner
             .as_ref()
@@ -579,6 +536,8 @@ impl HttpClient {
             .unwrap_or(TransportKill::Http)
     }
 
+    /// The server's negotiated MCP protocol version (`None` before the
+    /// handshake returned or for the test-only stand-in).
     pub fn negotiated_protocol_version(&self) -> Option<String> {
         self.inner
             .as_ref()
@@ -607,7 +566,7 @@ impl HttpClient {
     }
 }
 
-impl McpClient for HttpClient {
+impl McpClient for TransportClient {
     async fn list_tools(&mut self, server: &str) -> Result<Vec<Value>, ClientError> {
         self.live()?.list_tools(server).await
     }
@@ -617,141 +576,55 @@ impl McpClient for HttpClient {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dispatcher
-// ---------------------------------------------------------------------------
-
-/// The connected MCP client for one server, specialized by transport. The
-/// aggregator holds one [`TransportClient`] per connected server; the
-/// [`McpClient`] trait methods dispatch to the concrete transport client.
-pub enum TransportClient {
-    Stdio(StdioClient),
-    Http(HttpClient),
+/// Everything a connect needs besides the server config. `Default` covers the
+/// plain case (no secrets, no tool-output dir, no kill slot, no OAuth store).
+#[derive(Default)]
+pub struct ConnectRequest {
+    /// Keychain-resolved env values injected into a stdio child's env.
+    pub secrets: Vec<SecretEnv>,
+    /// Keychain-resolved header values merged onto an HTTP transport's headers.
+    pub header_secrets: Vec<SecretEnv>,
+    /// Session tool-output directory (`TOPTOPDUCK_TOOL_OUTPUT_DIR`, stdio only).
+    pub tool_output_dir: Option<String>,
+    /// Deadline-side kill slot the connect publishes its handle into (issue
+    /// #889). `None` uses a private unfilled slot.
+    pub kill_slot: Option<KillSlot>,
+    /// Optional OAuth secret store: Streamable HTTP servers without a static
+    /// `Authorization` header connect through the SDK's `AuthClient`
+    /// (ADR-0166 Decision 4). `None` keeps the plain static path.
+    pub oauth_store: Option<Arc<dyn SecretStore>>,
 }
 
-impl TransportClient {
-    /// The cross-thread kill handle for the concrete transport (issue #889).
-    pub fn kill_handle(&self) -> TransportKill {
-        match self {
-            Self::Stdio(c) => c.kill_handle(),
-            Self::Http(c) => c.kill_handle(),
-        }
-    }
-
-    pub fn negotiated_protocol_version(&self) -> Option<String> {
-        match self {
-            Self::Stdio(c) => c.negotiated_protocol_version(),
-            Self::Http(c) => c.negotiated_protocol_version(),
-        }
-    }
-}
-
-impl McpClient for TransportClient {
-    async fn list_tools(&mut self, server: &str) -> Result<Vec<Value>, ClientError> {
-        match self {
-            Self::Stdio(c) => c.list_tools(server).await,
-            Self::Http(c) => c.list_tools(server).await,
-        }
-    }
-
-    async fn call(&mut self, name: &str, arguments: &Value) -> Result<Value, ClientError> {
-        match self {
-            Self::Stdio(c) => c.call(name, arguments).await,
-            Self::Http(c) => c.call(name, arguments).await,
-        }
-    }
-}
-
-/// Connect to a configured MCP server, dispatching to the transport-specific
-/// client. No kill slot; the aggregator and probe deadline paths use
-/// [`connect_transport_with_kill`].
+/// The one connect entry for a configured MCP server. Dispatches on the
+/// configured transport; for Streamable HTTP without a static `Authorization`
+/// header and with an OAuth store, connects through the SDK's `AuthClient`
+/// (a static header and OAuth are mutually exclusive, so the static face wins
+/// and OAuth is never attempted for it).
 pub async fn connect_transport(
     config: &McpServerConfig,
-    secrets: &[SecretEnv],
-    header_secrets: &[SecretEnv],
-    tool_output_dir: Option<&str>,
+    request: &ConnectRequest,
 ) -> Result<TransportClient, ClientError> {
-    connect_transport_with_kill_and_oauth(
-        config,
-        secrets,
-        header_secrets,
-        tool_output_dir,
-        &empty_kill_slot(),
-        None,
-    )
-    .await
-}
-
-/// [`connect_transport`] with an optional OAuth secret store: Streamable HTTP
-/// servers without a static `Authorization` header connect through the SDK's
-/// `AuthClient` (ADR-0166 Decision 4). `None` keeps the plain static path.
-pub async fn connect_transport_with_oauth(
-    config: &McpServerConfig,
-    secrets: &[SecretEnv],
-    header_secrets: &[SecretEnv],
-    tool_output_dir: Option<&str>,
-    oauth_store: Option<Arc<dyn SecretStore>>,
-) -> Result<TransportClient, ClientError> {
-    connect_transport_with_kill_and_oauth(
-        config,
-        secrets,
-        header_secrets,
-        tool_output_dir,
-        &empty_kill_slot(),
-        oauth_store,
-    )
-    .await
-}
-
-/// [`connect_transport_with_oauth`] with a [`KillSlot`] the caller reads on
-/// deadline expiry (issue #889): the rmcp lifecycle token is published before
-/// the handshake, so expiry aborts a parked connect too.
-pub async fn connect_transport_with_kill(
-    config: &McpServerConfig,
-    secrets: &[SecretEnv],
-    header_secrets: &[SecretEnv],
-    tool_output_dir: Option<&str>,
-    kill_slot: &KillSlot,
-) -> Result<TransportClient, ClientError> {
-    connect_transport_with_kill_and_oauth(
-        config,
-        secrets,
-        header_secrets,
-        tool_output_dir,
-        kill_slot,
-        None,
-    )
-    .await
-}
-
-/// [`connect_transport_with_kill`] plus the OAuth secret store. OAuth is
-/// auto-enabled for Streamable HTTP servers without a static `Authorization`
-/// header (plain or keychain); a static header and OAuth are mutually
-/// exclusive, so the static face wins and OAuth is never attempted for it.
-pub(crate) async fn connect_transport_with_kill_and_oauth(
-    config: &McpServerConfig,
-    secrets: &[SecretEnv],
-    header_secrets: &[SecretEnv],
-    tool_output_dir: Option<&str>,
-    kill_slot: &KillSlot,
-    oauth_store: Option<Arc<dyn SecretStore>>,
-) -> Result<TransportClient, ClientError> {
+    let kill_slot = request.kill_slot.clone().unwrap_or_else(empty_kill_slot);
     match &config.transport {
         McpTransport::Stdio { .. } => {
-            StdioClient::connect_with_kill(config, secrets, tool_output_dir, kill_slot)
-                .await
-                .map(TransportClient::Stdio)
+            TransportClient::connect_stdio(
+                config,
+                &request.secrets,
+                request.tool_output_dir.as_deref(),
+                &kill_slot,
+            )
+            .await
         }
         McpTransport::Http { url, headers } => {
-            let merged = merged_headers(headers, header_secrets);
+            let merged = merged_headers(headers, &request.header_secrets);
             // Decide from the CONFIG (header + keychain header names), not the
             // resolved values: a declared keychain `Authorization` whose secret
             // is missing/read-failed stays a static-auth server (probe/list use
             // the same rule), never silently flipping to OAuth.
-            let oauth_ctx = match oauth_store {
+            let oauth_ctx = match &request.oauth_store {
                 Some(store) => match oauth::McpAuthMode::of(config) {
                     oauth::McpAuthMode::Oauth(url) => Some(oauth::OAuthBinding::new(
-                        store,
+                        Arc::clone(store),
                         config.id.clone(),
                         url.to_string(),
                     )),
@@ -759,9 +632,7 @@ pub(crate) async fn connect_transport_with_kill_and_oauth(
                 },
                 None => None,
             };
-            HttpClient::connect_with_kill_and_oauth(url, &merged, kill_slot, oauth_ctx.as_ref())
-                .await
-                .map(TransportClient::Http)
+            TransportClient::connect_http(url, &merged, &kill_slot, oauth_ctx.as_ref()).await
         }
     }
 }

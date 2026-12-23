@@ -23,7 +23,7 @@ use oauth2::TokenResponse;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use toptopduck_lib::mcp::aggregator::McpAggregator;
-use toptopduck_lib::mcp::client::{connect_transport_with_oauth, ClientError};
+use toptopduck_lib::mcp::client::{connect_transport, ClientError, ConnectRequest};
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::mcp::oauth::{
     self, BrowserOpener, McpAuthStatus, MemorySecretStore, OAuthFlowError, SecretStore,
@@ -861,12 +861,12 @@ fn sign_in_flow_persists_record_and_connects_with_tools_and_call() {
 
     // Connect through the SDK AuthClient transport and exercise the tools.
     let config = server_config("oauth-srv", "OAuthMCP", server.resource_url());
-    let mut client = drive(connect_transport_with_oauth(
+    let mut client = drive(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        Some(store.clone() as Arc<dyn SecretStore>),
+        &ConnectRequest {
+            oauth_store: Some(store.clone() as Arc<dyn SecretStore>),
+            ..Default::default()
+        },
     ))
     .expect("connect with stored grant");
     let tools = drive(client.list_tools("OAuthMCP")).expect("tools/list");
@@ -897,12 +897,12 @@ fn expired_or_rejected_token_refreshes_with_rotation_and_persists_new_grant() {
     // Revoke the access token server-side: the next connect sends the stored
     // token, gets 401, refreshes once through the refresh token and retries.
     server.revoke_access_tokens();
-    let mut client = drive(connect_transport_with_oauth(
+    let mut client = drive(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        Some(store.clone() as Arc<dyn SecretStore>),
+        &ConnectRequest {
+            oauth_store: Some(store.clone() as Arc<dyn SecretStore>),
+            ..Default::default()
+        },
     ))
     .expect("connect refreshes the rejected access token");
     let tools = drive(client.list_tools("RefreshMCP")).expect("tools/list after refresh");
@@ -925,12 +925,12 @@ fn expired_or_rejected_token_refreshes_with_rotation_and_persists_new_grant() {
     // rejected and surfaces a typed authorization-required error.
     server.revoke_access_tokens();
     server.set_reject_refresh(true);
-    let err = match drive(connect_transport_with_oauth(
+    let err = match drive(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        Some(store.clone() as Arc<dyn SecretStore>),
+        &ConnectRequest {
+            oauth_store: Some(store.clone() as Arc<dyn SecretStore>),
+            ..Default::default()
+        },
     )) {
         Ok(_) => panic!("rejected refresh must fail the connect"),
         Err(error) => error,
@@ -1207,12 +1207,8 @@ fn aggregator_marks_authorization_required_without_blocking_and_connects_after_s
 
     // Before sign-in: no grant -> the server is skipped with a typed reason
     // pointing the user at Settings, and a minimal record marks the status.
-    let mut agg = McpAggregator::empty();
-    let results = agg.connect_all_with_oauth_store(
-        std::slice::from_ref(&config),
-        &keychain,
-        store.clone() as Arc<dyn SecretStore>,
-    );
+    let mut agg = McpAggregator::empty().with_oauth_store(store.clone() as Arc<dyn SecretStore>);
+    let results = agg.connect_all(std::slice::from_ref(&config), &keychain);
     assert_eq!(results.len(), 1);
     assert!(!results[0].connected);
     let error = results[0].error.as_deref().unwrap_or("");
@@ -1237,12 +1233,8 @@ fn aggregator_marks_authorization_required_without_blocking_and_connects_after_s
         sign_in_options(browser, 0, Duration::from_secs(10)),
     ))
     .expect("sign-in completes");
-    let mut agg = McpAggregator::empty();
-    let results = agg.connect_all_with_oauth_store(
-        std::slice::from_ref(&config),
-        &keychain,
-        store.clone() as Arc<dyn SecretStore>,
-    );
+    let mut agg = McpAggregator::empty().with_oauth_store(store.clone() as Arc<dyn SecretStore>);
+    let results = agg.connect_all(std::slice::from_ref(&config), &keychain);
     assert!(results[0].connected, "connected after sign-in: {results:?}");
     assert_eq!(results[0].tool_count, 2);
     let result = agg
@@ -1387,12 +1379,12 @@ fn declared_keychain_authorization_header_keeps_the_static_path_without_oauth() 
     // The keychain header secret is missing: the server stays a static-auth
     // server (probe/list use the declared config face), so the turn path must
     // not flip it to OAuth or create an OAuth record.
-    let err = match drive(connect_transport_with_oauth(
+    let err = match drive(connect_transport(
         &config,
-        &[],
-        &[],
-        None,
-        Some(store.clone() as Arc<dyn SecretStore>),
+        &ConnectRequest {
+            oauth_store: Some(store.clone() as Arc<dyn SecretStore>),
+            ..Default::default()
+        },
     )) {
         Ok(_) => panic!("missing static Authorization fails the connect"),
         Err(error) => error,

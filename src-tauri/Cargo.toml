@@ -74,7 +74,7 @@ required-features = ["test-fixtures"]
 # MCP fake server fixture (issue #301 slice C-gw): a minimal stdio MCP server
 # the gateway aggregation / routing integration tests spawn via
 # `env!("CARGO_BIN_EXE_mcp-fake-server")`. Speaks the MCP stdio newline-delimited
-# JSON-RPC subset the gateway's StdioClient drives (initialize / tools/list /
+# JSON-RPC subset the gateway's stdio transport drives (initialize / tools/list /
 # tools/call). Lives under `tests/fixtures/` (subdir, no auto-discovery); pure
 # serde_json (no lib import) so the fixture stays self-contained. Built only
 # under `test-fixtures`; the gate keeps it out of production installers.

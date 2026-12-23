@@ -2497,15 +2497,14 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
         // config face (stdio ignores it; a static-Authorization HTTP server
         // never builds an OAuth context), the same rule the aggregator's
         // production path applies.
-        let mut client = crate::mcp::client::connect_transport_with_kill_and_oauth(
-            &server_for_task,
-            &secrets,
-            &header_secrets,
-            None,
-            &slot_for_task,
-            Some(oauth_store),
-        )
-        .await?;
+        let request = crate::mcp::client::ConnectRequest {
+            secrets,
+            header_secrets,
+            kill_slot: Some(slot_for_task),
+            oauth_store: Some(oauth_store),
+            ..Default::default()
+        };
+        let mut client = crate::mcp::client::connect_transport(&server_for_task, &request).await?;
         client.list_tools(&server_label).await
     });
     let outcome = tokio::time::timeout(deadline, &mut task)

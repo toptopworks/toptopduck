@@ -387,7 +387,8 @@ impl super::Session {
                     // only the connected servers.
                     let mut mcp = crate::mcp::aggregator::McpAggregator::with_tool_output(
                         self.tool_output_path(),
-                    );
+                    )
+                    .with_oauth_store(Arc::new(inputs.keychain.clone()));
                     // Cancel-aware teardown (issue #889; connect phase added
                     // by #892): a token fire while the loop is live
                     // terminates every connected transport, unblocking a
@@ -904,7 +905,8 @@ impl super::Session {
             // per-session status IPC that consumed them is retired, ADR-0106;
             // a failed connect logs + skips inside connect_one).
             let mut mcp =
-                crate::mcp::aggregator::McpAggregator::with_tool_output(self.tool_output_path());
+                crate::mcp::aggregator::McpAggregator::with_tool_output(self.tool_output_path())
+                    .with_oauth_store(Arc::new(inputs.keychain.clone()));
             // Cancel-aware teardown (issue #889; connect phase added by
             // #892): arming runs BEFORE `connect_all` -- the watcher
             // expires each pre-registered connect slot, so a token fire
