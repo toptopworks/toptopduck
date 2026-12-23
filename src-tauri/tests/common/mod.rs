@@ -41,9 +41,9 @@ pub fn drive<F: std::future::Future>(fut: F) -> F::Output {
 /// connect through the aggregator / probe. `keyring`'s built-in mock keeps its
 /// password inside a single `Entry` (`EntryOnly`), so a value written via
 /// `set_mcp_secret` never reads back through the next `Entry::new`. This
-/// builder shares one process-local map instead (installed once; overrides
-/// the mock pin for the rest of this test binary -- reads of absent keys still
-/// answer `NoEntry`).
+/// builder shares one process-local map instead (installed once, after the
+/// Linux CI mock pin so this builder is always the last writer of the
+/// process-global default -- reads of absent keys still answer `NoEntry`).
 #[allow(dead_code)]
 pub fn persistent_keychain() -> KeychainStore {
     use std::any::Any;
@@ -124,6 +124,13 @@ pub fn persistent_keychain() -> KeychainStore {
 
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
+        // Land the Linux mock pin BEFORE installing the shared builder:
+        // keyring's default builder is last-writer-wins, so a `common::keychain()`
+        // mock flip landing after this point would strand writes in the
+        // EntryOnly mock. Pinning first makes the shared builder the final
+        // writer under every dispatch ordering.
+        #[cfg(target_os = "linux")]
+        toptopduck_lib::provider::keychain::pin_mock_keyring();
         keyring::set_default_credential_builder(Box::new(SharedCredentialBuilder));
     });
     KeychainStore::new()

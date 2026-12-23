@@ -1720,13 +1720,60 @@ fn aggregator_injects_keychain_header_secrets_into_http_requests() {
     );
 }
 
-/// The probe's remote transport entry (issue #904): `probe_mcp_server`
-/// resolves both secret faces from the keychain then hands the pairs to
-/// `connect_transport` -- the no-kill entry no other test drives (the
-/// aggregator's `connect_one` wraps the kill-slot variant). This pins that
-/// entry's header-face distribution: the declared name + resolved pair
-/// reach the wire exactly as the aggregator path delivers them (a probe
-/// regression that drops the resolved pairs here goes red, not green).
+/// Issue #1880: `connect::http_headers` resolves the keychain header secrets
+/// and merges them over the static ones. The lib unit tests pin only the
+/// static face (the unit-test keychain cannot write-then-read); this suite's
+/// persistent keychain backs the write so the SECRET side -- including a
+/// keychain value overriding the static header of the same name -- lands
+/// here.
+#[test]
+fn http_headers_merges_keychain_secrets_over_static_headers() {
+    let mut config = http_config(
+        "hdr-merge",
+        "HdrMerge",
+        "https://example.test/mcp",
+        BTreeMap::from([
+            ("X-Client".into(), "static".into()),
+            ("Authorization".into(), "Bearer static".into()),
+        ]),
+    );
+    config.keychain_header_keys = vec!["X-Test-Token".into(), "Authorization".into()];
+    let keychain = common::persistent_keychain();
+    toptopduck_lib::mcp::secrets::set_mcp_header_secret(
+        &keychain,
+        &config.id,
+        "X-Test-Token",
+        "keychain-token",
+    )
+    .expect("store token");
+    toptopduck_lib::mcp::secrets::set_mcp_header_secret(
+        &keychain,
+        &config.id,
+        "Authorization",
+        "Bearer keychain",
+    )
+    .expect("store authorization");
+
+    let headers = toptopduck_lib::mcp::connect::http_headers(&config, &keychain);
+    assert_eq!(headers.get("X-Client").map(String::as_str), Some("static"));
+    assert_eq!(
+        headers.get("X-Test-Token").map(String::as_str),
+        Some("keychain-token")
+    );
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer keychain"),
+        "the keychain secret overrides the static header of the same name"
+    );
+}
+
+/// The remote transport entry (issue #904): this pins `connect_transport`'s
+/// header-face distribution directly -- the declared name + resolved pair
+/// reach the wire exactly as the aggregator path delivers them. The probe no
+/// longer drives this entry (issue #1880 routes it through
+/// `connect_server`/`connect_bounded` under a deadline and kill slot); the
+/// probe-side secret regression guard is the persistent-keychain aggregator
+/// tests above.
 #[test]
 fn connect_transport_injects_keychain_header_secrets_into_http_requests() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
@@ -1756,13 +1803,13 @@ fn connect_transport_injects_keychain_header_secrets_into_http_requests() {
     );
 }
 
-/// The stdio transport entry (issue #904): `connect_transport`
-/// routes a stdio config to the stdio constructor, whose command/env
-/// construction is the same seam `probe_mcp_server` drives (the probe calls
-/// `connect_transport` with a kill slot too). The resolved keychain env pair
+/// The stdio transport entry (issue #904): `connect_transport` routes a stdio
+/// config to the stdio constructor, and the keychain-resolved env pair
 /// reaches the spawned child's environment (the echo_env tool reflects
-/// std::env::var). The keychain is bypassed at the documented seam: the probe
-/// resolves from the OS store in production, the resolved pair rides here.
+/// std::env::var). The keychain itself is bypassed at this seam: production
+/// resolves through `connect_server` (issue #1880) and the aggregator-level
+/// tests above pin that read; this entry pins the distribution into the
+/// child env.
 #[test]
 fn connect_transport_injects_keychain_env_secrets_into_the_child_env() {
     let mut config = fake_config("probe-env", "ProbeEnv");

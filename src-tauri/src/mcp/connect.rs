@@ -100,7 +100,7 @@ pub(crate) fn connect_server(
 /// (issue #1880), used by the OAuth sign-in flow; the connect path reaches
 /// the same merge through [`crate::mcp::client::merged_headers`]. Stdio
 /// transports carry no request headers (empty map).
-pub(crate) fn http_headers(
+pub fn http_headers(
     config: &McpServerConfig,
     keychain: &KeychainStore,
 ) -> BTreeMap<String, String> {
