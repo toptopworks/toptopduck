@@ -102,7 +102,27 @@ export interface McpProbeResult {
   // carries non-fatal post-save warnings -- e.g. a keychain clear failure
   // after a successful upsert -- where connected stays true (issue #904).
   error: string | null;
+  // Typed OAuth authorization state (issue #1868). Omitted when the server
+  // does not take part in OAuth (stdio / static Authorization header / a
+  // public remote server with no stored record).
+  auth_status?: McpAuthStatus | null;
 }
+
+// Typed OAuth authorization state (issue #1868). Mirrors the Rust
+// crate::mcp::oauth::McpAuthStatus (adjacently tagged `kind` / `data`).
+export type McpAuthStatus =
+  | {
+    kind:
+      | "not_required"
+      | "authorized"
+      | "unauthorized"
+      | "expired"
+      | "rejected";
+  }
+  | {
+    kind: "insufficient_scope";
+    data: { required_scope: string | null };
+  };
 
 // The external source to import MCP servers from (issue #390). Mirrors the
 // Rust ImportSource enum (serde rename = snake_case string over IPC).

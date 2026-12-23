@@ -20,6 +20,7 @@ import type {
 import type {
   DiscoveryResult,
   ImportSource,
+  McpAuthStatus,
   McpProbeResult,
   McpServerConfig,
 } from "./types/mcp";
@@ -1134,6 +1135,33 @@ export async function clearMcpServerHeaderSecret(
 // with an unsupported-transport error.
 export async function probeMcpServer(server: McpServerConfig): Promise<McpProbeResult> {
   return invoke<McpProbeResult>("probe_mcp_server", { server });
+}
+
+// Typed OAuth authorization state for every configured server (issue #1868).
+// stdio / static-Authorization servers report `not_required`; OAuth-capable
+// servers report their stored record's status (or `not_required` before any
+// state exists).
+export async function listMcpOAuthStatuses(): Promise<Record<string, McpAuthStatus>> {
+  return invoke<Record<string, McpAuthStatus>>("list_mcp_oauth_statuses");
+}
+
+// Run the explicit OAuth sign-in flow for one server (opens the system
+// browser, waits for the loopback callback up to 10 minutes) and reconnect-
+// probe it. Resolves with the probe result (tools listed + typed auth_status).
+export async function signInMcpOAuth(id: string): Promise<McpProbeResult> {
+  return invoke<McpProbeResult>("mcp_oauth_sign_in", { id });
+}
+
+// Cancel an in-flight sign-in attempt for one server (closes its loopback
+// listener). Idempotent.
+export async function cancelMcpOAuth(id: string): Promise<void> {
+  await invoke<void>("cancel_mcp_oauth", { id });
+}
+
+// Sign out of one server's OAuth grant: clears credentials only, keeping the
+// client registration and cached metadata. Returns the resulting status.
+export async function signOutMcpOAuth(id: string): Promise<McpAuthStatus> {
+  return invoke<McpAuthStatus>("mcp_oauth_sign_out", { id });
 }
 
 // Discover MCP servers from an external tool's config (issue #390). The backend

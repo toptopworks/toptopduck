@@ -118,6 +118,7 @@ const CATALOG_IDS: Readonly<Record<string, Readonly<Record<string, string | null
     UnknownAdapter: "error.store.unknownAdapter",
     InvalidCliTool: "error.store.invalidCliTool",
     McpRegistryUnreadable: "error.store.mcpRegistryUnreadable",
+    McpOAuthFailed: "error.store.mcpOAuthFailed",
   },
   SkillError: {
     InvalidName: "error.skill.invalidName",

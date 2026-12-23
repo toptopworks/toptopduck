@@ -51,6 +51,10 @@ pub struct LiveProviderConfig {
     /// Independent write lock for the MCP registry file (ADR-0166): MCP
     /// writes never contend with app-config writes and vice versa.
     mcp_write_lock: Arc<Mutex<()>>,
+    /// OAuth record access (issue #1868): production wraps the same OS
+    /// keychain; tests can inject an in-memory secret store so the URL-change
+    /// and exclusivity lifecycle is deterministic on every platform.
+    oauth_store: Arc<dyn crate::mcp::oauth::SecretStore>,
 }
 
 /// Why an ACTIVE-profile key write (`set_key` / `clear_key`) failed. The two
@@ -108,6 +112,16 @@ impl LiveProviderConfig {
     /// the Tauri `app_data_dir`). The path's parent directory must exist; the
     /// config file itself is created lazily on the first [`Self::store`].
     pub fn new(keychain: KeychainStore, path: PathBuf) -> Self {
+        let oauth_store = Arc::new(keychain.clone());
+        Self::new_with_oauth_store(keychain, path, oauth_store)
+    }
+
+    /// [`Self::new`] with an injected OAuth secret store (tests / seams).
+    pub fn new_with_oauth_store(
+        keychain: KeychainStore,
+        path: PathBuf,
+        oauth_store: Arc<dyn crate::mcp::oauth::SecretStore>,
+    ) -> Self {
         let mcp_path = path.with_file_name(crate::mcp::store::MCP_STORE_FILE_NAME);
         Self {
             keychain,
@@ -115,7 +129,13 @@ impl LiveProviderConfig {
             mcp_path,
             write_lock: Arc::new(Mutex::new(())),
             mcp_write_lock: Arc::new(Mutex::new(())),
+            oauth_store,
         }
+    }
+
+    /// Shared access to the OAuth record store (issue #1868).
+    pub fn oauth_store(&self) -> Arc<dyn crate::mcp::oauth::SecretStore> {
+        Arc::clone(&self.oauth_store)
     }
 
     /// The configured app-config path (for tests / diagnostics).
@@ -264,6 +284,75 @@ impl LiveProviderConfig {
         self.keychain.fetch_key_for(profile_id)
     }
 
+    /// Save-time validation (issue #1868): a static `Authorization` header
+    /// (plain or keychain face) and a stored OAuth grant are mutually
+    /// exclusive. A save that would make them coexist is refused.
+    fn validate_mcp_oauth_exclusivity(
+        &self,
+        server: &McpServerConfig,
+    ) -> Result<(), McpStoreWriteError> {
+        if server.id.as_str().is_empty()
+            || !crate::mcp::oauth::has_static_authorization_header(server)
+        {
+            return Ok(());
+        }
+        let has_grant = crate::mcp::oauth::has_stored_grant(self.oauth_store.as_ref(), &server.id)
+            .map_err(McpStoreWriteError::Validation)?;
+        if has_grant {
+            return Err(McpStoreWriteError::Validation(format!(
+                "MCP server `{}`: a static Authorization header cannot coexist with a stored \
+                 OAuth grant -- sign out OAuth first or remove the Authorization header",
+                server.id
+            )));
+        }
+        Ok(())
+    }
+
+    /// After a successful registry write, apply the URL-change lifecycle
+    /// (issue #1868): a changed endpoint invalidates the old OAuth grant and
+    /// marks the server as needing authorization; leaving HTTP clears the
+    /// account outright.
+    fn handle_mcp_url_change(&self, previous: &McpServerConfig, next: &McpServerConfig) {
+        let old_url = match &previous.transport {
+            crate::mcp::config::McpTransport::Http { url, .. } => Some(url.as_str()),
+            crate::mcp::config::McpTransport::Stdio { .. } => None,
+        };
+        let new_url = match &next.transport {
+            crate::mcp::config::McpTransport::Http { url, .. } => Some(url.as_str()),
+            crate::mcp::config::McpTransport::Stdio { .. } => None,
+        };
+        if old_url == new_url {
+            return;
+        }
+        let result = match new_url {
+            Some(url) => crate::mcp::oauth::invalidate_for_url_change(
+                self.oauth_store.as_ref(),
+                &next.id,
+                url,
+            ),
+            None => crate::mcp::oauth::clear_account(self.oauth_store.as_ref(), &next.id),
+        };
+        if let Err(e) = result {
+            log::warn!(
+                target: "toptopduck::mcp",
+                "MCP server {} OAuth cleanup after URL change failed: {e}",
+                next.id
+            );
+        }
+    }
+
+    fn clear_mcp_oauth_accounts(&self, ids: &[McpServerId]) {
+        for id in ids {
+            if let Err(e) = crate::mcp::oauth::clear_account(self.oauth_store.as_ref(), id) {
+                log::warn!(
+                    target: "toptopduck::mcp",
+                    "MCP server {} OAuth account cleanup on delete failed: {e}",
+                    id
+                );
+            }
+        }
+    }
+
     // --- MCP servers (issue #301, ADR-0076, ADR-0166) -------------------------
     //
     // User-configured external MCP servers live in their own versioned
@@ -316,6 +405,7 @@ impl LiveProviderConfig {
         // touched.
         crate::mcp::config::validate_mcp_server_headers(&server)
             .map_err(McpStoreWriteError::Validation)?;
+        self.validate_mcp_oauth_exclusivity(&server)?;
         // Hold mcp_write_lock across the full load -> mutate -> store so a
         // concurrent upsert cannot interleave and drop this server (a lost
         // update would orphan its keychain anchor).
@@ -324,8 +414,12 @@ impl LiveProviderConfig {
             .lock()
             .expect("MCP registry write_lock poisoned");
         let mut registry = self.load_mcp_for_write()?;
+        let previous = registry.get(&server.id).cloned();
         let stored = registry.upsert(server);
         self.store_mcp_inner(registry)?;
+        if let Some(previous) = previous {
+            self.handle_mcp_url_change(&previous, &stored);
+        }
         Ok(stored)
     }
 
@@ -340,16 +434,25 @@ impl LiveProviderConfig {
         for server in &servers {
             crate::mcp::config::validate_mcp_server_headers(server)
                 .map_err(McpStoreWriteError::Validation)?;
+            self.validate_mcp_oauth_exclusivity(server)?;
         }
         let _guard = self
             .mcp_write_lock
             .lock()
             .expect("MCP registry write_lock poisoned");
         let mut registry = self.load_mcp_for_write()?;
+        let mut changed: Vec<(McpServerConfig, McpServerConfig)> = Vec::new();
         for server in servers {
-            registry.upsert(server);
+            let previous = registry.get(&server.id).cloned();
+            let stored = registry.upsert(server);
+            if let Some(previous) = previous {
+                changed.push((previous, stored));
+            }
         }
         self.store_mcp_inner(registry)?;
+        for (previous, stored) in changed {
+            self.handle_mcp_url_change(&previous, &stored);
+        }
         Ok(())
     }
 
@@ -363,12 +466,15 @@ impl LiveProviderConfig {
         let mut registry = self.load_mcp_for_write()?;
         registry.servers.retain(|server| !ids.contains(&server.id));
         self.store_mcp_inner(registry)?;
+        drop(_guard);
+        self.clear_mcp_oauth_accounts(ids);
         Ok(())
     }
 
     /// Remove one MCP server by id (the settings delete IPC). Idempotent:
     /// an unknown id is ignored. Returns the updated full list so the frontend
-    /// syncs without a re-fetch.
+    /// syncs without a re-fetch. Deleting a server clears its OAuth account
+    /// (issue #1868).
     pub fn remove_mcp_server(
         &self,
         id: &McpServerId,
@@ -379,7 +485,10 @@ impl LiveProviderConfig {
             .expect("MCP registry write_lock poisoned");
         let mut registry = self.load_mcp_for_write()?;
         registry.servers.retain(|server| &server.id != id);
-        self.store_mcp_inner(registry)
+        let left = self.store_mcp_inner(registry)?;
+        drop(_guard);
+        self.clear_mcp_oauth_accounts(std::slice::from_ref(id));
+        Ok(left)
     }
 
     /// Reset the MCP registry to the empty document (the settings corrupt-read
@@ -390,7 +499,13 @@ impl LiveProviderConfig {
             .mcp_write_lock
             .lock()
             .expect("MCP registry write_lock poisoned");
-        self.store_mcp_inner(Default::default())
+        let removed: Vec<McpServerId> = crate::mcp::store::parse_at(&self.mcp_path)
+            .map(|registry| registry.servers.into_iter().map(|s| s.id).collect())
+            .unwrap_or_default();
+        let left = self.store_mcp_inner(Default::default())?;
+        drop(_guard);
+        self.clear_mcp_oauth_accounts(&removed);
+        Ok(left)
     }
 
     /// Upsert one CLI tool registration (issue #671, ADR-0108 Decision 2 +

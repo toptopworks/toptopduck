@@ -199,6 +199,7 @@ export function isStoreCommandError(e: unknown): e is StoreCommandError {
     case "UnknownAdapter":
     case "InvalidCliTool":
     case "McpRegistryUnreadable":
+    case "McpOAuthFailed":
       return typeof (e as { data?: unknown }).data === "string";
     case "NoActiveProfile":
       return true;

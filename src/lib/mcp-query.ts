@@ -3,3 +3,4 @@
 // update / repair / rollback / uninstall) also change the registry in Rust,
 // so the shared post-write refresh invalidates this key too.
 export const MCP_SERVERS_QUERY_KEY = ["mcp-servers"] as const;
+export const MCP_OAUTH_STATUSES_QUERY_KEY = ["mcp-oauth-statuses"] as const;

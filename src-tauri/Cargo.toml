@@ -329,7 +329,15 @@ rmcp = { version = "3.16", features = [
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
+    "auth",
 ] }
+# rmcp's auth feature owns the OAuth 2.1 state machine (ADR-0166). These two
+# direct deps are the trait surface the app implements against it: oauth2's
+# TokenResponse trait reads token expiry for stored-status classification, and
+# async-trait lets the keychain CredentialStore implement rmcp's async trait.
+# Both are already in the rmcp feature graph -- no new transitive code.
+oauth2 = { version = "5", default-features = false }
+async-trait = "0.1"
 # The live turn path (ADR-0116 Decision 6, issue #918): the app constructs
 # the reqwest client injected into rig's client builder -- redirects pinned
 # off at the client (`Policy::none`), so a cross-host 3xx lands as an

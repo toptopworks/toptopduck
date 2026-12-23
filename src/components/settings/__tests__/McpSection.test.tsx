@@ -9,16 +9,20 @@ import { McpSection } from "../McpSection";
 import { upsertMirror } from "../mcp-mirror";
 import { chooseOption, openSelect } from "./helpers";
 import {
+  cancelMcpOAuth,
   clearMcpServerHeaderSecret,
   clearMcpServerSecret,
   deleteMcpServer,
   discoverMcpServers,
+  listMcpOAuthStatuses,
   listMcpServers,
   listPlugins,
   probeMcpServer,
   resetMcpRegistry,
   setMcpServerHeaderSecret,
   setMcpServerSecret,
+  signInMcpOAuth,
+  signOutMcpOAuth,
   upsertMcpServer,
 } from "../../../api";
 import { MCP_SERVERS_QUERY_KEY } from "../../../lib/mcp-query";
@@ -32,16 +36,20 @@ import type {
 // The pane drives everything through IPC; mock the API so the test never
 // touches Tauri.
 vi.mock("../../../api", () => ({
+  cancelMcpOAuth: vi.fn(async () => undefined),
   clearMcpServerSecret: vi.fn(),
   clearMcpServerHeaderSecret: vi.fn(),
   deleteMcpServer: vi.fn(),
   discoverMcpServers: vi.fn(),
+  listMcpOAuthStatuses: vi.fn(async () => ({})),
   listMcpServers: vi.fn(),
   // The pane reads the plugin listing to annotate plugin-installed servers
   // (#1757); an empty listing leaves every row unannotated.
   listPlugins: vi.fn(async () => ({ plugins: [], error: null })),
   probeMcpServer: vi.fn(),
   resetMcpRegistry: vi.fn(),
+  signInMcpOAuth: vi.fn(),
+  signOutMcpOAuth: vi.fn(),
   upsertMcpServer: vi.fn(),
   setMcpServerSecret: vi.fn(),
   setMcpServerHeaderSecret: vi.fn(),
@@ -1049,5 +1057,98 @@ describe("McpSection (issue #387)", () => {
       ),
     ).toBeInTheDocument();
     expect(listMcpServers).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("McpSection OAuth authorization (issue #1868)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
+    vi.mocked(listMcpOAuthStatuses).mockResolvedValue({});
+  });
+
+  const httpServer = (overrides: Partial<McpServerConfig> = {}) =>
+    makeServer({
+      id: "srv-1",
+      transport: {
+        type: "http",
+        url: "https://mcp.example.test/mcp",
+        headers: {},
+      },
+      ...overrides,
+    });
+
+  it("renders the stored auth reason and drives sign-in then sign-out", async () => {
+    vi.mocked(listMcpOAuthStatuses).mockResolvedValue({
+      "srv-1": { kind: "expired" },
+    });
+    vi.mocked(signInMcpOAuth).mockResolvedValue(
+      makeProbeResult({
+        connected: true,
+        auth_status: { kind: "authorized" },
+      }),
+    );
+    vi.mocked(signOutMcpOAuth).mockResolvedValue({ kind: "unauthorized" });
+
+    renderSection([httpServer()]);
+    expect(await screen.findByText("Authorization expired")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(signInMcpOAuth).toHaveBeenCalledWith("srv-1"));
+    expect(await screen.findByText("Signed in")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(signOutMcpOAuth).toHaveBeenCalledWith("srv-1"));
+    expect(await screen.findByText("Authorization required")).toBeInTheDocument();
+  });
+
+  it("renders the typed reason returned by a probe", async () => {
+    vi.mocked(probeMcpServer).mockResolvedValue(
+      makeProbeResult({
+        connected: false,
+        error: "MCP server authorization required",
+        auth_status: {
+          kind: "insufficient_scope",
+          data: { required_scope: "admin:write" },
+        },
+      }),
+    );
+    renderSection([httpServer({ id: "srv-2" })]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Test server My Server" }),
+    );
+    expect(
+      await screen.findByText("Additional permissions required (admin:write)"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("cancels an in-flight sign-in without surfacing a cancel error", async () => {
+    vi.mocked(listMcpOAuthStatuses).mockResolvedValue({
+      "srv-1": { kind: "unauthorized" },
+    });
+    let rejectFlow: ((error: unknown) => void) | undefined;
+    vi.mocked(signInMcpOAuth).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectFlow = reject;
+        }),
+    );
+
+    renderSection([httpServer()]);
+    expect(await screen.findByText("Authorization required")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Waiting for browser…")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelMcpOAuth).toHaveBeenCalledWith("srv-1"));
+    rejectFlow?.({ kind: "McpOAuthFailed", data: "OAuth sign-in was cancelled" });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Sign in" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/MCP authorization failed/)).not.toBeInTheDocument();
   });
 });

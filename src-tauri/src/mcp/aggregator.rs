@@ -32,11 +32,12 @@ use serde_json::Value;
 
 use crate::cancel::CancelToken;
 use crate::mcp::client::{
-    connect_transport_with_kill, ClientError, ConnectKill, KillSlot, SecretEnv, TransportClient,
-    TransportKill,
+    connect_transport_with_kill_and_oauth, ClientError, ConnectKill, KillSlot, SecretEnv,
+    TransportClient, TransportKill,
 };
 use crate::mcp::config::{McpServerConfig, McpServerId};
 use crate::mcp::meta_tools;
+use crate::mcp::oauth::SecretStore;
 use crate::mcp::secrets::{get_mcp_header_secret, get_mcp_secret};
 use crate::mcp::McpClient;
 use crate::provider::keychain::KeychainStore;
@@ -305,6 +306,20 @@ impl McpAggregator {
         secrets: &[SecretEnv],
         header_secrets: &[SecretEnv],
     ) -> ConnectResult {
+        self.connect_one_with_oauth_store(config, secrets, header_secrets, None)
+    }
+
+    /// [`Self::connect_one`] with an optional OAuth secret store: on the
+    /// production turn path this is the OS keychain, letting a Streamable
+    /// HTTP server without a static Authorization header use its stored
+    /// grant (ADR-0166 Decision 4/5).
+    pub fn connect_one_with_oauth_store(
+        &mut self,
+        config: &McpServerConfig,
+        secrets: &[SecretEnv],
+        header_secrets: &[SecretEnv],
+        oauth_store: Option<Arc<dyn SecretStore>>,
+    ) -> ConnectResult {
         let timeout = effective_timeout(config);
         let kill_slot: KillSlot = Arc::new(ConnectKill::default());
         // Pre-register the slot BEFORE the handshake (issue #892): the
@@ -337,16 +352,18 @@ impl McpAggregator {
         let config_for_connect = config.clone();
         let secrets_for_connect = secrets.to_vec();
         let header_secrets_for_connect = header_secrets.to_vec();
+        let oauth_store_for_connect = oauth_store;
         let outcome = crate::mcp::client::block_on(with_deadline(
             timeout,
             move || slot_for_kill.expire(),
             async {
-                let mut client = connect_transport_with_kill(
+                let mut client = connect_transport_with_kill_and_oauth(
                     &config_for_connect,
                     &secrets_for_connect,
                     &header_secrets_for_connect,
                     tool_output_dir.as_deref(),
                     &kill_slot,
+                    oauth_store_for_connect,
                 )
                 .await?;
                 let tools = client.list_tools(&config_for_connect.display_name).await?;
@@ -478,6 +495,17 @@ impl McpAggregator {
         servers: &[McpServerConfig],
         keychain: &KeychainStore,
     ) -> Vec<ConnectResult> {
+        self.connect_all_with_oauth_store(servers, keychain, Arc::new(keychain.clone()))
+    }
+
+    /// [`Self::connect_all`] with an injected OAuth secret store (tests use
+    /// an in-memory double; production passes the keychain).
+    pub fn connect_all_with_oauth_store(
+        &mut self,
+        servers: &[McpServerConfig],
+        keychain: &KeychainStore,
+        oauth_store: Arc<dyn SecretStore>,
+    ) -> Vec<ConnectResult> {
         servers
             .iter()
             .filter(|server| {
@@ -528,7 +556,12 @@ impl McpAggregator {
                 }
                 let secrets = collect_secrets(keychain, server);
                 let header_secrets = collect_header_secrets(keychain, server);
-                self.connect_one(server, &secrets, &header_secrets)
+                self.connect_one_with_oauth_store(
+                    server,
+                    &secrets,
+                    &header_secrets,
+                    Some(Arc::clone(&oauth_store)),
+                )
             })
             .collect()
     }
