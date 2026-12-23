@@ -514,20 +514,25 @@ fn route_to_unknown_slug_surfaces_unknown_server_error() {
 #[test]
 fn connect_one_injects_secrets_into_the_child_env() {
     // The gateway resolves `keychain_env_keys` at spawn (ADR-0029) and injects
-    // each value into the child env via the stdio connect path.
-    // `connect_one` takes the already-resolved `SecretEnv` pairs (the
-    // keychain READ is exercised by the slice B unit tests); this test
-    // verifies the INJECTION -- a declared secret reaches the spawned child,
-    // an undeclared key stays unset. Uses `connect_one` (not `connect_all`)
-    // to bypass the keychain (a real OS store, not an in-memory mock) and
-    // inject the pair directly. The key name is distinctive to avoid
+    // each value into the child env via the stdio connect path (issue #1880:
+    // `connect_one` resolves from the keychain itself). This test verifies the
+    // INJECTION -- a declared secret reaches the spawned child, an undeclared
+    // key stays unset. Uses the process-local persistent keychain so the write
+    // reads back through the next Entry. The key name is distinctive to avoid
     // collision with a real env var on the host running the tests.
     let secret_value = "test-secret-xyz";
-    let secrets: Vec<SecretEnv> = vec![("TOPTOPDUCK_TEST_MCP_SECRET".into(), secret_value.into())];
     let mut config = fake_config("secret-srv", "SecretMCP");
     config.keychain_env_keys = vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()];
+    let keychain = common::persistent_keychain();
+    toptopduck_lib::mcp::secrets::set_mcp_secret(
+        &keychain,
+        &config.id,
+        "TOPTOPDUCK_TEST_MCP_SECRET",
+        secret_value,
+    )
+    .expect("store test secret");
     let mut agg = McpAggregator::empty();
-    agg.connect_one(&config, &secrets, &[]);
+    agg.connect_one(&config, &keychain);
 
     // The declared secret reaches the child env (the fake server's echo_env
     // tool reflects std::env::var).
@@ -1682,9 +1687,9 @@ fn http_transport_sends_configured_headers_on_every_post() {
 /// The header face through the AGGREGATOR with the secret value resolved
 /// from the keychain face (issue #901 AC: the secret value never enters the
 /// config -- `transport.headers` is empty; `keychain_header_keys` names it;
-/// the fixture sees the injected value). The keychain itself is bypassed by
-/// passing the resolved pair straight to `connect_one` (its documented
-/// seam -- the command / aggregator resolve from the OS store in production).
+/// the fixture sees the injected value). Issue #1880: `connect_one` resolves
+/// both secret faces from the keychain it receives; the process-local
+/// persistent keychain backs the write so it reads back on connect.
 #[test]
 fn aggregator_injects_keychain_header_secrets_into_http_requests() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
@@ -1697,9 +1702,16 @@ fn aggregator_injects_keychain_header_secrets_into_http_requests() {
     // The SECRET header rides only as a name -- the value lives in the
     // keychain face, never in this config.
     config.keychain_header_keys = vec!["X-Test-Token".into()];
+    let keychain = common::persistent_keychain();
+    toptopduck_lib::mcp::secrets::set_mcp_header_secret(
+        &keychain,
+        &config.id,
+        "X-Test-Token",
+        "keychain-value",
+    )
+    .expect("store test header secret");
     let mut agg = McpAggregator::empty();
-    let header_secrets: Vec<SecretEnv> = vec![("X-Test-Token".into(), "keychain-value".into())];
-    agg.connect_one(&config, &[], &header_secrets);
+    agg.connect_one(&config, &keychain);
 
     assert!(
         captured_has(&server, "x-test-token", "keychain-value"),

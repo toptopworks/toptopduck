@@ -737,7 +737,7 @@ async fn with_deadline_in<T>(
 
 /// Merge a transport's configured non-secret headers with its keychain
 /// resolved secret values (issue #901).
-fn merged_headers(
+pub(crate) fn merged_headers(
     configured: &BTreeMap<String, String>,
     secrets: &[SecretEnv],
 ) -> BTreeMap<String, String> {
@@ -1049,6 +1049,31 @@ mod tests {
         assert_eq!(
             payload.downcast_ref::<&str>(),
             Some(&"the server call panicked"),
+        );
+    }
+
+    // --- merged_headers (issue #901 / #1880) ---------------------------------
+
+    #[test]
+    fn merged_headers_keychain_secrets_override_static_headers() {
+        let configured = BTreeMap::from([
+            ("X-Client".into(), "static".into()),
+            ("Authorization".into(), "Bearer static".into()),
+        ]);
+        let secrets = vec![
+            ("X-API-Key".to_string(), "secret-key".to_string()),
+            ("Authorization".to_string(), "Bearer secret".to_string()),
+        ];
+        let merged = merged_headers(&configured, &secrets);
+        assert_eq!(merged.get("X-Client").map(String::as_str), Some("static"));
+        assert_eq!(
+            merged.get("X-API-Key").map(String::as_str),
+            Some("secret-key")
+        );
+        assert_eq!(
+            merged.get("Authorization").map(String::as_str),
+            Some("Bearer secret"),
+            "a keychain secret overrides the static header of the same name"
         );
     }
 }

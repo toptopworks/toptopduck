@@ -31,27 +31,18 @@ use serde_json::Value;
 
 use crate::cancel::CancelToken;
 use crate::mcp::client::{
-    connect_bounded, with_deadline, ClientError, ConnectKill, ConnectRequest, KillSlot, SecretEnv,
-    TransportClient, TransportKill,
+    with_deadline, ClientError, ConnectKill, KillSlot, TransportClient, TransportKill,
 };
 use crate::mcp::config::{McpServerConfig, McpServerId};
+use crate::mcp::connect::{
+    connect_server, extract_tool_info, turn_deadline, ConnectDeps, ConnectOptions, McpToolInfo,
+};
 use crate::mcp::meta_tools;
 use crate::mcp::oauth::SecretStore;
-use crate::mcp::secrets::{get_mcp_header_secret, get_mcp_secret};
 use crate::mcp::McpClient;
 use crate::provider::keychain::KeychainStore;
 
 use crate::contracts::naming::{namespaced_name, parse_namespaced};
-
-/// The gateway's default per-call timeout (issue #889): the connect phase
-/// (initialize handshake + tools/list) shares ONE budget per server, and
-/// each `tools/call` gets its own, unless [`McpServerConfig::timeout_ms`]
-/// overrides either. Same order as the whole-turn wall clock ADR-0115
-/// retired -- under the freeze semantics this bounds ONE phase or call, not
-/// the turn: a call that outlives its budget is killed and the server is
-/// unavailable for the rest of the turn (a minutes-long single call does
-/// NOT fit under the default cap).
-pub(crate) const DEFAULT_MCP_TIMEOUT_MS: u32 = 120_000;
 
 /// How often the cancel-teardown watcher polls the token (issue #889). Same
 /// order as the cancel watcher's 25 ms loop (the UI cancel round-trip).
@@ -178,38 +169,6 @@ pub struct ConnectResult {
     pub error: Option<String>,
 }
 
-/// One tool entry a connected server advertised, projected to just the fields
-/// the UI needs (issue #387). The full `{name, description, inputSchema}` entry
-/// stays in [`AggregatedServer::tools`] for gateway routing; this is the lean
-/// view for `probe_mcp_server` + the aggregator's connect outcomes.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct McpToolInfo {
-    /// The server-native tool name (no `mcp__<slug>__` prefix -- the raw name
-    /// the server reported at `tools/list`).
-    pub name: String,
-    /// The human-readable description the server reported (`""` when the server
-    /// omitted it).
-    pub description: String,
-}
-
-/// Project a raw `tools/list` entry's `{name, description}` into
-/// [`McpToolInfo`]. Missing `name` skips the entry (malformed); missing
-/// `description` degrades to empty string (the server may legitimately omit it).
-pub fn extract_tool_info(tools: &[Value]) -> Vec<McpToolInfo> {
-    tools
-        .iter()
-        .filter_map(|t| {
-            let name = t.get("name")?.as_str()?.to_string();
-            let description = t
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            Some(McpToolInfo { name, description })
-        })
-        .collect()
-}
-
 /// The merged view over every connected external MCP server (ADR-0076). Owns
 /// the transport clients; `Drop` tears down each one (kills the child for
 /// stdio / cancels the rmcp session for HTTP).
@@ -302,10 +261,9 @@ impl McpAggregator {
     pub fn connect_one(
         &mut self,
         config: &McpServerConfig,
-        secrets: &[SecretEnv],
-        header_secrets: &[SecretEnv],
+        keychain: &KeychainStore,
     ) -> ConnectResult {
-        let timeout = effective_timeout(config);
+        let timeout = turn_deadline(config);
         let kill_slot: KillSlot = Arc::new(ConnectKill::default());
         // Pre-register the slot BEFORE the handshake (issue #892): the
         // cancel-teardown watcher expires it on a token fire mid-connect, so
@@ -327,17 +285,21 @@ impl McpAggregator {
         let tool_output_dir = self.tool_output_dir.clone();
         // The connect budget covers connect + initialize + tools/list as one
         // phase: a stdio child that spawns but never responds parks exactly
-        // here (issue #889). `connect_bounded` owns the deadline race, the
-        // `expire` kill, and the bounded grace reap; the pre-registered slot
-        // above is the one it publishes the transport kill handle into.
-        let request = ConnectRequest {
-            secrets: secrets.to_vec(),
-            header_secrets: header_secrets.to_vec(),
-            tool_output_dir,
-            kill_slot: Some(Arc::clone(&kill_slot)),
+        // here (issue #889). `connect_server` (issue #1880) resolves the
+        // keychain secrets and hands off to `connect_bounded`, which owns the
+        // deadline race, the `expire` kill, and the bounded grace reap; the
+        // pre-registered slot above is the one it publishes the transport
+        // kill handle into.
+        let deps = ConnectDeps {
+            keychain,
             oauth_store: self.oauth_store.clone(),
         };
-        let (client, tools) = match connect_bounded(config, request, timeout) {
+        let options = ConnectOptions {
+            deadline: timeout,
+            kill_slot: Some(Arc::clone(&kill_slot)),
+            tool_output_dir,
+        };
+        let (client, tools) = match connect_server(config, &deps, options) {
             Ok(pair) => pair,
             Err(e) => {
                 log::warn!(
@@ -490,9 +452,7 @@ impl McpAggregator {
                         },
                     );
                 }
-                let secrets = collect_secrets(keychain, server);
-                let header_secrets = collect_header_secrets(keychain, server);
-                self.connect_one(server, &secrets, &header_secrets)
+                self.connect_one(server, keychain)
             })
             .collect()
     }
@@ -640,7 +600,7 @@ impl McpAggregator {
             display_name.to_string(),
             client,
             tools,
-            Duration::from_millis(DEFAULT_MCP_TIMEOUT_MS as u64),
+            Duration::from_millis(crate::mcp::connect::DEFAULT_MCP_TIMEOUT_MS as u64),
         ));
         agg
     }
@@ -900,76 +860,6 @@ impl Drop for TurnDoneFlag {
     }
 }
 
-/// Resolve a server's per-call deadline (issue #889):
-/// [`McpServerConfig::timeout_ms`] overrides the gateway default; `None`
-/// (or a config written before the field existed) falls back to
-/// [`DEFAULT_MCP_TIMEOUT_MS`]. The value is NOT validated here -- a 0
-/// surfaces as an immediate gateway fault at call time (a 0 ms budget
-/// expires at once), while a huge value simply removes the cap; neither is
-/// a config reject.
-fn effective_timeout(config: &McpServerConfig) -> Duration {
-    Duration::from_millis(config.timeout_ms.unwrap_or(DEFAULT_MCP_TIMEOUT_MS) as u64)
-}
-
-/// Read every secret env value for one server from the keychain (ADR-0029). A
-/// missing entry contributes nothing; a keychain read error for one env key is
-/// logged + skipped so a single OS keychain fault does not brick the whole
-/// server (the server may still operate without that secret, and bricking it
-/// would let an OS keychain glitch take down the whole tool table).
-pub(crate) fn collect_secrets(
-    keychain: &KeychainStore,
-    server: &McpServerConfig,
-) -> Vec<SecretEnv> {
-    server
-        .keychain_env_keys
-        .iter()
-        .filter_map(
-            |env_key| match get_mcp_secret(keychain, &server.id, env_key) {
-                Ok(Some(value)) => Some((env_key.clone(), value)),
-                Ok(None) => None,
-                Err(e) => {
-                    log::warn!(
-                        target: "toptopduck::mcp",
-                        "MCP server {} keychain read for {} failed, skipping secret: {e}",
-                        server.id,
-                        env_key
-                    );
-                    None
-                }
-            },
-        )
-        .collect()
-}
-
-/// Read every secret request-header value for one server from the keychain
-/// (issue #901) -- the header-face counterpart of [`collect_secrets`], with
-/// the same per-entry fault isolation (a missing entry contributes nothing;
-/// one OS keychain fault skips that header, not the server).
-pub(crate) fn collect_header_secrets(
-    keychain: &KeychainStore,
-    server: &McpServerConfig,
-) -> Vec<SecretEnv> {
-    server
-        .keychain_header_keys
-        .iter()
-        .filter_map(
-            |name| match get_mcp_header_secret(keychain, &server.id, name) {
-                Ok(Some(value)) => Some((name.clone(), value)),
-                Ok(None) => None,
-                Err(e) => {
-                    log::warn!(
-                        target: "toptopduck::mcp",
-                        "MCP server {} keychain read for header {} failed, skipping: {e}",
-                        server.id,
-                        name
-                    );
-                    None
-                }
-            },
-        )
-        .collect()
-}
-
 /// Build the server slug for a configured server (ADR-0076). ASCII
 /// alphanumerics are lowercased; whitespace / `_` / `-` collapse to a single
 /// `_` separator; other characters (including non-ASCII in a CJK display name)
@@ -1058,47 +948,8 @@ pub enum RouteError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::connect::DEFAULT_MCP_TIMEOUT_MS;
     use serde_json::json;
-
-    // --- effective_timeout (issue #889) ---------------------------------------
-
-    fn timeout_config(timeout_ms: Option<u32>) -> McpServerConfig {
-        use crate::mcp::config::McpTransport;
-        McpServerConfig {
-            id: McpServerId("t".into()),
-            display_name: "T".into(),
-            transport: McpTransport::stdio("unused", Vec::new()),
-            env: Default::default(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms,
-            enabled: true,
-        }
-    }
-
-    /// `None` (unset / pre-field legacy config) falls back to the gateway
-    /// default; `Some` overrides verbatim -- a 0 surfaces as an immediate
-    /// gateway fault at call time (a 0 ms budget expires at once) and a
-    /// huge value simply removes the cap; neither is a config reject, so
-    /// 0 resolves to a 0 ms budget unparsed.
-    #[test]
-    fn effective_timeout_none_defaults_some_overrides_verbatim() {
-        assert_eq!(
-            effective_timeout(&timeout_config(None)),
-            Duration::from_millis(DEFAULT_MCP_TIMEOUT_MS as u64),
-            "None -> the 120s gateway default"
-        );
-        assert_eq!(
-            effective_timeout(&timeout_config(Some(500))),
-            Duration::from_millis(500),
-            "Some overrides verbatim"
-        );
-        assert_eq!(
-            effective_timeout(&timeout_config(Some(0))),
-            Duration::from_millis(0),
-            "0 passes through as the gateway-fault budget (no config-layer reject)"
-        );
-    }
 
     /// Issue #889 review: the stand-down flag is RAII -- the watcher's exit
     /// must not depend on a manual store a panicking turn skips. Dropping
@@ -1414,7 +1265,7 @@ mod tests {
             timeout_ms: None,
             enabled: true,
         };
-        let result = failed.connect_one(&config, &[], &[]);
+        let result = failed.connect_one(&config, &KeychainStore::new());
         assert!(!result.connected, "spawn failure skips the server");
         let reason = result.error.clone().expect("failure reason");
         let entry = &failed.server_listing()["servers"][0];
@@ -1457,50 +1308,5 @@ mod tests {
             matches!(err, RouteError::UnknownServer(ref s) if s == "ghost"),
             "unknown slug -> UnknownServer(\"ghost\"), got {err:?}"
         );
-    }
-
-    // --- extract_tool_info (issue #387) -------------------------------------
-
-    #[test]
-    fn extract_tool_info_projects_name_and_description() {
-        let tools = vec![
-            json!({"name": "search", "description": "Search the web"}),
-            json!({"name": "fetch", "description": "Fetch a URL"}),
-        ];
-        let infos = extract_tool_info(&tools);
-        assert_eq!(infos.len(), 2);
-        assert_eq!(infos[0].name, "search");
-        assert_eq!(infos[0].description, "Search the web");
-        assert_eq!(infos[1].name, "fetch");
-        assert_eq!(infos[1].description, "Fetch a URL");
-    }
-
-    #[test]
-    fn extract_tool_info_degrades_missing_description_to_empty() {
-        // A server may legitimately omit description; it degrades to "".
-        let tools = vec![json!({"name": "ping"})];
-        let infos = extract_tool_info(&tools);
-        assert_eq!(infos.len(), 1);
-        assert_eq!(infos[0].name, "ping");
-        assert_eq!(infos[0].description, "");
-    }
-
-    #[test]
-    fn extract_tool_info_skips_entries_missing_name() {
-        // A malformed entry without a string name is skipped, not paniced.
-        let tools = vec![
-            json!({"description": "no name here"}),
-            json!({"name": 42, "description": "non-string name"}),
-            json!({"name": "valid", "description": "ok"}),
-        ];
-        let infos = extract_tool_info(&tools);
-        assert_eq!(infos.len(), 1);
-        assert_eq!(infos[0].name, "valid");
-    }
-
-    #[test]
-    fn extract_tool_info_empty_input_returns_empty() {
-        let infos: Vec<McpToolInfo> = extract_tool_info(&[]);
-        assert!(infos.is_empty());
     }
 }
