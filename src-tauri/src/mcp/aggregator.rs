@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use crate::cancel::CancelToken;
 use crate::mcp::client::{
-    connect_transport_with_kill_and_oauth, ClientError, ConnectKill, KillSlot, SecretEnv,
+    connect_transport, ClientError, ConnectKill, ConnectRequest, KillSlot, SecretEnv,
     TransportClient, TransportKill,
 };
 use crate::mcp::config::{McpServerConfig, McpServerId};
@@ -235,6 +235,10 @@ pub struct McpAggregator {
     /// as `TOPTOPDUCK_TOOL_OUTPUT_DIR` into each stdio server's child env at
     /// spawn. `None` in tests (no file output expected).
     tool_output_dir: Option<String>,
+    /// Optional OAuth secret store (ADR-0166 Decision 4/5): lets a Streamable
+    /// HTTP server without a static Authorization header use its stored grant.
+    /// `None` keeps every server on the static path.
+    oauth_store: Option<Arc<dyn SecretStore>>,
     /// The kill slot of every connect attempt this turn, shared with the
     /// cancel-teardown watcher (issue #889 + #892): the slot is
     /// pre-registered BEFORE the handshake, so a token fire terminates the
@@ -261,15 +265,18 @@ pub struct McpAggregator {
 }
 
 impl McpAggregator {
-    /// An empty aggregator (no servers connected). The gateway uses this when
-    /// the user has configured no servers, or as the starting point before
-    /// [`Self::connect_one`] calls. `tool_output_dir` is `None` -- use
-    /// [`Self::with_tool_output`] for the production path.
+    /// An empty aggregator (no servers connected). Test and tooling
+    /// constructions; the production turn paths build through
+    /// [`Self::with_tool_output`] + [`Self::with_oauth_store`] instead, and
+    /// the zero-servers case rides `connect_all` over an empty slice there.
+    /// `tool_output_dir` is `None` -- use [`Self::with_tool_output`] for
+    /// the production path.
     pub fn empty() -> Self {
         Self {
             servers: vec![],
             connect_records: vec![],
             tool_output_dir: None,
+            oauth_store: None,
             kill_slots: Arc::new(Mutex::new(Vec::new())),
             cancel: None,
             watcher_spawned: false,
@@ -282,13 +289,17 @@ impl McpAggregator {
     /// `TOPTOPDUCK_TOOL_OUTPUT_DIR` in its child env.
     pub fn with_tool_output(tool_output_dir: String) -> Self {
         Self {
-            servers: vec![],
-            connect_records: vec![],
             tool_output_dir: Some(tool_output_dir),
-            kill_slots: Arc::new(Mutex::new(Vec::new())),
-            cancel: None,
-            watcher_spawned: false,
+            ..Self::empty()
         }
+    }
+
+    /// Attach the OAuth secret store used by [`Self::connect_one`] for
+    /// Streamable HTTP servers without a static Authorization header (ADR-0166
+    /// Decision 4/5). Chainable after [`Self::empty`] / [`Self::with_tool_output`].
+    pub fn with_oauth_store(mut self, store: Arc<dyn SecretStore>) -> Self {
+        self.oauth_store = Some(store);
+        self
     }
 
     /// Connect + initialize one server (any transport), list its tools, and
@@ -305,20 +316,6 @@ impl McpAggregator {
         config: &McpServerConfig,
         secrets: &[SecretEnv],
         header_secrets: &[SecretEnv],
-    ) -> ConnectResult {
-        self.connect_one_with_oauth_store(config, secrets, header_secrets, None)
-    }
-
-    /// [`Self::connect_one`] with an optional OAuth secret store: on the
-    /// production turn path this is the OS keychain, letting a Streamable
-    /// HTTP server without a static Authorization header use its stored
-    /// grant (ADR-0166 Decision 4/5).
-    pub fn connect_one_with_oauth_store(
-        &mut self,
-        config: &McpServerConfig,
-        secrets: &[SecretEnv],
-        header_secrets: &[SecretEnv],
-        oauth_store: Option<Arc<dyn SecretStore>>,
     ) -> ConnectResult {
         let timeout = effective_timeout(config);
         let kill_slot: KillSlot = Arc::new(ConnectKill::default());
@@ -350,22 +347,18 @@ impl McpAggregator {
         // contract). The async block captures owned copies (the future
         // outlives this stack frame inside the deadline wrapper).
         let config_for_connect = config.clone();
-        let secrets_for_connect = secrets.to_vec();
-        let header_secrets_for_connect = header_secrets.to_vec();
-        let oauth_store_for_connect = oauth_store;
+        let request = ConnectRequest {
+            secrets: secrets.to_vec(),
+            header_secrets: header_secrets.to_vec(),
+            tool_output_dir,
+            kill_slot: Some(Arc::clone(&kill_slot)),
+            oauth_store: self.oauth_store.clone(),
+        };
         let outcome = crate::mcp::client::block_on(with_deadline(
             timeout,
             move || slot_for_kill.expire(),
             async {
-                let mut client = connect_transport_with_kill_and_oauth(
-                    &config_for_connect,
-                    &secrets_for_connect,
-                    &header_secrets_for_connect,
-                    tool_output_dir.as_deref(),
-                    &kill_slot,
-                    oauth_store_for_connect,
-                )
-                .await?;
+                let mut client = connect_transport(&config_for_connect, &request).await?;
                 let tools = client.list_tools(&config_for_connect.display_name).await?;
                 Ok::<(TransportClient, Vec<Value>), ClientError>((client, tools))
             },
@@ -495,17 +488,6 @@ impl McpAggregator {
         servers: &[McpServerConfig],
         keychain: &KeychainStore,
     ) -> Vec<ConnectResult> {
-        self.connect_all_with_oauth_store(servers, keychain, Arc::new(keychain.clone()))
-    }
-
-    /// [`Self::connect_all`] with an injected OAuth secret store (tests use
-    /// an in-memory double; production passes the keychain).
-    pub fn connect_all_with_oauth_store(
-        &mut self,
-        servers: &[McpServerConfig],
-        keychain: &KeychainStore,
-        oauth_store: Arc<dyn SecretStore>,
-    ) -> Vec<ConnectResult> {
         servers
             .iter()
             .filter(|server| {
@@ -556,12 +538,7 @@ impl McpAggregator {
                 }
                 let secrets = collect_secrets(keychain, server);
                 let header_secrets = collect_header_secrets(keychain, server);
-                self.connect_one_with_oauth_store(
-                    server,
-                    &secrets,
-                    &header_secrets,
-                    Some(Arc::clone(&oauth_store)),
-                )
+                self.connect_one(server, &secrets, &header_secrets)
             })
             .collect()
     }
@@ -702,14 +679,12 @@ impl McpAggregator {
             // The listener drops here: nothing answers on the port, and the
             // OS is extremely unlikely to rehand it out mid-test.
         };
-        let client = crate::mcp::client::HttpClient::unreachable_for_test(&format!(
-            "http://127.0.0.1:{port}"
-        ));
+        let client = TransportClient::unreachable_for_test(&format!("http://127.0.0.1:{port}"));
         let mut agg = Self::empty();
         agg.servers.push(AggregatedServer::new(
             slugify(display_name, &id),
             display_name.to_string(),
-            TransportClient::Http(client),
+            client,
             tools,
             Duration::from_millis(DEFAULT_MCP_TIMEOUT_MS as u64),
         ));
@@ -1337,13 +1312,11 @@ mod tests {
                 .local_addr()
                 .expect("local addr")
                 .port();
-            let client = crate::mcp::client::HttpClient::unreachable_for_test(&format!(
-                "http://127.0.0.1:{port}"
-            ));
+            let client = TransportClient::unreachable_for_test(&format!("http://127.0.0.1:{port}"));
             agg.servers.push(AggregatedServer::new(
                 "alpha".to_string(),
                 "Alpha".to_string(),
-                TransportClient::Http(client),
+                client,
                 Vec::new(),
                 Duration::from_millis(DEFAULT_MCP_TIMEOUT_MS as u64),
             ));

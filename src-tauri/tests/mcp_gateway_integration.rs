@@ -13,10 +13,11 @@ mod common;
 
 use std::collections::BTreeMap;
 
+use common::drive;
 use serde_json::{json, Value};
 
 use toptopduck_lib::mcp::aggregator::{McpAggregator, RouteError};
-use toptopduck_lib::mcp::client::SecretEnv;
+use toptopduck_lib::mcp::client::{connect_transport, ConnectRequest, SecretEnv};
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::mcp::McpClient;
 
@@ -36,6 +37,28 @@ fn fake_config(id: &str, display: &str) -> McpServerConfig {
         id: McpServerId(id.into()),
         display_name: display.into(),
         transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
+        env: BTreeMap::new(),
+        keychain_env_keys: Vec::new(),
+        keychain_header_keys: Vec::new(),
+        timeout_ms: None,
+        enabled: true,
+    }
+}
+
+/// Build a Streamable HTTP `McpServerConfig` pointing at a test server.
+fn http_config(
+    id: &str,
+    display: &str,
+    url: &str,
+    headers: BTreeMap<String, String>,
+) -> McpServerConfig {
+    McpServerConfig {
+        id: McpServerId(id.into()),
+        display_name: display.into(),
+        transport: McpTransport::Http {
+            url: url.into(),
+            headers,
+        },
         env: BTreeMap::new(),
         keychain_env_keys: Vec::new(),
         keychain_header_keys: Vec::new(),
@@ -311,18 +334,10 @@ fn connect_all_page_cap_marks_the_server_failed_with_reason() {
 /// tools; the manifest names the dimension and no partial catalog mounts.
 #[test]
 fn connect_all_tool_cap_marks_the_server_failed_with_reason() {
-    let mut env = BTreeMap::new();
-    env.insert("FAKE_FLOOD_TOOLS".to_string(), "1".to_string());
-    let flood = McpServerConfig {
-        id: McpServerId("srv-flood".into()),
-        display_name: "FloodMCP".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env,
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut flood = fake_config("srv-flood", "FloodMCP");
+    flood
+        .env
+        .insert("FAKE_FLOOD_TOOLS".to_string(), "1".to_string());
     let mut agg = McpAggregator::empty();
     let results = agg.connect_all(&[flood], &common::keychain());
     assert_eq!(results.len(), 1);
@@ -342,25 +357,12 @@ fn connect_all_tool_cap_marks_the_server_failed_with_reason() {
 /// winning.
 #[test]
 fn list_tools_dedups_repeated_tool_names_keeping_first_sight() {
-    let mut env = BTreeMap::new();
-    env.insert("FAKE_DUP_TOOLS".to_string(), "1".to_string());
-    let config = McpServerConfig {
-        id: McpServerId("srv-dup".into()),
-        display_name: "DupMCP".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env,
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
-        &config,
-        &[],
-        &[],
-        None,
-    ))
-    .expect("connect dup server");
+    let mut config = fake_config("srv-dup", "DupMCP");
+    config
+        .env
+        .insert("FAKE_DUP_TOOLS".to_string(), "1".to_string());
+    let mut client =
+        drive(connect_transport(&config, &ConnectRequest::default())).expect("connect dup server");
     let tools = drive(client.list_tools("DupMCP")).expect("tools/list");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(names, vec!["echo", "add"]);
@@ -371,25 +373,12 @@ fn list_tools_dedups_repeated_tool_names_keeping_first_sight() {
 /// traversal rather than silently truncating the catalog.
 #[test]
 fn list_tools_fails_on_a_non_string_cursor() {
-    let mut env = BTreeMap::new();
-    env.insert("FAKE_BAD_CURSOR".to_string(), "1".to_string());
-    let config = McpServerConfig {
-        id: McpServerId("srv-bad-cursor".into()),
-        display_name: "BadCursorMCP".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env,
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
-        &config,
-        &[],
-        &[],
-        None,
-    ))
-    .expect("connect bad-cursor server");
+    let mut config = fake_config("srv-bad-cursor", "BadCursorMCP");
+    config
+        .env
+        .insert("FAKE_BAD_CURSOR".to_string(), "1".to_string());
+    let mut client = drive(connect_transport(&config, &ConnectRequest::default()))
+        .expect("connect bad-cursor server");
     let err = drive(client.list_tools("BadCursorMCP"))
         .expect_err("a non-string cursor must fail the traversal");
     use toptopduck_lib::mcp::client::ClientError;
@@ -525,7 +514,7 @@ fn route_to_unknown_slug_surfaces_unknown_server_error() {
 #[test]
 fn connect_one_injects_secrets_into_the_child_env() {
     // The gateway resolves `keychain_env_keys` at spawn (ADR-0029) and injects
-    // each value into the child env via `StdioClient::connect_with_kill`.
+    // each value into the child env via the stdio connect path.
     // `connect_one` takes the already-resolved `SecretEnv` pairs (the
     // keychain READ is exercised by the slice B unit tests); this test
     // verifies the INJECTION -- a declared secret reaches the spawned child,
@@ -535,16 +524,8 @@ fn connect_one_injects_secrets_into_the_child_env() {
     // collision with a real env var on the host running the tests.
     let secret_value = "test-secret-xyz";
     let secrets: Vec<SecretEnv> = vec![("TOPTOPDUCK_TEST_MCP_SECRET".into(), secret_value.into())];
-    let config = McpServerConfig {
-        id: McpServerId("secret-srv".into()),
-        display_name: "SecretMCP".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env: BTreeMap::new(),
-        keychain_env_keys: vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()],
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut config = fake_config("secret-srv", "SecretMCP");
+    config.keychain_env_keys = vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()];
     let mut agg = McpAggregator::empty();
     agg.connect_one(&config, &secrets, &[]);
 
@@ -599,19 +580,12 @@ fn connect_all_returns_per_server_connect_results_with_failure_reasons() {
     let keychain = common::keychain();
     let mut agg = McpAggregator::empty();
     let bad_spawn = broken_config("bad-spawn", "BadSpawn");
-    let http_fail = McpServerConfig {
-        id: McpServerId("http-fail".into()),
-        display_name: "HttpFail".into(),
-        transport: McpTransport::Http {
-            url: "http://127.0.0.1:1".into(),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let http_fail = http_config(
+        "http-fail",
+        "HttpFail",
+        "http://127.0.0.1:1",
+        BTreeMap::new(),
+    );
     let good = fake_config("good", "Good");
 
     // connect_all preserves the configured order in its returned Vec.
@@ -656,11 +630,9 @@ fn connect_all_returns_per_server_connect_results_with_failure_reasons() {
 /// rmcp's Auto lifecycle falls back to the 2025-11-25 initialize handshake.
 #[test]
 fn stdio_legacy_server_negotiates_via_initialize_fallback() {
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
+    let mut client = drive(connect_transport(
         &fake_config("legacy", "Legacy"),
-        &[],
-        &[],
-        None,
+        &ConnectRequest::default(),
     ))
     .expect("legacy stdio connect");
     assert_eq!(
@@ -677,25 +649,12 @@ fn stdio_legacy_server_negotiates_via_initialize_fallback() {
 /// structuredContent envelope.
 #[test]
 fn stdio_modern_server_negotiates_2026_07_28_via_discover() {
-    let mut env = BTreeMap::new();
-    env.insert("FAKE_MODERN".to_string(), "1".to_string());
-    let config = McpServerConfig {
-        id: McpServerId("modern".into()),
-        display_name: "Modern".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env,
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
-        &config,
-        &[],
-        &[],
-        None,
-    ))
-    .expect("modern stdio connect");
+    let mut config = fake_config("modern", "Modern");
+    config
+        .env
+        .insert("FAKE_MODERN".to_string(), "1".to_string());
+    let mut client = drive(connect_transport(&config, &ConnectRequest::default()))
+        .expect("modern stdio connect");
     assert_eq!(
         client.negotiated_protocol_version().as_deref(),
         Some("2026-07-28")
@@ -894,8 +853,8 @@ fn handle_jsonrpc_post(stream: &mut TcpStream, body: &[u8], server_name: &str) {
 }
 
 /// POST handler for streamable HTTP with SSE response: parse JSON-RPC, wrap the
-/// response in a single SSE `message` event (exercises `HttpClient`'s
-/// `text/event-stream` branch, issue #389 I3).
+/// response in a single SSE `message` event (exercises the streamable HTTP
+/// client's `text/event-stream` branch, issue #389 I3).
 fn handle_jsonrpc_sse_post(stream: &mut TcpStream, body: &[u8], server_name: &str) {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
@@ -1027,14 +986,6 @@ fn write_response(stream: &mut TcpStream, status: u16, content_type: &str, body:
 }
 
 /// Drive one async-client future on the transport bridge runtime: clients
-/// that carry live IO (the SSE stream above all) must have every poll on
-/// that one runtime -- a throwaway current-thread runtime per call leaves
-/// the carried IO's wakers bound to a dead runtime and the next call dies
-/// mid-body ("error decoding response body").
-fn drive<F: std::future::Future>(fut: F) -> F::Output {
-    toptopduck_lib::mcp::client::block_on(fut)
-}
-
 // --- HTTP transport integration tests --------------------------------------
 
 #[test]
@@ -1042,9 +993,9 @@ fn http_transport_connect_tools_list_and_call() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
     let url = format!("{}/mcp", server.url());
 
-    let mut client = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let mut client = drive(connect_transport(
+        &http_config("http-fake", "http-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     ))
     .expect("http connect");
 
@@ -1066,19 +1017,7 @@ fn http_transport_aggregator_connect_and_route() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
     let url = format!("{}/mcp", server.url());
 
-    let config = McpServerConfig {
-        id: McpServerId("http-srv".into()),
-        display_name: "HttpMCP".into(),
-        transport: McpTransport::Http {
-            url,
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let config = http_config("http-srv", "HttpMCP", &url, BTreeMap::new());
     let keychain = common::keychain();
     let mut agg = McpAggregator::empty();
     let results = agg.connect_all(&[config], &keychain);
@@ -1100,7 +1039,7 @@ fn http_transport_aggregator_connect_and_route() {
 
 // --- Streamable HTTP SSE response tests (issue #389 I3) ---------------------
 
-/// `HttpClient` handles `text/event-stream` responses (streamable HTTP), not
+/// The streamable HTTP client handles `text/event-stream` responses, not
 /// just plain JSON. The fixture wraps each JSON-RPC response in a single SSE
 /// `message` event (issue #389 I3).
 #[test]
@@ -1108,9 +1047,9 @@ fn http_transport_handles_sse_response_branch() {
     let server = HttpMcpServer::spawn(ServerMode::HttpSse);
     let url = format!("{}/mcp", server.url());
 
-    let mut client = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let mut client = drive(connect_transport(
+        &http_config("http-sse-fake", "http-sse-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     ))
     .expect("http-sse connect");
 
@@ -1131,9 +1070,9 @@ fn http_transport_refuses_a_non_2xx_status_as_an_http_fault() {
     let server = HttpMcpServer::spawn(ServerMode::HttpErrorStatus);
     let url = format!("{}/mcp", server.url());
 
-    let err = match drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let err = match drive(connect_transport(
+        &http_config("http-fake", "http-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     )) {
         Err(e) => e,
         Ok(_) => panic!("a 404 POST must fail the handshake, not parse the error body"),
@@ -1162,8 +1101,8 @@ fn with_tool_output_injects_env_var_into_child() {
     // `TOPTOPDUCK_TOOL_OUTPUT_DIR` into each stdio server's child env at spawn.
     // The fake server's `echo_env` tool reflects the child process's env, so
     // routing a call to it verifies the full chain: aggregator field ->
-    // connect_transport -> StdioClient::connect_with_kill -> stdio_command env injection
-    // -> spawned child sees the var.
+    // connect_transport -> stdio transport env injection -> spawned child
+    // sees the var.
     use toptopduck_lib::mcp::client::TOOL_OUTPUT_ENV;
     let dir = "/tmp/toptopduck-test-tool-output-432";
     let mut agg = McpAggregator::with_tool_output(dir.to_string());
@@ -1351,16 +1290,8 @@ fn connect_deadline_skips_a_never_responding_stdio_server() {
 fn zero_budget_connect_self_terminates_through_the_kill_rendezvous() {
     use std::time::Instant;
 
-    let config = McpServerConfig {
-        id: McpServerId("srv-zero-budget".into()),
-        display_name: "ZeroBudgetMCP".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: Some(0),
-        enabled: true,
-    };
+    let mut config = fake_config("srv-zero-budget", "ZeroBudgetMCP");
+    config.timeout_ms = Some(0);
     let started = Instant::now();
     let mut agg = McpAggregator::empty();
     let results = agg.connect_all(&[config], &common::keychain());
@@ -1723,8 +1654,8 @@ fn captured_has(server: &HttpMcpServer, name: &str, value: &str) -> bool {
     captured.iter().any(|(n, v)| n == name && v == value)
 }
 
-/// The configured (non-secret) headers reach the wire: `HttpClient` attaches
-/// them to every POST (issue #901 AC: the injection is assertable by the
+/// The configured (non-secret) headers reach the wire: the HTTP transport
+/// attaches them to every POST (issue #901 AC: the injection is assertable by the
 /// fixture). initialize + tools/list both POST, so the pair is captured
 /// twice over; one hit suffices.
 #[test]
@@ -1734,8 +1665,9 @@ fn http_transport_sends_configured_headers_on_every_post() {
     let mut headers = BTreeMap::new();
     headers.insert("X-Test-Token".into(), "plain-config-value".into());
 
-    let mut client = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url, &headers,
+    let mut client = drive(connect_transport(
+        &http_config("hdr-fake", "hdr-fake", &url, headers),
+        &ConnectRequest::default(),
     ))
     .expect("http connect");
     drive(client.list_tools("hdr-fake")).expect("tools/list");
@@ -1756,21 +1688,15 @@ fn http_transport_sends_configured_headers_on_every_post() {
 #[test]
 fn aggregator_injects_keychain_header_secrets_into_http_requests() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
-    let config = McpServerConfig {
-        id: McpServerId("hdr-secret".into()),
-        display_name: "HdrSecret".into(),
-        transport: McpTransport::Http {
-            url: format!("{}/mcp", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        // The SECRET header rides only as a name -- the value lives in the
-        // keychain face, never in this config.
-        keychain_header_keys: vec!["X-Test-Token".into()],
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut config = http_config(
+        "hdr-secret",
+        "HdrSecret",
+        &format!("{}/mcp", server.url()),
+        BTreeMap::new(),
+    );
+    // The SECRET header rides only as a name -- the value lives in the
+    // keychain face, never in this config.
+    config.keychain_header_keys = vec!["X-Test-Token".into()];
     let mut agg = McpAggregator::empty();
     let header_secrets: Vec<SecretEnv> = vec![("X-Test-Token".into(), "keychain-value".into())];
     agg.connect_one(&config, &[], &header_secrets);
@@ -1792,26 +1718,21 @@ fn aggregator_injects_keychain_header_secrets_into_http_requests() {
 #[test]
 fn connect_transport_injects_keychain_header_secrets_into_http_requests() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
-    let config = McpServerConfig {
-        id: McpServerId("probe-hdr".into()),
-        display_name: "ProbeHdr".into(),
-        transport: McpTransport::Http {
-            url: format!("{}/mcp", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: vec!["X-Test-Token".into()],
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut config = http_config(
+        "probe-hdr",
+        "ProbeHdr",
+        &format!("{}/mcp", server.url()),
+        BTreeMap::new(),
+    );
+    config.keychain_header_keys = vec!["X-Test-Token".into()];
     let header_secrets: Vec<SecretEnv> =
         vec![("X-Test-Token".into(), "probe-keychain-value".into())];
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
+    let mut client = drive(connect_transport(
         &config,
-        &[],
-        &header_secrets,
-        None,
+        &ConnectRequest {
+            header_secrets,
+            ..Default::default()
+        },
     ))
     .expect("connect via the probe's transport entry");
     drive(client.list_tools("ProbeHdr")).expect("tools/list");
@@ -1823,34 +1744,27 @@ fn connect_transport_injects_keychain_header_secrets_into_http_requests() {
     );
 }
 
-/// The aggregator's stdio transport entry (issue #904): `connect_transport`
-/// routes a stdio config to `StdioClient::connect_with_kill`, whose
-/// command/env construction is the same seam `probe_mcp_server` drives (the
-/// probe calls `connect_transport_with_kill` too). The resolved keychain env
-/// pair reaches the spawned child's environment (the echo_env tool reflects
+/// The stdio transport entry (issue #904): `connect_transport`
+/// routes a stdio config to the stdio constructor, whose command/env
+/// construction is the same seam `probe_mcp_server` drives (the probe calls
+/// `connect_transport` with a kill slot too). The resolved keychain env pair
+/// reaches the spawned child's environment (the echo_env tool reflects
 /// std::env::var). The keychain is bypassed at the documented seam: the probe
 /// resolves from the OS store in production, the resolved pair rides here.
 #[test]
 fn connect_transport_injects_keychain_env_secrets_into_the_child_env() {
-    let config = McpServerConfig {
-        id: McpServerId("probe-env".into()),
-        display_name: "ProbeEnv".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env: BTreeMap::new(),
-        keychain_env_keys: vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()],
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut config = fake_config("probe-env", "ProbeEnv");
+    config.keychain_env_keys = vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()];
     let secrets: Vec<SecretEnv> = vec![(
         "TOPTOPDUCK_TEST_MCP_SECRET".into(),
         "probe-env-value".into(),
     )];
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
+    let mut client = drive(connect_transport(
         &config,
-        &secrets,
-        &[],
-        None,
+        &ConnectRequest {
+            secrets,
+            ..Default::default()
+        },
     ))
     .expect("stdio connect via the probe's transport entry");
     let result = drive(client.call("echo_env", &json!({"key": "TOPTOPDUCK_TEST_MCP_SECRET"})))
@@ -1872,9 +1786,9 @@ fn http_transport_refuses_redirect_instead_of_following() {
     let server = HttpMcpServer::spawn(ServerMode::HttpRedirect);
     let url = format!("{}/mcp", server.url());
 
-    let err = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let err = drive(connect_transport(
+        &http_config("http-fake", "http-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     ))
     .err()
     .expect("a redirecting endpoint must fail the connect");

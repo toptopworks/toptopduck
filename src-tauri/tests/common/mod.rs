@@ -23,3 +23,16 @@ pub fn keychain() -> KeychainStore {
 pub fn keychain() -> KeychainStore {
     KeychainStore::new()
 }
+
+/// Block a future on the client's shared runtime. Calls that carry live IO
+/// (SSE streams above all) must have every poll on that one runtime -- a
+/// throwaway current-thread runtime per call leaves the carried IO's wakers
+/// bound to a dead runtime and the next call dies mid-body ("error decoding
+/// response body").
+// Only the MCP suites that share this module drive futures; the other
+// blackbox binaries pulling `mod common` do not, and dead_code would fire
+// per-binary.
+#[allow(dead_code)]
+pub fn drive<F: std::future::Future>(fut: F) -> F::Output {
+    toptopduck_lib::mcp::client::block_on(fut)
+}

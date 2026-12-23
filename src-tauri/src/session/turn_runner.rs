@@ -374,8 +374,8 @@ impl super::Session {
                     // Connect the user's configured external MCP servers
                     // (issue #301 slice C-loop / slice D): same per-turn
                     // lifecycle as the gateway path (ADR-0076 Decision +
-                    // ADR-0085 Consequences -- spawn + initialize each stdio
-                    // server here, drop at scope end so the spawned children
+                    // ADR-0085 Consequences -- spawn + initialize each
+                    // configured server here, drop at scope end so the spawned children
                     // die with the aggregator). The external surface is the
                     // fixed meta-tool trio (ADR-0105): it extends the
                     // request's tool table only when a server connected
@@ -387,7 +387,8 @@ impl super::Session {
                     // only the connected servers.
                     let mut mcp = crate::mcp::aggregator::McpAggregator::with_tool_output(
                         self.tool_output_path(),
-                    );
+                    )
+                    .with_oauth_store(Arc::new(inputs.keychain.clone()));
                     // Cancel-aware teardown (issue #889; connect phase added
                     // by #892): a token fire while the loop is live
                     // terminates every connected transport, unblocking a
@@ -893,7 +894,7 @@ impl super::Session {
             });
             // Connect the user's configured external MCP servers (issue #301
             // slice C-gw / slice D). Per-turn (ADR-0076 Q2): spawn + initialize
-            // each stdio server here so the gateway advertises its tools
+            // each configured server here so the gateway advertises its tools
             // alongside the built-in table and routes namespaced tools/call
             // back through the aggregator. A failed connect logs + skips that
             // server rather than failing the turn (McpAggregator::connect_all
@@ -904,7 +905,8 @@ impl super::Session {
             // per-session status IPC that consumed them is retired, ADR-0106;
             // a failed connect logs + skips inside connect_one).
             let mut mcp =
-                crate::mcp::aggregator::McpAggregator::with_tool_output(self.tool_output_path());
+                crate::mcp::aggregator::McpAggregator::with_tool_output(self.tool_output_path())
+                    .with_oauth_store(Arc::new(inputs.keychain.clone()));
             // Cancel-aware teardown (issue #889; connect phase added by
             // #892): arming runs BEFORE `connect_all` -- the watcher
             // expires each pre-registered connect slot, so a token fire
