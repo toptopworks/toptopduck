@@ -763,14 +763,15 @@ pub(crate) async fn connect_transport_with_kill_and_oauth(
             // is missing/read-failed stays a static-auth server (probe/list use
             // the same rule), never silently flipping to OAuth.
             let oauth_ctx = match oauth_store {
-                Some(store) if !oauth::has_static_authorization_header(config) => {
-                    Some(OAuthConnectContext {
+                Some(store) => match oauth::McpAuthMode::of(config) {
+                    oauth::McpAuthMode::Oauth(_) => Some(OAuthConnectContext {
                         store,
                         server_id: config.id.clone(),
                         server_url: url.clone(),
-                    })
-                }
-                _ => None,
+                    }),
+                    oauth::McpAuthMode::Static | oauth::McpAuthMode::NotApplicable => None,
+                },
+                None => None,
             };
             HttpClient::connect_with_kill_and_oauth(url, &merged, kill_slot, oauth_ctx.as_ref())
                 .await

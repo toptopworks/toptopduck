@@ -1241,25 +1241,27 @@ fn save_validation_rejects_static_authorization_with_grant_and_lifecycle_cleans_
     live.upsert_mcp_server(make(old_url))
         .expect("initial upsert");
 
-    let token: rmcp::transport::auth::OAuthTokenResponse = serde_json::from_value(json!({
-        "access_token": "access-token",
-        "token_type": "Bearer",
-        "expires_in": 2700,
-        "refresh_token": "refresh-token"
-    }))
-    .unwrap();
-    let credentials = rmcp::transport::auth::StoredCredentials::new(
-        "client-1".into(),
-        Some(token),
-        vec!["mcp:tools".into()],
-        Some(1),
-    )
-    .with_issuer(Some("https://auth.example.test".into()));
+    let make_credentials = || {
+        let token: rmcp::transport::auth::OAuthTokenResponse = serde_json::from_value(json!({
+            "access_token": "access-token",
+            "token_type": "Bearer",
+            "expires_in": 2700,
+            "refresh_token": "refresh-token"
+        }))
+        .unwrap();
+        rmcp::transport::auth::StoredCredentials::new(
+            "client-1".into(),
+            Some(token),
+            vec!["mcp:tools".into()],
+            Some(1),
+        )
+        .with_issuer(Some("https://auth.example.test".into()))
+    };
     oauth::write_record(
         store.as_ref(),
         &id,
         &oauth::McpOAuthRecord {
-            credentials: Some(credentials),
+            credentials: Some(make_credentials()),
             metadata: None,
             client: None,
             server_url: old_url.into(),
@@ -1295,6 +1297,36 @@ fn save_validation_rejects_static_authorization_with_grant_and_lifecycle_cleans_
     // Deleting the server clears the whole OAuth account.
     live.remove_mcp_server(&id).expect("delete server");
     assert!(oauth::load_record(store.as_ref(), &id).unwrap().is_none());
+
+    // Leaving HTTP for stdio also clears the whole account: a stored grant
+    // must not outlive the server's HTTP face (after the switch no UI path
+    // could remove it).
+    live.upsert_mcp_server(make(new_url))
+        .expect("re-add http server");
+    oauth::write_record(
+        store.as_ref(),
+        &id,
+        &oauth::McpOAuthRecord {
+            credentials: Some(make_credentials()),
+            metadata: None,
+            client: None,
+            server_url: new_url.into(),
+            refresh_rejected: false,
+        },
+    )
+    .unwrap();
+    assert!(
+        oauth::load_record(store.as_ref(), &id).unwrap().is_some(),
+        "precondition: the re-added server holds a record"
+    );
+    let mut stdio_version = make(new_url);
+    stdio_version.transport = McpTransport::stdio("/bin/echo", Vec::new());
+    live.upsert_mcp_server(stdio_version)
+        .expect("stdio switch upsert");
+    assert!(
+        oauth::load_record(store.as_ref(), &id).unwrap().is_none(),
+        "switching the server to stdio clears the OAuth account"
+    );
 }
 
 #[test]

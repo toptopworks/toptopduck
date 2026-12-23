@@ -161,21 +161,21 @@ pub fn cancel_sign_in(id: &McpServerId) {
 // ---------------------------------------------------------------------------
 
 /// Bind the callback listener: prefer `preferred_port` on `127.0.0.1`, fall
-/// back to an ephemeral port when it is in use. Returns the listener, the
-/// redirect URI, and whether the fallback port was used.
-async fn bind_callback_listener(preferred_port: u16) -> io::Result<(TcpListener, String, bool)> {
-    let (listener, fallback) =
-        match TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, preferred_port)).await {
-            Ok(listener) => (listener, false),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-                (listener, true)
-            }
-            Err(e) => return Err(e),
-        };
+/// back to an ephemeral port when it is in use. Returns the listener and its
+/// actual port; the redirect URI is `http://127.0.0.1:<port>` plus
+/// [`OAUTH_CALLBACK_PATH`], composed by the caller (the changed URI is what
+/// forces a fresh dynamic registration on fallback -- no stored client can
+/// be reused).
+async fn bind_callback_listener(preferred_port: u16) -> io::Result<(TcpListener, u16)> {
+    let listener = match TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, preferred_port)).await {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?
+        }
+        Err(e) => return Err(e),
+    };
     let port = listener.local_addr()?.port();
-    let redirect_uri = format!("http://127.0.0.1:{port}{OAUTH_CALLBACK_PATH}");
-    Ok((listener, redirect_uri, fallback))
+    Ok((listener, port))
 }
 
 async fn read_request_head(stream: &mut tokio::net::TcpStream) -> io::Result<String> {
@@ -225,6 +225,11 @@ const CALLBACK_FAILURE_HTML: &str =
 <p>Return to TopTopDuck and try signing in again.</p>\
 <hr><h1>授权失败</h1><p>请返回应用并重试登录。</p></body></html>";
 
+/// A transient accept failure (a browser's speculative preconnect reset, fd
+/// exhaustion) must not kill an in-flight sign-in: the listener keeps
+/// accepting until this many consecutive failures.
+const MAX_CONSECUTIVE_ACCEPT_ERRORS: usize = 8;
+
 /// Spawn the one-shot loopback listener task. The task accepts connections
 /// until the callback path arrives (other paths get 404), forwards the
 /// callback URL to the flow, waits for the exchange verdict, writes a static
@@ -244,13 +249,28 @@ fn spawn_listener_task(
     let task = tokio::spawn(async move {
         let mut url_tx = Some(url_tx);
         let mut verdict_rx = Some(verdict_rx);
+        let mut accept_errors: usize = 0;
         loop {
             let accepted = tokio::select! {
                 _ = cancel.cancelled() => break,
                 res = listener.accept() => res,
             };
-            let Ok((mut stream, _)) = accepted else {
-                break;
+            let (mut stream, _) = match accepted {
+                Ok(connection) => {
+                    accept_errors = 0;
+                    connection
+                }
+                Err(error) => {
+                    accept_errors += 1;
+                    if accept_errors >= MAX_CONSECUTIVE_ACCEPT_ERRORS {
+                        log::warn!(
+                            target: "toptopduck::mcp",
+                            "MCP OAuth callback listener stopped after repeated accept errors: {error}"
+                        );
+                        break;
+                    }
+                    continue;
+                }
             };
             let head =
                 match tokio::time::timeout(Duration::from_secs(5), read_request_head(&mut stream))
@@ -427,13 +447,10 @@ pub async fn sign_in(
     let registration = FlowRegistration::begin(server_id)?;
     let cancel = registration.token();
     let base_url = Url::parse(server_url).map_err(|e| OAuthFlowError::Discovery(e.to_string()))?;
-    let (listener, redirect_uri, _used_fallback) = bind_callback_listener(options.preferred_port)
+    let (listener, port) = bind_callback_listener(options.preferred_port)
         .await
         .map_err(|e| OAuthFlowError::Listener(e.to_string()))?;
-    let port = url::Url::parse(&redirect_uri)
-        .ok()
-        .and_then(|u| u.port())
-        .unwrap_or(options.preferred_port);
+    let redirect_uri = format!("http://127.0.0.1:{port}{OAUTH_CALLBACK_PATH}");
 
     let http_client = Arc::new(
         EgressOAuthHttpClient::new(&base_url).map_err(|e| map_auth_error(Stage::Discovery, e))?,
@@ -536,6 +553,14 @@ pub async fn sign_in(
             }
             Ok(Err(_)) => {
                 listener_task.abort();
+                // The listener died on its own (repeated accept errors), not
+                // by user cancel: keep the cancelled verdict (the flow is
+                // over either way) but leave a trace so the category is not
+                // silently misread.
+                log::warn!(
+                    target: "toptopduck::mcp",
+                    "MCP OAuth callback listener closed before the browser callback arrived"
+                );
                 return Err(OAuthFlowError::Cancelled);
             }
             Ok(Ok(url)) => url,
@@ -582,31 +607,24 @@ mod tests {
     async fn bind_callback_listener_prefers_the_fixed_port_and_falls_back_when_busy() {
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let occupied_port = occupied.local_addr().unwrap().port();
-        let (_listener, redirect_uri, fallback) = bind_callback_listener(occupied_port)
+        let (_listener, fallback_port) = bind_callback_listener(occupied_port)
             .await
             .expect("falls back to an ephemeral port");
-        assert!(fallback, "an occupied preferred port triggers the fallback");
-        let fallback_port = Url::parse(&redirect_uri).unwrap().port().unwrap();
         assert_ne!(fallback_port, occupied_port);
-        assert!(redirect_uri.ends_with(OAUTH_CALLBACK_PATH));
-        assert!(redirect_uri.starts_with("http://127.0.0.1:"));
         drop(occupied);
 
         let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let free_port = free.local_addr().unwrap().port();
         drop(free);
-        let (_listener, redirect_uri, fallback) = bind_callback_listener(free_port)
+        let (_listener, preferred_port) = bind_callback_listener(free_port)
             .await
             .expect("binds the preferred free port");
-        assert!(!fallback);
-        assert_eq!(Url::parse(&redirect_uri).unwrap().port(), Some(free_port));
+        assert_eq!(preferred_port, free_port);
     }
 
     #[tokio::test]
     async fn loopback_listener_serves_static_pages_and_never_echoes_params() {
-        let (listener, redirect_uri, _) = bind_callback_listener(0).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert_eq!(Url::parse(&redirect_uri).unwrap().port(), Some(port));
+        let (listener, port) = bind_callback_listener(0).await.unwrap();
         let cancel = CancellationToken::new();
         let (task, url_rx, verdict_tx) = spawn_listener_task(listener, port, cancel);
 

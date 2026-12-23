@@ -2454,10 +2454,10 @@ fn probe_stored_status(
     store: &dyn crate::mcp::oauth::SecretStore,
     server: &McpServerConfig,
 ) -> Option<crate::mcp::oauth::McpAuthStatus> {
-    if !crate::mcp::oauth::is_oauth_candidate(server) {
-        return None;
-    }
-    let url = crate::mcp::oauth::http_url(server)?;
+    let url = match crate::mcp::oauth::McpAuthMode::of(server) {
+        crate::mcp::oauth::McpAuthMode::Oauth(url) => url,
+        _ => return None,
+    };
     match crate::mcp::oauth::stored_status(store, &server.id, url) {
         Ok(status) => status,
         Err(e) => {
@@ -2480,7 +2480,6 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
     let server_id = server.id.as_str().to_string();
     let server_label = server.display_name.clone();
     let oauth_store = live.oauth_store();
-    let oauth_candidate = crate::mcp::oauth::is_oauth_candidate(&server);
 
     // Every transport rides the bridge runtime (the rmcp worker task and any
     // stdio child register there), so the connect + tools/list cycle is
@@ -2493,18 +2492,17 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
     let slot_for_task = std::sync::Arc::clone(&kill_slot);
     let server_for_task = server.clone();
     let mut task = crate::mcp::client::spawn_transport_task(async move {
-        let store = if oauth_candidate {
-            Some(oauth_store)
-        } else {
-            None
-        };
+        // The store is passed unconditionally: the transport decides from the
+        // config face (stdio ignores it; a static-Authorization HTTP server
+        // never builds an OAuth context), the same rule the aggregator's
+        // production path applies.
         let mut client = crate::mcp::client::connect_transport_with_kill_and_oauth(
             &server_for_task,
             &secrets,
             &header_secrets,
             None,
             &slot_for_task,
-            store,
+            Some(oauth_store),
         )
         .await?;
         client.list_tools(&server_label).await
@@ -2523,9 +2521,8 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
     let mut result = probe_result_from_outcome(outcome, &server_id, deadline_ms);
     if result.auth_status.is_none() {
         result.auth_status = if result.connected {
-            crate::mcp::oauth::http_url(&server)
-                .filter(|_| oauth_candidate)
-                .and_then(|url| {
+            match crate::mcp::oauth::McpAuthMode::of(&server) {
+                crate::mcp::oauth::McpAuthMode::Oauth(url) => {
                     crate::mcp::oauth::success_auth_status(
                         live.oauth_store().as_ref(),
                         &server.id,
@@ -2533,7 +2530,9 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
                     )
                     .ok()
                     .flatten()
-                })
+                }
+                _ => None,
+            }
         } else {
             probe_stored_status(live.oauth_store().as_ref(), &server)
         };
@@ -2586,18 +2585,19 @@ pub async fn mcp_oauth_sign_in(
         .into_iter()
         .find(|server| server.id == id)
         .ok_or_else(|| StoreCommandError::McpOAuthFailed("unknown MCP server".to_string()))?;
-    let url = crate::mcp::oauth::http_url(&server)
-        .map(str::to_string)
-        .ok_or_else(|| {
-            StoreCommandError::McpOAuthFailed(
+    let url = match crate::mcp::oauth::McpAuthMode::of(&server) {
+        crate::mcp::oauth::McpAuthMode::Oauth(url) => url.to_string(),
+        crate::mcp::oauth::McpAuthMode::Static => {
+            return Err(StoreCommandError::McpOAuthFailed(
+                "a static Authorization header and OAuth are mutually exclusive".to_string(),
+            ));
+        }
+        crate::mcp::oauth::McpAuthMode::NotApplicable => {
+            return Err(StoreCommandError::McpOAuthFailed(
                 "OAuth sign-in is only supported for Streamable HTTP servers".to_string(),
-            )
-        })?;
-    if crate::mcp::oauth::has_static_authorization_header(&server) {
-        return Err(StoreCommandError::McpOAuthFailed(
-            "a static Authorization header and OAuth are mutually exclusive".to_string(),
-        ));
-    }
+            ));
+        }
+    };
     let headers: std::collections::BTreeMap<String, String> = match &server.transport {
         crate::mcp::config::McpTransport::Http { headers, .. } => {
             let mut merged = headers.clone();
@@ -2611,11 +2611,12 @@ pub async fn mcp_oauth_sign_in(
     };
     let store = live.oauth_store();
     let id_for_flow = id.clone();
+    let url_for_flow = url.clone();
     crate::mcp::client::spawn_transport_task(async move {
         crate::mcp::oauth::sign_in(
             store,
             &id_for_flow,
-            &url,
+            &url_for_flow,
             &headers,
             crate::mcp::oauth::SignInOptions::default(),
         )
@@ -2624,6 +2625,30 @@ pub async fn mcp_oauth_sign_in(
     .await
     .map_err(|e| StoreCommandError::McpOAuthFailed(format!("authorization task failed: {e}")))?
     .map_err(|e| StoreCommandError::McpOAuthFailed(e.to_string()))?;
+    // Re-check the registry after the browser flow (ADR-0166 Decision 4): a
+    // concurrent edit may have added a static `Authorization` header, changed
+    // the URL, or removed the server while the flow was waiting on the
+    // browser. The new configuration then wins and the fresh grant is
+    // dropped rather than stranded in the keychain behind an unreachable
+    // Sign out.
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let still_candidate = servers.into_iter().any(|current| {
+        current.id == id
+            && match crate::mcp::oauth::McpAuthMode::of(&current) {
+                crate::mcp::oauth::McpAuthMode::Oauth(current_url) => current_url == url,
+                _ => false,
+            }
+    });
+    if !still_candidate {
+        crate::mcp::oauth::clear_account(live.oauth_store().as_ref(), &id)
+            .map_err(StoreCommandError::KeychainFailure)?;
+        return Err(StoreCommandError::McpOAuthFailed(
+            "the server configuration changed during sign-in; the OAuth grant was not kept"
+                .to_string(),
+        ));
+    }
     Ok(probe_server(&live, server).await)
 }
 
@@ -2663,13 +2688,13 @@ pub fn list_mcp_oauth_statuses(
     let store = live.oauth_store();
     let mut statuses = std::collections::BTreeMap::new();
     for server in servers {
-        let status = match crate::mcp::oauth::http_url(&server)
-            .filter(|_| crate::mcp::oauth::is_oauth_candidate(&server))
-        {
-            Some(url) => crate::mcp::oauth::stored_status(store.as_ref(), &server.id, url)
-                .map_err(StoreCommandError::KeychainFailure)?
-                .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired),
-            None => crate::mcp::oauth::McpAuthStatus::NotRequired,
+        let status = match crate::mcp::oauth::McpAuthMode::of(&server) {
+            crate::mcp::oauth::McpAuthMode::Oauth(url) => {
+                crate::mcp::oauth::stored_status(store.as_ref(), &server.id, url)
+                    .map_err(StoreCommandError::KeychainFailure)?
+                    .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired)
+            }
+            _ => crate::mcp::oauth::McpAuthStatus::NotRequired,
         };
         statuses.insert(server.id.as_str().to_string(), status);
     }
@@ -7666,6 +7691,31 @@ mod tests {
         assert!(
             error.contains("5000 ms"),
             "error should include the deadline, got: {error}"
+        );
+    }
+
+    #[test]
+    fn probe_outcome_authorization_required_carries_auth_status() {
+        let result = probe_result_from_outcome(
+            Ok(Err(
+                crate::mcp::client::ClientError::AuthorizationRequired {
+                    status: crate::mcp::oauth::McpAuthStatus::Expired,
+                },
+            )),
+            "srv",
+            30_000,
+        );
+        assert!(!result.connected);
+        assert!(result.tools.is_empty());
+        assert_eq!(
+            result.auth_status,
+            Some(crate::mcp::oauth::McpAuthStatus::Expired),
+            "the typed reason rides the probe result"
+        );
+        let error = result.error.expect("auth failure produces an error");
+        assert!(
+            error.contains("authorization required") && error.contains("Sign in"),
+            "error points at the Settings sign-in entry, got: {error}"
         );
     }
 

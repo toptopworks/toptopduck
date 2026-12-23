@@ -43,7 +43,8 @@ use crate::mcp::secrets::mcp_oauth_account;
 
 /// A fixed/sanitized phrase for one SDK auth error. Deliberately drops the
 /// variant's inner text (server bodies / provider detail could be echoed);
-/// credentials never appear here.
+/// the server-supplied `required_scope` in the InsufficientScope arm is the
+/// one deliberate exception. Credentials never appear here.
 pub(crate) fn sanitize_auth_error(error: &AuthError) -> String {
     match error {
         AuthError::AuthorizationRequired => "authorization required".to_string(),
@@ -75,35 +76,43 @@ pub(crate) fn sanitize_auth_error(error: &AuthError) -> String {
     }
 }
 
-pub(crate) fn http_url(server: &McpServerConfig) -> Option<&str> {
-    match &server.transport {
-        McpTransport::Http { url, .. } => Some(url),
-        McpTransport::Stdio { .. } => None,
-    }
+/// The authorization posture of one configured server (ADR-0166 Decision 4).
+/// Matching on this enum is the single way consumers branch: the `Oauth`
+/// variant carries the URL, so the stdio / static / OAuth trichotomy and the
+/// URL extraction cannot drift apart at a call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpAuthMode<'a> {
+    /// stdio transport: no HTTP endpoint, no authorization handshake.
+    NotApplicable,
+    /// A static `Authorization` header is configured on either face (plain
+    /// headers or keychain header names). Static auth and OAuth are mutually
+    /// exclusive, so the static face wins and OAuth is never attempted.
+    Static,
+    /// A Streamable HTTP server without a static `Authorization` header:
+    /// OAuth applies, carrying the server URL.
+    Oauth(&'a str),
 }
 
-/// Whether a configured server has a static `Authorization` header on either
-/// face (plain headers or keychain header names). Static auth and OAuth are
-/// mutually exclusive (ADR-0166 Decision 4).
-pub(crate) fn has_static_authorization_header(server: &McpServerConfig) -> bool {
-    match &server.transport {
-        McpTransport::Stdio { .. } => false,
-        McpTransport::Http { headers, .. } => {
-            headers
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case("authorization"))
-                || server
-                    .keychain_header_keys
-                    .iter()
+impl<'a> McpAuthMode<'a> {
+    pub(crate) fn of(server: &'a McpServerConfig) -> Self {
+        match &server.transport {
+            McpTransport::Stdio { .. } => McpAuthMode::NotApplicable,
+            McpTransport::Http { url, headers } => {
+                let static_header = headers
+                    .keys()
                     .any(|name| name.eq_ignore_ascii_case("authorization"))
+                    || server
+                        .keychain_header_keys
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case("authorization"));
+                if static_header {
+                    McpAuthMode::Static
+                } else {
+                    McpAuthMode::Oauth(url)
+                }
+            }
         }
     }
-}
-
-/// OAuth is auto-enabled for Streamable HTTP servers without a static
-/// `Authorization` header (ADR-0166 Decision 4).
-pub(crate) fn is_oauth_candidate(server: &McpServerConfig) -> bool {
-    http_url(server).is_some() && !has_static_authorization_header(server)
 }
 
 // ---------------------------------------------------------------------------
@@ -389,10 +398,25 @@ fn status_after_401(store: &dyn SecretStore, id: &McpServerId, server_url: &str)
         Ok(Some(McpAuthStatus::Authorized)) => McpAuthStatus::Rejected,
         Ok(Some(status)) => status,
         Ok(None) => McpAuthStatus::Unauthorized,
-        Err(_) => McpAuthStatus::Unauthorized,
+        Err(e) => {
+            // A keychain fault is not "no record": keep the unauthorized
+            // verdict (the server did answer 401) but leave a trace.
+            log::warn!(
+                target: "toptopduck::mcp",
+                "MCP server {} OAuth status lookup failed during a 401 challenge: {e}",
+                id
+            );
+            McpAuthStatus::Unauthorized
+        }
     };
     if status == McpAuthStatus::Unauthorized {
-        let _ = mark_requires_auth(store, id, server_url);
+        if let Err(e) = mark_requires_auth(store, id, server_url) {
+            log::warn!(
+                target: "toptopduck::mcp",
+                "MCP server {} failed to record the needs-auth marker: {e}",
+                id
+            );
+        }
     }
     status
 }
@@ -521,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn static_authorization_header_and_oauth_are_mutually_exclusive() {
+    fn auth_mode_separates_stdio_static_and_oauth_servers() {
         let stdio = McpServerConfig {
             id: McpServerId("s".into()),
             display_name: "s".into(),
@@ -532,24 +556,23 @@ mod tests {
             timeout_ms: None,
             enabled: true,
         };
-        assert!(!has_static_authorization_header(&stdio));
-        assert!(!is_oauth_candidate(&stdio));
+        assert_eq!(McpAuthMode::of(&stdio), McpAuthMode::NotApplicable);
 
         let mut plain_headers = http_server("h1", "https://mcp.example.test/mcp");
         if let McpTransport::Http { headers, .. } = &mut plain_headers.transport {
             headers.insert("Authorization".into(), "Bearer static".into());
         }
-        assert!(has_static_authorization_header(&plain_headers));
-        assert!(!is_oauth_candidate(&plain_headers));
+        assert_eq!(McpAuthMode::of(&plain_headers), McpAuthMode::Static);
 
         let mut keychain_auth = http_server("h2", "https://mcp.example.test/mcp");
         keychain_auth.keychain_header_keys = vec!["authorization".into()];
-        assert!(has_static_authorization_header(&keychain_auth));
-        assert!(!is_oauth_candidate(&keychain_auth));
+        assert_eq!(McpAuthMode::of(&keychain_auth), McpAuthMode::Static);
 
         let oauth_http = http_server("h3", "https://mcp.example.test/mcp");
-        assert!(!has_static_authorization_header(&oauth_http));
-        assert!(is_oauth_candidate(&oauth_http));
+        assert_eq!(
+            McpAuthMode::of(&oauth_http),
+            McpAuthMode::Oauth("https://mcp.example.test/mcp")
+        );
     }
 
     #[test]

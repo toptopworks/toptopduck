@@ -292,7 +292,10 @@ impl LiveProviderConfig {
         server: &McpServerConfig,
     ) -> Result<(), McpStoreWriteError> {
         if server.id.as_str().is_empty()
-            || !crate::mcp::oauth::has_static_authorization_header(server)
+            || !matches!(
+                crate::mcp::oauth::McpAuthMode::of(server),
+                crate::mcp::oauth::McpAuthMode::Static
+            )
         {
             return Ok(());
         }
