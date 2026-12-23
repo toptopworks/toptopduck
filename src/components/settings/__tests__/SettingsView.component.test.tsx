@@ -53,6 +53,7 @@ vi.mock("../../../api", async (importOriginal) => {
     // The MCP pane reads its own server list + the plugin listing for owner
     // annotations; bare mocks keep an unvisited pane from touching Tauri.
     listMcpServers: vi.fn(),
+    listMcpOAuthStatuses: vi.fn(async () => ({})),
     listPlugins: vi.fn(),
   };
 });

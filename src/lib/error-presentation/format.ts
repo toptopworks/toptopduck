@@ -202,6 +202,14 @@ function formatStoreCommandError(e: StoreCommandError, intl: IntlShape): string 
         id: "error.store.mcpRegistryUnreadable",
         defaultMessage: "Couldn't read the MCP server configuration",
       });
+    case "McpOAuthFailed":
+      return intl.formatMessage(
+        {
+          id: "error.store.mcpOAuthFailed",
+          defaultMessage: "MCP authorization failed: {detail}",
+        },
+        { detail: e.data },
+      );
     default: {
       const unhandled: never = e;
       throw new Error(`unhandled StoreCommandError kind: ${JSON.stringify(unhandled)}`);

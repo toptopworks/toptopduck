@@ -148,6 +148,10 @@ pub enum StoreCommandError {
     /// are unaffected (app-config is a separate file).
     #[error("{0}")]
     McpRegistryUnreadable(String),
+    /// An MCP OAuth sign-in attempt failed or was refused (issue #1868).
+    /// Carries a sanitized English detail; tokens never appear here.
+    #[error("{0}")]
+    McpOAuthFailed(String),
 }
 
 /// The CLI-tool registry's typed error folds into the command lane once:
@@ -2384,6 +2388,11 @@ pub struct McpProbeResult {
     pub tools: Vec<crate::mcp::aggregator::McpToolInfo>,
     /// The error message when `connected: false` (`None` on success).
     pub error: Option<String>,
+    /// Typed OAuth authorization state (issue #1868): present only when the
+    /// server takes part in OAuth (omitted from the wire when absent, so
+    /// static/stdio probe payloads keep their existing shape).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_status: Option<crate::mcp::oauth::McpAuthStatus>,
 }
 
 /// Default probe deadline when [`McpServerConfig::timeout_ms`] is `None`
@@ -2392,11 +2401,15 @@ pub struct McpProbeResult {
 const PROBE_DEFAULT_TIMEOUT_MS: u32 = 30_000;
 
 /// Map a timeout-bounded probe outcome to an [`McpProbeResult`]. Every
-/// transport produces the same shape: `Result<Vec<Value>, String>` (tools on
-/// success, error string on failure) wrapped in `tokio::time::timeout`. This
-/// helper consolidates the three-arm match (success / error / timeout).
+/// transport produces the same shape: `Result<Vec<Value>, ClientError>`
+/// (tools on success, error on failure) wrapped in `tokio::time::timeout`.
+/// This helper consolidates the three-arm match (success / error / timeout);
+/// the OAuth-aware callers layer the stored-status enrichment on top.
 fn probe_result_from_outcome(
-    outcome: Result<Result<Vec<serde_json::Value>, String>, tokio::time::error::Elapsed>,
+    outcome: Result<
+        Result<Vec<serde_json::Value>, crate::mcp::client::ClientError>,
+        tokio::time::error::Elapsed,
+    >,
     server_id: &str,
     deadline_ms: u32,
 ) -> McpProbeResult {
@@ -2405,13 +2418,21 @@ fn probe_result_from_outcome(
             connected: true,
             tools: crate::mcp::aggregator::extract_tool_info(&tools),
             error: None,
+            auth_status: None,
         },
         Ok(Err(e)) => {
+            let auth_status = match &e {
+                crate::mcp::client::ClientError::AuthorizationRequired { status } => {
+                    Some(status.clone())
+                }
+                _ => None,
+            };
             log::warn!(target: "toptopduck::mcp", "probe for server {server_id} failed: {e}");
             McpProbeResult {
                 connected: false,
                 tools: Vec::new(),
-                error: Some(e),
+                error: Some(e.to_string()),
+                auth_status,
             }
         }
         Err(_) => {
@@ -2423,9 +2444,100 @@ fn probe_result_from_outcome(
                 connected: false,
                 tools: Vec::new(),
                 error: Some(format!("probe timed out after {deadline_ms} ms")),
+                auth_status: None,
             }
         }
     }
+}
+
+fn probe_stored_status(
+    store: &dyn crate::mcp::oauth::SecretStore,
+    server: &McpServerConfig,
+) -> Option<crate::mcp::oauth::McpAuthStatus> {
+    let url = match crate::mcp::oauth::McpAuthMode::of(server) {
+        crate::mcp::oauth::McpAuthMode::Oauth(url) => url,
+        _ => return None,
+    };
+    match crate::mcp::oauth::stored_status(store, &server.id, url) {
+        Ok(status) => status,
+        Err(e) => {
+            log::warn!(
+                target: "toptopduck::mcp",
+                "probe status read for server {} failed: {e}",
+                server.id
+            );
+            None
+        }
+    }
+}
+
+/// The shared probe implementation (probe IPC + post-sign-in reconnect).
+async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> McpProbeResult {
+    let secrets = crate::mcp::aggregator::collect_secrets(live.keychain(), &server);
+    let header_secrets = crate::mcp::aggregator::collect_header_secrets(live.keychain(), &server);
+    let deadline_ms = server.timeout_ms.unwrap_or(PROBE_DEFAULT_TIMEOUT_MS);
+    let deadline = Duration::from_millis(deadline_ms as u64);
+    let server_id = server.id.as_str().to_string();
+    let server_label = server.display_name.clone();
+    let oauth_store = live.oauth_store();
+
+    // Every transport rides the bridge runtime (the rmcp worker task and any
+    // stdio child register there), so the connect + tools/list cycle is
+    // spawned as a task and the deadline races the join. On expiry the kill
+    // slot cancels the lifecycle (terminating a stdio child's whole process
+    // tree); the task is then awaited briefly so teardown settles before we
+    // return.
+    let kill_slot: crate::mcp::client::KillSlot =
+        std::sync::Arc::new(crate::mcp::client::ConnectKill::default());
+    let slot_for_task = std::sync::Arc::clone(&kill_slot);
+    let server_for_task = server.clone();
+    let mut task = crate::mcp::client::spawn_transport_task(async move {
+        // The store is passed unconditionally: the transport decides from the
+        // config face (stdio ignores it; a static-Authorization HTTP server
+        // never builds an OAuth context), the same rule the aggregator's
+        // production path applies.
+        let mut client = crate::mcp::client::connect_transport_with_kill_and_oauth(
+            &server_for_task,
+            &secrets,
+            &header_secrets,
+            None,
+            &slot_for_task,
+            Some(oauth_store),
+        )
+        .await?;
+        client.list_tools(&server_label).await
+    });
+    let outcome = tokio::time::timeout(deadline, &mut task)
+        .await
+        .map(|joined| {
+            joined
+                .map_err(|e| crate::mcp::client::ClientError::Transport(e.to_string()))
+                .and_then(|result| result)
+        });
+    if outcome.is_err() {
+        kill_slot.expire();
+        let _ = tokio::time::timeout(crate::mcp::client::PROBE_REAP_TIMEOUT, &mut task).await;
+    }
+    let mut result = probe_result_from_outcome(outcome, &server_id, deadline_ms);
+    if result.auth_status.is_none() {
+        result.auth_status = if result.connected {
+            match crate::mcp::oauth::McpAuthMode::of(&server) {
+                crate::mcp::oauth::McpAuthMode::Oauth(url) => {
+                    crate::mcp::oauth::success_auth_status(
+                        live.oauth_store().as_ref(),
+                        &server.id,
+                        url,
+                    )
+                    .ok()
+                    .flatten()
+                }
+                _ => None,
+            }
+        } else {
+            probe_stored_status(live.oauth_store().as_ref(), &server)
+        };
+    }
+    result
 }
 
 /// Probe one MCP server's connectivity (issue #387). Global (not
@@ -2443,51 +2555,150 @@ fn probe_result_from_outcome(
 /// from `server.timeout_ms` (or the 30 s default). The connect task rides
 /// the bridge runtime and the kill slot cancels its rmcp lifecycle on
 /// expiry, which terminates a stdio child's whole process tree.
+///
+/// Since #1868, Streamable HTTP servers without a static `Authorization`
+/// header connect through the OAuth-aware transport and the result carries a
+/// typed `auth_status` (a 401 Bearer challenge surfaces as
+/// `AuthorizationRequired` with the classified reason).
 #[tauri::command]
 pub async fn probe_mcp_server(
     live: State<'_, LiveProviderConfig>,
     server: McpServerConfig,
 ) -> Result<McpProbeResult, StoreCommandError> {
-    let secrets = crate::mcp::aggregator::collect_secrets(live.keychain(), &server);
-    let header_secrets = crate::mcp::aggregator::collect_header_secrets(live.keychain(), &server);
-    let deadline_ms = server.timeout_ms.unwrap_or(PROBE_DEFAULT_TIMEOUT_MS);
-    let deadline = Duration::from_millis(deadline_ms as u64);
-    let server_id = server.id.as_str().to_string();
-    let server_label = server.display_name.clone();
+    Ok(probe_server(&live, server).await)
+}
 
-    // Every transport rides the bridge runtime (the rmcp worker task and any
-    // stdio child register there), so the connect + tools/list cycle is
-    // spawned as a task and the deadline races the join. On expiry the kill
-    // slot cancels the lifecycle (terminating a stdio child's whole process
-    // tree); the task is then awaited briefly so teardown settles before we
-    // return.
-    let kill_slot: crate::mcp::client::KillSlot =
-        std::sync::Arc::new(crate::mcp::client::ConnectKill::default());
-    let slot_for_task = std::sync::Arc::clone(&kill_slot);
-    let server_for_task = server.clone();
-    let mut task = crate::mcp::client::spawn_transport_task(async move {
-        let mut client = crate::mcp::client::connect_transport_with_kill(
-            &server_for_task,
-            &secrets,
-            &header_secrets,
-            None,
-            &slot_for_task,
+/// Run the explicit OAuth sign-in flow for one server, then reconnect-probe
+/// it (ADR-0166 Decision 4, issue #1868). Refuses stdio servers and servers
+/// carrying a static `Authorization` header (mutual exclusion); the loopback
+/// listener exists only for this attempt and is closed on success, failure,
+/// timeout (10 minutes) or cancellation.
+#[tauri::command]
+pub async fn mcp_oauth_sign_in(
+    live: State<'_, LiveProviderConfig>,
+    id: McpServerId,
+) -> Result<McpProbeResult, StoreCommandError> {
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let server = servers
+        .into_iter()
+        .find(|server| server.id == id)
+        .ok_or_else(|| StoreCommandError::McpOAuthFailed("unknown MCP server".to_string()))?;
+    let url = match crate::mcp::oauth::McpAuthMode::of(&server) {
+        crate::mcp::oauth::McpAuthMode::Oauth(url) => url.to_string(),
+        crate::mcp::oauth::McpAuthMode::Static => {
+            return Err(StoreCommandError::McpOAuthFailed(
+                "a static Authorization header and OAuth are mutually exclusive".to_string(),
+            ));
+        }
+        crate::mcp::oauth::McpAuthMode::NotApplicable => {
+            return Err(StoreCommandError::McpOAuthFailed(
+                "OAuth sign-in is only supported for Streamable HTTP servers".to_string(),
+            ));
+        }
+    };
+    let headers: std::collections::BTreeMap<String, String> = match &server.transport {
+        crate::mcp::config::McpTransport::Http { headers, .. } => {
+            let mut merged = headers.clone();
+            merged.extend(crate::mcp::aggregator::collect_header_secrets(
+                live.keychain(),
+                &server,
+            ));
+            merged
+        }
+        _ => Default::default(),
+    };
+    let store = live.oauth_store();
+    let id_for_flow = id.clone();
+    let url_for_flow = url.clone();
+    crate::mcp::client::spawn_transport_task(async move {
+        crate::mcp::oauth::sign_in(
+            store,
+            &id_for_flow,
+            &url_for_flow,
+            &headers,
+            crate::mcp::oauth::SignInOptions::default(),
         )
         .await
-        .map_err(|e| e.to_string())?;
-        client
-            .list_tools(&server_label)
-            .await
-            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| StoreCommandError::McpOAuthFailed(format!("authorization task failed: {e}")))?
+    .map_err(|e| StoreCommandError::McpOAuthFailed(e.to_string()))?;
+    // Re-check the registry after the browser flow (ADR-0166 Decision 4): a
+    // concurrent edit may have added a static `Authorization` header, changed
+    // the URL, or removed the server while the flow was waiting on the
+    // browser. The new configuration then wins and the fresh grant is
+    // dropped rather than stranded in the keychain behind an unreachable
+    // Sign out.
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let still_candidate = servers.into_iter().any(|current| {
+        current.id == id
+            && match crate::mcp::oauth::McpAuthMode::of(&current) {
+                crate::mcp::oauth::McpAuthMode::Oauth(current_url) => current_url == url,
+                _ => false,
+            }
     });
-    let outcome = tokio::time::timeout(deadline, &mut task)
-        .await
-        .map(|joined| joined.map_err(|e| e.to_string()).and_then(|result| result));
-    if outcome.is_err() {
-        kill_slot.expire();
-        let _ = tokio::time::timeout(crate::mcp::client::PROBE_REAP_TIMEOUT, &mut task).await;
+    if !still_candidate {
+        crate::mcp::oauth::clear_account(live.oauth_store().as_ref(), &id)
+            .map_err(StoreCommandError::KeychainFailure)?;
+        return Err(StoreCommandError::McpOAuthFailed(
+            "the server configuration changed during sign-in; the OAuth grant was not kept"
+                .to_string(),
+        ));
     }
-    Ok(probe_result_from_outcome(outcome, &server_id, deadline_ms))
+    Ok(probe_server(&live, server).await)
+}
+
+/// Cancel an in-flight OAuth sign-in attempt (closes its loopback listener).
+/// Idempotent no-op when nothing is active.
+#[tauri::command]
+pub fn cancel_mcp_oauth(id: McpServerId) -> Result<(), StoreCommandError> {
+    crate::mcp::oauth::cancel_sign_in(&id);
+    Ok(())
+}
+
+/// Sign out of one MCP server's OAuth grant: clears credentials only and
+/// keeps the dynamic client registration + cached metadata (ADR-0166
+/// Decision 5). Returns the resulting typed status for the settings row.
+#[tauri::command]
+pub fn mcp_oauth_sign_out(
+    live: State<'_, LiveProviderConfig>,
+    id: McpServerId,
+) -> Result<crate::mcp::oauth::McpAuthStatus, StoreCommandError> {
+    let store = live.oauth_store();
+    crate::mcp::oauth::sign_out(store.as_ref(), &id).map_err(StoreCommandError::KeychainFailure)?;
+    Ok(crate::mcp::oauth::McpAuthStatus::Unauthorized)
+}
+
+/// Typed OAuth status for every configured server (issue #1868): stdio and
+/// static-Authorization servers report `NotRequired`; OAuth-capable servers
+/// report their stored record's status (or `NotRequired` before any state
+/// exists).
+#[tauri::command]
+pub fn list_mcp_oauth_statuses(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<std::collections::BTreeMap<String, crate::mcp::oauth::McpAuthStatus>, StoreCommandError>
+{
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let store = live.oauth_store();
+    let mut statuses = std::collections::BTreeMap::new();
+    for server in servers {
+        let status = match crate::mcp::oauth::McpAuthMode::of(&server) {
+            crate::mcp::oauth::McpAuthMode::Oauth(url) => {
+                crate::mcp::oauth::stored_status(store.as_ref(), &server.id, url)
+                    .map_err(StoreCommandError::KeychainFailure)?
+                    .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired)
+            }
+            _ => crate::mcp::oauth::McpAuthStatus::NotRequired,
+        };
+        statuses.insert(server.id.as_str().to_string(), status);
+    }
+    Ok(statuses)
 }
 
 /// Discover MCP servers from an external tool's config (issue #390). Reads the
@@ -7456,11 +7667,19 @@ mod tests {
 
     #[test]
     fn probe_outcome_error_maps_to_disconnected_with_message() {
-        let result =
-            probe_result_from_outcome(Ok(Err("handshake failed".to_string())), "srv", 30_000);
+        let result = probe_result_from_outcome(
+            Ok(Err(crate::mcp::client::ClientError::Transport(
+                "handshake failed".to_string(),
+            ))),
+            "srv",
+            30_000,
+        );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
-        assert_eq!(result.error.as_deref(), Some("handshake failed"));
+        assert_eq!(
+            result.error.as_deref(),
+            Some("MCP transport error: handshake failed")
+        );
     }
 
     #[test]
@@ -7472,6 +7691,31 @@ mod tests {
         assert!(
             error.contains("5000 ms"),
             "error should include the deadline, got: {error}"
+        );
+    }
+
+    #[test]
+    fn probe_outcome_authorization_required_carries_auth_status() {
+        let result = probe_result_from_outcome(
+            Ok(Err(
+                crate::mcp::client::ClientError::AuthorizationRequired {
+                    status: crate::mcp::oauth::McpAuthStatus::Expired,
+                },
+            )),
+            "srv",
+            30_000,
+        );
+        assert!(!result.connected);
+        assert!(result.tools.is_empty());
+        assert_eq!(
+            result.auth_status,
+            Some(crate::mcp::oauth::McpAuthStatus::Expired),
+            "the typed reason rides the probe result"
+        );
+        let error = result.error.expect("auth failure produces an error");
+        assert!(
+            error.contains("authorization required") && error.contains("Sign in"),
+            "error points at the Settings sign-in entry, got: {error}"
         );
     }
 

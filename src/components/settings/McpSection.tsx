@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,22 +14,30 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 import type {
+  McpAuthStatus,
   McpProbeResult,
   McpServerConfig,
   McpToolInfo,
 } from "../../types/mcp";
 import {
+  cancelMcpOAuth,
   clearMcpServerSecret,
   clearMcpServerHeaderSecret,
   deleteMcpServer,
+  listMcpOAuthStatuses,
   listMcpServers,
   listPlugins,
   probeMcpServer,
   resetMcpRegistry,
+  signInMcpOAuth,
+  signOutMcpOAuth,
   upsertMcpServer,
 } from "../../api";
 import { errorDetail, fmtError } from "../../lib/error-presentation";
-import { MCP_SERVERS_QUERY_KEY } from "../../lib/mcp-query";
+import {
+  MCP_OAUTH_STATUSES_QUERY_KEY,
+  MCP_SERVERS_QUERY_KEY,
+} from "../../lib/mcp-query";
 import { PLUGINS_QUERY_KEY } from "../../lib/plugins-query";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -76,6 +84,25 @@ const SEARCHABLE = (s: McpServerConfig) => s.display_name;
 // dependency identity steady while the query has no data).
 const EMPTY_SERVERS: McpServerConfig[] = [];
 
+/** Fold one probe outcome into the row's auth-status overrides: an explicit
+ *  typed status wins; a successful probe with no OAuth state clears the row
+ *  (not required); a failed probe without a status drops any stale override. */
+function withProbeAuthOverride(
+  prev: Record<string, McpAuthStatus>,
+  serverId: string,
+  probeResult: McpProbeResult,
+): Record<string, McpAuthStatus> {
+  const next = { ...prev };
+  if (probeResult.auth_status) {
+    next[serverId] = probeResult.auth_status;
+  } else if (probeResult.connected) {
+    next[serverId] = { kind: "not_required" };
+  } else {
+    delete next[serverId];
+  }
+  return next;
+}
+
 // MCP servers settings pane (issue #387 + #388). Two sub-views managed by local
 // state: "list" shows every configured server with a connection status dot,
 // expandable tool list, per-row Test/Edit/Delete buttons; "form" shows the
@@ -91,6 +118,8 @@ type ProbeState =
   | { kind: "idle" }
   | { kind: "testing" }
   | { kind: "done"; result: McpProbeResult };
+
+type AuthBusy = "signing_in" | "signing_out" | "cancelling";
 
 type DeleteTarget = {
   id: string;
@@ -118,6 +147,13 @@ export function McpSection() {
   const [probeStates, setProbeStates] = useState<Record<string, ProbeState>>(
     {},
   );
+  // OAuth authorization state (issue #1868): bulk stored status from the
+  // backend, overlaid with the latest probe/sign-in/sign-out outcome.
+  const [authOverrides, setAuthOverrides] = useState<
+    Record<string, McpAuthStatus>
+  >({});
+  const [authBusy, setAuthBusy] = useState<Record<string, AuthBusy>>({});
+  const cancelledSignIns = useRef<Set<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -139,6 +175,11 @@ export function McpSection() {
     queryFn: listMcpServers,
   });
   const servers = serversQuery.data ?? EMPTY_SERVERS;
+  const oauthStatusesQuery = useQuery({
+    queryKey: MCP_OAUTH_STATUSES_QUERY_KEY,
+    queryFn: listMcpOAuthStatuses,
+  });
+  const storedAuthStatuses = oauthStatusesQuery.data ?? {};
 
   function setCachedServers(next: McpServerConfig[]) {
     queryClient.setQueryData(MCP_SERVERS_QUERY_KEY, next);
@@ -251,6 +292,10 @@ export function McpSection() {
       ...prev,
       [finalized.id]: { kind: "done", result: probeResult },
     }));
+    setAuthOverrides((prev) =>
+      withProbeAuthOverride(prev, finalized.id, probeResult),
+    );
+    void queryClient.invalidateQueries({ queryKey: MCP_OAUTH_STATUSES_QUERY_KEY });
     if (probeResult.connected) {
       setExpandedRows((prev) => new Set(prev).add(finalized.id));
     }
@@ -296,6 +341,14 @@ export function McpSection() {
           prev ?? [],
         ),
     );
+    setAuthOverrides((prev) =>
+      results.reduce(
+        (acc, { config, probeResult }) =>
+          withProbeAuthOverride(acc, config.id, probeResult),
+        prev,
+      ),
+    );
+    void queryClient.invalidateQueries({ queryKey: MCP_OAUTH_STATUSES_QUERY_KEY });
   }
 
   function toggleRow(id: string) {
@@ -319,6 +372,9 @@ export function McpSection() {
         ...prev,
         [server.id]: { kind: "done", result },
       }));
+      setAuthOverrides((prev) =>
+        withProbeAuthOverride(prev, server.id, result),
+      );
       // Auto-expand the row so the user sees the tools immediately on success.
       if (result.connected) {
         setExpandedRows((prev) => new Set(prev).add(server.id));
@@ -334,11 +390,76 @@ export function McpSection() {
     }
   }
 
+  async function handleSignIn(server: McpServerConfig) {
+    clearError();
+    cancelledSignIns.current.delete(server.id);
+    setAuthBusy((prev) => ({ ...prev, [server.id]: "signing_in" }));
+    try {
+      const result = await signInMcpOAuth(server.id);
+      setProbeStates((prev) => ({
+        ...prev,
+        [server.id]: { kind: "done", result },
+      }));
+      setAuthOverrides((prev) => ({
+        ...prev,
+        [server.id]: result.auth_status ?? { kind: "authorized" },
+      }));
+      if (result.connected) {
+        setExpandedRows((prev) => new Set(prev).add(server.id));
+      }
+    } catch (e) {
+      if (!cancelledSignIns.current.has(server.id)) {
+        report(e);
+      }
+    } finally {
+      cancelledSignIns.current.delete(server.id);
+      setAuthBusy((prev) => {
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
+    }
+  }
+
+  async function handleCancelSignIn(server: McpServerConfig) {
+    cancelledSignIns.current.add(server.id);
+    setAuthBusy((prev) => ({ ...prev, [server.id]: "cancelling" }));
+    try {
+      await cancelMcpOAuth(server.id);
+    } catch (e) {
+      cancelledSignIns.current.delete(server.id);
+      report(e);
+      setAuthBusy((prev) => ({ ...prev, [server.id]: "signing_in" }));
+    }
+  }
+
+  async function handleSignOut(server: McpServerConfig) {
+    clearError();
+    setAuthBusy((prev) => ({ ...prev, [server.id]: "signing_out" }));
+    try {
+      const status = await signOutMcpOAuth(server.id);
+      setAuthOverrides((prev) => ({ ...prev, [server.id]: status }));
+      setProbeStates((prev) => ({ ...prev, [server.id]: { kind: "idle" } }));
+    } catch (e) {
+      report(e);
+    } finally {
+      setAuthBusy((prev) => {
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
+    }
+  }
+
   async function handleResetRegistry() {
     setResetting(true);
     await runCommit(async () => {
       await resetMcpRegistry();
       await serversQuery.refetch();
+      setAuthOverrides({});
+      void queryClient.invalidateQueries({
+        queryKey: MCP_OAUTH_STATUSES_QUERY_KEY,
+      });
       return null;
     });
     setResetting(false);
@@ -369,6 +490,12 @@ export function McpSection() {
         delete next[removedId];
         return next;
       });
+      setAuthOverrides((prev) => {
+        const next = { ...prev };
+        delete next[removedId];
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: MCP_OAUTH_STATUSES_QUERY_KEY });
       setExpandedRows((prev) => {
         const next = new Set(prev);
         next.delete(removedId);
@@ -536,19 +663,33 @@ export function McpSection() {
             ) : (
               filteredServers.map((server) => {
                 const owner = owners.get(server.id);
+                const probeState = probeStates[server.id] ?? { kind: "idle" };
+                const probeAuth =
+                  probeState.kind === "done"
+                    ? probeState.result.auth_status
+                    : undefined;
+                const authStatus =
+                  probeAuth ??
+                  authOverrides[server.id] ??
+                  storedAuthStatuses[server.id];
                 return (
                   <McpServerRow
                     key={server.id}
                     server={server}
                     owner={owner?.displayName}
                     ownerDisabled={owner?.pluginEnabled === false}
-                    probeState={probeStates[server.id] ?? { kind: "idle" }}
+                    probeState={probeState}
+                    authStatus={authStatus}
+                    authBusy={authBusy[server.id]}
                     expanded={expandedRows.has(server.id)}
                     toggling={togglingId === server.id}
                     onToggleRow={() => toggleRow(server.id)}
                     onToggleEnabled={(next) =>
                       void handleToggleEnabled(server, next)}
                     onProbe={() => void handleProbe(server)}
+                    onSignIn={() => void handleSignIn(server)}
+                    onSignOut={() => void handleSignOut(server)}
+                    onCancelSignIn={() => void handleCancelSignIn(server)}
                     onEdit={() => handleEdit(server, owner !== undefined)}
                     onDelete={() =>
                       setDeleteTarget({
@@ -696,6 +837,9 @@ type McpServerRowProps = {
    *  effective state and is locked. */
   ownerDisabled: boolean;
   probeState: ProbeState;
+  /** OAuth authorization state for this row (issue #1868). */
+  authStatus?: McpAuthStatus;
+  authBusy?: AuthBusy;
   expanded: boolean;
   /** The row's enable-toggle write is in flight (ADR-0106): the switch is
    *  gated off so a second click cannot stack onto the pending upsert, and
@@ -706,6 +850,9 @@ type McpServerRowProps = {
   onToggleRow: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onProbe: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onCancelSignIn: () => void;
   onEdit: () => void;
   onDelete: () => void;
 };
@@ -715,11 +862,16 @@ function McpServerRow({
   owner,
   ownerDisabled,
   probeState,
+  authStatus,
+  authBusy,
   expanded,
   toggling,
   onToggleRow,
   onToggleEnabled,
   onProbe,
+  onSignIn,
+  onSignOut,
+  onCancelSignIn,
   onEdit,
   onDelete,
 }: McpServerRowProps) {
@@ -809,6 +961,14 @@ function McpServerRow({
           >
             {subline}
           </div>
+          <McpAuthLine
+            serverId={server.id}
+            status={authStatus}
+            busy={authBusy}
+            onSignIn={onSignIn}
+            onSignOut={onSignOut}
+            onCancelSignIn={onCancelSignIn}
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -880,6 +1040,166 @@ function McpServerRow({
       {expanded && <ToolList probeState={probeState} />}
     </div>
   );
+}
+
+/** The row's OAuth status line (issue #1868): shows the typed reason when the
+ *  server needs authorization + the Sign in action, or Signed in + Sign out
+ *  when a stored grant exists. Renders nothing for servers outside OAuth. */
+function McpAuthLine({
+  serverId,
+  status,
+  busy,
+  onSignIn,
+  onSignOut,
+  onCancelSignIn,
+}: {
+  serverId: string;
+  status?: McpAuthStatus;
+  busy?: AuthBusy;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onCancelSignIn: () => void;
+}) {
+  if (!status || status.kind === "not_required") return null;
+  const needsAuth = status.kind !== "authorized";
+  return (
+    <div
+      data-testid={`mcp-auth-status-${serverId}`}
+      className="mt-1 flex items-center gap-2 text-xs"
+    >
+      {needsAuth ? (
+        <>
+          <AlertCircle
+            className="size-3.5 shrink-0 text-destructive"
+            aria-hidden
+          />
+          <span className="text-destructive">
+            <AuthReasonText status={status} />
+          </span>
+          {busy === "signing_in" || busy === "cancelling" ? (
+            <>
+              {busy === "signing_in" && (
+                <span className="text-muted-foreground">
+                  <FormattedMessage
+                    id="settings.mcp.auth.waitingForBrowser"
+                    defaultMessage="Waiting for browser…"
+                  />
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                disabled={busy === "cancelling"}
+                onClick={onCancelSignIn}
+              >
+                {busy === "cancelling" ? (
+                  <FormattedMessage
+                    id="settings.mcp.auth.cancelling"
+                    defaultMessage="Cancelling…"
+                  />
+                ) : (
+                  <FormattedMessage id="common.cancel" defaultMessage="Cancel" />
+                )}
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              disabled={busy === "signing_out"}
+              onClick={onSignIn}
+            >
+              <FormattedMessage
+                id="settings.mcp.auth.signIn"
+                defaultMessage="Sign in"
+              />
+            </Button>
+          )}
+        </>
+      ) : (
+        <>
+          <CheckCircle2
+            className="size-3.5 shrink-0 text-green-500"
+            aria-hidden
+          />
+          <span className="text-muted-foreground">
+            <FormattedMessage
+              id="settings.mcp.auth.authorized"
+              defaultMessage="Signed in"
+            />
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            disabled={busy !== undefined}
+            onClick={onSignOut}
+          >
+            {busy === "signing_out" ? (
+              <FormattedMessage
+                id="settings.mcp.auth.signingOut"
+                defaultMessage="Signing out…"
+              />
+            ) : (
+              <FormattedMessage
+                id="settings.mcp.auth.signOut"
+                defaultMessage="Sign out"
+              />
+            )}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Localized reason text for a needs-authorization status. */
+function AuthReasonText({ status }: { status: McpAuthStatus }) {
+  switch (status.kind) {
+    case "unauthorized":
+      return (
+        <FormattedMessage
+          id="settings.mcp.auth.reason.unauthorized"
+          defaultMessage="Authorization required"
+        />
+      );
+    case "expired":
+      return (
+        <FormattedMessage
+          id="settings.mcp.auth.reason.expired"
+          defaultMessage="Authorization expired"
+        />
+      );
+    case "rejected":
+      return (
+        <FormattedMessage
+          id="settings.mcp.auth.reason.rejected"
+          defaultMessage="Authorization rejected"
+        />
+      );
+    case "insufficient_scope": {
+      const scope = status.data.required_scope;
+      return scope ? (
+        <FormattedMessage
+          id="settings.mcp.auth.reason.insufficientScopeWith"
+          defaultMessage="Additional permissions required ({scope})"
+          values={{ scope }}
+        />
+      ) : (
+        <FormattedMessage
+          id="settings.mcp.auth.reason.insufficientScope"
+          defaultMessage="Additional permissions required"
+        />
+      );
+    }
+    default:
+      return null;
+  }
 }
 
 /** The colored status dot reflecting the probe outcome. Uses `role="img"` +

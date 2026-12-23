@@ -35,6 +35,7 @@ use rmcp::service::{
     serve_client_with_lifecycle_and_ct, ClientInitializeError, RoleClient, RunningService,
     ServiceError,
 };
+use rmcp::transport::auth::{AuthClient, AuthError};
 use rmcp::transport::child_process::process_wrap::tokio::CommandWrap;
 #[cfg(windows)]
 use rmcp::transport::child_process::process_wrap::tokio::CreationFlags;
@@ -47,7 +48,8 @@ use rmcp::ClientLifecycleMode;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::mcp::config::{McpServerConfig, McpTransport};
+use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
+use crate::mcp::oauth::{self, AuthFailure, SecretStore};
 
 /// The `tools/list` pagination guardrails (issue #900): at most
 /// [`TOOLS_LIST_PAGE_CAP`] pages, and no further page is fetched once the
@@ -153,6 +155,16 @@ impl ConnectKill {
 /// The shared handle form passed into a `_with_kill` connect.
 pub type KillSlot = Arc<ConnectKill>;
 
+/// The OAuth context for one Streamable HTTP connect: the secret store that
+/// holds the server's record (`mcp-<id>-oauth`), the server id and its bound
+/// URL. Built only when the server carries no static `Authorization` header.
+#[derive(Clone)]
+pub(crate) struct OAuthConnectContext {
+    pub(crate) store: Arc<dyn SecretStore>,
+    pub(crate) server_id: McpServerId,
+    pub(crate) server_url: String,
+}
+
 /// An unfilled [`KillSlot`] -- the no-kill default for the plain `connect`
 /// entry (tests and callers that do not need deadline cancellation).
 fn empty_kill_slot() -> KillSlot {
@@ -203,6 +215,7 @@ struct LiveClient {
     service: RunningService<RoleClient, ClientConfig>,
     token: CancellationToken,
     is_http: bool,
+    oauth_ctx: Option<OAuthConnectContext>,
 }
 
 impl LiveClient {
@@ -231,7 +244,7 @@ impl McpClient for LiveClient {
                 .peer()
                 .list_tools(Some(params))
                 .await
-                .map_err(|e| map_service_error(e, self.is_http))?;
+                .map_err(|e| map_service_error(e, self.is_http, self.oauth_ctx.as_ref()))?;
             for tool in result.tools {
                 let value = serde_json::to_value(&tool).map_err(json_framing_error)?;
                 match value.get("name").and_then(Value::as_str) {
@@ -286,7 +299,7 @@ impl McpClient for LiveClient {
             .peer()
             .call_tool(params)
             .await
-            .map_err(|e| map_service_error(e, self.is_http))?;
+            .map_err(|e| map_service_error(e, self.is_http, self.oauth_ctx.as_ref()))?;
         serde_json::to_value(&result).map_err(json_framing_error)
     }
 }
@@ -374,6 +387,21 @@ fn stdio_transport(
     Ok(transport)
 }
 
+/// Convert configured header pairs into the rmcp `custom_headers` map.
+fn custom_headers(
+    headers: &BTreeMap<String, String>,
+) -> Result<HashMap<HeaderName, HeaderValue>, ClientError> {
+    let mut custom_headers = HashMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|e| ClientError::Http(format!("invalid header name {name:?}: {e}")))?;
+        let header_value = HeaderValue::from_str(value)
+            .map_err(|e| ClientError::Http(format!("invalid header value for {name:?}: {e}")))?;
+        custom_headers.insert(header_name, header_value);
+    }
+    Ok(custom_headers)
+}
+
 /// Build the Streamable HTTP transport over the shared egress client
 /// (redirects pinned off, system-proxy posture) with every configured header
 /// attached to each request.
@@ -383,16 +411,35 @@ fn http_transport(
 ) -> Result<StreamableHttpClientTransport<reqwest::Client>, ClientError> {
     let client = crate::egress::async_client()
         .map_err(|e| ClientError::Http(format!("egress client construction failed: {e}")))?;
-    let mut custom_headers = HashMap::with_capacity(headers.len());
-    for (name, value) in headers {
-        let header_name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|e| ClientError::Http(format!("invalid header name {name:?}: {e}")))?;
-        let header_value = HeaderValue::from_str(value)
-            .map_err(|e| ClientError::Http(format!("invalid header value for {name:?}: {e}")))?;
-        custom_headers.insert(header_name, header_value);
-    }
-    let config = StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom_headers);
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom_headers(headers)?);
     Ok(StreamableHttpClientTransport::with_client(client, config))
+}
+
+/// Build the OAuth-aware Streamable HTTP transport: the SDK's `AuthClient`
+/// supplies the bearer token from the keychain-backed manager and reacts to a
+/// 401 by refreshing once before surfacing the challenge. The transport
+/// itself adds no static `Authorization` header (mutual exclusion).
+async fn http_transport_oauth(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    ctx: &OAuthConnectContext,
+) -> Result<StreamableHttpClientTransport<AuthClient<reqwest::Client>>, ClientError> {
+    let client = crate::egress::async_client()
+        .map_err(|e| ClientError::Http(format!("egress client construction failed: {e}")))?;
+    let manager = oauth::build_authorization_manager(
+        ctx.store.clone(),
+        ctx.server_id.clone(),
+        url.to_string(),
+    )
+    .await
+    .map_err(|e| ClientError::OAuth(oauth::sanitize_auth_error(&e)))?;
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom_headers(headers)?);
+    Ok(StreamableHttpClientTransport::with_client(
+        AuthClient::new(client, manager),
+        config,
+    ))
 }
 
 /// Run one rmcp client lifecycle on a freshly built transport. The kill
@@ -402,6 +449,7 @@ async fn serve_live<T, E, A>(
     transport: T,
     is_http: bool,
     kill_slot: &KillSlot,
+    oauth_ctx: Option<&OAuthConnectContext>,
 ) -> Result<LiveClient, ClientError>
 where
     T: IntoTransport<RoleClient, E, A>,
@@ -420,11 +468,12 @@ where
         token.clone(),
     )
     .await
-    .map_err(|e| map_init_error(e, is_http))?;
+    .map_err(|e| map_init_error(e, is_http, oauth_ctx))?;
     Ok(LiveClient {
         service,
         token,
         is_http,
+        oauth_ctx: oauth_ctx.cloned(),
     })
 }
 
@@ -447,7 +496,7 @@ impl StdioClient {
         kill_slot: &KillSlot,
     ) -> Result<Self, ClientError> {
         let transport = stdio_transport(config, secrets, tool_output_dir)?;
-        let inner = serve_live(transport, false, kill_slot).await?;
+        let inner = serve_live(transport, false, kill_slot, None).await?;
         Ok(Self { inner })
     }
 
@@ -496,8 +545,29 @@ impl HttpClient {
         headers: &BTreeMap<String, String>,
         kill_slot: &KillSlot,
     ) -> Result<Self, ClientError> {
-        let transport = http_transport(url, headers)?;
-        let inner = serve_live(transport, true, kill_slot).await?;
+        Self::connect_with_kill_and_oauth(url, headers, kill_slot, None).await
+    }
+
+    /// [`Self::connect_with_kill`] with an optional OAuth context: when
+    /// present the transport is the SDK's `AuthClient` (bearer from the
+    /// keychain record + automatic refresh); when absent the plain transport
+    /// carries the configured headers only (static-auth path).
+    async fn connect_with_kill_and_oauth(
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        kill_slot: &KillSlot,
+        oauth_ctx: Option<&OAuthConnectContext>,
+    ) -> Result<Self, ClientError> {
+        let inner = match oauth_ctx {
+            Some(ctx) => {
+                let transport = http_transport_oauth(url, headers, ctx).await?;
+                serve_live(transport, true, kill_slot, Some(ctx)).await?
+            }
+            None => {
+                let transport = http_transport(url, headers)?;
+                serve_live(transport, true, kill_slot, None).await?
+            }
+        };
         Ok(Self {
             inner: Some(inner),
             #[cfg(test)]
@@ -615,29 +685,70 @@ pub async fn connect_transport(
     header_secrets: &[SecretEnv],
     tool_output_dir: Option<&str>,
 ) -> Result<TransportClient, ClientError> {
-    connect_transport_with_kill(
+    connect_transport_with_kill_and_oauth(
         config,
         secrets,
         header_secrets,
         tool_output_dir,
         &empty_kill_slot(),
+        None,
     )
     .await
 }
 
-/// [`connect_transport`] with a [`KillSlot`] the caller reads on deadline
-/// expiry (issue #889): the rmcp lifecycle token is published before the
-/// handshake, so expiry aborts a parked connect too.
-///
-/// `header_secrets` are the keychain-resolved `(header_name, value)` pairs
-/// (issue #901), merged over the transport's configured non-secret `headers`
-/// at this one composition point.
+/// [`connect_transport`] with an optional OAuth secret store: Streamable HTTP
+/// servers without a static `Authorization` header connect through the SDK's
+/// `AuthClient` (ADR-0166 Decision 4). `None` keeps the plain static path.
+pub async fn connect_transport_with_oauth(
+    config: &McpServerConfig,
+    secrets: &[SecretEnv],
+    header_secrets: &[SecretEnv],
+    tool_output_dir: Option<&str>,
+    oauth_store: Option<Arc<dyn SecretStore>>,
+) -> Result<TransportClient, ClientError> {
+    connect_transport_with_kill_and_oauth(
+        config,
+        secrets,
+        header_secrets,
+        tool_output_dir,
+        &empty_kill_slot(),
+        oauth_store,
+    )
+    .await
+}
+
+/// [`connect_transport_with_oauth`] with a [`KillSlot`] the caller reads on
+/// deadline expiry (issue #889): the rmcp lifecycle token is published before
+/// the handshake, so expiry aborts a parked connect too.
 pub async fn connect_transport_with_kill(
     config: &McpServerConfig,
     secrets: &[SecretEnv],
     header_secrets: &[SecretEnv],
     tool_output_dir: Option<&str>,
     kill_slot: &KillSlot,
+) -> Result<TransportClient, ClientError> {
+    connect_transport_with_kill_and_oauth(
+        config,
+        secrets,
+        header_secrets,
+        tool_output_dir,
+        kill_slot,
+        None,
+    )
+    .await
+}
+
+/// [`connect_transport_with_kill`] plus the OAuth secret store. OAuth is
+/// auto-enabled for Streamable HTTP servers without a static `Authorization`
+/// header (plain or keychain); a static header and OAuth are mutually
+/// exclusive, so the static face wins and OAuth is never attempted for it.
+pub(crate) async fn connect_transport_with_kill_and_oauth(
+    config: &McpServerConfig,
+    secrets: &[SecretEnv],
+    header_secrets: &[SecretEnv],
+    tool_output_dir: Option<&str>,
+    kill_slot: &KillSlot,
+    oauth_store: Option<Arc<dyn SecretStore>>,
 ) -> Result<TransportClient, ClientError> {
     match &config.transport {
         McpTransport::Stdio { .. } => {
@@ -646,7 +757,23 @@ pub async fn connect_transport_with_kill(
                 .map(TransportClient::Stdio)
         }
         McpTransport::Http { url, headers } => {
-            HttpClient::connect_with_kill(url, &merged_headers(headers, header_secrets), kill_slot)
+            let merged = merged_headers(headers, header_secrets);
+            // Decide from the CONFIG (header + keychain header names), not the
+            // resolved values: a declared keychain `Authorization` whose secret
+            // is missing/read-failed stays a static-auth server (probe/list use
+            // the same rule), never silently flipping to OAuth.
+            let oauth_ctx = match oauth_store {
+                Some(store) => match oauth::McpAuthMode::of(config) {
+                    oauth::McpAuthMode::Oauth(_) => Some(OAuthConnectContext {
+                        store,
+                        server_id: config.id.clone(),
+                        server_url: url.clone(),
+                    }),
+                    oauth::McpAuthMode::Static | oauth::McpAuthMode::NotApplicable => None,
+                },
+                None => None,
+            };
+            HttpClient::connect_with_kill_and_oauth(url, &merged, kill_slot, oauth_ctx.as_ref())
                 .await
                 .map(TransportClient::Http)
         }
@@ -717,8 +844,74 @@ fn classify_transport_message(msg: String, is_http: bool) -> ClientError {
     }
 }
 
+fn find_auth_error_in_chain<'a>(
+    mut current: Option<&'a (dyn std::error::Error + 'static)>,
+) -> Option<&'a AuthError> {
+    while let Some(error) = current {
+        if let Some(auth) = error.downcast_ref::<AuthError>() {
+            return Some(auth);
+        }
+        current = error.source();
+    }
+    None
+}
+
+fn boxed_auth_error<'a>(
+    error: &'a (dyn std::error::Error + Send + Sync + 'static),
+) -> Option<&'a AuthError> {
+    let source: &(dyn std::error::Error + 'static) = error;
+    find_auth_error_in_chain(Some(source))
+}
+
+fn init_error_auth_error(e: &ClientInitializeError) -> Option<&AuthError> {
+    match e {
+        ClientInitializeError::TransportError { error, .. } => {
+            boxed_auth_error(error.error.as_ref())
+        }
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
+            init_error_auth_error(fallback)
+        }
+        _ => None,
+    }
+}
+
+/// Turn an OAuth verdict into the typed [`ClientError`] when the connect had
+/// an OAuth context. `None` leaves the existing static-transport mapping.
+fn oauth_failure(
+    oauth_ctx: Option<&OAuthConnectContext>,
+    challenge: Option<&str>,
+    auth_error: Option<&AuthError>,
+) -> Option<ClientError> {
+    let ctx = oauth_ctx?;
+    match oauth::classify_auth_failure(
+        ctx.store.as_ref(),
+        &ctx.server_id,
+        &ctx.server_url,
+        challenge,
+        auth_error,
+    ) {
+        Some(AuthFailure::Required(status)) => Some(ClientError::AuthorizationRequired { status }),
+        Some(AuthFailure::Other(message)) => Some(ClientError::OAuth(message)),
+        None => None,
+    }
+}
+
 /// Map an rmcp post-handshake service error onto the gateway's [`ClientError`].
-fn map_service_error(e: ServiceError, is_http: bool) -> ClientError {
+fn map_service_error(
+    e: ServiceError,
+    is_http: bool,
+    oauth_ctx: Option<&OAuthConnectContext>,
+) -> ClientError {
+    if oauth_ctx.is_some() {
+        let challenge = e.auth_challenge();
+        let auth_error = match &e {
+            ServiceError::TransportSend(err) => boxed_auth_error(err.error.as_ref()),
+            _ => None,
+        };
+        if let Some(mapped) = oauth_failure(oauth_ctx, challenge, auth_error) {
+            return mapped;
+        }
+    }
     match e {
         ServiceError::McpError(data) => ClientError::ServerError(error_data_value(&data)),
         ServiceError::TransportClosed | ServiceError::Cancelled { .. } => ClientError::ServerClosed,
@@ -728,7 +921,17 @@ fn map_service_error(e: ServiceError, is_http: bool) -> ClientError {
 }
 
 /// Map an rmcp initialize/lifecycle error onto the gateway's [`ClientError`].
-fn map_init_error(e: ClientInitializeError, is_http: bool) -> ClientError {
+fn map_init_error(
+    e: ClientInitializeError,
+    is_http: bool,
+    oauth_ctx: Option<&OAuthConnectContext>,
+) -> ClientError {
+    if oauth_ctx.is_some() {
+        let challenge = e.auth_challenge();
+        if let Some(mapped) = oauth_failure(oauth_ctx, challenge, init_error_auth_error(&e)) {
+            return mapped;
+        }
+    }
     match e {
         ClientInitializeError::Cancelled => ClientError::ServerClosed,
         ClientInitializeError::ConnectionClosed(msg) => {
@@ -741,7 +944,7 @@ fn map_init_error(e: ClientInitializeError, is_http: bool) -> ClientError {
             classify_transport_message(error.to_string(), is_http)
         }
         ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
-            let mapped = map_init_error(*fallback, is_http);
+            let mapped = map_init_error(*fallback, is_http, oauth_ctx);
             log::warn!(
                 target: "toptopduck::mcp",
                 "server/discover probe failed ({discover}); the legacy initialize fallback \
@@ -779,6 +982,13 @@ pub enum ClientError {
     Http(String),
     #[error("MCP transport error: {0}")]
     Transport(String),
+    /// The server requires OAuth authorization (issue #1868). Carries the
+    /// typed reason so the probe result / settings row can render it.
+    #[error("MCP server authorization required ({status}); open Settings -> MCP Servers and click Sign in")]
+    AuthorizationRequired { status: oauth::McpAuthStatus },
+    /// A non-authorization OAuth fault (sanitized message; never a token).
+    #[error("MCP OAuth error: {0}")]
+    OAuth(String),
     /// The per-call deadline expired (issue #889): `server` names the
     /// configured server, `call` the protocol step that hung
     /// (`connect (initialize/tools/list)` for the connect phase -- one

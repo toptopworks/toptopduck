@@ -306,6 +306,15 @@ pub fn validate_mcp_server_headers(server: &McpServerConfig) -> Result<(), Strin
                 server.id
             ));
         }
+        // Rule 8 (issue #1868): the OAuth record owns `mcp-<id>-oauth`, the
+        // same account an env key literally named `oauth` would mint.
+        if env_key == crate::mcp::secrets::OAUTH_ENV_KEY {
+            return Err(format!(
+                "MCP server `{}`: env key {env_key:?} collides with the server's OAuth \
+                 credential account; rename the env key",
+                server.id
+            ));
+        }
     }
     // Transport-independent (issue #906): a plain env key whose NAME looks
     // like a secret is the env face of the credential-name rule. Parity is
@@ -1182,6 +1191,32 @@ mod tests {
         // leading `header-` mints the colliding account.
         stdio.keychain_env_keys = vec!["x-header-thing".into()];
         validate_mcp_server_headers(&stdio).expect("a non-leading substring is no collision");
+    }
+
+    /// An env key literally named `oauth` is refused at the write boundary:
+    /// its keychain account `mcp-<id>-oauth` is the OAuth record's account
+    /// (issue #1868).
+    #[test]
+    fn header_validation_refuses_the_oauth_env_key_collision() {
+        let mut server = McpServerConfig {
+            id: McpServerId("oauth-env".into()),
+            display_name: "OauthEnv".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
+                headers: BTreeMap::new(),
+            },
+            env: BTreeMap::new(),
+            keychain_env_keys: vec!["oauth".into()],
+            keychain_header_keys: Vec::new(),
+            timeout_ms: None,
+            enabled: true,
+        };
+        let err = validate_mcp_server_headers(&server)
+            .expect_err("the oauth env key collides with the OAuth account");
+        assert!(err.contains("oauth") && err.contains("OAuth"), "got: {err}");
+        server.keychain_env_keys = vec!["OAUTH".into()];
+        validate_mcp_server_headers(&server)
+            .expect("accounts are case-sensitive, uppercase OAUTH is distinct");
     }
 
     /// A plain (non-keychain) env key whose NAME looks like a secret is
