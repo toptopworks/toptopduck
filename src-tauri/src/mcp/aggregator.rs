@@ -265,10 +265,12 @@ pub struct McpAggregator {
 }
 
 impl McpAggregator {
-    /// An empty aggregator (no servers connected). The gateway uses this when
-    /// the user has configured no servers, or as the starting point before
-    /// [`Self::connect_one`] calls. `tool_output_dir` is `None` -- use
-    /// [`Self::with_tool_output`] for the production path.
+    /// An empty aggregator (no servers connected). Test and tooling
+    /// constructions; the production turn paths build through
+    /// [`Self::with_tool_output`] + [`Self::with_oauth_store`] instead, and
+    /// the zero-servers case rides `connect_all` over an empty slice there.
+    /// `tool_output_dir` is `None` -- use [`Self::with_tool_output`] for
+    /// the production path.
     pub fn empty() -> Self {
         Self {
             servers: vec![],
@@ -287,13 +289,8 @@ impl McpAggregator {
     /// `TOPTOPDUCK_TOOL_OUTPUT_DIR` in its child env.
     pub fn with_tool_output(tool_output_dir: String) -> Self {
         Self {
-            servers: vec![],
-            connect_records: vec![],
             tool_output_dir: Some(tool_output_dir),
-            oauth_store: None,
-            kill_slots: Arc::new(Mutex::new(Vec::new())),
-            cancel: None,
-            watcher_spawned: false,
+            ..Self::empty()
         }
     }
 

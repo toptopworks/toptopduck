@@ -19,6 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use common::drive;
 use oauth2::TokenResponse;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,10 +34,6 @@ use toptopduck_lib::mcp::McpClient;
 use toptopduck_lib::provider::keychain::KeychainStore;
 use toptopduck_lib::LiveProviderConfig;
 use url::Url;
-
-fn drive<F: std::future::Future>(fut: F) -> F::Output {
-    toptopduck_lib::mcp::client::block_on(fut)
-}
 
 fn flow_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();

@@ -155,12 +155,6 @@ impl ConnectKill {
 /// The shared handle form a connect publishes its kill handle into.
 pub type KillSlot = Arc<ConnectKill>;
 
-/// An unfilled [`KillSlot`] -- the no-kill default for a [`ConnectRequest`]
-/// without a slot (tests and callers that do not need deadline cancellation).
-fn empty_kill_slot() -> KillSlot {
-    Arc::new(ConnectKill::default())
-}
-
 // ---------------------------------------------------------------------------
 // McpClient trait
 // ---------------------------------------------------------------------------
@@ -604,7 +598,7 @@ pub async fn connect_transport(
     config: &McpServerConfig,
     request: &ConnectRequest,
 ) -> Result<TransportClient, ClientError> {
-    let kill_slot = request.kill_slot.clone().unwrap_or_else(empty_kill_slot);
+    let kill_slot = request.kill_slot.clone().unwrap_or_default();
     match &config.transport {
         McpTransport::Stdio { .. } => {
             TransportClient::connect_stdio(
