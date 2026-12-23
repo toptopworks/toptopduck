@@ -2642,7 +2642,8 @@ pub async fn mcp_oauth_sign_in(
             }
     });
     if !still_candidate {
-        crate::mcp::oauth::OAuthBinding::new(live.oauth_store(), id.clone(), url.clone())
+        // Account-level transfer: the whole record goes regardless of URL.
+        crate::mcp::oauth::OAuthBinding::account(live.oauth_store(), id.clone())
             .clear()
             .map_err(StoreCommandError::KeychainFailure)?;
         return Err(StoreCommandError::McpOAuthFailed(

@@ -411,10 +411,10 @@ fn http_transport(
 /// 401 by refreshing once before surfacing the challenge. The transport
 /// itself adds no static `Authorization` header (mutual exclusion).
 async fn http_transport_oauth(
-    url: &str,
     headers: &BTreeMap<String, String>,
     binding: &oauth::OAuthBinding,
 ) -> Result<StreamableHttpClientTransport<AuthClient<reqwest::Client>>, ClientError> {
+    let url = binding.server_url();
     let client = crate::egress::async_client()
         .map_err(|e| ClientError::Http(format!("egress client construction failed: {e}")))?;
     let manager = oauth::build_authorization_manager(binding)
@@ -546,7 +546,7 @@ impl HttpClient {
     ) -> Result<Self, ClientError> {
         let inner = match oauth_ctx {
             Some(ctx) => {
-                let transport = http_transport_oauth(url, headers, ctx).await?;
+                let transport = http_transport_oauth(headers, ctx).await?;
                 serve_live(transport, true, kill_slot, Some(ctx)).await?
             }
             None => {

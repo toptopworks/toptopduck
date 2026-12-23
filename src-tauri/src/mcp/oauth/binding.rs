@@ -57,9 +57,20 @@ impl OAuthBinding {
         }
     }
 
+    /// The URL every URL-bound transfer resolves against. Panics in debug
+    /// builds when called on an account-level handle (empty-URL sentinel):
+    /// account handles are only valid for `sign_out` and `clear`.
+    fn bound_url(&self) -> &str {
+        debug_assert!(
+            !self.server_url.is_empty(),
+            "account-level OAuthBinding used for a URL-bound transfer"
+        );
+        &self.server_url
+    }
+
     /// Apply `apply` to the record only when it is bound to this server's URL.
     fn update_bound(&self, apply: impl FnOnce(&mut McpOAuthRecord)) -> Result<(), String> {
-        let url = self.server_url.clone();
+        let url = self.bound_url().to_string();
         update_record(self.store.as_ref(), &self.id, move |current| {
             current.map(|mut record| {
                 if is_bound_to(&record, &url) {
@@ -75,9 +86,9 @@ impl OAuthBinding {
         &self.id
     }
 
-    /// The URL this binding resolves against.
+    /// The URL this binding resolves against (debug-asserted non-account).
     pub(crate) fn server_url(&self) -> &str {
-        &self.server_url
+        self.bound_url()
     }
 
     /// The stored status for this binding's server: `None` when no record
@@ -86,7 +97,7 @@ impl OAuthBinding {
         let Some(record) = load_record(self.store.as_ref(), &self.id)? else {
             return Ok(None);
         };
-        if !is_bound_to(&record, &self.server_url) {
+        if !is_bound_to(&record, self.bound_url()) {
             return Ok(Some(McpAuthStatus::Unauthorized));
         }
         Ok(Some(record.status(now_epoch_secs())))
@@ -112,7 +123,7 @@ impl OAuthBinding {
     /// Load the record only when it is bound to this server's URL.
     pub(crate) fn bound_record(&self) -> Result<Option<McpOAuthRecord>, String> {
         Ok(load_record(self.store.as_ref(), &self.id)?
-            .filter(|record| is_bound_to(record, &self.server_url)))
+            .filter(|record| is_bound_to(record, self.bound_url())))
     }
 
     /// Record that the server demanded authorization (creates a minimal
@@ -120,7 +131,7 @@ impl OAuthBinding {
     /// bound to another URL) and return the resulting status.
     pub(crate) fn mark_requires_auth(&self) -> Result<McpAuthStatus, String> {
         if let Some(record) = load_record(self.store.as_ref(), &self.id)? {
-            if is_bound_to(&record, &self.server_url) {
+            if is_bound_to(&record, self.bound_url()) {
                 return Ok(record.status(now_epoch_secs()));
             }
         }
@@ -128,7 +139,7 @@ impl OAuthBinding {
             self.store.as_ref(),
             &self.id,
             &McpOAuthRecord {
-                server_url: self.server_url.clone(),
+                server_url: self.bound_url().to_string(),
                 ..Default::default()
             },
         )?;
@@ -184,7 +195,7 @@ impl OAuthBinding {
             self.store.as_ref(),
             &self.id,
             &McpOAuthRecord {
-                server_url: self.server_url.clone(),
+                server_url: self.bound_url().to_string(),
                 ..Default::default()
             },
         )
@@ -203,7 +214,7 @@ impl OAuthBinding {
         metadata: &AuthorizationMetadata,
         client: StoredOAuthClient,
     ) -> Result<(), String> {
-        let url = self.server_url.clone();
+        let url = self.bound_url().to_string();
         let metadata = metadata.clone();
         update_record(self.store.as_ref(), &self.id, move |current| {
             // A record bound to a different URL belongs to an old grant: reset
@@ -233,7 +244,11 @@ impl OAuthBinding {
     /// The `CredentialStore` adapter handed to rmcp's `AuthorizationManager`
     /// for this server URL.
     pub(crate) fn credential_store(&self) -> KeychainCredentialStore {
-        KeychainCredentialStore::new(self.store.clone(), self.id.clone(), self.server_url.clone())
+        KeychainCredentialStore::new(
+            self.store.clone(),
+            self.id.clone(),
+            self.bound_url().to_string(),
+        )
     }
 }
 

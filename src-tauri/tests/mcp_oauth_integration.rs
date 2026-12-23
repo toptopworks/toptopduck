@@ -1007,6 +1007,33 @@ fn sign_out_keeps_client_registration_and_next_sign_in_reuses_it() {
         first_client.client_id
     );
     assert!(second_record.credentials.is_some());
+
+    // A record re-bound to a stale URL is not a cache for this URL: the next
+    // sign-in skips its client registration and metadata and registers fresh.
+    let mut stale_bound = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
+    stale_bound.server_url = "https://stale.example.test/mcp".into();
+    oauth::write_record(store.as_ref(), &id, &stale_bound).unwrap();
+    let (browser_three, _, _) = TestBrowser::new(&server, BrowserMode::Normal);
+    drive(oauth::sign_in(
+        store.clone(),
+        &id,
+        server.resource_url(),
+        &BTreeMap::new(),
+        sign_in_options(browser_three, port, Duration::from_secs(10)),
+    ))
+    .expect("third sign-in over a stale-bound record");
+    assert_eq!(
+        server.registrations().len(),
+        2,
+        "a stale-bound record forces a fresh dynamic registration"
+    );
+    let third_record = oauth::load_record(store.as_ref(), &id).unwrap().unwrap();
+    assert_ne!(
+        third_record.client.as_ref().unwrap().client_id,
+        first_client.client_id
+    );
+    assert_eq!(third_record.server_url, server.resource_url());
+    assert!(third_record.credentials.is_some());
 }
 
 #[test]
