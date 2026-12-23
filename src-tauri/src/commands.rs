@@ -34,7 +34,6 @@ use crate::approval::{
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::DiscoveredRuntime;
 use crate::mcp::config::{McpServerConfig, McpServerId};
-use crate::mcp::McpClient;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, GuidanceRequest,
     LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
@@ -2400,27 +2399,34 @@ pub struct McpProbeResult {
 /// initialize + tools/list cycle on a cold start.
 const PROBE_DEFAULT_TIMEOUT_MS: u32 = 30_000;
 
-/// Map a timeout-bounded probe outcome to an [`McpProbeResult`]. Every
-/// transport produces the same shape: `Result<Vec<Value>, ClientError>`
-/// (tools on success, error on failure) wrapped in `tokio::time::timeout`.
-/// This helper consolidates the three-arm match (success / error / timeout);
+/// Map a bounded probe outcome to an [`McpProbeResult`]. `connect_bounded`
+/// returns tools on success or a typed error (timeout included); this helper
+/// maps the three outcomes (success / timeout / error) to the probe shape and
 /// the OAuth-aware callers layer the stored-status enrichment on top.
 fn probe_result_from_outcome(
-    outcome: Result<
-        Result<Vec<serde_json::Value>, crate::mcp::client::ClientError>,
-        tokio::time::error::Elapsed,
-    >,
+    outcome: Result<Vec<serde_json::Value>, crate::mcp::client::ClientError>,
     server_id: &str,
-    deadline_ms: u32,
 ) -> McpProbeResult {
     match outcome {
-        Ok(Ok(tools)) => McpProbeResult {
+        Ok(tools) => McpProbeResult {
             connected: true,
             tools: crate::mcp::aggregator::extract_tool_info(&tools),
             error: None,
             auth_status: None,
         },
-        Ok(Err(e)) => {
+        Err(crate::mcp::client::ClientError::Timeout { timeout_ms, .. }) => {
+            log::warn!(
+                target: "toptopduck::mcp",
+                "probe for server {server_id} timed out after {timeout_ms} ms"
+            );
+            McpProbeResult {
+                connected: false,
+                tools: Vec::new(),
+                error: Some(format!("probe timed out after {timeout_ms} ms")),
+                auth_status: None,
+            }
+        }
+        Err(e) => {
             let auth_status = match &e {
                 crate::mcp::client::ClientError::AuthorizationRequired { status } => {
                     Some(status.clone())
@@ -2433,18 +2439,6 @@ fn probe_result_from_outcome(
                 tools: Vec::new(),
                 error: Some(e.to_string()),
                 auth_status,
-            }
-        }
-        Err(_) => {
-            log::warn!(
-                target: "toptopduck::mcp",
-                "probe for server {server_id} timed out after {deadline_ms} ms"
-            );
-            McpProbeResult {
-                connected: false,
-                tools: Vec::new(),
-                error: Some(format!("probe timed out after {deadline_ms} ms")),
-                auth_status: None,
             }
         }
     }
@@ -2479,20 +2473,13 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
     let deadline_ms = server.timeout_ms.unwrap_or(PROBE_DEFAULT_TIMEOUT_MS);
     let deadline = Duration::from_millis(deadline_ms as u64);
     let server_id = server.id.as_str().to_string();
-    let server_label = server.display_name.clone();
     let oauth_store = live.oauth_store();
 
-    // Every transport rides the bridge runtime (the rmcp worker task and any
-    // stdio child register there), so the connect + tools/list cycle is
-    // spawned as a task and the deadline races the join. On expiry the kill
-    // slot cancels the lifecycle (terminating a stdio child's whole process
-    // tree); the task is then awaited briefly so teardown settles before we
-    // return.
-    let kill_slot: crate::mcp::client::KillSlot =
-        std::sync::Arc::new(crate::mcp::client::ConnectKill::default());
-    let slot_for_task = std::sync::Arc::clone(&kill_slot);
-    let server_for_task = server.clone();
-    let mut task = crate::mcp::client::spawn_transport_task(async move {
+    // `connect_bounded` is synchronous over the bridge runtime (deadline race,
+    // kill and grace reap), so it runs on a blocking thread rather than
+    // parking the async command.
+    let server_for_connect = server.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         // The store is passed unconditionally: the transport decides from the
         // config face (stdio ignores it; a static-Authorization HTTP server
         // never builds an OAuth context), the same rule the aggregator's
@@ -2500,25 +2487,16 @@ async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> Mcp
         let request = crate::mcp::client::ConnectRequest {
             secrets,
             header_secrets,
-            kill_slot: Some(slot_for_task),
             oauth_store: Some(oauth_store),
             ..Default::default()
         };
-        let mut client = crate::mcp::client::connect_transport(&server_for_task, &request).await?;
-        client.list_tools(&server_label).await
-    });
-    let outcome = tokio::time::timeout(deadline, &mut task)
-        .await
-        .map(|joined| {
-            joined
-                .map_err(|e| crate::mcp::client::ClientError::Transport(e.to_string()))
-                .and_then(|result| result)
-        });
-    if outcome.is_err() {
-        kill_slot.expire();
-        let _ = tokio::time::timeout(crate::mcp::client::PROBE_REAP_TIMEOUT, &mut task).await;
-    }
-    let mut result = probe_result_from_outcome(outcome, &server_id, deadline_ms);
+        crate::mcp::client::connect_bounded(&server_for_connect, request, deadline)
+            .map(|(_client, tools)| tools)
+    })
+    .await
+    .map_err(|e| crate::mcp::client::ClientError::Transport(e.to_string()))
+    .and_then(|result| result);
+    let mut result = probe_result_from_outcome(outcome, &server_id);
     if result.auth_status.is_none() {
         result.auth_status = if result.connected {
             match crate::mcp::oauth::McpAuthMode::of(&server) {
@@ -7646,28 +7624,10 @@ mod tests {
     // probe_result_from_outcome (issue #392)
     // -----------------------------------------------------------------------
 
-    /// Produce a `tokio::time::error::Elapsed` for testing (no public
-    /// constructor — obtained from a zero-duration timeout on a pending
-    /// future via a throwaway current-thread runtime).
-    fn make_elapsed() -> tokio::time::error::Elapsed {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("build test runtime");
-        rt.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_nanos(0),
-                std::future::pending::<()>(),
-            )
-            .await
-            .unwrap_err()
-        })
-    }
-
     #[test]
     fn probe_outcome_success_maps_to_connected_with_tools() {
         let tools = vec![serde_json::json!({"name": "echo", "description": "d"})];
-        let result = probe_result_from_outcome(Ok(Ok(tools)), "srv", 30_000);
+        let result = probe_result_from_outcome(Ok(tools), "srv");
         assert!(result.connected);
         assert!(result.error.is_none());
         assert_eq!(result.tools.len(), 1);
@@ -7676,11 +7636,10 @@ mod tests {
     #[test]
     fn probe_outcome_error_maps_to_disconnected_with_message() {
         let result = probe_result_from_outcome(
-            Ok(Err(crate::mcp::client::ClientError::Transport(
+            Err(crate::mcp::client::ClientError::Transport(
                 "handshake failed".to_string(),
-            ))),
+            )),
             "srv",
-            30_000,
         );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
@@ -7692,7 +7651,14 @@ mod tests {
 
     #[test]
     fn probe_outcome_timeout_maps_to_disconnected_with_deadline() {
-        let result = probe_result_from_outcome(Err(make_elapsed()), "srv", 5000);
+        let result = probe_result_from_outcome(
+            Err(crate::mcp::client::ClientError::Timeout {
+                server: "srv".to_string(),
+                call: "connect (initialize/tools/list)".to_string(),
+                timeout_ms: 5000,
+            }),
+            "srv",
+        );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
         let error = result.error.expect("timeout produces an error");
@@ -7705,13 +7671,10 @@ mod tests {
     #[test]
     fn probe_outcome_authorization_required_carries_auth_status() {
         let result = probe_result_from_outcome(
-            Ok(Err(
-                crate::mcp::client::ClientError::AuthorizationRequired {
-                    status: crate::mcp::oauth::McpAuthStatus::Expired,
-                },
-            )),
+            Err(crate::mcp::client::ClientError::AuthorizationRequired {
+                status: crate::mcp::oauth::McpAuthStatus::Expired,
+            }),
             "srv",
-            30_000,
         );
         assert!(!result.connected);
         assert!(result.tools.is_empty());
