@@ -35,7 +35,7 @@ use crate::mcp::secrets::mcp_oauth_account;
 
 /// The single binding rule: a record is this server's state only when it is
 /// bound to the server's current URL.
-pub(crate) fn is_bound_to(record: &McpOAuthRecord, server_url: &str) -> bool {
+fn is_bound_to(record: &McpOAuthRecord, server_url: &str) -> bool {
     record.server_url == server_url
 }
 
@@ -181,7 +181,7 @@ impl OAuthBinding {
 
     /// Persist rmcp's credentials onto the record (used by the rmcp
     /// `CredentialStore` adapter): binds the record to this server URL and
-    /// clears `refresh_rejected`, matching the adapter's save semantics.
+    /// clears `refresh_rejected`.
     pub(crate) fn save_credentials(&self, credentials: StoredCredentials) -> Result<(), String> {
         let server_url = self.server_url.clone();
         update_record(self.store.as_ref(), &self.id, move |current| {
@@ -244,16 +244,12 @@ impl OAuthBinding {
         })
     }
 
-    /// The server's async refresh lock (ADR-0166 Decision 5: refreshes are
-    /// serialized per server id).
-    pub(crate) fn refresh_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
-        refresh_lock(&self.id)
-    }
-
     /// The `CredentialStore` adapter handed to rmcp's `AuthorizationManager`
     /// for this server URL.
     pub(crate) fn credential_store(&self) -> KeychainCredentialStore {
-        KeychainCredentialStore::new(self.clone())
+        KeychainCredentialStore {
+            binding: self.clone(),
+        }
     }
 }
 
@@ -308,12 +304,6 @@ pub(crate) struct KeychainCredentialStore {
     binding: OAuthBinding,
 }
 
-impl KeychainCredentialStore {
-    pub fn new(binding: OAuthBinding) -> Self {
-        Self { binding }
-    }
-}
-
 fn same_credentials(a: &StoredCredentials, b: &StoredCredentials) -> bool {
     let tokens_match = match (&a.token_response, &b.token_response) {
         (None, None) => true,
@@ -349,6 +339,10 @@ impl CredentialStore for KeychainCredentialStore {
             .map_err(AuthError::CredentialStoreError)
     }
 
+    /// Marks the stored grant as refresh-rejected. Deliberately not
+    /// URL-filtered, unlike the bound transfers above: rmcp observed these
+    /// credentials for this server id, and a record bound to another URL
+    /// reads Unauthorized regardless of the marker.
     async fn on_refresh_token_rejected(
         &self,
         credentials: &StoredCredentials,
@@ -375,7 +369,7 @@ impl CredentialStore for KeychainCredentialStore {
     }
 
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
-        let lock = self.binding.refresh_lock();
+        let lock = refresh_lock(&self.binding.id);
         let guard = lock.lock_owned().await;
         Ok(Some(CredentialRefreshGuard::new(guard)))
     }
@@ -638,6 +632,7 @@ mod tests {
         record.metadata = Some(metadata_with_endpoint(
             "https://auth.example.test/authorize",
         ));
+        record.refresh_rejected = true;
         write_record(store.as_ref(), &id, &record).unwrap();
 
         OAuthAccount::new(store.clone(), id.clone())
@@ -645,6 +640,10 @@ mod tests {
             .unwrap();
         let after = load_record(store.as_ref(), &id).unwrap().unwrap();
         assert!(after.credentials.is_none());
+        // The rejected marker resets with the credentials: `status`
+        // classifies it first, so a stale marker would keep reading
+        // Rejected after sign-out instead of Unauthorized.
+        assert_eq!(after.status(now_epoch_secs()), McpAuthStatus::Unauthorized);
         assert_eq!(after.client, record.client);
         assert_eq!(
             after.metadata.as_ref().unwrap().authorization_endpoint,
@@ -723,6 +722,28 @@ mod tests {
         write_record(&store, &id, &record).unwrap();
         let cs = binding(&Arc::new(store), &id, "https://new.test/mcp").credential_store();
         assert!(futures_executor_block_on(cs.load()).unwrap().is_none());
+    }
+
+    #[test]
+    fn credential_save_rebinds_a_record_bound_to_another_url() {
+        let store = MemorySecretStore::default();
+        let id = McpServerId("srv-rebind".into());
+        let stale = record_with(Some(credentials(Some(1), 100)), "https://old.test/mcp");
+        write_record(&store, &id, &stale).unwrap();
+
+        let cs = binding(
+            &Arc::new(store.clone()),
+            &id,
+            "https://mcp.example.test/mcp",
+        )
+        .credential_store();
+        futures_executor_block_on(cs.save(credentials(Some(2), 2700))).unwrap();
+
+        // The save rebinds the record to the binding's URL, making the new
+        // grant visible through the same bound handle.
+        let after = load_record(&store, &id).unwrap().expect("record");
+        assert_eq!(after.server_url, "https://mcp.example.test/mcp");
+        assert!(futures_executor_block_on(cs.load()).unwrap().is_some());
     }
 
     #[test]

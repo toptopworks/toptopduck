@@ -242,7 +242,7 @@ fn record_lock(id: &McpServerId) -> Arc<StdMutex<()>> {
 
 /// Per-server async refresh lock (ADR-0166 Decision 5: refreshes are
 /// serialized per server id).
-pub(crate) fn refresh_lock(id: &McpServerId) -> Arc<tokio::sync::Mutex<()>> {
+pub(super) fn refresh_lock(id: &McpServerId) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
@@ -373,7 +373,7 @@ pub fn write_record(
 
 /// Read-modify-write the record under the record lock. Returning `None`
 /// deletes the account.
-pub(crate) fn update_record(
+pub(super) fn update_record(
     store: &dyn SecretStore,
     id: &McpServerId,
     update: impl FnOnce(Option<McpOAuthRecord>) -> Option<McpOAuthRecord>,
