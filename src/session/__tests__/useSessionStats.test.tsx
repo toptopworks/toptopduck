@@ -74,6 +74,13 @@ describe("deriveSessionUsage (ADR-0164 Decision 3)", () => {
     expect(result?.reasoning).toBeNull();
   });
 
+  it("keeps a reported zero reasoning sum as 0 instead of folding to null", () => {
+    const result = deriveSessionUsage([
+      turnEntry({ usage: { total: usage({ reasoning_tokens: 0 }) } }),
+    ]);
+    expect(result?.reasoning).toBe(0);
+  });
+
   it("skips non-Turn entries -- a mixed timeline sums only the turns", () => {
     const source: ThreadEntry = {
       entry: "Source",

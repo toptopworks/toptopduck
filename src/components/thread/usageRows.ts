@@ -35,7 +35,9 @@ export type UsageRowDescriptor =
 /** Build the shared bucket rows in their fixed order: attribution (turn
  * only, leading when recorded) -> cacheHit (input > 0) -> uncachedInput ->
  * cacheRead -> cacheWrite (omitted at zero) -> output -> reasoning
- * (omitted when never reported). */
+ * (omitted when never reported). The uncached bucket floors at zero -- an
+ * over-reported cache pair can then push the displayed row sum past the
+ * totals. */
 export function buildUsageRows(
   totals: UsageTotals,
   options?: { attribution?: UsageAttribution },

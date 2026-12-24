@@ -165,9 +165,15 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     });
     const detail = openDetail();
     expect(within(detail).getByText("Provider / model")).toBeInTheDocument();
-    expect(
-      within(detail).getByText("DeepSeek Account/deepseek-flash"),
-    ).toBeInTheDocument();
+    const attribution = within(detail).getByText(
+      "DeepSeek Account/deepseek-flash",
+    );
+    expect(attribution).toBeInTheDocument();
+    // The value rides the truncation/hover-recovery layer: the tooltip
+    // trigger span's max-w + truncate classes own the ellipsis.
+    expect(attribution.tagName).toBe("SPAN");
+    expect(attribution.className).toContain("max-w-[280px]");
+    expect(attribution.className).toContain("truncate");
     expect(within(detail).queryByText("/")).not.toBeInTheDocument();
   });
 
