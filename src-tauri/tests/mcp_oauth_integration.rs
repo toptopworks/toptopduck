@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use toptopduck_lib::mcp::aggregator::McpAggregator;
 use toptopduck_lib::mcp::client::{connect_transport, ClientError, ConnectRequest};
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
+use toptopduck_lib::mcp::connect::{probe, ConnectDeps};
 use toptopduck_lib::mcp::oauth::{
     self, BrowserOpener, McpAuthStatus, MemorySecretStore, OAuthFlowError, SecretStore,
     SignInOptions,
@@ -1395,5 +1396,89 @@ fn declared_keychain_authorization_header_keeps_the_static_path_without_oauth() 
             .unwrap()
             .is_none(),
         "no OAuth record is created for a static-auth server"
+    );
+}
+
+/// Issue #1880: `connect::probe` reports a connected OAuth server with its
+/// success auth status -- the enrichment's connected arm (the mutation that
+/// inverts the early return or drops this branch goes red here, not in the
+/// stdio suites where every branch yields `None`).
+#[test]
+fn probe_reports_success_status_for_connected_oauth_server() {
+    let _guard = flow_lock();
+    let server = FakeOAuthMcpServer::spawn();
+    let (browser, _, _) = TestBrowser::new(&server, BrowserMode::Normal);
+    let store = Arc::new(MemorySecretStore::default());
+    let id = McpServerId("oauth-probe-ok".into());
+    drive(oauth::sign_in(
+        store.clone(),
+        &id,
+        server.resource_url(),
+        &BTreeMap::new(),
+        sign_in_options(browser, 0, Duration::from_secs(10)),
+    ))
+    .expect("sign-in completes");
+
+    let config = server_config("oauth-probe-ok", "ProbeOAuthMCP", server.resource_url());
+    let keychain = KeychainStore::new();
+    let deps = ConnectDeps {
+        keychain: &keychain,
+        oauth_store: Some(store.clone() as Arc<dyn SecretStore>),
+    };
+    let result = probe(&config, &deps);
+    assert!(
+        result.connected,
+        "expected connected, error: {:?}",
+        result.error
+    );
+    assert_eq!(
+        result.auth_status,
+        Some(McpAuthStatus::Authorized),
+        "the connected OAuth server reports its success status"
+    );
+    assert!(
+        !result.tools.is_empty(),
+        "the fake server advertises tools, got {:?}",
+        result.tools
+    );
+}
+
+/// Issue #1880: a failed OAuth server falls back to the STORED status -- the
+/// enrichment's failure arm. The server is dropped (listener closed, thread
+/// joined) while the binding still holds the signed-in record, so the row
+/// keeps reporting the state it had.
+#[test]
+fn probe_falls_back_to_stored_status_when_oauth_server_is_unreachable() {
+    let _guard = flow_lock();
+    let server = FakeOAuthMcpServer::spawn();
+    let (browser, _, _) = TestBrowser::new(&server, BrowserMode::Normal);
+    let store = Arc::new(MemorySecretStore::default());
+    let id = McpServerId("oauth-probe-down".into());
+    drive(oauth::sign_in(
+        store.clone(),
+        &id,
+        server.resource_url(),
+        &BTreeMap::new(),
+        sign_in_options(browser, 0, Duration::from_secs(10)),
+    ))
+    .expect("sign-in completes");
+    let config = server_config("oauth-probe-down", "ProbeDownMCP", server.resource_url());
+    drop(server); // Drop shuts the listener down and joins the server thread.
+
+    let keychain = KeychainStore::new();
+    let deps = ConnectDeps {
+        keychain: &keychain,
+        oauth_store: Some(store.clone() as Arc<dyn SecretStore>),
+    };
+    let result = probe(&config, &deps);
+    assert!(!result.connected, "the server is down");
+    assert!(
+        result.error.is_some(),
+        "the failure carries an error message"
+    );
+    assert_eq!(
+        result.auth_status,
+        Some(McpAuthStatus::Authorized),
+        "the stored status survives the dead server"
     );
 }

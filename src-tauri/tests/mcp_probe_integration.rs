@@ -26,7 +26,9 @@ use toptopduck_lib::mcp::client::{
     KillSlot,
 };
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
+use toptopduck_lib::mcp::connect::{probe, ConnectDeps};
 use toptopduck_lib::mcp::McpClient;
+use toptopduck_lib::provider::keychain::KeychainStore;
 
 /// Path to the compiled fake MCP server (responsive fixture).
 const FAKE_BIN: &str = env!("CARGO_BIN_EXE_mcp-fake-server");
@@ -56,6 +58,52 @@ fn stdio_config(id: &str, bin: &str, args: Vec<String>) -> McpServerConfig {
 
 fn slot() -> KillSlot {
     Arc::new(ConnectKill::default())
+}
+
+/// Issue #1880: `connect::probe` is the end-to-end probe entry (deadline,
+/// secret resolution, tool projection); a responsive server reports
+/// connected with its tools.
+#[test]
+fn connect_probe_reports_connected_with_tools_on_responsive_server() {
+    let config = stdio_config("connect-probe-ok", FAKE_BIN, Vec::new());
+    let keychain = KeychainStore::new();
+    let deps = ConnectDeps {
+        keychain: &keychain,
+        oauth_store: None,
+    };
+    let result = probe(&config, &deps);
+    assert!(
+        result.connected,
+        "expected connected, error: {:?}",
+        result.error
+    );
+    assert!(result.error.is_none());
+    assert!(
+        !result.tools.is_empty(),
+        "fake server should advertise tools, got {:?}",
+        result.tools
+    );
+}
+
+/// Issue #1880: a hanging server trips the configured `timeout_ms` and maps
+/// to the disconnected timeout shape with the probe deadline message.
+#[test]
+fn connect_probe_reports_timeout_on_hanging_server() {
+    let mut config = stdio_config("connect-probe-hang", HANG_BIN, Vec::new());
+    config.timeout_ms = Some(300);
+    let keychain = KeychainStore::new();
+    let deps = ConnectDeps {
+        keychain: &keychain,
+        oauth_store: None,
+    };
+    let result = probe(&config, &deps);
+    assert!(!result.connected);
+    assert!(result.tools.is_empty());
+    let error = result.error.expect("timeout produces an error");
+    assert!(
+        error.contains("probe timed out after") && error.contains("300 ms"),
+        "error should carry the probe timeout deadline, got: {error}"
+    );
 }
 
 #[test]

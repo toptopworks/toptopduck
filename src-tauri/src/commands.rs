@@ -34,6 +34,7 @@ use crate::approval::{
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::DiscoveredRuntime;
 use crate::mcp::config::{McpServerConfig, McpServerId};
+use crate::mcp::connect::McpProbeResult;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, GuidanceRequest,
     LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
@@ -2373,148 +2374,31 @@ pub fn clear_mcp_server_header_secret(
         .map_err(StoreCommandError::KeychainFailure)
 }
 
-/// The result of a manual connection probe (issue #387). The settings page's
-/// per-row Test button triggers this: spawn the server, initialize, list tools,
-/// teardown, and return the outcome so the status dot + expandable tool list
-/// update without a full turn. Mirrors the shape the per-turn aggregator
-/// produces but is a standalone global IPC (not session-scoped).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct McpProbeResult {
-    /// Whether the spawn + initialize + tools/list cycle succeeded.
-    pub connected: bool,
-    /// The tools the server advertised (name + description only; empty when not
-    /// connected).
-    pub tools: Vec<crate::mcp::aggregator::McpToolInfo>,
-    /// The error message when `connected: false` (`None` on success).
-    pub error: Option<String>,
-    /// Typed OAuth authorization state (issue #1868): present only when the
-    /// server takes part in OAuth (omitted from the wire when absent, so
-    /// static/stdio probe payloads keep their existing shape).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth_status: Option<crate::mcp::oauth::McpAuthStatus>,
-}
-
-/// Default probe deadline when [`McpServerConfig::timeout_ms`] is `None`
-/// (issue #392). Generous enough for a well-behaved stdio server's spawn +
-/// initialize + tools/list cycle on a cold start.
-const PROBE_DEFAULT_TIMEOUT_MS: u32 = 30_000;
-
-/// Map a bounded probe outcome to an [`McpProbeResult`]. `connect_bounded`
-/// returns tools on success or a typed error (timeout included); this helper
-/// maps the three outcomes (success / timeout / error) to the probe shape and
-/// the OAuth-aware callers layer the stored-status enrichment on top.
-fn probe_result_from_outcome(
-    outcome: Result<Vec<serde_json::Value>, crate::mcp::client::ClientError>,
-    server_id: &str,
-) -> McpProbeResult {
-    match outcome {
-        Ok(tools) => McpProbeResult {
-            connected: true,
-            tools: crate::mcp::aggregator::extract_tool_info(&tools),
-            error: None,
-            auth_status: None,
-        },
-        Err(crate::mcp::client::ClientError::Timeout { timeout_ms, .. }) => {
-            log::warn!(
-                target: "toptopduck::mcp",
-                "probe for server {server_id} timed out after {timeout_ms} ms"
-            );
-            McpProbeResult {
-                connected: false,
-                tools: Vec::new(),
-                error: Some(format!("probe timed out after {timeout_ms} ms")),
-                auth_status: None,
-            }
-        }
-        Err(e) => {
-            let auth_status = match &e {
-                crate::mcp::client::ClientError::AuthorizationRequired { status } => {
-                    Some(status.clone())
-                }
-                _ => None,
-            };
-            log::warn!(target: "toptopduck::mcp", "probe for server {server_id} failed: {e}");
-            McpProbeResult {
-                connected: false,
-                tools: Vec::new(),
-                error: Some(e.to_string()),
-                auth_status,
-            }
-        }
-    }
-}
-
-fn probe_stored_status(
-    store: std::sync::Arc<dyn crate::mcp::oauth::SecretStore>,
-    server: &McpServerConfig,
-) -> Option<crate::mcp::oauth::McpAuthStatus> {
-    let url = match crate::mcp::oauth::McpAuthMode::of(server) {
-        crate::mcp::oauth::McpAuthMode::Oauth(url) => url,
-        _ => return None,
-    };
-    let binding = crate::mcp::oauth::OAuthBinding::new(store, server.id.clone(), url.to_string());
-    match binding.status() {
-        Ok(status) => status,
-        Err(e) => {
-            log::warn!(
-                target: "toptopduck::mcp",
-                "probe status read for server {} failed: {e}",
-                server.id
-            );
-            None
-        }
-    }
-}
-
-/// The shared probe implementation (probe IPC + post-sign-in reconnect).
+/// The shared probe implementation (probe IPC + post-sign-in reconnect):
+/// runs [`crate::mcp::connect::probe`] on a blocking thread (the bounded
+/// connect drives the bridge runtime synchronously; issue #392 / #1880) and
+/// maps a join failure to the disconnected probe shape.
 async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> McpProbeResult {
-    let secrets = crate::mcp::aggregator::collect_secrets(live.keychain(), &server);
-    let header_secrets = crate::mcp::aggregator::collect_header_secrets(live.keychain(), &server);
-    let deadline_ms = server.timeout_ms.unwrap_or(PROBE_DEFAULT_TIMEOUT_MS);
-    let deadline = Duration::from_millis(deadline_ms as u64);
-    let server_id = server.id.as_str().to_string();
+    let keychain = live.keychain().clone();
     let oauth_store = live.oauth_store();
-
-    // `connect_bounded` is synchronous over the bridge runtime (deadline race,
-    // kill and grace reap), so it runs on a blocking thread rather than
-    // parking the async command.
-    let server_for_connect = server.clone();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        // The store is passed unconditionally: the transport decides from the
-        // config face (stdio ignores it; a static-Authorization HTTP server
-        // never builds an OAuth context), the same rule the aggregator's
-        // production path applies.
-        let request = crate::mcp::client::ConnectRequest {
-            secrets,
-            header_secrets,
+    let keychain_for_join = keychain.clone();
+    let oauth_store_for_join = oauth_store.clone();
+    let server_for_join = server.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let deps = crate::mcp::connect::ConnectDeps {
+            keychain: &keychain,
             oauth_store: Some(oauth_store),
-            ..Default::default()
         };
-        crate::mcp::client::connect_bounded(&server_for_connect, request, deadline)
-            .map(|(_client, tools)| tools)
+        crate::mcp::connect::probe(&server, &deps)
     })
     .await
-    .map_err(|e| crate::mcp::client::ClientError::Transport(e.to_string()))
-    .and_then(|result| result);
-    let mut result = probe_result_from_outcome(outcome, &server_id);
-    if result.auth_status.is_none() {
-        result.auth_status = if result.connected {
-            match crate::mcp::oauth::McpAuthMode::of(&server) {
-                crate::mcp::oauth::McpAuthMode::Oauth(url) => crate::mcp::oauth::OAuthBinding::new(
-                    live.oauth_store(),
-                    server.id.clone(),
-                    url.to_string(),
-                )
-                .success_status()
-                .ok()
-                .flatten(),
-                _ => None,
-            }
-        } else {
-            probe_stored_status(live.oauth_store(), &server)
+    .unwrap_or_else(|e| {
+        let deps = crate::mcp::connect::ConnectDeps {
+            keychain: &keychain_for_join,
+            oauth_store: Some(oauth_store_for_join),
         };
-    }
-    result
+        crate::mcp::connect::probe_join_error(&server_for_join, &deps, e)
+    })
 }
 
 /// Probe one MCP server's connectivity (issue #387). Global (not
@@ -2575,17 +2459,7 @@ pub async fn mcp_oauth_sign_in(
             ));
         }
     };
-    let headers: std::collections::BTreeMap<String, String> = match &server.transport {
-        crate::mcp::config::McpTransport::Http { headers, .. } => {
-            let mut merged = headers.clone();
-            merged.extend(crate::mcp::aggregator::collect_header_secrets(
-                live.keychain(),
-                &server,
-            ));
-            merged
-        }
-        _ => Default::default(),
-    };
+    let headers = crate::mcp::connect::http_headers(&server, live.keychain());
     let store = live.oauth_store();
     let id_for_flow = id.clone();
     let url_for_flow = url.clone();
@@ -7617,76 +7491,6 @@ mod tests {
         assert!(
             matches!(err, SessionError::Engine(_)),
             "unknown adapter id surfaces as Engine, got {err:?}"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // probe_result_from_outcome (issue #392)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn probe_outcome_success_maps_to_connected_with_tools() {
-        let tools = vec![serde_json::json!({"name": "echo", "description": "d"})];
-        let result = probe_result_from_outcome(Ok(tools), "srv");
-        assert!(result.connected);
-        assert!(result.error.is_none());
-        assert_eq!(result.tools.len(), 1);
-    }
-
-    #[test]
-    fn probe_outcome_error_maps_to_disconnected_with_message() {
-        let result = probe_result_from_outcome(
-            Err(crate::mcp::client::ClientError::Transport(
-                "handshake failed".to_string(),
-            )),
-            "srv",
-        );
-        assert!(!result.connected);
-        assert!(result.tools.is_empty());
-        assert_eq!(
-            result.error.as_deref(),
-            Some("MCP transport error: handshake failed")
-        );
-    }
-
-    #[test]
-    fn probe_outcome_timeout_maps_to_disconnected_with_deadline() {
-        let result = probe_result_from_outcome(
-            Err(crate::mcp::client::ClientError::Timeout {
-                server: "srv".to_string(),
-                call: "connect (initialize/tools/list)".to_string(),
-                timeout_ms: 5000,
-            }),
-            "srv",
-        );
-        assert!(!result.connected);
-        assert!(result.tools.is_empty());
-        let error = result.error.expect("timeout produces an error");
-        assert!(
-            error.contains("5000 ms"),
-            "error should include the deadline, got: {error}"
-        );
-    }
-
-    #[test]
-    fn probe_outcome_authorization_required_carries_auth_status() {
-        let result = probe_result_from_outcome(
-            Err(crate::mcp::client::ClientError::AuthorizationRequired {
-                status: crate::mcp::oauth::McpAuthStatus::Expired,
-            }),
-            "srv",
-        );
-        assert!(!result.connected);
-        assert!(result.tools.is_empty());
-        assert_eq!(
-            result.auth_status,
-            Some(crate::mcp::oauth::McpAuthStatus::Expired),
-            "the typed reason rides the probe result"
-        );
-        let error = result.error.expect("auth failure produces an error");
-        assert!(
-            error.contains("authorization required") && error.contains("Sign in"),
-            "error points at the Settings sign-in entry, got: {error}"
         );
     }
 
