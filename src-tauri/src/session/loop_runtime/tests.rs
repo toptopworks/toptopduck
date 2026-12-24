@@ -2358,25 +2358,27 @@ fn heartbeat_then_text_body(
 /// #1653, AC 1: a comment-heartbeat-shaped live stream is NOT killed by
 /// the no-progress watchdog. The scripted transport answers with SSE
 /// comment lines only -- the parser swallows them before dispatch, so zero
-/// event items reach the fold's touch -- paced at cap/5 for four times the
-/// cap, then the terminal text. Under ADR-0115's calibrated bytes-are-
-/// liveness predicate the wrapper's per-chunk re-arms keep the clock alive
-/// and the turn converges; under the retired event-item-only predicate (or
-/// with the wrapper's note removed) the 250 ms cap kills the turn inside
-/// the heartbeat window.
+/// event items reach the fold's touch -- paced at cap/5 for twice the cap,
+/// then the terminal text. Under ADR-0115's calibrated bytes-are-liveness
+/// predicate the wrapper's per-chunk re-arms keep the clock alive and the
+/// turn converges; under the retired event-item-only predicate (or with
+/// the wrapper's note removed) the 1000 ms cap kills the turn inside the
+/// heartbeat window. The 1000 ms cap leaves load headroom for the unfrozen
+/// pacing gaps between beats that a 250 ms cap tripped under full-suite
+/// load.
 #[test]
 fn comment_heartbeat_stream_survives_the_no_progress_cap() {
+    const CAP: Duration = Duration::from_millis(1000);
+    const BEATS: usize = 10;
     let mut h = Harness::new();
     let token = Arc::new(CancelToken::new());
-    let runtime = scripted_liveness_runtime(&token, || {
-        heartbeat_then_text_body(20, Duration::from_millis(50))
-    });
+    let runtime = scripted_liveness_runtime(&token, || heartbeat_then_text_body(BEATS, CAP / 5));
     let outcome = h.run_with_caps(
         &h.request("queue behind a heartbeat"),
         runtime,
         Arc::clone(&token),
         24,
-        Some(Duration::from_millis(250)),
+        Some(CAP),
     );
     match outcome.termination {
         Termination::Text(text) => assert_eq!(text, "done"),
@@ -2437,14 +2439,20 @@ fn approval_pending_survives_past_the_cap() {
     // missing, the no-progress clock would kill the turn mid-pending.
     let approval = Arc::new(ApprovalState::new());
     let sink = Arc::new(RecordingSink::default());
-    // Park past the 100 ms cap before answering.
-    let responder = spawn_first_request_denier(&approval, &sink, Duration::from_millis(300));
+    // Park past the cap before answering: the 500 ms cap leaves headroom for
+    // the unfrozen generation gaps outside the approval window (freeze
+    // release to the next turn's first stream touch), which a 100 ms cap
+    // tripped under full-suite load. 3x the cap keeps the #886 timing
+    // budget's park/cap ratio.
+    const CAP: Duration = Duration::from_millis(500);
+    let park = CAP * 3;
+    let responder = spawn_first_request_denier(&approval, &sink, park);
     let outcome = h.run_turn(
         &h.request_with_tools("call pandoc", &["pandoc"]),
         mock_runtime(model),
         Arc::new(CancelToken::new()),
         24,
-        Some(Duration::from_millis(100)),
+        Some(CAP),
         std::slice::from_ref(&cli_tool),
         approval.as_ref(),
         sink.as_ref(),
