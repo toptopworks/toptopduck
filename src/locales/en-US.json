@@ -953,7 +953,6 @@
   "thread.stats.cacheWrite": "Cache write",
   "thread.stats.output": "Output",
   "thread.stats.reasoning": "Reasoning",
-  "thread.usage.reasoning": " ({tokens} reasoning)",
   "thread.usage.model": "Provider / model",
   "thread.usage.title": "Turn usage",
   "thread.usage.total": "Usage {total} tok",

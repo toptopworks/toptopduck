@@ -2,9 +2,10 @@
 // dock's Token usage dialog): the always-visible pill names the turn's
 // derived total (input + output) on the fixed K/M scale ("Usage 1.8K tok"),
 // its click-open Popover rides the shared StatDialogContent skin with the
-// exact total scope and the shared bucket rows -- cache hit rate, uncached
-// input, cache read, cache write, output with the reasoning subset appended
-// inline. A zh-CN case pins the catalog's detail wording -- extract is never
+// exact total scope and the shared bucket rows (ADR-0164 Decision 3) --
+// cache hit rate, uncached input, cache read, cache write (omitted at
+// zero), output, reasoning as its own row, plus the turn's provider/model
+// row. A zh-CN case pins the catalog's detail wording -- extract is never
 // run, so this suite is the zh entry's only guard.
 
 import { describe, expect, it } from "vitest";
@@ -85,8 +86,9 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     expect(within(detail).getByText("434 tok")).toBeInTheDocument();
     expect(within(detail).getByText("Cache read")).toBeInTheDocument();
     expect(within(detail).getByText("800 tok")).toBeInTheDocument();
-    expect(within(detail).getByText("Cache write")).toBeInTheDocument();
-    expect(within(detail).getByText("0 tok")).toBeInTheDocument();
+    // Cache write is zero in the default fixture -> omitted (ADR-0164 D3).
+    expect(within(detail).queryByText("Cache write")).toBeNull();
+    expect(within(detail).queryByText("0 tok")).toBeNull();
     expect(within(detail).getByText("Output")).toBeInTheDocument();
     expect(within(detail).getByText("567 tok")).toBeInTheDocument();
   });
@@ -103,28 +105,36 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     expect(value.className).toContain("text-foreground");
   });
 
-  it("shows the zero buckets with a 0% hit rate when no cache read was reported", () => {
+  it("shows a 0% hit rate and a zero cache-read row while omitting zero cache write", () => {
     renderFooter(usage({ cache_read_tokens: 0 }));
     const detail = openDetail();
     expect(within(detail).getByText("Cache hit")).toBeInTheDocument();
     expect(within(detail).getByText("0%")).toBeInTheDocument();
-    // Both the cache-read and cache-write rows carry "0 tok".
-    expect(within(detail).getAllByText("0 tok")).toHaveLength(2);
+    // The cache-read row is the only "0 tok" row (cache write is omitted).
+    expect(within(detail).getByText("Cache read")).toBeInTheDocument();
+    expect(within(detail).getAllByText("0 tok")).toHaveLength(1);
     expect(within(detail).getByText("1,234 tok")).toBeInTheDocument();
   });
 
-  it("appends the reasoning subset inline on the output row when reported", () => {
+  it("renders reasoning as its own row when reported and keeps the output row clean", () => {
     renderFooter(usage({ cache_write_tokens: 2300, reasoning_tokens: 641 }));
     const detail = openDetail();
+    expect(within(detail).getByText("Cache write")).toBeInTheDocument();
     expect(within(detail).getByText("2,300 tok")).toBeInTheDocument();
     // The over-reported cache pair (1234 - 800 - 2300 = -1866) floors the
     // uncached bucket at 0; this is the only "0 tok" row in this dialog.
     expect(within(detail).getByText("0 tok")).toBeInTheDocument();
-    const reasoning = within(detail).getByText(/641 tok reasoning/);
-    expect(reasoning.className).toContain("text-muted-foreground");
-    const output = reasoning.closest("dd");
-    expect(output?.textContent).toContain("567 tok");
-    expect(output?.textContent).toContain("641 tok reasoning");
+    const reasoning = within(detail).getByText("Reasoning");
+    // Same two-column row shape as the Output row (label dt / value dd).
+    expect(reasoning.closest("div")?.className).toBe(
+      within(detail).getByText("Output").closest("div")?.className,
+    );
+    expect(
+      within(reasoning.closest("div") as HTMLElement).getByText("641 tok"),
+    ).toBeInTheDocument();
+    const output = within(detail).getByText("Output").closest("div") as HTMLElement;
+    expect(output.textContent).toContain("567 tok");
+    expect(output.textContent).not.toContain("641");
   });
 
   it("omits the hit-rate row when the turn reported no input (zero-denominator guard)", () => {
@@ -134,17 +144,18 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     const detail = openDetail(/Usage 567 tok/);
     expect(within(detail).queryByText(/Cache hit/)).not.toBeInTheDocument();
     expect(within(detail).queryByText(/%/)).not.toBeInTheDocument();
-    // The uncached (floored) and cache-write rows carry the two "0 tok".
-    expect(within(detail).getAllByText("0 tok")).toHaveLength(2);
+    // The floored uncached-input row is the only "0 tok" row (cache write
+    // is zero and omitted).
+    expect(within(detail).getAllByText("0 tok")).toHaveLength(1);
     expect(within(detail).getByText("800 tok")).toBeInTheDocument();
     // The exact total rides twice: the title-row scope and the output row.
     expect(within(detail).getAllByText("567 tok")).toHaveLength(2);
   });
 
-  it("renders no reasoning suffix when the field is absent", () => {
+  it("omits the reasoning row when the field is absent", () => {
     renderFooter(usage());
     const detail = openDetail();
-    expect(within(detail).queryByText(/reasoning/)).not.toBeInTheDocument();
+    expect(within(detail).queryByText("Reasoning")).not.toBeInTheDocument();
   });
 
   it("leads with the provider/model row when the turn carries attribution (#1862)", () => {
@@ -154,9 +165,15 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     });
     const detail = openDetail();
     expect(within(detail).getByText("Provider / model")).toBeInTheDocument();
-    expect(
-      within(detail).getByText("DeepSeek Account/deepseek-flash"),
-    ).toBeInTheDocument();
+    const attribution = within(detail).getByText(
+      "DeepSeek Account/deepseek-flash",
+    );
+    expect(attribution).toBeInTheDocument();
+    // The value rides the truncation/hover-recovery layer: the tooltip
+    // trigger span's max-w + truncate classes own the ellipsis.
+    expect(attribution.tagName).toBe("SPAN");
+    expect(attribution.className).toContain("max-w-[280px]");
+    expect(attribution.className).toContain("truncate");
     expect(within(detail).queryByText("/")).not.toBeInTheDocument();
   });
 
@@ -190,8 +207,9 @@ describe("UsageFooter pill (ADR-0129 Decision 5, shared stat-dialog skin)", () =
     expect(within(detail).getByText("未缓存输入")).toBeInTheDocument();
     expect(within(detail).getByText("434 tok")).toBeInTheDocument();
     expect(within(detail).getByText("缓存读取")).toBeInTheDocument();
-    expect(within(detail).getByText("缓存写入")).toBeInTheDocument();
+    expect(within(detail).queryByText("缓存写入")).toBeNull();
     expect(within(detail).getByText("输出")).toBeInTheDocument();
-    expect(within(detail).getByText(/（其中推理 50 tok）/)).toBeInTheDocument();
+    expect(within(detail).getByText("思考")).toBeInTheDocument();
+    expect(within(detail).getByText("50 tok")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FormattedMessage, useIntl, type IntlShape } from "react-intl";
+import { FormattedMessage, useIntl } from "react-intl";
 import { Database } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -9,114 +9,44 @@ import {
   StatDialogContent,
   StatDialogRows,
   STAT_PILL_CLASS,
-  type StatDialogRow,
 } from "./StatDialogContent";
 import {
   STAT_DIALOG_POPOVER_CLASS,
   STAT_DIALOG_POPOVER_PROPS,
-  usageRowLabel,
 } from "./statDialogSkin";
-import { formatExactTokens, formatPercent, formatTokens } from "./tokenFormat";
-import { TruncatingTooltip } from "./TruncatingTooltip";
+import { formatExactTokens, formatTokens } from "./tokenFormat";
 import type { TokenUsage } from "../../types/thread";
+import {
+  buildUsageRows,
+  type UsageAttribution,
+  type UsageTotals,
+} from "./usageRows";
+import { usageRowElements } from "./UsageRowsView";
 
 /** The turn's display-only model identity (#1862), snapshotted on
  * `TurnUsage` at settle. Either half may be absent. */
-export type UsageAttribution = {
-  provider?: string;
-  model?: string;
-};
+export type { UsageAttribution };
 
 // The turn card's usage pill (ADR-0129 Decision 5 as recalibrated by issue
 // #1278, aligned with the session dock's Token usage dialog): the
 // always-visible pill names the turn's derived total (input + output) on the
 // fixed K/M scale (`Usage 1.2K tok` / `用量 1.2K tok`); clicking opens the
-// shared StatDialogContent skin with the stat-dialog bucket row set -- cache
-// hit rate, uncached input, cache read, cache write, output (reasoning
-// appended inline on the output row). Absent evidence fails closed upstream
-// (no `usage` field -> the pill never mounts). No price conversion, no
-// model-cap table (both stay out of scope, Decision 5) -- provider-reported
-// absolute numbers are the whole display.
+// shared StatDialogContent skin with the shared bucket rows (ADR-0164
+// Decision 3; derived by buildUsageRows and rendered by usageRowElements,
+// plus the turn's provider/model attribution row). Absent evidence fails
+// closed upstream (no `usage` field -> the pill never mounts). No price
+// conversion, no model-cap table (both stay out of scope, Decision 5) --
+// provider-reported absolute numbers are the whole display.
 
-/** The dialog's bucket rows: cache hit rate (denominator-guarded), the
- * three prompt-side buckets (uncached input = input - cache read - cache
- * write, floored at 0), and output with the reasoning subset appended when
- * reported (an inline muted suffix). */
-function usageDetailRows(
-  usage: TokenUsage,
-  attribution: UsageAttribution,
-  intl: IntlShape,
-): StatDialogRow[] {
-  const rows: StatDialogRow[] = [];
-  // #1862: the provider/model line leads the bucket rows when the turn
-  // recorded either half (blank halves collapse; old turns omit the row).
-  const attributionText = [attribution.provider, attribution.model]
-    .map((part) => part?.trim())
-    .filter((part): part is string => !!part)
-    .join("/");
-  if (attributionText) {
-    rows.push({
-      key: "attribution",
-      label: intl.formatMessage({
-        id: "thread.usage.model",
-        defaultMessage: "Provider / model",
-      }),
-      value: (
-        <TruncatingTooltip
-          text={attributionText}
-          className="block max-w-[280px] truncate"
-        >
-          {attributionText}
-        </TruncatingTooltip>
-      ),
-    });
-  }
-  if (usage.input_tokens > 0) {
-    rows.push({
-      key: "cacheHit",
-      label: usageRowLabel(intl, "cacheHit"),
-      value: `${formatPercent(usage.cache_read_tokens, usage.input_tokens)}%`,
-    });
-  }
-  rows.push({
-    key: "uncachedInput",
-    label: usageRowLabel(intl, "uncachedInput"),
-    value: formatExactTokens(
-      Math.max(0, usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens),
-      intl,
-    ),
-  });
-  rows.push({
-    key: "cacheRead",
-    label: usageRowLabel(intl, "cacheRead"),
-    value: formatExactTokens(usage.cache_read_tokens, intl),
-  });
-  rows.push({
-    key: "cacheWrite",
-    label: usageRowLabel(intl, "cacheWrite"),
-    value: formatExactTokens(usage.cache_write_tokens, intl),
-  });
-  rows.push({
-    key: "output",
-    label: usageRowLabel(intl, "output"),
-    value: (
-      <>
-        {formatExactTokens(usage.output_tokens, intl)}
-        {usage.reasoning_tokens !== undefined && (
-          <span className="text-muted-foreground">
-            {intl.formatMessage(
-              {
-                id: "thread.usage.reasoning",
-                defaultMessage: " ({tokens} reasoning)",
-              },
-              { tokens: formatExactTokens(usage.reasoning_tokens, intl) },
-            )}
-          </span>
-        )}
-      </>
-    ),
-  });
-  return rows;
+/** Map the turn's provider-reported usage onto the shared bucket totals. */
+function usageTotals(usage: TokenUsage): UsageTotals {
+  return {
+    input: usage.input_tokens,
+    output: usage.output_tokens,
+    cacheRead: usage.cache_read_tokens,
+    cacheWrite: usage.cache_write_tokens,
+    reasoning: usage.reasoning_tokens,
+  };
 }
 
 /** The turn card's usage pill. The zero/absent shapes never mount this
@@ -132,7 +62,10 @@ export function UsageFooter({
   const [open, setOpen] = useState(false);
   // The derived grand total (ADR-0129 Decision 1: no stored total field).
   const total = usage.input_tokens + usage.output_tokens;
-  const rows = usageDetailRows(usage, { provider, model }, intl);
+  const rows = usageRowElements(
+    buildUsageRows(usageTotals(usage), { attribution: { provider, model } }),
+    intl,
+  );
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

@@ -953,7 +953,6 @@
   "thread.stats.cacheWrite": "缓存写入",
   "thread.stats.output": "输出",
   "thread.stats.reasoning": "思考",
-  "thread.usage.reasoning": "（其中推理 {tokens}）",
   "thread.usage.model": "提供方 / 模型",
   "thread.usage.title": "本轮用量",
   "thread.usage.total": "用量 {total} tok",
