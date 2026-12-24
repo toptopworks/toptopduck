@@ -621,17 +621,10 @@ pub async fn connect_transport(
             // resolved values: a declared keychain `Authorization` whose secret
             // is missing/read-failed stays a static-auth server (probe/list use
             // the same rule), never silently flipping to OAuth.
-            let oauth_ctx = match &request.oauth_store {
-                Some(store) => match oauth::McpAuthMode::of(config) {
-                    oauth::McpAuthMode::Oauth(url) => Some(oauth::OAuthBinding::new(
-                        Arc::clone(store),
-                        config.id.clone(),
-                        url.to_string(),
-                    )),
-                    oauth::McpAuthMode::Static | oauth::McpAuthMode::NotApplicable => None,
-                },
-                None => None,
-            };
+            let oauth_ctx = request
+                .oauth_store
+                .as_ref()
+                .and_then(|store| oauth::OAuthBinding::for_server(Arc::clone(store), config));
             TransportClient::connect_http(url, &merged, &kill_slot, oauth_ctx.as_ref()).await
         }
     }

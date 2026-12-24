@@ -2494,7 +2494,7 @@ pub async fn mcp_oauth_sign_in(
     });
     if !still_candidate {
         // Account-level transfer: the whole record goes regardless of URL.
-        crate::mcp::oauth::OAuthBinding::account(live.oauth_store(), id.clone())
+        crate::mcp::oauth::OAuthAccount::new(live.oauth_store(), id.clone())
             .clear()
             .map_err(StoreCommandError::KeychainFailure)?;
         return Err(StoreCommandError::McpOAuthFailed(
@@ -2523,8 +2523,7 @@ pub fn mcp_oauth_sign_out(
 ) -> Result<crate::mcp::oauth::McpAuthStatus, StoreCommandError> {
     // Account-level transfer: sign-out ignores the URL binding, so no server
     // lookup is needed to clear the stored credentials.
-    let binding = crate::mcp::oauth::OAuthBinding::account(live.oauth_store(), id);
-    binding
+    crate::mcp::oauth::OAuthAccount::new(live.oauth_store(), id)
         .sign_out()
         .map_err(StoreCommandError::KeychainFailure)?;
     Ok(crate::mcp::oauth::McpAuthStatus::Unauthorized)
@@ -2545,16 +2544,12 @@ pub fn list_mcp_oauth_statuses(
     let store = live.oauth_store();
     let mut statuses = std::collections::BTreeMap::new();
     for server in servers {
-        let status = match crate::mcp::oauth::McpAuthMode::of(&server) {
-            crate::mcp::oauth::McpAuthMode::Oauth(url) => crate::mcp::oauth::OAuthBinding::new(
-                store.clone(),
-                server.id.clone(),
-                url.to_string(),
-            )
-            .status()
-            .map_err(StoreCommandError::KeychainFailure)?
-            .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired),
-            _ => crate::mcp::oauth::McpAuthStatus::NotRequired,
+        let status = match crate::mcp::oauth::OAuthBinding::for_server(store.clone(), &server) {
+            Some(binding) => binding
+                .status()
+                .map_err(StoreCommandError::KeychainFailure)?
+                .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired),
+            None => crate::mcp::oauth::McpAuthStatus::NotRequired,
         };
         statuses.insert(server.id.as_str().to_string(), status);
     }

@@ -28,7 +28,7 @@ use rmcp::transport::auth::{
 };
 use url::Url;
 
-pub use binding::OAuthBinding;
+pub use binding::{OAuthAccount, OAuthBinding};
 pub use flow::{
     cancel_sign_in, sign_in, BrowserOpener, OAuthFlowError, SignInOptions, SystemBrowser,
 };
