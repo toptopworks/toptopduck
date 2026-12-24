@@ -16,7 +16,6 @@ import {
 import {
   STAT_DIALOG_POPOVER_CLASS,
   STAT_DIALOG_POPOVER_PROPS,
-  usageRowLabel,
 } from "./statDialogSkin";
 import { formatDuration, formatExactTokens, formatPercent, formatTokens, formatTps } from "./tokenFormat";
 import {
@@ -24,6 +23,8 @@ import {
   type SessionStats,
   type SessionUsage,
 } from "../../session/useSessionStats";
+import { buildUsageRows, type UsageTotals } from "./usageRows";
+import { usageRowElements } from "./UsageRowsView";
 
 // The composer's session stats dock (ADR-0164 Decision 1/2/7): a centered
 // row under the composer card carrying the session readings in the activity
@@ -180,61 +181,21 @@ function ActivityPill({ stats }: { stats: SessionStats }) {
   );
 }
 
-/** Build the additive bucket rows (ADR-0164 Decision 3): cache hit rate,
- * uncached input, cache read, cache write (omitted at zero), output (with
- * a reasoning row when any turn reported the split). The bucket rows
- * sum closed to the session total on contract-valid data; the uncached
- * bucket floors at 0 in deriveSessionUsage, so an over-reported cache
- * pair can push the displayed sum past the total. */
-function usageRows(usage: SessionUsage, intl: IntlShape): StatDialogRow[] {
-  const pct = formatPercent(usage.cacheRead, usage.input);
-  const rows: StatDialogRow[] = [
-    {
-      key: "cacheHit",
-      label: usageRowLabel(intl, "cacheHit"),
-      value: `${pct}%`,
-    },
-    {
-      key: "uncachedInput",
-      label: usageRowLabel(intl, "uncachedInput"),
-      value: formatExactTokens(usage.uncachedInput, intl),
-    },
-    {
-      key: "cacheRead",
-      label: usageRowLabel(intl, "cacheRead"),
-      value: formatExactTokens(usage.cacheRead, intl),
-    },
-  ];
-  if (usage.cacheWrite > 0) {
-    rows.push({
-      key: "cacheWrite",
-      label: usageRowLabel(intl, "cacheWrite"),
-      value: formatExactTokens(usage.cacheWrite, intl),
-    });
-  }
-  rows.push({
-    key: "output",
-    label: usageRowLabel(intl, "output"),
-    value: formatExactTokens(usage.output, intl),
-  });
-  if (usage.reasoning != null) {
-    rows.push({
-      key: "reasoning",
-      label: intl.formatMessage({
-        id: "thread.stats.reasoning",
-        defaultMessage: "Reasoning",
-      }),
-      value: formatExactTokens(usage.reasoning, intl),
-    });
-  }
-  return rows;
-}
-
+/** Map the session's summed usage facts onto the shared bucket totals
+ * (ADR-0164 Decision 3): the same buildUsageRows / usageRowElements path as
+ * the turn card, without an attribution row. */
 function SessionUsagePill({ usage }: { usage: SessionUsage }) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   const pct = formatPercent(usage.cacheRead, usage.input);
-  const rows = usageRows(usage, intl);
+  const totals: UsageTotals = {
+    input: usage.input,
+    output: usage.output,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    reasoning: usage.reasoning ?? undefined,
+  };
+  const rows = usageRowElements(buildUsageRows(totals), intl);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

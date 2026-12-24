@@ -1,7 +1,7 @@
 // Session-scope usage derivation pins (ADR-0164 Decision 3): the pure sum
 // over every Turn's usage.total, the no-evidence / zero-bill hide shapes,
-// the additive bucket closure inputs, and the shell subscription's cache
-// plumb (the SessionPane owner key, no second fetch).
+// the summed usage facts the shared bucket rows derive from, and the shell
+// subscription's cache plumb (the SessionPane owner key, no second fetch).
 
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -65,7 +65,6 @@ describe("deriveSessionUsage (ADR-0164 Decision 3)", () => {
       output: 1200,
       cacheRead: 1400,
       cacheWrite: 100,
-      uncachedInput: 1500,
       reasoning: 30,
     });
   });
@@ -87,22 +86,6 @@ describe("deriveSessionUsage (ADR-0164 Decision 3)", () => {
     ]);
     expect(result?.total).toBe(1500);
     expect(result?.cacheRead).toBe(400);
-  });
-
-  it("floors uncached input at zero when cache buckets exceed the input total", () => {
-    const result = deriveSessionUsage([
-      turnEntry({
-        usage: {
-          total: usage({
-            input_tokens: 100,
-            cache_read_tokens: 80,
-            cache_write_tokens: 50,
-            output_tokens: 10,
-          }),
-        },
-      }),
-    ]);
-    expect(result?.uncachedInput).toBe(0);
   });
 
   it("hides the whole reading with no evidence or a zero bill", () => {
