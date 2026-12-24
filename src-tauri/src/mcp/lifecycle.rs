@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn remove_mcp_server_deletes_by_id_returns_survivors_and_is_idempotent() {
-        // ADR-0166: the settings delete IPC's happy path. The wrapper
+        // ADR-0166: the settings delete IPC's happy path. The registry
         // removes by id under the write lock, RETURNS the updated full
         // list (the pane syncs without a re-fetch), the file agrees with
         // the return value, and an unknown id is a no-op leaving the
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn upsert_mcp_server_mints_id_and_persists_across_loads() {
-        // The wrapper does load -> registry.upsert (mint id + fill
+        // The upsert does load -> registry.upsert (mint id + fill
         // display_name) -> store. A reload sees the finalized server, proving
         // the write_lock-protected round-trip lands the new server on disk.
         let (dir, registry) = registry();

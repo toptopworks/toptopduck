@@ -1139,8 +1139,8 @@ impl LiveProviderConfig {
 
     /// Normalize + atomically persist the app-config, returning the normalized
     /// value that was stored. The caller receives exactly what landed on disk.
-    /// Acquires [`Self::write_lock`] so concurrent writers (`store`, MCP
-    /// upsert, `set_sessions_dir`) serialize -- app-config has no
+    /// Acquires [`Self::write_lock`] so concurrent writers (`store`,
+    /// `set_sessions_dir`) serialize -- app-config has no
     /// version/CAS, so last-writer-wins needs the lock to avoid lost updates
     /// (issue #53).
     pub fn store(&self, cfg: AppConfig) -> Result<AppConfig, app_config::WriteError> {
