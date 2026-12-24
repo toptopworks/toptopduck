@@ -36,6 +36,7 @@ pub mod config;
 pub mod connect;
 pub(crate) mod framing;
 pub mod import;
+pub mod lifecycle;
 pub mod meta_tools;
 pub mod oauth;
 pub mod secrets;

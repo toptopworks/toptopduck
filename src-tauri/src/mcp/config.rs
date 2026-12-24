@@ -461,8 +461,8 @@ impl McpServerRegistry {
     /// Enforce the registry invariant: unique ids. A hand-edited file with
     /// duplicate ids keeps the FIRST occurrence of each and drops the rest
     /// (the config does not brick; the keychain-account suffix `mcp-<id>-...`
-    /// stays unambiguous). Called on every registry write
-    /// ([`crate::mcp::store::write_at`]).
+    /// stays unambiguous). Called on every registry write through
+    /// [`crate::mcp::lifecycle::McpRegistry`].
     pub fn normalize(&mut self) {
         self.format_version = MCP_REGISTRY_FORMAT_VERSION;
         let mut seen = std::collections::HashSet::new();

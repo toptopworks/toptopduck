@@ -120,7 +120,7 @@ impl From<AtomicWriteError> for McpStoreWriteError {
 /// secret fields. [`read_at`] is the honest-degrade consumer; the strict
 /// `Result` feeds the read-modify-write entries and the settings list (where a
 /// broken file surfaces as a typed error with a reset entry).
-pub(crate) fn parse_at(path: &Path) -> Result<McpServerRegistry, McpStoreReadError> {
+pub(super) fn parse_at(path: &Path) -> Result<McpServerRegistry, McpStoreReadError> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -164,7 +164,7 @@ pub(crate) fn parse_at(path: &Path) -> Result<McpServerRegistry, McpStoreReadErr
 /// (corrupt / version mismatch / secret carrying) logs a `log::warn!`
 /// naming the reason. The turn path and read-only snapshots use this so a
 /// broken MCP file never blocks other preferences or a turn.
-pub(crate) fn read_at(path: &Path) -> McpServerRegistry {
+pub(super) fn read_at(path: &Path) -> McpServerRegistry {
     match parse_at(path) {
         Ok(reg) => reg,
         Err(McpStoreReadError::Missing) => McpServerRegistry::default(),
@@ -182,7 +182,7 @@ pub(crate) fn read_at(path: &Path) -> McpServerRegistry {
 /// ids), serialize pretty JSON, then ride the shared atomic-write core
 /// (issue #1348). A crash before the rename leaves the prior complete file
 /// intact. Returns the normalized registry that landed on disk.
-pub(crate) fn write_at(
+pub(super) fn write_at(
     target: &Path,
     registry: &McpServerRegistry,
 ) -> Result<McpServerRegistry, McpStoreWriteError> {
