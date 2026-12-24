@@ -330,10 +330,8 @@ impl McpRegistry {
                 url.to_string(),
             )
             .invalidate_url(),
-            None => {
-                crate::mcp::oauth::OAuthBinding::account(self.oauth_store.clone(), next.id.clone())
-                    .clear()
-            }
+            None => crate::mcp::oauth::OAuthAccount::new(self.oauth_store.clone(), next.id.clone())
+                .clear(),
         };
         if let Err(e) = result {
             log::warn!(
@@ -347,9 +345,9 @@ impl McpRegistry {
     fn clear_mcp_oauth_accounts(&self, ids: &[McpServerId]) {
         for id in ids {
             // Account-level clear: the URL binding is irrelevant.
-            let binding =
-                crate::mcp::oauth::OAuthBinding::account(self.oauth_store.clone(), id.clone());
-            if let Err(e) = binding.clear() {
+            let account =
+                crate::mcp::oauth::OAuthAccount::new(self.oauth_store.clone(), id.clone());
+            if let Err(e) = account.clear() {
                 log::warn!(
                     target: "toptopduck::mcp",
                     "MCP server {} OAuth account cleanup on delete failed: {e}",

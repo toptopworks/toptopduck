@@ -13,11 +13,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use oauth2::TokenResponse;
-use rmcp::transport::auth::{
-    AuthError, AuthorizationMetadata, CredentialRefreshGuard, CredentialStore, StoredCredentials,
-};
+use rmcp::transport::auth::{AuthorizationMetadata, StoredCredentials};
 use serde::{Deserialize, Serialize};
 
 use crate::mcp::config::McpServerId;
@@ -245,7 +242,7 @@ fn record_lock(id: &McpServerId) -> Arc<StdMutex<()>> {
 
 /// Per-server async refresh lock (ADR-0166 Decision 5: refreshes are
 /// serialized per server id).
-fn refresh_lock(id: &McpServerId) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn refresh_lock(id: &McpServerId) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
@@ -392,105 +389,6 @@ pub(crate) fn update_record(
     }
 }
 
-// ---------------------------------------------------------------------------
-// rmcp CredentialStore over the record
-// ---------------------------------------------------------------------------
-
-/// The `CredentialStore` handed to rmcp's `AuthorizationManager`: reads and
-/// writes the `credentials` field of the server's single record.
-#[derive(Clone)]
-pub(crate) struct KeychainCredentialStore {
-    store: Arc<dyn SecretStore>,
-    server_id: McpServerId,
-    server_url: String,
-}
-
-impl KeychainCredentialStore {
-    pub fn new(store: Arc<dyn SecretStore>, server_id: McpServerId, server_url: String) -> Self {
-        Self {
-            store,
-            server_id,
-            server_url,
-        }
-    }
-}
-
-fn same_credentials(a: &StoredCredentials, b: &StoredCredentials) -> bool {
-    let tokens_match = match (&a.token_response, &b.token_response) {
-        (None, None) => true,
-        (Some(x), Some(y)) => {
-            x.access_token().secret() == y.access_token().secret()
-                && x.refresh_token().map(|r| r.secret().clone())
-                    == y.refresh_token().map(|r| r.secret().clone())
-        }
-        _ => false,
-    };
-    tokens_match && a.client_id == b.client_id && a.issuer == b.issuer
-}
-
-#[async_trait]
-impl CredentialStore for KeychainCredentialStore {
-    async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let record = load_record(self.store.as_ref(), &self.server_id)
-            .map_err(AuthError::CredentialStoreError)?;
-        Ok(record
-            .filter(|r| super::binding::is_bound_to(r, &self.server_url))
-            .and_then(|r| r.credentials))
-    }
-
-    async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
-        let server_url = self.server_url.clone();
-        update_record(self.store.as_ref(), &self.server_id, move |current| {
-            let mut record = current.unwrap_or_default();
-            record.server_url = server_url;
-            record.credentials = Some(credentials);
-            record.refresh_rejected = false;
-            Some(record)
-        })
-        .map_err(AuthError::CredentialStoreError)
-    }
-
-    async fn clear(&self) -> Result<(), AuthError> {
-        // Sign out clears credentials only: metadata + client registration
-        // stay for the next sign-in (ADR-0166 Decision 5).
-        update_record(self.store.as_ref(), &self.server_id, |current| {
-            current.map(|mut record| {
-                record.credentials = None;
-                record.refresh_rejected = false;
-                record
-            })
-        })
-        .map_err(AuthError::CredentialStoreError)
-    }
-
-    async fn on_refresh_token_rejected(
-        &self,
-        credentials: &StoredCredentials,
-    ) -> Result<(), AuthError> {
-        let observed = credentials.clone();
-        update_record(self.store.as_ref(), &self.server_id, move |current| {
-            let mut record = current?;
-            // Only mark when the rejected credentials are still the stored
-            // ones (the trait contract: never clobber a newer grant).
-            let unchanged = record
-                .credentials
-                .as_ref()
-                .is_some_and(|stored| same_credentials(stored, &observed));
-            if unchanged {
-                record.refresh_rejected = true;
-            }
-            Some(record)
-        })
-        .map_err(AuthError::CredentialStoreError)
-    }
-
-    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
-        let lock = refresh_lock(&self.server_id);
-        let guard = lock.lock_owned().await;
-        Ok(Some(CredentialRefreshGuard::new(guard)))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,127 +451,6 @@ mod tests {
         let mut rejected = valid.clone();
         rejected.refresh_rejected = true;
         assert_eq!(rejected.status(now), McpAuthStatus::Rejected);
-    }
-
-    #[test]
-    fn credential_store_roundtrip_preserves_metadata_client_and_url() {
-        let store = MemorySecretStore::default();
-        let id = McpServerId("srv-1".into());
-        let url = "https://mcp.example.test/mcp";
-        let mut initial = record_with(None, url);
-        let mut metadata = rmcp::transport::auth::AuthorizationMetadata::default();
-        metadata.authorization_endpoint = "https://auth.example.test/authorize".into();
-        metadata.token_endpoint = "https://auth.example.test/token".into();
-        initial.metadata = Some(metadata);
-        write_record(&store, &id, &initial).unwrap();
-
-        let cs = KeychainCredentialStore::new(Arc::new(store.clone()), id.clone(), url.to_string());
-        let creds = credentials("client-1", Some(1), 100);
-        futures_executor_block_on(cs.save(creds.clone())).unwrap();
-        let loaded = futures_executor_block_on(cs.load())
-            .unwrap()
-            .expect("saved");
-        assert_eq!(loaded.client_id, "client-1");
-        assert!(loaded.token_response.is_some());
-
-        let after = load_record(&store, &id).unwrap().expect("record");
-        assert_eq!(after.client, initial.client);
-        assert_eq!(
-            serde_json::to_value(&after.metadata).unwrap(),
-            serde_json::to_value(&initial.metadata).unwrap()
-        );
-        assert_eq!(after.server_url, url);
-
-        futures_executor_block_on(cs.clear()).unwrap();
-        let after_sign_out = load_record(&store, &id).unwrap().expect("record kept");
-        assert!(after_sign_out.credentials.is_none());
-        assert_eq!(after_sign_out.client, initial.client);
-        assert_eq!(
-            serde_json::to_value(&after_sign_out.metadata).unwrap(),
-            serde_json::to_value(&initial.metadata).unwrap()
-        );
-        assert_eq!(after_sign_out.server_url, url);
-    }
-
-    fn futures_executor_block_on<F: std::future::Future>(fut: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime")
-            .block_on(fut)
-    }
-
-    #[test]
-    fn credential_load_ignores_a_record_bound_to_another_url() {
-        let store = MemorySecretStore::default();
-        let id = McpServerId("srv-url".into());
-        let record = record_with(
-            Some(credentials("client-1", Some(1), 100)),
-            "https://old.test/mcp",
-        );
-        write_record(&store, &id, &record).unwrap();
-        let cs = KeychainCredentialStore::new(
-            Arc::new(store.clone()),
-            id.clone(),
-            "https://new.test/mcp".into(),
-        );
-        assert!(futures_executor_block_on(cs.load()).unwrap().is_none());
-    }
-
-    #[test]
-    fn on_refresh_token_rejected_marks_only_the_matching_grant() {
-        let store = MemorySecretStore::default();
-        let id = McpServerId("srv-rej".into());
-        let url = "https://mcp.example.test/mcp";
-        let current = credentials("client-1", Some(1), 100);
-        write_record(&store, &id, &record_with(Some(current.clone()), url)).unwrap();
-        let cs = KeychainCredentialStore::new(Arc::new(store.clone()), id.clone(), url.to_string());
-
-        // A different grant's rejection does not clobber the stored one.
-        let other = credentials("client-old", Some(1), 100);
-        futures_executor_block_on(cs.on_refresh_token_rejected(&other)).unwrap();
-        assert!(!load_record(&store, &id).unwrap().unwrap().refresh_rejected);
-
-        futures_executor_block_on(cs.on_refresh_token_rejected(&current)).unwrap();
-        let saved = load_record(&store, &id).unwrap().unwrap();
-        assert!(saved.refresh_rejected);
-        assert_eq!(saved.status(now_epoch_secs()), McpAuthStatus::Rejected);
-
-        // A later successful save clears the rejected marker.
-        futures_executor_block_on(cs.save(credentials("client-1", Some(now_epoch_secs()), 2700)))
-            .unwrap();
-        assert!(!load_record(&store, &id).unwrap().unwrap().refresh_rejected);
-    }
-
-    #[test]
-    fn refresh_guard_serializes_across_store_instances_for_one_server() {
-        let store = Arc::new(MemorySecretStore::default());
-        let id = McpServerId("srv-guard".into());
-        let url = "https://mcp.example.test/mcp".to_string();
-        let first = KeychainCredentialStore::new(store.clone(), id.clone(), url.clone());
-        let second = KeychainCredentialStore::new(store.clone(), id.clone(), url);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        rt.block_on(async move {
-            let guard = first.acquire_refresh_guard().await.unwrap().expect("guard");
-            let contended = tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                second.acquire_refresh_guard(),
-            )
-            .await;
-            assert!(contended.is_err(), "second refresh waits for the first");
-            drop(guard);
-            let second_guard = tokio::time::timeout(
-                std::time::Duration::from_millis(500),
-                second.acquire_refresh_guard(),
-            )
-            .await
-            .expect("acquires after release")
-            .unwrap();
-            assert!(second_guard.is_some());
-        });
     }
 
     #[test]

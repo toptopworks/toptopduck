@@ -23,7 +23,7 @@ use crate::mcp::client::{
     connect_bounded, merged_headers, ClientError, ConnectRequest, KillSlot, TransportClient,
 };
 use crate::mcp::config::{McpServerConfig, McpTransport};
-use crate::mcp::oauth::{McpAuthMode, McpAuthStatus, OAuthBinding, SecretStore};
+use crate::mcp::oauth::{McpAuthStatus, OAuthBinding, SecretStore};
 use crate::mcp::secrets::{collect_header_secrets, collect_secrets};
 use crate::provider::keychain::KeychainStore;
 
@@ -196,15 +196,10 @@ fn enrich_auth_status(
         return;
     }
     result.auth_status = if result.connected {
-        match (McpAuthMode::of(config), oauth_store) {
-            (McpAuthMode::Oauth(url), Some(store)) => {
-                OAuthBinding::new(Arc::clone(store), config.id.clone(), url.to_string())
-                    .success_status()
-                    .ok()
-                    .flatten()
-            }
-            _ => None,
-        }
+        oauth_store.and_then(|store| {
+            OAuthBinding::for_server(Arc::clone(store), config)
+                .and_then(|binding| binding.success_status().ok().flatten())
+        })
     } else {
         oauth_store.and_then(|store| probe_stored_status(Arc::clone(store), config))
     };
@@ -273,11 +268,7 @@ fn probe_stored_status(
     store: Arc<dyn SecretStore>,
     server: &McpServerConfig,
 ) -> Option<McpAuthStatus> {
-    let url = match McpAuthMode::of(server) {
-        McpAuthMode::Oauth(url) => url,
-        _ => return None,
-    };
-    let binding = OAuthBinding::new(store, server.id.clone(), url.to_string());
+    let binding = OAuthBinding::for_server(store, server)?;
     match binding.status() {
         Ok(status) => status,
         Err(e) => {
