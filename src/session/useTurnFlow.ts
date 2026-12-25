@@ -5,6 +5,7 @@ import { askQuestion, cancelQuery, getSessionRuntime, onTurnProgress } from "../
 import { toAppError } from "../lib/error-presentation";
 import { log } from "../lib/log";
 import { sessionKeys } from "./queryKeys";
+import { clearLiveStats, publishLiveStats } from "./liveStats";
 import { invalidateSessionData } from "./useWorkingSet";
 import type { ApprovalEntry } from "./useApprovalEvents";
 import type { AppError } from "../types/error";
@@ -1127,8 +1128,8 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
       if (current === null) return;
       if ("StatsSnapshot" in ev.phase) {
         // ADR-0164 Decision 7: publish the boundary snapshot to the shell
-        // dock's shared read (the refetch converges it at settle).
-        queryClient.setQueryData(sessionKeys.liveStats(sessionId), ev.phase.StatsSnapshot);
+        // dock's live stats channel (the refetch converges it at settle).
+        publishLiveStats(sessionId, ev.phase.StatsSnapshot);
       }
       commitLive(applyPhase(current, ev.phase));
     }).then((un) => {
@@ -1144,7 +1145,7 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
       active = false;
       unlisten?.();
     };
-  }, [sessionId, commitLive, queryClient]);
+  }, [sessionId, commitLive]);
 
   // The round-grouped live trace (tool-call rows + approval cards merged,
   // grouped once -- issue #620's single source). Recomputed on either
@@ -1214,8 +1215,8 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         delegations: {},
       });
       // ADR-0164 Decision 7: a fresh turn starts with no live snapshot --
-      // drop any stale one from the shared dock read.
-      queryClient.setQueryData(sessionKeys.liveStats(sessionId), null);
+      // drop any stale one from the live stats channel.
+      clearLiveStats(sessionId);
       // Issue #725: the ask-time runtime choice, fired BEFORE the ask
       // dispatch -- synchronously at submit, no await in between, so it
       // mirrors the turn-top snapshot the backend's ask will consume (see
@@ -1286,7 +1287,7 @@ export function useTurnFlow(sessionId: string, deps: UseTurnFlowDeps): UseTurnFl
         // ADR-0164 Decision 7: the refetched turn row carries the persisted
         // stats/usage/occupancy -- clear the live overlay so the settled
         // sum never double-counts.
-        queryClient.setQueryData(sessionKeys.liveStats(sessionId), null);
+        clearLiveStats(sessionId);
         onApprovalsSettled?.();
       }
       // The ask-time choice lands here (the turn's own duration dwarfs the

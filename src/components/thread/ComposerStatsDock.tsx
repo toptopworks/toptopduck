@@ -32,18 +32,18 @@ import { usageRowElements } from "./UsageRowsView";
 // (20px line-height + 1px vertical padding) so a reading arriving never
 // pushes the composer; cold start (no active session) hides the row whole.
 // Every pill reads the same SessionPane thread subscription (one key, one
-// fetch) plus the live snapshot leaf, and opens the shared
+// fetch) plus the live stats channel, and opens the shared
 // StatDialogContent skin.
 
 export function ComposerStatsDock({ sessionId }: { sessionId: string | null }) {
   // Hooks stay unconditional; the cold-start early return follows them.
-  const { entries, usage, stats, liveOccupancy } = useSessionStats(sessionId);
+  const { usage, stats, occupancy } = useSessionStats(sessionId);
   if (sessionId == null) return null;
   return (
     <div className="composer-stats-dock flex min-h-[22px] min-w-0 items-center justify-center gap-3">
       {stats != null && <ActivityPill stats={stats} />}
       {usage != null && <SessionUsagePill usage={usage} />}
-      <OccupancyRing entries={entries} liveOccupancy={liveOccupancy} />
+      <OccupancyRing occupancy={occupancy} />
     </div>
   );
 }

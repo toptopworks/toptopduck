@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { conversation } from "../api";
 import { COLD_START_SESSION_ID, sessionKeys } from "./queryKeys";
+import { useLiveStats } from "./liveStats";
 import type { StatsSnapshotPayload } from "../types/session";
 import type { OccupancySnapshot, ThreadEntry, TokenUsage } from "../types/thread";
 
@@ -137,34 +138,47 @@ export function deriveSessionStats(
   );
 }
 
+/** Pure derivation of the session's context occupancy (ADR-0164 Decision 4/7,
+ * issue #1890): the live snapshot's reading supersedes the settled timeline
+ * while a turn is in flight; otherwise the latest timeline reading wins -- a
+ * later turn without one does not erase it (an occupancy reading is a
+ * reference figure, not a per-turn invariant). Null when there is no
+ * evidence (null timeline / no reading ever landed). */
+export function deriveOccupancy(
+  entries: readonly ThreadEntry[] | null,
+  liveOccupancy: OccupancySnapshot | null,
+): OccupancySnapshot | null {
+  if (entries == null) return null;
+  if (liveOccupancy != null) return liveOccupancy;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.entry === "Turn" && entry.data.occupancy != null) {
+      return entry.data.occupancy;
+    }
+  }
+  return null;
+}
+
 /** The shell-side subscription shared with SessionPane's query owner (one
  * key, one fetch, staleTime Infinity): this hook adds a reader, never a
  * second request. The disabled form (cold start) rides the shared inert
- * sentinel and never fetches. The live snapshot rides its own cache leaf
- * (written by useTurnFlow's phase listener, cleared at settle). */
+ * sentinel and never fetches. The live snapshot rides the live stats channel
+ * (written by useTurnFlow's phase listener, cleared at submit / settle). */
 export function useSessionStats(sessionId: string | null): {
-  entries: readonly ThreadEntry[] | null;
   usage: SessionUsage | null;
   stats: SessionStats | null;
-  liveOccupancy: OccupancySnapshot | null;
+  occupancy: OccupancySnapshot | null;
 } {
   const { data } = useQuery({
     queryKey: sessionKeys.thread(sessionId ?? COLD_START_SESSION_ID),
     queryFn: () => conversation(sessionId ?? COLD_START_SESSION_ID),
     enabled: sessionId != null,
   });
-  const { data: liveData } = useQuery<StatsSnapshotPayload | null>({
-    queryKey: sessionKeys.liveStats(sessionId ?? COLD_START_SESSION_ID),
-    queryFn: () => null,
-    enabled: false,
-    staleTime: Infinity,
-  });
+  const live = useLiveStats(sessionId);
   const entries = data ?? null;
-  const live = sessionId != null ? (liveData ?? null) : null;
   return {
-    entries,
     usage: deriveSessionUsage(entries, live?.usage),
     stats: deriveSessionStats(entries, live),
-    liveOccupancy: live?.occupancy ?? null,
+    occupancy: deriveOccupancy(entries, live?.occupancy ?? null),
   };
 }

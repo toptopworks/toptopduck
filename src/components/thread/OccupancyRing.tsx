@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { STAT_PILL_BASE, STAT_PILL_CLASS } from "./StatDialogContent";
 import { STAT_DIALOG_POPOVER_PROPS } from "./statDialogSkin";
 import { formatPercent, formatTokens, percentRatio } from "./tokenFormat";
-import type { OccupancySnapshot, ThreadEntry } from "../../types/thread";
+import type { OccupancySnapshot } from "../../types/thread";
 
 // The composer dock's context pill (ADR-0164 Decision 4, revising ADR-0130
 // Decision 1's position and the "click opens a dialog" rejection): a ring +
@@ -58,39 +58,15 @@ const BREAKDOWN_BUCKETS = [
 ] as const;
 
 export type OccupancyRingProps = {
-  /** The timeline the reading derives from. Empty /
-   * null (cold start, no active session) renders nothing. */
-  entries: readonly ThreadEntry[] | null;
-  /** The live snapshot's occupancy (ADR-0164 Decision 7): while a turn is in
-   * flight it supersedes the settled timeline's latest reading; null when
-   * no snapshot carries one. */
-  liveOccupancy?: OccupancySnapshot | null;
+  /** The derived session occupancy reading (live snapshot supersedes the
+   * latest settled turn). Null = no reading ever landed; renders nothing. */
+  occupancy: OccupancySnapshot | null;
 };
 
-/** The latest occupancy reading in the timeline (the freshest measurement
- * wins -- a later turn without one does not erase it, an occupancy reading
- * is a reference figure, not a per-turn invariant). */
-function latestOccupancy(
-  entries: readonly ThreadEntry[],
-): OccupancySnapshot | null {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry.entry === "Turn" && entry.data.occupancy != null) {
-      return entry.data.occupancy;
-    }
-  }
-  return null;
-}
-
-export function OccupancyRing({
-  entries,
-  liveOccupancy = null,
-}: OccupancyRingProps) {
+export function OccupancyRing({ occupancy }: OccupancyRingProps) {
   const intl = useIntl();
   const [open, setOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
-  if (entries == null) return null;
-  const occupancy = liveOccupancy ?? latestOccupancy(entries);
   // No reading ever reported: no pill at all (the not-rendered state).
   if (occupancy == null) return null;
   // The denominator rides the snapshot itself (a channel-reported window

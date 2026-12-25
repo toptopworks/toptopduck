@@ -71,6 +71,7 @@ import { StagedWorkspaceSweep } from "./shell/useStagedWorkspaceSweep";
 import { catalogFor } from "./i18n";
 import { useTheme } from "./theme/useTheme";
 import { adapterKeys, workspaceKeys } from "./session/queryKeys";
+import { clearAllLiveStats, clearLiveStats } from "./session/liveStats";
 import { useTurnFailureSids } from "./session/useTurnFailureSids";
 
 // The Chat-style three-column shell (ADR-0045/0060/0062, issue #81). App owns
@@ -1171,6 +1172,7 @@ export default function App() {
             name="shell"
             onReset={() => {
               void queryClient.removeQueries();
+              clearAllLiveStats();
             }}
             fallback={(error, retry) => (
               <DegradeCard
@@ -1385,6 +1387,7 @@ export default function App() {
                             void queryClient.removeQueries({
                               queryKey: ["artifact"],
                             });
+                            clearLiveStats(s.sid);
                           }}
                         >
                           <SessionPane
