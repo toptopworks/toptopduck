@@ -52,6 +52,7 @@ import type { AuthMode } from "../types/approval";
 import { AUTH_MODE_DEFAULT } from "../types/approval";
 import type { SessionRuntimeChoice } from "../types/runtime";
 import type { OpenSession } from "../session/sidebarModel";
+import { clearLiveStats } from "../session/liveStats";
 import { useSessionFileOps } from "./useSessionFileOps";
 
 /** Composer posture the user picked on the cold-start bar before a session
@@ -802,6 +803,7 @@ export function useShellSessions({
   const unmountOpen = useCallback(
     (sid: string): void => {
       queryClient.removeQueries({ queryKey: ["session", sid] });
+      clearLiveStats(sid);
       apply((prev) => {
         const sessions = prev.sessions.filter((s) => s.sid !== sid);
         // Keep the stale sid as activeId so apply's reconciler picks the

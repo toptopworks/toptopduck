@@ -12,33 +12,19 @@ import { IntlProvider } from "react-intl";
 import { OccupancyRing } from "../OccupancyRing";
 import { percentRatio } from "../tokenFormat";
 import { TooltipProvider } from "../../ui/tooltip";
-import type { ThreadEntry, TurnRecord } from "../../../types/thread";
+import type { OccupancySnapshot } from "../../../types/thread";
 
 // defaultMessage-only (the UsageFooter precedent): the en literals are the
 // contract under test. TooltipProvider rides every render -- the app hangs
 // one provider at the shell and Radix's Root throws without it.
-function renderRing(entries: readonly ThreadEntry[] | null) {
+function renderRing(occupancy: OccupancySnapshot | null) {
   return render(
     <IntlProvider locale="en" messages={{}} onError={() => {}}>
       <TooltipProvider delayDuration={0}>
-        <OccupancyRing entries={entries} />
+        <OccupancyRing occupancy={occupancy} />
       </TooltipProvider>
     </IntlProvider>,
   );
-}
-
-function turnEntry(over: Partial<TurnRecord> = {}): ThreadEntry {
-  const record: TurnRecord = {
-    question: "问",
-    outcome: {
-      kind: "Textual",
-      data: { text_kind: "Agent", body: "答", assumption: null },
-    },
-    trace: [],
-    provenance: { skills: [] },
-    ...over,
-  };
-  return { entry: "Turn", data: record };
 }
 
 async function hoverOpen(label = "Context occupancy") {
@@ -51,16 +37,15 @@ async function hoverOpen(label = "Context occupancy") {
 const HOLLOW_LABEL = "9K tokens used · context window unknown";
 
 describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
-  it("renders nothing without a reading (null entries, or no turn carries one)", () => {
+  it("renders nothing without a reading (null occupancy)", () => {
     const { container } = renderRing(null);
     expect(container.firstChild).toBeNull();
-    renderRing([turnEntry()]);
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("renders the hollow track without an arc, no percentage, non-clickable", async () => {
-    renderRing([turnEntry({ occupancy: { tokens: 9000, limit: null } })]);
+    renderRing({ tokens: 9000, limit: null });
     expect(screen.queryByRole("button")).toBeNull();
     const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     const circles = ring.querySelectorAll("circle");
@@ -76,7 +61,7 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   });
 
   it("renders the percentage arc and the percentage figure for the full ring", () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     const ring = screen.getByRole("button", { name: "Context occupancy" });
     const arc = ring.querySelectorAll("circle")[1];
     expect(arc).toBeDefined();
@@ -87,14 +72,14 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   });
 
   it("keeps the full-sentence hover tooltip on the closed full ring", async () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     expect(
       (await hoverOpen()).getByText("25% · 50K / 200K of context used"),
     ).toBeInTheDocument();
   });
 
   it("floors percentages on the shared formatPercent throat", async () => {
-    renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
+    renderRing({ tokens: 150_000, limit: 160_000 });
     expect(
       (await hoverOpen()).getByText("93.7% · 150K / 160K of context used"),
     ).toBeInTheDocument();
@@ -106,7 +91,7 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   });
 
   it("a non-positive snapshot window is the hollow shape, never a divide-by hazard", async () => {
-    renderRing([turnEntry({ occupancy: { tokens: 9000, limit: 0 } })]);
+    renderRing({ tokens: 9000, limit: 0 });
     expect(screen.queryByRole("button")).toBeNull();
     const ring = screen.getByRole("img", { name: HOLLOW_LABEL });
     expect(ring.querySelectorAll("circle")).toHaveLength(1);
@@ -118,9 +103,7 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
   });
 
   it("the arc takes the warning color above 70% and danger above 90%", () => {
-    const warn = renderRing([
-      turnEntry({ occupancy: { tokens: 150_000, limit: 200_000 } }),
-    ]);
+    const warn = renderRing({ tokens: 150_000, limit: 200_000 });
     expect(
       within(warn.container)
         .getByRole("button", { name: "Context occupancy" })
@@ -128,25 +111,13 @@ describe("OccupancyRing three states (ADR-0164 Decision 4)", () => {
         .getAttribute("stroke"),
     ).toBe("var(--warning)");
     warn.unmount();
-    const danger = renderRing([
-      turnEntry({ occupancy: { tokens: 190_000, limit: 200_000 } }),
-    ]);
+    const danger = renderRing({ tokens: 190_000, limit: 200_000 });
     expect(
       within(danger.container)
         .getByRole("button", { name: "Context occupancy" })
         .querySelectorAll("circle")[1]
         .getAttribute("stroke"),
     ).toBe("var(--destructive)");
-  });
-
-  it("the latest reading wins -- a later turn without one does not erase it", async () => {
-    renderRing([
-      turnEntry({ occupancy: { tokens: 10_000, limit: 200_000 } }),
-      turnEntry(),
-    ]);
-    expect(
-      (await hoverOpen()).getByText("5% · 10K / 200K of context used"),
-    ).toBeInTheDocument();
   });
 });
 
@@ -158,7 +129,7 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
   }
 
   it("shows the header percentage, the used / limit scope without a tilde, and a 4px bar", () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     const { trigger, dialog } = openDialog();
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(trigger.classList.contains("bg-transit")).toBe(true);
@@ -187,7 +158,7 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
   });
 
   it("bar length follows the exact percentage while the header stays floored", () => {
-    renderRing([turnEntry({ occupancy: { tokens: 150_000, limit: 160_000 } })]);
+    renderRing({ tokens: 150_000, limit: 160_000 });
     const { dialog } = openDialog();
     expect(within(dialog).getByText("Context used")).toBeInTheDocument();
     expect(within(dialog).getByText("93.7%")).toBeInTheDocument();
@@ -200,7 +171,7 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
   });
 
   it("disables the hover tooltip while the dialog is open", async () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     const trigger = screen.getByRole("button", { name: "Context occupancy" });
     fireEvent.click(trigger);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -209,7 +180,7 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
   });
 
   it("closes on Escape and restores the closed trigger state", () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     const { trigger, dialog } = openDialog();
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -218,7 +189,7 @@ describe("OccupancyRing click-open dialog (ADR-0164 Decision 4)", () => {
   });
 
   it("closes on an outside click", async () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     openDialog();
     // Radix attaches its pointerdown listener on a setTimeout(0) after mount.
     await new Promise((r) => setTimeout(r, 0));
@@ -255,11 +226,7 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
   };
 
   it("segments the bar by estimated share and renders three tilde rows", () => {
-    renderRing([
-      turnEntry({
-        occupancy: { tokens: 50_000, limit: 200_000, breakdown },
-      }),
-    ]);
+    renderRing({ tokens: 50_000, limit: 200_000, breakdown });
     const dialog = openDialog();
     // Header percentage and used / limit scope stay exact (no tilde).
     expect(within(dialog).getByText("Context used").textContent).not.toContain(
@@ -304,19 +271,15 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
   });
 
   it("filters zero-token buckets and never paints a fake fill at 0%", () => {
-    const first = renderRing([
-      turnEntry({
-        occupancy: {
-          tokens: 50_000,
-          limit: 200_000,
-          breakdown: {
-            system_tokens: 0,
-            tools_tokens: 10_000,
-            message_tokens: 20_000,
-          },
-        },
-      }),
-    ]);
+    const first = renderRing({
+      tokens: 50_000,
+      limit: 200_000,
+      breakdown: {
+        system_tokens: 0,
+        tools_tokens: 10_000,
+        message_tokens: 20_000,
+      },
+    });
     let dialog = openDialog();
     const row = within(dialog).getByRole("progressbar")
       .firstElementChild as HTMLElement;
@@ -325,15 +288,11 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
     expect(segments[0].style.backgroundColor).toBe(tokenColors[1]);
     first.unmount();
 
-    renderRing([
-      turnEntry({
-        occupancy: {
-          tokens: 0,
-          limit: 200_000,
-          breakdown: { system_tokens: 0, tools_tokens: 0, message_tokens: 0 },
-        },
-      }),
-    ]);
+    renderRing({
+      tokens: 0,
+      limit: 200_000,
+      breakdown: { system_tokens: 0, tools_tokens: 0, message_tokens: 0 },
+    });
     dialog = openDialog();
     // No segment is drawn when there is nothing to fill.
     expect(within(dialog).getByRole("progressbar").children).toHaveLength(0);
@@ -343,7 +302,7 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
   });
 
   it("falls back to one floorless gray segment when breakdown is absent", () => {
-    renderRing([turnEntry({ occupancy: { tokens: 50_000, limit: 200_000 } })]);
+    renderRing({ tokens: 50_000, limit: 200_000 });
     const dialog = openDialog();
     const segments = Array.from(
       within(dialog).getByRole("progressbar").children,
@@ -361,19 +320,15 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
     // 200 / 200K = a 0.1 percent context: unclipped, the three floors and
     // the gaps would paint roughly 8px -- about 3 percent of the track --
     // against a header that reads 0 percent. The wrapper bounds them.
-    const first = renderRing([
-      turnEntry({
-        occupancy: {
-          tokens: 200,
-          limit: 200_000,
-          breakdown: {
-            system_tokens: 100,
-            tools_tokens: 0,
-            message_tokens: 100,
-          },
-        },
-      }),
-    ]);
+    const first = renderRing({
+      tokens: 200,
+      limit: 200_000,
+      breakdown: {
+        system_tokens: 100,
+        tools_tokens: 0,
+        message_tokens: 100,
+      },
+    });
     let dialog = openDialog();
     const row = within(dialog).getByRole("progressbar")
       .firstElementChild as HTMLElement;
@@ -388,7 +343,7 @@ describe("OccupancyRing composition breakdown (#1837)", () => {
     }
     first.unmount();
 
-    renderRing([turnEntry({ occupancy: { tokens: 200, limit: 200_000 } })]);
+    renderRing({ tokens: 200, limit: 200_000 });
     dialog = openDialog();
     const fallback = within(dialog).getByRole("progressbar")
       .firstElementChild as HTMLElement;

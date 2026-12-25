@@ -1,11 +1,12 @@
-// The composer's session stats dock pins (ADR-0164 Decisions 1, 3, 4, 5):
-// the centered usage + context pills under the composer, the reserved 22px
+// The composer's session stats dock pins (ADR-0164 Decisions 1-5): the
+// activity, usage + context pills under the composer (the activity pill's
+// live snapshot and stats dialog in Decision 2's shape), the reserved 22px
 // row for an active session against the hidden cold start, the usage pill's
 // text and additive bucket dialog, the shared dialog skin + a11y wiring
 // (aria-haspopup / aria-expanded, open-state highlight, one open layer at a
 // time, outside click + Escape), and the zh-CN catalog wording.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "react-intl";
@@ -15,9 +16,18 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { conversation } from "../../../api";
 import { catalogFor } from "../../../i18n";
 import { sessionKeys } from "../../../session/queryKeys";
+import {
+  clearAllLiveStats,
+  clearLiveStats,
+  publishLiveStats,
+} from "../../../session/liveStats";
 import type { ThreadEntry, TokenUsage, TurnRecord } from "../../../types/thread";
 
 vi.mock("../../../api", () => ({ conversation: vi.fn() }));
+
+afterEach(() => {
+  clearAllLiveStats();
+});
 
 function turnEntry(over: Partial<TurnRecord> = {}): ThreadEntry {
   const record: TurnRecord = {
@@ -58,8 +68,8 @@ function renderDock(
   if (entries != null) {
     queryClient.setQueryData(sessionKeys.thread("sess-1"), entries);
   }
-  if (live !== undefined) {
-    queryClient.setQueryData(sessionKeys.liveStats("sess-1"), live);
+  if (live != null) {
+    publishLiveStats("sess-1", live);
   }
   const rendered = render(
     <IntlProvider
@@ -74,7 +84,7 @@ function renderDock(
       </TooltipProvider>
     </IntlProvider>,
   );
-  return { ...rendered, queryClient };
+  return rendered;
 }
 
 function usagePill() {
@@ -383,7 +393,7 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
       usage: usage({ input_tokens: 1000, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 100 }),
       occupancy: { tokens: 150_000, limit: 200_000 },
     };
-    const { queryClient } = renderDock("sess-1", [], "en", live);
+    renderDock("sess-1", [], "en", live);
     const livePill = screen.getByRole("button", { name: /1 turn 2 steps/ });
     expect(livePill).toHaveTextContent("25 tok/s");
     // The live usage (1100 tok) has no cache hit -> only the live total pill
@@ -392,7 +402,7 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     expect(screen.getByRole("button", { name: "Context occupancy" })).toHaveTextContent("75%");
 
     await act(async () => {
-      queryClient.setQueryData(sessionKeys.liveStats("sess-1"), null);
+      clearLiveStats("sess-1");
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: /turn/ })).toBeNull());
     expect(screen.queryByRole("button", { name: "Context occupancy" })).toBeNull();

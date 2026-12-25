@@ -1,23 +1,32 @@
-// Session-scope usage derivation pins (ADR-0164 Decision 3): the pure sum
-// over every Turn's usage.total, the no-evidence / zero-bill hide shapes,
-// the summed usage facts the shared bucket rows derive from, and the shell
-// subscription's cache plumb (the SessionPane owner key, no second fetch).
+// Session-scope derivation pins (ADR-0164): the usage sum over every Turn's
+// usage.total with its no-evidence / zero-bill hide shapes and the summed
+// usage facts the shared bucket rows derive from (Decision 3); the stats
+// derivation and the occupancy rules, live-snapshot supersession and
+// latest-reading-wins (Decisions 2/4/7); and the shell subscription's cache
+// plumb (the SessionPane owner key, no second fetch) plus the live stats
+// channel overlay.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import {
+  deriveOccupancy,
   deriveSessionStats,
   deriveSessionUsage,
   useSessionStats,
 } from "../useSessionStats";
 import { conversation } from "../../api";
 import { sessionKeys } from "../queryKeys";
+import { clearAllLiveStats, clearLiveStats, publishLiveStats } from "../liveStats";
 import type { ThreadEntry, TokenUsage, TurnRecord } from "../../types/thread";
 
 vi.mock("../../api", () => ({ conversation: vi.fn() }));
+
+afterEach(() => {
+  clearAllLiveStats();
+});
 
 function turnEntry(over: Partial<TurnRecord> = {}): ThreadEntry {
   const record: TurnRecord = {
@@ -150,15 +159,15 @@ describe("useSessionStats shell subscription (ADR-0164)", () => {
   it("derives from the SessionPane owner cache key without a second fetch", () => {
     const entries = [turnEntry({ usage: { total: usage() } })];
     const { result } = renderStats("sess-1", entries);
-    expect(result.current.entries).toEqual(entries);
     expect(result.current.usage?.total).toBe(1500);
     expect(vi.mocked(conversation)).not.toHaveBeenCalled();
   });
 
-  it("cold start yields null entries + usage and never fetches", () => {
+  it("cold start yields null readings and never fetches", () => {
     const { result } = renderStats(null);
-    expect(result.current.entries).toBeNull();
     expect(result.current.usage).toBeNull();
+    expect(result.current.stats).toBeNull();
+    expect(result.current.occupancy).toBeNull();
     expect(vi.mocked(conversation)).not.toHaveBeenCalled();
   });
 
@@ -282,8 +291,42 @@ describe("deriveSessionUsage live overlay (ADR-0164 Decision 7)", () => {
   });
 });
 
+describe("deriveOccupancy (ADR-0164 Decision 4/7)", () => {
+  it("returns null when the timeline is missing or carries no reading", () => {
+    expect(deriveOccupancy(null, null)).toBeNull();
+    expect(deriveOccupancy([], null)).toBeNull();
+    expect(deriveOccupancy([turnEntry()], null)).toBeNull();
+    // The old ring contract: a missing timeline hides even a live reading.
+    expect(
+      deriveOccupancy(null, { tokens: 90_000, limit: 200_000 }),
+    ).toBeNull();
+  });
+
+  it("lets the live snapshot supersede the settled timeline", () => {
+    expect(
+      deriveOccupancy(
+        [turnEntry({ occupancy: { tokens: 10_000, limit: 200_000 } })],
+        { tokens: 90_000, limit: 200_000 },
+      ),
+    ).toEqual({ tokens: 90_000, limit: 200_000 });
+  });
+
+  it("keeps the latest settled reading -- a later turn without one does not erase it", () => {
+    expect(
+      deriveOccupancy(
+        [
+          turnEntry({ occupancy: { tokens: 10_000, limit: 200_000 } }),
+          turnEntry({ occupancy: { tokens: 20_000, limit: 200_000 } }),
+          turnEntry(),
+        ],
+        null,
+      ),
+    ).toEqual({ tokens: 20_000, limit: 200_000 });
+  });
+});
+
 describe("useSessionStats live snapshot subscription (ADR-0164 Decision 7)", () => {
-  it("overlays the liveStats cache leaf and falls back when cleared", async () => {
+  it("overlays the live snapshot from the channel and falls back when cleared", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
@@ -295,7 +338,7 @@ describe("useSessionStats live snapshot subscription (ADR-0164 Decision 7)", () 
     );
     const { result } = renderHook(() => useSessionStats("sess-1"), { wrapper });
     expect(result.current.stats).toBeNull();
-    expect(result.current.liveOccupancy).toBeNull();
+    expect(result.current.occupancy).toBeNull();
     expect(result.current.usage?.total).toBe(1500);
 
     const live = {
@@ -312,19 +355,19 @@ describe("useSessionStats live snapshot subscription (ADR-0164 Decision 7)", () 
       occupancy: { tokens: 90_000, limit: 200_000 },
     };
     act(() => {
-      queryClient.setQueryData(sessionKeys.liveStats("sess-1"), live);
+      publishLiveStats("sess-1", live);
     });
     await waitFor(() => expect(result.current.stats?.steps).toBe(1));
     expect(result.current.stats?.turns).toBe(1);
     expect(result.current.usage?.total).toBe(3000);
-    expect(result.current.liveOccupancy).toEqual({ tokens: 90_000, limit: 200_000 });
+    expect(result.current.occupancy).toEqual({ tokens: 90_000, limit: 200_000 });
 
     act(() => {
-      queryClient.setQueryData(sessionKeys.liveStats("sess-1"), null);
+      clearLiveStats("sess-1");
     });
     await waitFor(() => expect(result.current.stats).toBeNull());
     expect(result.current.usage?.total).toBe(1500);
-    expect(result.current.liveOccupancy).toBeNull();
+    expect(result.current.occupancy).toBeNull();
     expect(vi.mocked(conversation)).not.toHaveBeenCalled();
   });
 });
