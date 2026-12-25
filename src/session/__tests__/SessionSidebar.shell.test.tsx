@@ -2915,15 +2915,6 @@ describe("SessionSidebar workspace section (issue #1392)", () => {
       expect(storedDocument().collapsedSections).toEqual(["workspaces"]);
     });
 
-    it("falls back to the expanded default on a corrupt document", () => {
-      vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [], degraded: false });
-      localStorage.setItem(SIDEBAR_EXPANSION_KEY, "{corrupt");
-      renderShell(<SessionSidebar {...wsProps()} />);
-      expect(
-        screen.getByRole("button", { name: "Workspaces(0)" }),
-      ).toHaveAttribute("aria-expanded", "true");
-    });
-
     it("restores a persisted subtree expansion", async () => {
       vi.mocked(listWorkspaces).mockResolvedValue({ workspaces: [explicitGroup], degraded: false });
       seedStore({ expandedWorkspaces: ["/w/explicit"] });

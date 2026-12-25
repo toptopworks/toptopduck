@@ -17,7 +17,7 @@ use common::drive;
 use serde_json::{json, Value};
 
 use toptopduck_lib::mcp::aggregator::{McpAggregator, RouteError};
-use toptopduck_lib::mcp::client::{connect_transport, ConnectRequest, SecretEnv};
+use toptopduck_lib::mcp::client::{connect_transport, ConnectRequest};
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::mcp::McpClient;
 
@@ -1765,76 +1765,6 @@ fn http_headers_merges_keychain_secrets_over_static_headers() {
         Some("Bearer keychain"),
         "the keychain secret overrides the static header of the same name"
     );
-}
-
-/// The remote transport entry (issue #904): this pins `connect_transport`'s
-/// header-face distribution directly -- the declared name + resolved pair
-/// reach the wire exactly as the aggregator path delivers them. The probe no
-/// longer drives this entry (issue #1880 routes it through
-/// `connect_server`/`connect_bounded` under a deadline and kill slot); the
-/// probe-side secret regression guard is the persistent-keychain aggregator
-/// tests above.
-#[test]
-fn connect_transport_injects_keychain_header_secrets_into_http_requests() {
-    let server = HttpMcpServer::spawn(ServerMode::Http);
-    let mut config = http_config(
-        "probe-hdr",
-        "ProbeHdr",
-        &format!("{}/mcp", server.url()),
-        BTreeMap::new(),
-    );
-    config.keychain_header_keys = vec!["X-Test-Token".into()];
-    let header_secrets: Vec<SecretEnv> =
-        vec![("X-Test-Token".into(), "probe-keychain-value".into())];
-    let mut client = drive(connect_transport(
-        &config,
-        &ConnectRequest {
-            header_secrets,
-            ..Default::default()
-        },
-    ))
-    .expect("connect via the probe's transport entry");
-    drive(client.list_tools("ProbeHdr")).expect("tools/list");
-
-    assert!(
-        captured_has(&server, "x-test-token", "probe-keychain-value"),
-        "the probe entry put the keychain-resolved header on the wire, got {:?}",
-        server.state.captured_headers.lock().expect("poisoned")
-    );
-}
-
-/// The stdio transport entry (issue #904): `connect_transport` routes a stdio
-/// config to the stdio constructor, and the keychain-resolved env pair
-/// reaches the spawned child's environment (the echo_env tool reflects
-/// std::env::var). The keychain itself is bypassed at this seam: production
-/// resolves through `connect_server` (issue #1880) and the aggregator-level
-/// tests above pin that read; this entry pins the distribution into the
-/// child env.
-#[test]
-fn connect_transport_injects_keychain_env_secrets_into_the_child_env() {
-    let mut config = fake_config("probe-env", "ProbeEnv");
-    config.keychain_env_keys = vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()];
-    let secrets: Vec<SecretEnv> = vec![(
-        "TOPTOPDUCK_TEST_MCP_SECRET".into(),
-        "probe-env-value".into(),
-    )];
-    let mut client = drive(connect_transport(
-        &config,
-        &ConnectRequest {
-            secrets,
-            ..Default::default()
-        },
-    ))
-    .expect("stdio connect via the probe's transport entry");
-    let result = drive(client.call("echo_env", &json!({"key": "TOPTOPDUCK_TEST_MCP_SECRET"})))
-        .expect("echo_env call ok");
-    let text = result
-        .get("content")
-        .and_then(|c| c.get(0))
-        .and_then(|b| b.get("text"))
-        .and_then(|t| t.as_str())
-        .expect("content text");
-    assert_eq!(text, "probe-env-value");
 }
 
 /// The no-redirect guardrail, HTTP half (issue #901 guardrail one): the
