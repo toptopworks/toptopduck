@@ -282,7 +282,7 @@ describe("SkillsSection (issue #362)", () => {
     expect(await screen.findByText("pdf-tools")).toBeInTheDocument();
     expect(screen.getByText("Work with PDF files.")).toBeInTheDocument();
     expect(screen.getByText("external-skill")).toBeInTheDocument();
-    expect(screen.getAllByText("local").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Local").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Linked").length).toBeGreaterThan(0);
   });
 

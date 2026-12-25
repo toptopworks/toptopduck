@@ -226,7 +226,7 @@ export function WorkingSetDiscardDialog({
             <FormattedMessage id="common.cancel" defaultMessage="Cancel" />
           </AlertDialogCancel>
           <AlertDialogAction className={buttonVariants()} onClick={onConfirm}>
-            <FormattedMessage id="workingSet.discard.hint" defaultMessage="Discard" />
+            <FormattedMessage id="settings.discardNew.discard" defaultMessage="Discard" />
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -934,7 +934,7 @@ describe("WorkingSetList", () => {
   });
 
   it("renders the row-count plural 'one' branch via the en defaultMessage (ADR-0052)", () => {
-    // The zh-CN catalog collapses workingSet.rowCount to "{count} 行", so the
+    // The zh-CN catalog collapses guidedLoad.rowCount to "{count} 行", so the
     // en {count, plural, ...} branches are reachable only via defaultMessage.
     // An empty English provider (the renderSettings pattern) routes FormattedMessage
     // to the canonical defaultMessage so the plural stays covered. The negative
@@ -1901,7 +1901,7 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("销量汇总")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "弃用" }));
+    fireEvent.click(screen.getByRole("button", { name: "放弃" }));
     expect(onDiscard).toHaveBeenCalledWith("result_1");
   });
 
@@ -1920,7 +1920,7 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
       />,
     );
     fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
-    expect(screen.getByRole("menuitem", { name: "弃用" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "放弃" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
   });
@@ -1953,7 +1953,7 @@ describe("WorkingSetList action matrix (issue #1712)", () => {
     );
     fireEvent.contextMenu(screen.getByRole("button", { name: /^result_1/ }));
     expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "弃用" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "放弃" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "换源" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument();
   });

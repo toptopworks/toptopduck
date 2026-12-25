@@ -138,7 +138,7 @@ export function RowActionsMenu({
           {archived ? (
             <DropdownMenuItem onSelect={() => onArchive(entry.path, false, null)}>
               <ArchiveRestore aria-hidden />
-              <FormattedMessage id="sidebar.row.restore" defaultMessage="Restore" />
+              <FormattedMessage id="common.restore" defaultMessage="Restore" />
             </DropdownMenuItem>
           ) : (
             <>
@@ -162,7 +162,7 @@ export function RowActionsMenu({
               {sid ? (
                 <DropdownMenuItem onSelect={() => onClose(sid)}>
                   <X aria-hidden />
-                  <FormattedMessage id="sidebar.row.close" defaultMessage="Close" />
+                  <FormattedMessage id="common.close" defaultMessage="Close" />
                 </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem onSelect={() => onArchive(entry.path, true, sid)}>
@@ -179,7 +179,7 @@ export function RowActionsMenu({
             onSelect={() => setDialog("delete")}
           >
             <Trash2 aria-hidden />
-            <FormattedMessage id="sidebar.row.delete" defaultMessage="Delete" />
+            <FormattedMessage id="common.delete" defaultMessage="Delete" />
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

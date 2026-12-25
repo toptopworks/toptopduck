@@ -311,7 +311,7 @@ export function PluginsSection() {
   return (
     <div>
       <PaneHeader
-        title={<FormattedMessage id="settings.plugins.title" defaultMessage="Plugins" />}
+        title={<FormattedMessage id="settings.nav.plugins" defaultMessage="Plugins" />}
         description={(
           <FormattedMessage
             id="settings.plugins.description"
@@ -635,7 +635,7 @@ export function PluginsSection() {
               onClick={() => setRollbackTarget(null)}
             >
               <FormattedMessage
-                id="settings.plugins.updateDialog.cancel"
+                id="common.cancel"
                 defaultMessage="Cancel"
               />
             </AlertDialogCancel>
@@ -678,7 +678,7 @@ export function PluginsSection() {
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => setReinstallChoice(null)}>
               <FormattedMessage
-                id="settings.plugins.anomaly.reinstallCancel"
+                id="common.cancel"
                 defaultMessage="Cancel"
               />
             </AlertDialogCancel>
@@ -736,7 +736,7 @@ export function PluginsSection() {
               onClick={() => setResetOpen(false)}
             >
               <FormattedMessage
-                id="settings.plugins.recordResetCancel"
+                id="common.cancel"
                 defaultMessage="Cancel"
               />
             </AlertDialogCancel>
@@ -750,7 +750,7 @@ export function PluginsSection() {
               }}
             >
               <FormattedMessage
-                id="settings.plugins.recordResetConfirm"
+                id="settings.mcp.resetConfirmAction"
                 defaultMessage="Reset"
               />
             </AlertDialogAction>

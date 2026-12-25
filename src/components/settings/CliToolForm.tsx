@@ -178,8 +178,8 @@ export function CliToolForm({
     try {
       const picked = await openFileDialog({
         title: intl.formatMessage({
-          id: "settings.cli.form.browse",
-          defaultMessage: "Choose the executable file",
+          id: "settings.cli.form.browseAction",
+          defaultMessage: "Choose executable file",
         }),
       });
       if (typeof picked !== "string") return;

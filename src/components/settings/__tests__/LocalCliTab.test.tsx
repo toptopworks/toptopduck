@@ -1270,7 +1270,7 @@ describe("LocalCliTab custom CLI adapter editor (issue #1341)", () => {
     expect(screen.getByRole("button", { name: /^Test$/ })).toBeDisabled();
 
     // An unbalanced quote in the arguments disables it again.
-    fireEvent.change(screen.getByLabelText("Arguments"), {
+    fireEvent.change(screen.getByLabelText("Parameters"), {
       target: { value: "\"never closed" },
     });
     expect(save).toBeDisabled();

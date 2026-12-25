@@ -80,7 +80,7 @@ describe("ResultLineage", () => {
     expect(cardFor("员工表")).toBeInTheDocument();
     expect(cardFor("订单表")).toBeInTheDocument();
     // Kind + precision markers ride the cards.
-    expect(screen.getByText(catalog["result.lineage.source"])).toBeInTheDocument();
+    expect(screen.getByText(catalog["settings.skills.sourceLabel"])).toBeInTheDocument();
     expect(screen.getByText(catalog["result.lineage.ghost"])).toBeInTheDocument();
     expect(screen.getAllByText(catalog["result.lineage.precise"]).length).toBeGreaterThan(0);
   });

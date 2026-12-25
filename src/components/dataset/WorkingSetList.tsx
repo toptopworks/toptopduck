@@ -384,7 +384,7 @@ function DatasetRow({
               <small className="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground font-normal group-hover:opacity-0 group-has-[.working-set-row-actions_:focus-visible]:opacity-0">
                 {" "}
                 <FormattedMessage
-                  id="workingSet.rowCount"
+                  id="guidedLoad.rowCount"
                   defaultMessage="{count, plural, one {# row} other {# rows}}"
                   values={{ count: d.row_count }}
                 />
@@ -472,7 +472,7 @@ function DatasetRow({
                   open={isTipOpen("discard")}
                   tip={tip}
                   title={intl.formatMessage({
-                    id: "workingSet.discard.hint",
+                    id: "settings.discardNew.discard",
                     defaultMessage: "Discard",
                   })}
                   ariaLabel={intl.formatMessage(
@@ -549,7 +549,7 @@ function DatasetRow({
             }}
           >
             <ArchiveX aria-hidden />
-            <FormattedMessage id="workingSet.discard.hint" defaultMessage="Discard" />
+            <FormattedMessage id="settings.discardNew.discard" defaultMessage="Discard" />
           </ContextMenuItem>
         )}
       </ContextMenuContent>

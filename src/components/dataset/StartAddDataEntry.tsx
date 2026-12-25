@@ -70,7 +70,7 @@ export function StartAddDataEntry({
   };
 
   const menuLabel = intl.formatMessage({
-    id: "session.start.addData",
+    id: "composer.contextPanel.menuTitle",
     defaultMessage: "Add data",
   });
   const filesLabel = intl.formatMessage({

@@ -528,7 +528,7 @@ export function VegaChart({ spec, onError, onView }: VegaChartProps) {
     <div
       ref={containerRef}
       className="viz-chart"
-      aria-label={intl.formatMessage({ id: "viz.chartLabel", defaultMessage: "Chart" })}
+      aria-label={intl.formatMessage({ id: "session.tab.viz", defaultMessage: "Chart" })}
     />
   );
 }

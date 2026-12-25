@@ -1513,7 +1513,7 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
                           disabled={id.kind === "start" && isSoleTab}
                           onSelect={() => handleCloseTab(id)}
                         >
-                          <FormattedMessage id="session.tab.menu.close" defaultMessage="Close" />
+                          <FormattedMessage id="common.close" defaultMessage="Close" />
                         </ContextMenuItem>
                         <ContextMenuItem
                           disabled={isSoleTab}

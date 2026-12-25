@@ -77,7 +77,7 @@ describe("SkillsSection builtin rows (issue #677, ADR-0121)", () => {
   it("shows the system badge and an inert delete on a builtin row", async () => {
     renderSection();
     const row = await screen.findByTestId("skill-row");
-    expect(row).toHaveTextContent("system");
+    expect(row).toHaveTextContent("System");
     // Undeletable (issue #677): the trash renders inert via aria-disabled --
     // the hoverable form a tooltip can ride (#1015) -- so the row action
     // column stays aligned with deletable rows.
@@ -139,7 +139,7 @@ describe("SkillsSection builtin rows (issue #677, ADR-0121)", () => {
     });
     renderSection();
     const row = await screen.findByTestId("skill-row");
-    expect(row).toHaveTextContent("local");
+    expect(row).toHaveTextContent("Local");
     expect(row).toHaveTextContent("covers built-in");
     // The fork is an ordinary local row: the delete stays live.
     expect(

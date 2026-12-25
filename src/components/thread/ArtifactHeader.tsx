@@ -200,7 +200,7 @@ export function ArtifactHeader({
                 <DropdownMenuItem onSelect={handleRefresh}>
                   <RefreshCw aria-hidden />
                   <FormattedMessage
-                    id="rightSidebar.artifact.refresh"
+                    id="common.refresh"
                     defaultMessage="Refresh"
                   />
                 </DropdownMenuItem>

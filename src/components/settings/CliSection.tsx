@@ -475,7 +475,7 @@ function BuiltinRow({ entry }: { entry: BuiltinScanEntry }) {
         )}
         {entry.state === "dormant" && (
           <FormattedMessage
-            id="settings.cli.builtin.state.dormant"
+            id="composer.runtimePicker.noCliDetected"
             defaultMessage="Not detected"
           />
         )}

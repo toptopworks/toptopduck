@@ -102,7 +102,7 @@ export function SkillDetailDialog({
                   />
                 ) : (
                   <FormattedMessage
-                    id="settings.filter.disabled"
+                    id="common.disabled"
                     defaultMessage="Disabled"
                   />
                 )}

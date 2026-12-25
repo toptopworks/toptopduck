@@ -452,7 +452,7 @@ describe("WorkspaceMemoryDialog", () => {
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /数据口径以月度定义为准/ }));
     expect(screen.getByLabelText("标题")).toHaveValue("数据口径以月度定义为准");
-    expect(screen.getByLabelText("说明")).toHaveValue(
+    expect(screen.getByLabelText("描述")).toHaveValue(
       "所有报表引用同一份月度指标定义",
     );
     expect(screen.getByRole("radio", { name: "项目" })).toBeChecked();
@@ -468,8 +468,8 @@ describe("WorkspaceMemoryDialog", () => {
     // (#1591: the multi-line prose is the row's edit-in-editor action's
     // job, the form captures the one-line hook). The tagName pins the
     // single-line posture: a Textarea revert reddens here.
-    expect(screen.getByLabelText("说明").tagName).toBe("INPUT");
-    fireEvent.change(screen.getByLabelText("说明"), {
+    expect(screen.getByLabelText("描述").tagName).toBe("INPUT");
+    fireEvent.change(screen.getByLabelText("描述"), {
       target: { value: "始终用简体中文回复" },
     });
     fireEvent.click(screen.getByRole("radio", { name: "用户" }));
