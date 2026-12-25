@@ -27,12 +27,12 @@ export function AcquiredLabel({ acquired }: { acquired: SkillAcquired }) {
   ) : acquired === "builtin" ? (
     <FormattedMessage
       id="settings.skills.acquiredBuiltin"
-      defaultMessage="system"
+      defaultMessage="System"
     />
   ) : acquired === "plugin" ? (
     <FormattedMessage
-      id="settings.skills.acquiredPlugin"
-      defaultMessage="plugin"
+      id="common.plugin"
+      defaultMessage="Plugin"
     />
   ) : (
     <FormattedMessage

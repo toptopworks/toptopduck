@@ -64,7 +64,7 @@ export function formatTps(decodeTokens: number, decodeMs: number): string | null
 }
 
 /** A duration reading (ADR-0164 Decision 2/7 dialog rows): floored
- * one-decimal seconds under a minute ("0.8 s" / "0.8秒"), then whole
+ * one-decimal seconds under a minute ("0.8s" / "0.8秒"), then whole
  * minutes + floored seconds ("1m 5s" / "1分5秒"). The unit words ride the
  * catalogs so zh-CN reads 分/秒; the floored truncation matches the shared
  * number-format single throat. */
@@ -72,14 +72,14 @@ export function formatDuration(ms: number, intl: IntlShape): string {
   const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
   if (safe < 60_000) {
     return intl.formatMessage(
-      { id: "thread.stats.durationSeconds", defaultMessage: "{seconds} s" },
+      { id: "common.waitElapsed", defaultMessage: "{seconds}s" },
       { seconds: oneFlooredDecimal(Math.floor((safe / 1000) * 10) / 10) },
     );
   }
   const minutes = Math.floor(safe / 60_000);
   const seconds = Math.floor((safe - minutes * 60_000) / 1000);
   return intl.formatMessage(
-    { id: "thread.stats.durationMinutes", defaultMessage: "{minutes}m {seconds}s" },
+    { id: "common.waitElapsedMinutes", defaultMessage: "{minutes}m {seconds}s" },
     { minutes, seconds },
   );
 }

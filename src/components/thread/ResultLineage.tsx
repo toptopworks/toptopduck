@@ -392,7 +392,7 @@ function NodeCard({
             ) : ghost ? (
               <FormattedMessage id="result.lineage.ghost" defaultMessage="unavailable" />
             ) : (
-              <FormattedMessage id="result.lineage.source" defaultMessage="source" />
+              <FormattedMessage id="settings.skills.sourceLabel" defaultMessage="Source" />
             )}
           </span>
         )}
@@ -408,7 +408,7 @@ function NodeCard({
         )}
         {node.stale && !ghost && (
           <span className="rounded-sm bg-muted px-1">
-            <FormattedMessage id="result.lineage.stale" defaultMessage="stale" />
+            <FormattedMessage id="workingSet.staleRow" defaultMessage="Stale" />
           </span>
         )}
       </span>

@@ -78,7 +78,7 @@ describe("CliToolForm executable picker (issue #1851)", () => {
     expect(nameField()).toHaveValue("my-cool-tool");
     // No extension filter: Unix executables often carry no suffix.
     expect(dialogPlugin.open).toHaveBeenCalledWith({
-      title: "Choose the executable file",
+      title: "Choose executable file",
     });
   });
 

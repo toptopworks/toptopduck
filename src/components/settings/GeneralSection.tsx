@@ -397,7 +397,7 @@ export function GeneralSection({
                 onClick={() => void pickSessionsDir()}
               >
                 <FormattedMessage
-                  id="settings.sessionsDir.change"
+                  id="common.browse"
                   defaultMessage="Browse…"
                 />
               </Button>
@@ -428,7 +428,7 @@ export function GeneralSection({
               onClick={() => void revealSessionsDir()}
             >
               <FormattedMessage
-                id="settings.sessionsDir.reveal"
+                id="rightSidebar.artifact.openFolder"
                 defaultMessage="Show in folder"
               />
             </button>

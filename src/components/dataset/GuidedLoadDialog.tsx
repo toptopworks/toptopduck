@@ -355,8 +355,8 @@ export function GuidedLoadDialog({
           >
             <div className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground tabular-nums">
               <FormattedMessage
-                id="guidedLoad.selectedCount"
-                defaultMessage="{selected} of {total} selected"
+                id="settings.import.selectedCount"
+                defaultMessage="Selected {selected} / {total}"
                 values={{ selected: checkedCount, total: request.sheets.length }}
               />
             </div>
@@ -631,8 +631,8 @@ function GuidedSheetPane({
             onClick={() => void gotoPage(currentPage - 1)}
             disabled={loading || isFetchingWindow || currentPage === 0}
             aria-label={intl.formatMessage({
-              id: "guidedLoad.prevPage",
-              defaultMessage: "Previous page",
+              id: "result.pagination.prev",
+              defaultMessage: "Previous",
             })}
           >
             <ChevronLeft className="size-4" aria-hidden />
@@ -658,8 +658,8 @@ function GuidedSheetPane({
             onClick={() => void gotoPage(currentPage + 1)}
             disabled={loading || isFetchingWindow || currentPage >= pageCount - 1}
             aria-label={intl.formatMessage({
-              id: "guidedLoad.nextPage",
-              defaultMessage: "Next page",
+              id: "result.pagination.next",
+              defaultMessage: "Next",
             })}
           >
             <ChevronRight className="size-4" aria-hidden />

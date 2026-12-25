@@ -137,7 +137,7 @@ function AcpProbeResult({ catalog }: { catalog: DiscoveredRuntime }) {
         <div className="flex flex-wrap items-center gap-1">
           <span className="text-muted-foreground">
             <FormattedMessage
-              id="settings.runtime.localCli.probe.thoughtLevels"
+              id="composer.runtimePicker.thoughtLevelLabel"
               defaultMessage="Thinking"
             />
             {": "}

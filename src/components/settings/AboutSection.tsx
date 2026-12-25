@@ -104,7 +104,7 @@ export function AboutSection() {
         <Button type="button" size="sm" disabled>
           <Loader2 className="size-3.5 animate-spin" aria-hidden />
           {percent === null ? (
-            <FormattedMessage id="settings.update.installing" defaultMessage="Updating…" />
+            <FormattedMessage id="settings.plugins.updateDialog.updating" defaultMessage="Updating…" />
           ) : (
             <FormattedMessage
               id="settings.update.installingPercent"

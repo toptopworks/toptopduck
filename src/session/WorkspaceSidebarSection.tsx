@@ -815,7 +815,7 @@ export function WorkspaceSidebarSection({
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">
                   <FormattedMessage
-                    id="sidebar.workspace.chooseFolder"
+                    id="common.browse"
                     defaultMessage="Browse…"
                   />
                 </span>
@@ -950,7 +950,7 @@ function WorkspaceGroupMenu({
         <DropdownMenuItem disabled={group.missing} onSelect={onManageDatasets}>
           <Database aria-hidden />
           <FormattedMessage
-            id="sidebar.workspace.manageDatasets"
+            id="composer.mentionPicker.groupDatasets"
             defaultMessage="Datasets"
           />
         </DropdownMenuItem>
@@ -958,7 +958,7 @@ function WorkspaceGroupMenu({
             directory has no memories to list (and no toggle target). */}
         <DropdownMenuItem disabled={group.missing} onSelect={onViewMemory}>
           <Brain aria-hidden />
-          <FormattedMessage id="sidebar.workspace.memory" defaultMessage="Memory" />
+          <FormattedMessage id="settings.memory.title" defaultMessage="Memory" />
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onSelect={onRemove}>

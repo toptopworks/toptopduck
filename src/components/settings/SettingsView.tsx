@@ -131,7 +131,7 @@ function SectionLabel({ section }: { section: SettingsSection }) {
     case "database-engine":
       return <FormattedMessage id="settings.nav.databaseEngine" defaultMessage="Analysis Engine" />;
     case "memory":
-      return <FormattedMessage id="settings.nav.memory" defaultMessage="Memory" />;
+      return <FormattedMessage id="settings.memory.title" defaultMessage="Memory" />;
     case "privacy":
       return <FormattedMessage id="settings.nav.privacy" defaultMessage="Privacy" />;
     case "mcp":

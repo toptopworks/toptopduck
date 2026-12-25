@@ -210,7 +210,7 @@ export function PluginUpdateDialog({
               <DiffRows
                 heading={(
                   <FormattedMessage
-                    id="settings.plugins.updateDialog.skillsHeading"
+                    id="common.skills"
                     defaultMessage="Skills"
                   />
                 )}
@@ -219,8 +219,8 @@ export function PluginUpdateDialog({
               <DiffRows
                 heading={(
                   <FormattedMessage
-                    id="settings.plugins.updateDialog.mcpHeading"
-                    defaultMessage="MCP servers"
+                    id="settings.nav.mcp"
+                    defaultMessage="MCP Servers"
                   />
                 )}
                 diff={mcpGroups(check.diff)}
@@ -305,7 +305,7 @@ export function PluginUpdateDialog({
             onClick={onClose}
           >
             <FormattedMessage
-              id="settings.plugins.updateDialog.cancel"
+              id="common.cancel"
               defaultMessage="Cancel"
             />
           </Button>

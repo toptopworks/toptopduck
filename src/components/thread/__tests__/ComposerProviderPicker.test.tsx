@@ -467,12 +467,12 @@ describe("ComposerProviderPicker runtime popover (ADR-0099)", () => {
     expect(trigger.getAttribute("aria-label")).not.toContain("no key");
   });
 
-  it("shows the None detected placeholder when no adapter is detected", async () => {
+  it("shows the Not detected placeholder when no adapter is detected", async () => {
     // beforeEach seeds an empty adapter table: the honest empty-list
     // placeholder option, not a blank group.
     renderPicker(pickerJsx());
     await openRuntimeSelect();
-    const placeholder = screen.getByRole("option", { name: "None detected" });
+    const placeholder = screen.getByRole("option", { name: "Not detected" });
     expect(placeholder.getAttribute("aria-disabled")).toBe("true");
   });
 

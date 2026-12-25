@@ -327,11 +327,11 @@ describe("Activity pill and session stats dialog (ADR-0164 Decision 2/7)", () =>
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("Session stats")).toBeInTheDocument();
     expect(within(dialog).getByText("Model time")).toBeInTheDocument();
-    expect(within(dialog).getByText("1.2 s")).toBeInTheDocument();
+    expect(within(dialog).getByText("1.2s")).toBeInTheDocument();
     expect(within(dialog).getByText("Tool time")).toBeInTheDocument();
-    expect(within(dialog).getByText("0.4 s")).toBeInTheDocument();
+    expect(within(dialog).getByText("0.4s")).toBeInTheDocument();
     expect(within(dialog).getByText("Avg first token (TTFT)")).toBeInTheDocument();
-    expect(within(dialog).getByText("0.1 s")).toBeInTheDocument();
+    expect(within(dialog).getByText("0.1s")).toBeInTheDocument();
     expect(within(dialog).getByText("Output speed (TPS)")).toBeInTheDocument();
     expect(within(dialog).getByText("40 tok/s")).toBeInTheDocument();
   });

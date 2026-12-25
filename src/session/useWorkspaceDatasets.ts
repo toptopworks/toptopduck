@@ -455,7 +455,7 @@ export function useWorkspaceDatasets(workspace: WorkspaceTarget | null): UseWork
   const pickerFilters = [
     {
       name: intl.formatMessage({
-        id: "workspace.datasets.fileFilter",
+        id: "workingSet.fileFilter",
         defaultMessage: "Data files",
       }),
       extensions: PICKER_EXTENSIONS,

@@ -318,7 +318,7 @@ export function ImportSkillsDialog({ onClose }: Props) {
               </SelectItem>
               <SelectItem value="copy">
                 {intl.formatMessage({
-                  id: "settings.skills.importModeCopy",
+                  id: "thread.selectionSurface.copy",
                   defaultMessage: "Copy",
                 })}
               </SelectItem>

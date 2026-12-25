@@ -504,8 +504,8 @@ export function PluginInstallDialog({
                     <div>
                       <p className="mb-1 text-sm font-medium">
                         <FormattedMessage
-                          id="settings.plugins.installDialog.mcpHeading"
-                          defaultMessage="MCP servers"
+                          id="settings.nav.mcp"
+                          defaultMessage="MCP Servers"
                         />
                         <span className="text-muted-foreground font-normal">
                           {" "}
@@ -563,7 +563,7 @@ export function PluginInstallDialog({
                     <div>
                       <p className="mb-1 text-sm font-medium">
                         <FormattedMessage
-                          id="settings.plugins.installDialog.skillsHeading"
+                          id="common.skills"
                           defaultMessage="Skills"
                         />
                         <span className="text-muted-foreground font-normal">
@@ -662,7 +662,7 @@ export function PluginInstallDialog({
         <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             <FormattedMessage
-              id="settings.plugins.installDialog.cancel"
+              id="common.cancel"
               defaultMessage="Cancel"
             />
           </Button>

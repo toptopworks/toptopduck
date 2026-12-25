@@ -151,7 +151,7 @@ export function SkillPickerPanel({
             <span className="text-muted-foreground shrink-0 text-xs">
               {skill.acquired === "builtin" ? (
                 <FormattedMessage
-                  id="composer.skillPicker.builtinBadge"
+                  id="settings.skills.acquiredBuiltin"
                   defaultMessage="System"
                 />
               ) : (
