@@ -928,6 +928,21 @@ export function SessionPane({ sessionId, isActive, pendingIngestPaths, pendingDi
     collapseRightSidebar();
   }, [tabGroup.open.length, rightSidebarCollapsed, collapseRightSidebar]);
 
+  // The fold commit mirrors the inert spec's own focus removal: jsdom does
+  // not reflect inert, so when the commit lands after the hand-off frame
+  // (focusLandedTab's rAF probing the attribute before React has committed
+  // the fold), the Start pin keeps focus inside the now-inert section with
+  // nothing to carry it out. One check on the commit -- a no-op in real
+  // browsers, where focus has already left the inert subtree.
+  useEffect(() => {
+    if (!rightSidebarCollapsed) return;
+    const holder = rightSidebarRef.current;
+    const current = document.activeElement;
+    if (holder !== null && current !== null && holder.contains(current)) {
+      headerToggleRef.current?.focus();
+    }
+  }, [rightSidebarCollapsed]);
+
   // Issue #760: the WAI-ARIA APG tabs contract over the DYNAMIC set (every
   // open tab, start included as a member): ArrowLeft/Right wrap around and
   // activate on move (selection follows focus); Home/End jump to the ends.
