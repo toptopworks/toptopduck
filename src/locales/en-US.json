@@ -751,7 +751,7 @@
   "settings.sessionsDir.description": "Where your session files are stored. Already-open sessions stay in their current location; new sessions use the new directory.",
   "settings.sessionsDir.legend": "Sessions directory",
   "settings.skills.acquiredBuiltin": "System",
-  "settings.skills.acquiredLocal": "local",
+  "settings.skills.acquiredLocal": "Local",
   "settings.skills.confirmDeleteBody": "This permanently removes the skill {name}. This cannot be undone.",
   "settings.skills.confirmDeleteTitle": "Delete skill {name}?",
   "settings.skills.coversBuiltin": "covers built-in",

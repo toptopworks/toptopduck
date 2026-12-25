@@ -115,7 +115,8 @@ function SectionIcon({ section }: { section: SettingsSection }) {
 
 // Renders the label for one settings section. Each case is a STATIC
 // <FormattedMessage id="..." defaultMessage="..." /> literal so @formatjs/cli
-// extract resolves every settings.nav.* id (ADR-0052).
+// extract resolves every id this switch renders (settings.nav.* plus the
+// folded common.skills / settings.memory.title) (ADR-0052).
 function SectionLabel({ section }: { section: SettingsSection }) {
   switch (section) {
     case "general":

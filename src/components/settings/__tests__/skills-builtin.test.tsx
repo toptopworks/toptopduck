@@ -139,7 +139,7 @@ describe("SkillsSection builtin rows (issue #677, ADR-0121)", () => {
     });
     renderSection();
     const row = await screen.findByTestId("skill-row");
-    expect(row).toHaveTextContent("local");
+    expect(row).toHaveTextContent("Local");
     expect(row).toHaveTextContent("covers built-in");
     // The fork is an ordinary local row: the delete stays live.
     expect(

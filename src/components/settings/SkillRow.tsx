@@ -37,7 +37,7 @@ export function AcquiredLabel({ acquired }: { acquired: SkillAcquired }) {
   ) : (
     <FormattedMessage
       id="settings.skills.acquiredLocal"
-      defaultMessage="local"
+      defaultMessage="Local"
     />
   );
 }
