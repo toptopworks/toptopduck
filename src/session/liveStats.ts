@@ -16,7 +16,11 @@ import type { StatsSnapshotPayload } from "../types/session";
 // so the store is a plain last-write-wins slot per session. Clearing on
 // submit / settle lives at the writer; teardown lives at the callers:
 // `useShellSessions.unmountOpen` (close / delete), and App's error boundaries
-// (shell reset -> clearAllLiveStats, session reset -> clearLiveStats).
+// (shell reset -> clearAllLiveStats, session reset -> clearLiveStats). One
+// deliberate exclusion: SessionPane's region retry resets the session query
+// prefix but does NOT clear here -- mid-turn the snapshot is still true (the
+// ask-end finally clears it), and the old prefix cleanup's overlay flicker
+// was an accident of transport, not a contract.
 
 const snapshots = new Map<string, StatsSnapshotPayload>();
 const listeners = new Map<string, Set<() => void>>();

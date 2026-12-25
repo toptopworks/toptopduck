@@ -24,7 +24,8 @@ import type { OccupancySnapshot } from "../../types/thread";
 // - HOLLOW pill: numerator only (a reading landed, no window) -- the track
 //   renders, no arc, no invented percentage, no click; hover keeps the
 //   existing "context window unknown" tooltip.
-// - NOT RENDERED: no reading ever landed (the channel stayed fail-closed).
+// - NOT RENDERED: no evidence (timeline still absent, or no reading ever
+//   landed).
 // Numbers ride the fixed K/M scale (ADR-0130 Decision 5).
 //
 // The dialog face follows the reference context panel rather than the
@@ -59,7 +60,8 @@ const BREAKDOWN_BUCKETS = [
 
 export type OccupancyRingProps = {
   /** The derived session occupancy reading (live snapshot supersedes the
-   * latest settled turn). Null = no reading ever landed; renders nothing. */
+   * latest settled turn). Null (timeline still absent, or no reading ever
+   * landed) renders nothing. */
   occupancy: OccupancySnapshot | null;
 };
 

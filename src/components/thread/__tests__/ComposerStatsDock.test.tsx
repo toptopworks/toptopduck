@@ -1,5 +1,6 @@
-// The composer's session stats dock pins (ADR-0164 Decisions 1, 3, 4, 5):
-// the centered usage + context pills under the composer, the reserved 22px
+// The composer's session stats dock pins (ADR-0164 Decisions 1-5): the
+// activity, usage + context pills under the composer (the activity pill's
+// live snapshot and stats dialog in Decision 2's shape), the reserved 22px
 // row for an active session against the hidden cold start, the usage pill's
 // text and additive bucket dialog, the shared dialog skin + a11y wiring
 // (aria-haspopup / aria-expanded, open-state highlight, one open layer at a
@@ -83,7 +84,7 @@ function renderDock(
       </TooltipProvider>
     </IntlProvider>,
   );
-  return { ...rendered, queryClient };
+  return rendered;
 }
 
 function usagePill() {

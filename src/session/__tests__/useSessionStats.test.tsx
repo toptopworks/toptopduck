@@ -1,7 +1,10 @@
-// Session-scope usage derivation pins (ADR-0164 Decision 3): the pure sum
-// over every Turn's usage.total, the no-evidence / zero-bill hide shapes,
-// the summed usage facts the shared bucket rows derive from, and the shell
-// subscription's cache plumb (the SessionPane owner key, no second fetch).
+// Session-scope derivation pins (ADR-0164): the usage sum over every Turn's
+// usage.total with its no-evidence / zero-bill hide shapes and the summed
+// usage facts the shared bucket rows derive from (Decision 3); the stats
+// derivation and the occupancy rules, live-snapshot supersession and
+// latest-reading-wins (Decisions 2/4/7); and the shell subscription's cache
+// plumb (the SessionPane owner key, no second fetch) plus the live stats
+// channel overlay.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
