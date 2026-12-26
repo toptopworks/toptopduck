@@ -117,17 +117,18 @@ pub(crate) struct DispatchDeps<'a> {
     pub workspace_registry: Option<&'a crate::workspace::WorkspaceRegistry>,
     /// The session's workspace binding slot (ADR-0137, issue #1381):
     /// borrowed `&mut` from the session's runtime facts so the FIRST
-    /// agent-process dispatch mints the default timestamped workspace through
-    /// the session's single storage (the mint then reaches the next recipe
-    /// persist). `None` (test constructors) disconnects the axis -- the
-    /// launch cwd then stays the session temp dir. Read by
-    /// [`DispatchDeps::launch_dir`].
+    /// disk-need moment (CLI launch or workspace-tool call, issue #1896)
+    /// mints the default timestamped workspace through the session's single
+    /// storage (the mint then reaches the next recipe persist). `None`
+    /// (test constructors) disconnects the axis -- the launch cwd then
+    /// stays the session temp dir. Read by [`DispatchDeps::launch_dir`] and
+    /// [`DispatchDeps::ensure_workspace`].
     pub workspace: Option<&'a mut Option<PathBuf>>,
     /// The lazy-mint source -- the fixed product-domain workspaces root,
     /// the DEFAULT sessions root's sibling (ADR-0137, issue #1381); `None`
-    /// disables minting. Consulted only through [`DispatchDeps::launch_dir`]:
-    /// a seated root is ignored while the `workspace` slot is disconnected
-    /// (test constructors).
+    /// disables minting. Consulted only through [`DispatchDeps::launch_dir`]
+    /// / [`DispatchDeps::ensure_workspace`]: a seated root is ignored while
+    /// the `workspace` slot is disconnected (test constructors).
     pub workspaces_root: Option<PathBuf>,
     /// Where source copy-in drops `<ref>.duckdb` snapshots: the bound session
     /// tree's `snapshots/` (ADR-0136 D1) or the temp dir (unbound). Owned --
@@ -152,10 +153,11 @@ pub(crate) struct DispatchDeps<'a> {
 
 impl<'a> DispatchDeps<'a> {
     /// The cwd for an agent-authored process launch (ADR-0137, issue #1381):
-    /// the bound workspace, lazily minted at this first-launch moment when
-    /// the session was created without a directory. Falls back to the
-    /// session temp dir only while no workspace exists and minting is
-    /// unavailable (disconnected axis / test constructors). Facade over
+    /// the bound workspace, lazily minted at the first disk-need moment (CLI
+    /// launch or workspace-tool call, issue #1896) when the session was
+    /// created without a directory. Falls back to the session temp dir only
+    /// while no workspace exists and minting is unavailable (disconnected
+    /// axis / no mint source / test constructors). Facade over
     /// [`crate::session::workspace::launch_cwd`] -- the CLI-tool dispatch arm
     /// resolves its spawn cwd here so the built-in runtime's relative-path
     /// base matches the external runtime's cwd.
@@ -168,11 +170,34 @@ impl<'a> DispatchDeps<'a> {
         )
     }
 
+    /// Ensure the workspace for a workspace-tool call (issue #1896): the
+    /// same lazy-mint mount point as [`Self::launch_dir`] -- a directory-less
+    /// session's first workspace-tool call mints, binds and records the
+    /// default timestamped workspace, and an already-bound directory that was
+    /// reclaimed is re-created. Returns `None` when no workspace is bound
+    /// afterwards (disconnected axis or no mint source): the tool arm then
+    /// refuses with `no session workspace is bound`. Reuses `launch_dir`'s
+    /// mount point (one mint/bind/record/rebuild implementation), so
+    /// #1406's "no lazy mint from a write" premise narrows to the
+    /// disconnected-axis domain.
+    pub(crate) fn ensure_workspace(&mut self) -> Option<PathBuf> {
+        // A disconnected axis stays disconnected even with a seated root
+        // (test constructors): never mint without a slot to bind.
+        self.workspace.as_ref()?;
+        // Fallible mint/rebuild: on Err the slot stays unbound after a
+        // fresh mint (-> None, the refusal pin) or keeps the bound path
+        // after a failed rebuild (the downstream search reports its own
+        // cannot-read error), so the error text is deliberately dropped.
+        let _ = self.launch_dir();
+        self.bound_workspace().map(Path::to_path_buf)
+    }
+
     /// The bound workspace path, if the axis is connected AND a workspace is
     /// bound (ADR-0137). Read-only view for SQL read-path resolution: the
     /// derived-source faces absolutize relative `read_*` spellings against
-    /// it. A read never mints — minting stays a launch/write-moment act
-    /// (Decision 2).
+    /// it. A SQL read never mints -- minting stays at the launch or
+    /// workspace-tool moment (`launch_dir` / `ensure_workspace`, issue
+    /// #1896).
     pub(crate) fn bound_workspace(&self) -> Option<&Path> {
         self.workspace.as_deref().and_then(|slot| slot.as_deref())
     }
