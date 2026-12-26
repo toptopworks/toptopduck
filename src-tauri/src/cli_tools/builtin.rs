@@ -724,6 +724,18 @@ mod tests {
             assert_eq!(cfg.baseline, Some(CliBaselineState::Following));
             assert!(cfg.enabled, "auto-registration is enabled by default");
             assert!(cfg.validate().is_ok(), "{} must validate", def.name);
+            // A duplicate env key would silently collapse at
+            // materialization (collect keeps the last), so the literal
+            // itself carries the guard -- the materialized map is
+            // already folded and cannot catch it.
+            let unique_keys: std::collections::HashSet<&str> =
+                def.env.iter().map(|(key, _)| *key).collect();
+            assert_eq!(
+                unique_keys.len(),
+                def.env.len(),
+                "{} ships duplicate env keys",
+                def.name
+            );
         }
     }
 
@@ -950,9 +962,7 @@ mod tests {
     /// The env map a materialized python entry carries (the shipped UTF-8
     /// output pin).
     fn python_env() -> std::collections::BTreeMap<String, String> {
-        [("PYTHONIOENCODING".to_string(), "utf-8".to_string())]
-            .into_iter()
-            .collect()
+        std::collections::BTreeMap::from([("PYTHONIOENCODING".to_string(), "utf-8".to_string())])
     }
 
     #[test]
@@ -995,11 +1005,8 @@ mod tests {
 
     #[test]
     fn python_definition_ships_utf8_output_encoding_and_the_rest_ship_none() {
-        // Windows non-UTF-8 code pages (cp936): Python's stdout/stderr
-        // default to the locale encoding, so printing non-GBK text from a
-        // tool script crashes with UnicodeEncodeError. PYTHONIOENCODING
-        // pins only the standard streams (PYTHONUTF8 would also move
-        // open()'s default encoding, beyond this fix's blast radius).
+        // The shipped stdio pin -- the cp936 rationale lives with the
+        // python definition's env field.
         let python = python().to_config("python");
         assert_eq!(python.env, python_env());
         for def in BUILTIN_DEFINITIONS.iter().filter(|d| d.name != "python") {
