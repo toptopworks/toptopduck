@@ -46,6 +46,7 @@ pub(crate) struct BuiltinCliDefinition {
     executables: &'static [&'static str],
     argv_template: &'static [&'static str],
     params: &'static [BuiltinCliParam],
+    env: &'static [(&'static str, &'static str)],
 }
 
 impl BuiltinCliDefinition {
@@ -76,8 +77,8 @@ impl BuiltinCliDefinition {
     /// compared against this definition's own materialization
     /// ([`tracked_fields_equal`]); the entry's `executable` rides along
     /// untouched because it is not a tracked field, so any value compares
-    /// equal. The definition side of `env` is always empty (v1 ships no
-    /// literal env), so any entry env reads as an edit. `executable` (the
+    /// equal. The definition side of `env` is the shipped literal set, so
+    /// any deviation in an entry's env reads as an edit. `executable` (the
     /// machine-resolved candidate), `enabled` (the ADR-0106 intent axis),
     /// and `name` (locked identity) are outside the baseline on purpose:
     /// the first drifts with the machine, the second is the user's
@@ -104,7 +105,11 @@ impl BuiltinCliDefinition {
                 varargs: p.varargs,
             })
             .collect();
-        tool.env = Default::default();
+        tool.env = self
+            .env
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
         tool.baseline = Some(CliBaselineState::Following);
     }
 }
@@ -158,6 +163,7 @@ pub(crate) static BUILTIN_DEFINITIONS: &[BuiltinCliDefinition] = &[
                 varargs: true,
             },
         ],
+        env: &[],
     },
     BuiltinCliDefinition {
         name: "python",
@@ -180,6 +186,12 @@ pub(crate) static BUILTIN_DEFINITIONS: &[BuiltinCliDefinition] = &[
             delivery: CliParamDelivery::File,
             varargs: false,
         }],
+        // Windows non-UTF-8 code pages (cp936): Python's stdout/stderr
+        // default to the locale encoding, so printing non-locale text from
+        // a tool script crashes with UnicodeEncodeError. Pin only the
+        // standard streams -- PYTHONUTF8 would also move open()'s default
+        // encoding.
+        env: &[("PYTHONIOENCODING", "utf-8")],
     },
     BuiltinCliDefinition {
         name: "office-cli",
@@ -194,6 +206,7 @@ pub(crate) static BUILTIN_DEFINITIONS: &[BuiltinCliDefinition] = &[
             delivery: CliParamDelivery::Argv,
             varargs: true,
         }],
+        env: &[],
     },
     BuiltinCliDefinition {
         name: "dbx",
@@ -214,6 +227,7 @@ pub(crate) static BUILTIN_DEFINITIONS: &[BuiltinCliDefinition] = &[
             delivery: CliParamDelivery::Argv,
             varargs: true,
         }],
+        env: &[],
     },
 ];
 
@@ -710,6 +724,18 @@ mod tests {
             assert_eq!(cfg.baseline, Some(CliBaselineState::Following));
             assert!(cfg.enabled, "auto-registration is enabled by default");
             assert!(cfg.validate().is_ok(), "{} must validate", def.name);
+            // A duplicate env key would silently collapse at
+            // materialization (collect keeps the last), so the literal
+            // itself carries the guard -- the materialized map is
+            // already folded and cannot catch it.
+            let unique_keys: std::collections::HashSet<&str> =
+                def.env.iter().map(|(key, _)| *key).collect();
+            assert_eq!(
+                unique_keys.len(),
+                def.env.len(),
+                "{} ships duplicate env keys",
+                def.name
+            );
         }
     }
 
@@ -933,6 +959,12 @@ mod tests {
         &BUILTIN_DEFINITIONS[1]
     }
 
+    /// The env map a materialized python entry carries (the shipped UTF-8
+    /// output pin).
+    fn python_env() -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([("PYTHONIOENCODING".to_string(), "utf-8".to_string())])
+    }
+
     #[test]
     fn baseline_matches_a_fresh_materialization_and_ignores_untracked_fields() {
         // The untracked fields never read as an edit: the resolved
@@ -958,11 +990,65 @@ mod tests {
         let mut edited_params = def.to_config("pandoc");
         edited_params.params[0].description = "custom".into();
         assert!(!def.baseline_matches(&edited_params));
-        // The definition side of env is always empty, so ANY entry env is a
-        // tracked-field edit.
+        // The pandoc definition ships no env, so ANY entry env is a
+        // tracked-field edit; a definition that ships env is drifted by a
+        // different value too.
         let mut edited_env = def.to_config("pandoc");
         edited_env.env.insert("LANG".to_string(), "C".to_string());
         assert!(!def.baseline_matches(&edited_env));
+        let mut altered_python_env = python().to_config("python");
+        altered_python_env
+            .env
+            .insert("PYTHONIOENCODING".to_string(), "latin-1".to_string());
+        assert!(!python().baseline_matches(&altered_python_env));
+    }
+
+    #[test]
+    fn python_definition_ships_utf8_output_encoding_and_the_rest_ship_none() {
+        // The shipped stdio pin -- the cp936 rationale lives with the
+        // python definition's env field.
+        let python = python().to_config("python");
+        assert_eq!(python.env, python_env());
+        for def in BUILTIN_DEFINITIONS.iter().filter(|d| d.name != "python") {
+            assert!(
+                def.to_config(def.executables[0]).env.is_empty(),
+                "{} ships no literal env",
+                def.name
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_upgrades_an_old_empty_env_following_python_entry() {
+        // The app-version move: a Following python entry registered before
+        // the definition carried env has an empty env and now mismatches
+        // the baseline; reconciliation rewrites it in place.
+        let mut old = python().to_config("python");
+        old.env.clear();
+        old.baseline = Some(CliBaselineState::Following);
+        assert!(!python().baseline_matches(&old));
+        let mut registry = registry_with(vec![old]);
+        assert_eq!(
+            reconcile_baselines(&mut registry),
+            vec!["python".to_string()]
+        );
+        let upgraded = registry.get("python").expect("entry");
+        assert_eq!(upgraded.env, python_env());
+        assert_eq!(upgraded.baseline, Some(CliBaselineState::Following));
+    }
+
+    #[test]
+    fn reconcile_preserves_an_edited_python_entry_with_the_old_empty_env() {
+        // An EDITED entry opted out of the baseline: reconciliation never
+        // overwrites its env, even when the definition moved to carry one.
+        let mut edited = python().to_config("python");
+        edited.env.clear();
+        edited.baseline = Some(CliBaselineState::Edited);
+        let mut registry = registry_with(vec![edited]);
+        assert!(reconcile_baselines(&mut registry).is_empty());
+        let kept = registry.get("python").expect("entry");
+        assert!(kept.env.is_empty());
+        assert_eq!(kept.baseline, Some(CliBaselineState::Edited));
     }
 
     #[test]
