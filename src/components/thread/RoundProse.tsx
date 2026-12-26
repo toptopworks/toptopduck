@@ -84,7 +84,15 @@
 // block in a display-contents div, so the default -- no dir asked for --
 // keeps the inherited direction without the wrapper element.
 
-import { memo, useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  memo,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Streamdown } from "streamdown";
 import type { Components, ExtraProps, StreamdownProps } from "streamdown";
 import remarkBreaks from "remark-breaks";
@@ -92,6 +100,8 @@ import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useIntl } from "react-intl";
 import { log } from "../../lib/log";
+import { HighlightedText } from "../../lib/code-highlight/HighlightedText";
+import { useHighlightViewport } from "../../lib/code-highlight/viewport";
 import { VizFence, VizFencePending } from "../viz/VizFence";
 import { VizStageLinkContext, type VizStageLink } from "../viz/viz-stage-link";
 import { CopyButton } from "./CopyButton";
@@ -147,10 +157,12 @@ function codeLanguage(pre: HastElement | undefined): string | null {
 // A fenced code block: {typography.code} monospace on a {colors.muted}
 // surface that follows the theme, the fence language as a
 // {typography.caption} label at the right of the header row, and the shared
-// CopyButton (issue #609) revealed on hover/focus. No syntax highlighting,
-// no long-block folding (issue #746 v1 scope). The copy label lives here (a
-// static literal for @formatjs/cli extract) so the module-level components
-// map closes over nothing.
+// CopyButton (issue #609) revealed on hover/focus. Syntax highlighting
+// (ADR-0165) colors the code text through the shared lazy highlighter --
+// React spans only, colors via `--shiki-*` variables -- while the shell,
+// label, copy payload and plain fallback stay unchanged; no long-block
+// folding. The copy label lives here (a static literal for @formatjs/cli
+// extract) so the module-level components map closes over nothing.
 function CodeBlock({ node }: { node?: HastElement }) {
   const intl = useIntl();
   const copyLabel = intl.formatMessage({
@@ -161,8 +173,12 @@ function CodeBlock({ node }: { node?: HastElement }) {
   // text; the copy payload drops it so a paste carries no ghost line.
   const text = hastTextContent(node).replace(/\n$/, "");
   const language = codeLanguage(node);
+  // Off-screen blocks stay plain (issue #1860); the first viewport entry
+  // opens the gate once and never closes it again.
+  const blockRef = useRef<HTMLDivElement>(null);
+  const isHighlightActive = useHighlightViewport(blockRef);
   return (
-    <div className="group/code-block rounded-md bg-muted">
+    <div ref={blockRef} className="group/code-block rounded-md bg-muted">
       <div className="flex items-center justify-end gap-1 px-2 pt-1.5">
         {language !== null && (
           <span className="text-xs leading-[1.4] text-muted-foreground">{language}</span>
@@ -172,7 +188,9 @@ function CodeBlock({ node }: { node?: HastElement }) {
         </span>
       </div>
       <pre className="m-0 overflow-x-auto px-2 pb-2 pt-1">
-        <code className="font-mono text-[13px] leading-[1.5]">{text}</code>
+        <code className="font-mono text-[13px] leading-[1.5]">
+          <HighlightedText text={text} lang={language} isActive={isHighlightActive} />
+        </code>
       </pre>
     </div>
   );

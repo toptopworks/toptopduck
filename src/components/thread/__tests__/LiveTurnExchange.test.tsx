@@ -65,6 +65,12 @@ function renderExchange(
   return render(exchangeEl(liveTurn, onActivityExpandedChange));
 }
 
+// The SQL summaries render as highlighted token spans (ADR-0165), so
+// getByText / queryByText miss them once the spans mount; the summary rows
+// assert on text content instead (plain rows ride the same list).
+const summaryTexts = (container: HTMLElement): string[] =>
+  Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
+
 const liveTurnWith = (runtime: LiveTurn["runtime"]): LiveTurn => ({
   question: "问",
   askedAt: 0,
@@ -490,7 +496,7 @@ describe("LiveTurnExchange live activity line (issue #1606)", () => {
     // The settled row's summary stays folded; the running call's summary is
     // the activity row's own payload now (#1661) -- it rides the label's
     // span, so the row's text carries it.
-    expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 1");
     expect(container.querySelector(".activity-preview-row")).toHaveTextContent(
       "读取 · SELECT 2",
     );
@@ -1147,9 +1153,9 @@ describe("LiveTurnExchange live activity line (issue #1606)", () => {
     expect(screen.getByText("先看一眼。")).toBeInTheDocument();
     expect(screen.getByText("数据已就绪。")).toBeInTheDocument();
     // Folded by default: no row content dumps out (the height governance).
-    expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 1");
     expect(screen.queryByText("GET /x")).not.toBeInTheDocument();
-    expect(screen.queryByText("SELECT 3")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 3");
     // The head's count reads the TAIL round only (#1656's narrowing): one
     // settled call there -- the sealed rounds' calls no longer report.
     const head = container.querySelector("button.process-toggle");
@@ -1157,9 +1163,9 @@ describe("LiveTurnExchange live activity line (issue #1606)", () => {
     // Open the first sealed round: its call lands on the shared left-rail
     // list; the other rounds stay folded.
     fireEvent.click(roundToggles[0]!);
-    expect(screen.getByText("SELECT 1")).toBeInTheDocument();
+    expect(summaryTexts(container)).toContain("SELECT 1");
     expect(screen.queryByText("GET /x")).not.toBeInTheDocument();
-    expect(screen.queryByText("SELECT 3")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 3");
     expect(onActivityExpandedChange).not.toHaveBeenCalledWith(true);
   });
 
@@ -1182,9 +1188,9 @@ describe("LiveTurnExchange live activity line (issue #1606)", () => {
     expect(container.querySelector("button.process-toggle")).toHaveTextContent(
       "读取 · SELECT 3",
     );
-    expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 1");
     fireEvent.click(roundToggles[0]!);
-    expect(screen.getByText("SELECT 1")).toBeInTheDocument();
+    expect(summaryTexts(container)).toContain("SELECT 1");
   });
 
   it("keeps a resolved-deny row visible at the tail until its completion lands", () => {
@@ -1260,7 +1266,7 @@ describe("LiveTurnExchange live activity line (issue #1606)", () => {
     const head = container.querySelector("button.process-toggle");
     expect(head).toHaveTextContent("联网 · GET /x");
     fireEvent.click(head!);
-    expect(screen.getByText("SELECT 1")).toBeInTheDocument();
+    expect(summaryTexts(container)).toContain("SELECT 1");
     expect(container.querySelectorAll(".trace-row")).toHaveLength(2);
   });
 
@@ -1288,11 +1294,14 @@ describe("LiveTurnExchange live activity line (issue #1606)", () => {
     // Open it: the call row lands on the shared left-rail list; the line
     // keeps the current round (the count reads the one call there).
     fireEvent.click(roundToggles[0]!);
-    expect(screen.getByText("SELECT 1")).toBeInTheDocument();
+    expect(summaryTexts(container)).toContain("SELECT 1");
     expect(container.querySelector(".trace-toggle + ul.trace-list")).not.toBeNull();
     fireEvent.click(container.querySelector("button.process-toggle")!);
-    expect(screen.getByText("SELECT 2")).toBeInTheDocument();
-    expect(screen.getByText("SELECT 2").closest("ul")).toHaveClass("trace-list");
+    expect(summaryTexts(container)).toContain("SELECT 2");
+    const secondRow = Array.from(container.querySelectorAll(".trace-summary")).find(
+      (el) => el.textContent === "SELECT 2",
+    );
+    expect(secondRow?.closest("ul")).toHaveClass("trace-list");
   });
 });
 
@@ -1318,7 +1327,7 @@ describe("LiveTurnExchange sealed round settle form (#1656)", () => {
     const fold = container.querySelector("button.trace-toggle");
     expect(fold?.textContent).toBe("轨迹 · explore ×1");
     expect(fold).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 1");
     // The prose rides the tail round above the line.
     expect(screen.getByText("正文正在流出。")).toBeInTheDocument();
   });
@@ -1381,9 +1390,9 @@ describe("LiveTurnExchange sealed round settle form (#1656)", () => {
     expect(container.querySelector(".activity-preview-row")).toBeNull();
     expect(container.querySelector(".approval-card")).not.toBeNull();
     // The current round's rows sit behind the line's fold, not a block fold.
-    expect(screen.queryByText("SELECT 2")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 2");
     fireEvent.click(container.querySelector("button.process-toggle")!);
-    expect(screen.getByText("SELECT 2")).toBeInTheDocument();
+    expect(summaryTexts(container)).toContain("SELECT 2");
   });
 
   it("keeps a sealed round's fold posture across stream updates (the rerender survival)", () => {
@@ -1407,7 +1416,7 @@ describe("LiveTurnExchange sealed round settle form (#1656)", () => {
       "aria-expanded",
       "true",
     );
-    expect(screen.getByText("SELECT 1")).toBeInTheDocument();
+    expect(summaryTexts(view.container)).toContain("SELECT 1");
     // The stream appends a round (the state layer's shape: rounds grow,
     // the seal index moves with them); the tail round stays the line's.
     const grown = liveTurnWith(undefined);
@@ -1422,9 +1431,9 @@ describe("LiveTurnExchange sealed round settle form (#1656)", () => {
     // The open fold survived the rerender on the same instance.
     expect(folds[0]).toHaveAttribute("aria-expanded", "true");
     expect(folds[1]).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("SELECT 1")).toBeInTheDocument();
+    expect(summaryTexts(view.container)).toContain("SELECT 1");
     // The new tail rides the line, not a block.
-    expect(screen.queryByText("SELECT 3")).not.toBeInTheDocument();
+    expect(summaryTexts(view.container)).not.toContain("SELECT 3");
   });
 
   it("keeps an early round carrying an unsettled row unsealed; its members go dark (the honest degrade)", () => {
@@ -1463,7 +1472,7 @@ describe("LiveTurnExchange sealed round settle form (#1656)", () => {
     expect(container.querySelectorAll("button.trace-toggle")).toHaveLength(0);
     // Its settled member renders on no surface (the line reads the tail
     // round alone).
-    expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT 1");
     // The tail round rides the line normally (the dark round's running
     // row still paints the tool face -- allRows spans the turn, and the
     // face reads that row's summary, the same source as the verb).
@@ -1774,5 +1783,61 @@ describe("LiveTurnExchange activity line live region mirror (issue #1614)", () =
     // The expand face owns both signals at full width: the linger's words
     // leave the mirror with the visual row, the phase stays announced.
     expect(announcer(view.container)?.textContent).toBe("思考中");
+  });
+
+  it("shows the failed-call count on the collapsed activity line", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 1;
+    turn.rounds = [
+      { rows: [settledRow({ success: false, resultExcerpt: "boom" })] },
+    ];
+    const view = renderExchange(turn);
+    const head = view.container.querySelector("button.process-toggle");
+    // The line stays collapsed; the failure count rides its head tail so a
+    // failure during execution is discoverable without expanding.
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(head).toHaveTextContent("失败 ×1");
+    expect(view.container.querySelector(".trace-failed-count")).toHaveClass(
+      "text-destructive",
+    );
+    expect(screen.queryByText("boom")).not.toBeInTheDocument();
+    fireEvent.click(head!);
+    expect(screen.getByText("boom")).toBeInTheDocument();
+  });
+
+  it("shows the failed-call count on a sealed round's collapsed fold head", () => {
+    const turn = liveTurnWith(undefined);
+    turn.step = 2;
+    turn.rounds = [
+      { rows: [settledRow({ key: "call-0", success: false, resultExcerpt: "boom" })] },
+      { rows: [] },
+    ];
+    const { container } = renderExchange(turn);
+    const fold = container.querySelector("button.trace-toggle");
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(fold).toHaveTextContent("轨迹 · explore ×1 · 失败 ×1");
+    expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
+    expect(screen.queryByText("boom")).not.toBeInTheDocument();
+  });
+
+  it("counts no failure for an unsettled running row on the line head", () => {
+    // null is unsettled, never a failure: a running call in the tail round
+    // must not paint the count on the line head. The sealed failure one
+    // round below rides its own fold head -- the count stays on the round
+    // that owns the failure.
+    const turn = liveTurnWith(undefined);
+    turn.step = 2;
+    turn.rounds = [
+      { rows: [settledRow({ key: "call-0", success: false, resultExcerpt: "boom" })] },
+      { rows: [settledRow({ key: "call-1", running: true, success: null })] },
+    ];
+    const { container } = renderExchange(turn);
+    const head = container.querySelector("button.process-toggle");
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(head?.querySelector(".trace-failed-count")).toBeNull();
+    expect(head).not.toHaveTextContent("失败");
+    expect(container.querySelector("button.trace-toggle")).toHaveTextContent(
+      "轨迹 · explore ×1 · 失败 ×1",
+    );
   });
 });

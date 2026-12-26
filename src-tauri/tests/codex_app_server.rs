@@ -146,6 +146,7 @@ fn usage_turn_settles_billing_and_real_occupancy() {
         Some(OccupancySnapshot {
             tokens: 8020,
             limit: Some(200_000),
+            breakdown: None,
         })
     );
 }
@@ -167,6 +168,7 @@ fn usage_without_window_falls_back_to_catalog_stamp() {
         Some(OccupancySnapshot {
             tokens: 315,
             limit: Some(400_000),
+            breakdown: None,
         })
     );
 }
@@ -180,6 +182,7 @@ fn usage_total_regression_fails_billing_closed_but_keeps_occupancy() {
         Some(OccupancySnapshot {
             tokens: 460,
             limit: Some(200_000),
+            breakdown: None,
         })
     );
 }

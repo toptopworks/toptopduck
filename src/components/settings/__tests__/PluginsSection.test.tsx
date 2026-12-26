@@ -31,6 +31,7 @@ import {
   updatePlugin,
 } from "../../../api";
 import { invalidateSkills } from "../../../skills/registry";
+import { MCP_SERVERS_QUERY_KEY } from "../../../lib/mcp-query";
 import type {
   PluginAnomaly,
   PluginDiff,
@@ -71,19 +72,20 @@ vi.mock("../../../skills/registry", async (importOriginal) => {
   return { ...actual, invalidateSkills: vi.fn() };
 });
 
-function renderPane(props: { onAppConfigChanged?: () => void } = {}) {
+function renderPane() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const result = render(
     <QueryClientProvider client={client}>
       <IntlProvider locale="en">
         <TooltipProvider>
-          <PluginsSection {...props} />
+          <PluginsSection />
         </TooltipProvider>
       </IntlProvider>
     </QueryClientProvider>,
   );
+  return { ...result, client };
 }
 
 const emptyListing: PluginListing = { plugins: [], error: null };
@@ -918,6 +920,7 @@ describe("PluginsSection", () => {
         { kind: "command", name: "review" },
         { kind: "agent", name: "helper" },
         { kind: "hook", name: "hooks.json" },
+        { kind: "mcp_sse", name: "legacy-sse" },
       ],
     });
 
@@ -933,6 +936,10 @@ describe("PluginsSection", () => {
     expect(screen.getByText("Agents are not imported or executed.")).toBeTruthy();
     expect(screen.getByText("Hooks are not imported or executed.")).toBeTruthy();
     expect(screen.getByText("hooks.json")).toBeTruthy();
+    expect(
+      screen.getByText("Legacy SSE MCP servers are not imported."),
+    ).toBeTruthy();
+    expect(screen.getByText("legacy-sse")).toBeTruthy();
   });
 
   it("refuses install when the preview reports duplicate skill names", async () => {
@@ -1490,8 +1497,8 @@ describe("PluginsSection", () => {
     vi.mocked(listPlugins).mockResolvedValue(installedListing);
     vi.mocked(uninstallPlugin).mockResolvedValue(emptyListing);
 
-    const onAppConfigChanged = vi.fn();
-    renderPane({ onAppConfigChanged });
+    const { client } = renderPane();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
     fireEvent.click(
       await screen.findByRole("button", { name: "Uninstall Data Tools" }),
     );
@@ -1507,7 +1514,11 @@ describe("PluginsSection", () => {
       expect(uninstallPlugin).toHaveBeenCalledWith("opaque", expect.anything()),
     );
     await waitFor(() => expect(invalidateSkills).toHaveBeenCalled());
-    await waitFor(() => expect(onAppConfigChanged).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: MCP_SERVERS_QUERY_KEY,
+      }),
+    );
     expect(await screen.findByText("No plugins installed yet.")).toBeTruthy();
   });
 

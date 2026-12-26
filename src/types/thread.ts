@@ -295,6 +295,27 @@ export interface TurnRecord {
   // ADR-0130 (issue #1272): the turn's occupancy reading -- its own channel,
   // never folded into `usage`. The composer ring reads the LATEST one.
   occupancy?: OccupancySnapshot;
+  // ADR-0164 Decision 7 (issue #1836): the turn's execution timing facts.
+  // Absent for pre-field turns and for turns that closed no model
+  // round-trip (honest degrade -- the activity pill hides; never a
+  // fabricated zero). Mirrors the Rust model::TurnStats.
+  stats?: TurnStats;
+}
+
+// One turn's execution timing facts (ADR-0164 Decision 2/7, issue #1836).
+// Field semantics mirror the Rust model::TurnStats doc: steps = closed model
+// round-trips; llm_ms = round-trip start -> final assistant message; tool_ms
+// = post-gate dispatch -> result settled; ttft_ms / ttft_steps = time to
+// first token over its round-trips; decode_ms / decode_tokens = output
+// speed's numerator/denominator over usage-bearing first-token round-trips.
+export interface TurnStats {
+  steps: number;
+  llm_ms: number;
+  tool_ms: number;
+  ttft_ms: number;
+  ttft_steps: number;
+  decode_ms: number;
+  decode_tokens: number;
 }
 
 // Five-field normalized token usage (ADR-0129, #1270). Mirrors the Rust
@@ -322,6 +343,20 @@ export interface TokenUsage {
 export interface OccupancySnapshot {
   tokens: number;
   limit?: number | null;
+  // #1837 (ADR-0164 Decision 4 follow-up): heuristic composition of the
+  // built-in loop's assembled request -- system prompt / tool definitions /
+  // windowed messages. Absent for external runtimes, pre-field turns, and
+  // channels with no estimate; every figure carries `~` on display and
+  // serves proportions only (never reconciled with the exact `tokens`).
+  breakdown?: OccupancyBreakdown | null;
+}
+
+// One built-in turn's heuristic request composition (#1837). Mirrors the
+// Rust model::OccupancyBreakdown; all three are char-based estimates.
+export interface OccupancyBreakdown {
+  system_tokens: number;
+  tools_tokens: number;
+  message_tokens: number;
 }
 
 // One turn's usage aggregate (ADR-0129, #1270): the turn total plus the
@@ -331,6 +366,12 @@ export interface OccupancySnapshot {
 export interface TurnUsage {
   total: TokenUsage;
   subagents?: SubagentUsage[];
+  // #1862: display-only provider/model attribution, snapshotted at settle
+  // (built-in = active profile label + requested model; external = adapter
+  // label + channel-reported model). Absent on pre-field turns and whenever
+  // the label was unknown.
+  provider?: string;
+  model?: string;
 }
 
 // One named built-in sub-agent's usage subtotal (ADR-0129, #1270). The

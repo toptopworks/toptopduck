@@ -98,6 +98,8 @@
     "InvalidCliTool",
     "IoFailure",
     "KeychainFailure",
+    "McpOAuthFailed",
+    "McpRegistryUnreadable",
     "NoActiveProfile",
     "OpenConflict",
     "UnknownAdapter"

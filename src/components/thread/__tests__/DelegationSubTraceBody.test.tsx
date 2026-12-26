@@ -5,6 +5,7 @@ import { IntlProvider } from "react-intl";
 import type { ReactElement } from "react";
 
 import { DelegationSubTraceBody } from "../DelegationSubTraceBody";
+import { TooltipProvider } from "../../ui/tooltip";
 import { TraceRowList } from "../TraceRow";
 import type { TraceEntry, TraceRound } from "../../../types/thread";
 
@@ -24,10 +25,16 @@ vi.mock("vega-embed", () => ({
 function renderWithProviders(ui: ReactElement) {
   return render(
     <IntlProvider locale="en" messages={{}} onError={() => {}}>
-      {ui}
+      <TooltipProvider delayDuration={0}>{ui}</TooltipProvider>
     </IntlProvider>,
   );
 }
+
+// The SQL summaries render as highlighted token spans (ADR-0165), so
+// getByText / queryByText miss them once the spans mount; the summary rows
+// assert on text content instead (plain rows ride the same list).
+const summaryTexts = (container: HTMLElement): string[] =>
+  Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
 
 // A delegation entry carrying one nested sub-round: prose + a succeeded and
 // a failed sub-call, the same shape the Rust slim projection persists.
@@ -92,11 +99,14 @@ describe("DelegationSubTraceBody inline panel (issue #1355)", () => {
     // The sub-round's prose renders; its tool string sits behind the round's
     // step fold (the main trace's posture), collapsed by default.
     expect(screen.getByText("Checking the sheet first.")).toBeInTheDocument();
-    expect(screen.queryByText("SELECT count(*) AS n FROM result_1")).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Trace · explore ×1 · materialize ×1" }),
-    );
-    expect(screen.getByText("SELECT count(*) AS n FROM result_1")).toBeInTheDocument();
+    expect(summaryTexts(container)).not.toContain("SELECT count(*) AS n FROM result_1");
+    const stepToggle = screen.getByRole("button", {
+      name: "Trace · explore ×1 · materialize ×1 · failed ×1",
+    });
+    expect(stepToggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
+    fireEvent.click(stepToggle);
+    expect(summaryTexts(container)).toContain("SELECT count(*) AS n FROM result_1");
     // The failed sub-call keeps its bounded excerpt -- the cross-turn
     // failure anchor.
     expect(screen.getByText("no such table")).toBeInTheDocument();
@@ -231,27 +241,29 @@ describe("DelegationSubTraceBody usage subtotal (ADR-0129, issue #1270)", () => 
     // The pill form (issue #1278): the subtotal reads as the derived total
     // (input 40 + output 10); the buckets ride the pill's Popover.
     const footer = document.querySelector(".usage-footer");
-    expect(footer?.textContent).toContain("Used 50");
+    expect(footer?.textContent).toContain("Usage 50 tok");
   });
 
   it("opens the subtotal pill's bucket detail from the panel tail", () => {
     renderSubtotalTrace();
     fireEvent.click(screen.getByRole("button", { name: /sub-agent trace/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Used 50" }));
-    // The detail portals to body (Radix); the zero-cache fixture keeps the
-    // rows to input and output.
+    fireEvent.click(screen.getByRole("button", { name: "Usage 50 tok" }));
+    // The detail portals to body (Radix); the zero-cache fixture keeps every
+    // bucket row, with uncached input carrying the full prompt side.
     const detail = screen
       .getByText("Turn usage")
       .closest("[data-slot=\"popover-content\"]");
     expect(detail).not.toBeNull();
-    expect(detail?.textContent).toContain("Input 40");
-    expect(detail?.textContent).toContain("Output 10");
+    expect(detail?.textContent).toContain("Uncached input");
+    expect(detail?.textContent).toContain("40 tok");
+    expect(detail?.textContent).toContain("Output");
+    expect(detail?.textContent).toContain("10 tok");
   });
 
   it("renders no subtotal when the turn carried none", () => {
     renderSettledTrace();
     fireEvent.click(screen.getByRole("button", { name: /sub-agent trace/i }));
-    expect(screen.queryByText(/^Used /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Usage /)).not.toBeInTheDocument();
   });
 });
 

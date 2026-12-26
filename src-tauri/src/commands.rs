@@ -33,8 +33,8 @@ use crate::approval::{
 };
 use crate::cancel::CancelToken;
 use crate::contracts::loop_contract::DiscoveredRuntime;
-use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
-use crate::mcp::McpClient;
+use crate::mcp::config::{McpServerConfig, McpServerId};
+use crate::mcp::connect::McpProbeResult;
 use crate::model::{
     DatasetDescriptor, DatasetPrivacy, DeleteImpactEntry, DiscardImpactPreview, GuidanceRequest,
     LoadOutcome, ProfileId, ProfileKeyStatus, ProfileTestOutcome, Protocol, ProviderConfig,
@@ -141,6 +141,17 @@ pub enum StoreCommandError {
     /// Carries the validation detail.
     #[error("{0}")]
     InvalidCliTool(String),
+    /// The independent MCP registry (`<app_data>/mcp.json`, ADR-0166) could
+    /// not be read: corrupt JSON, unknown `format_version`, a secret-named
+    /// field, or a malformed header. Carries the English technical detail;
+    /// the settings page surfaces it with the reset entry. Other preferences
+    /// are unaffected (app-config is a separate file).
+    #[error("{0}")]
+    McpRegistryUnreadable(String),
+    /// An MCP OAuth sign-in attempt failed or was refused (issue #1868).
+    /// Carries a sanitized English detail; tokens never appear here.
+    #[error("{0}")]
+    McpOAuthFailed(String),
 }
 
 /// The CLI-tool registry's typed error folds into the command lane once:
@@ -157,6 +168,22 @@ impl From<crate::provider::live_config::CliToolWriteError> for StoreCommandError
             crate::provider::live_config::CliToolWriteError::Write(e) => {
                 StoreCommandError::ConfigWriteFailure(e.to_string())
             }
+        }
+    }
+}
+
+/// The MCP registry's typed error folds into the command lane once: a read
+/// half failure (corrupt/unreadable file) surfaces as
+/// [`StoreCommandError::McpRegistryUnreadable`] so the settings page can
+/// offer the reset entry, while every other stage / validation keeps the
+/// existing `ConfigWriteFailure` lane.
+impl From<crate::mcp::store::McpStoreWriteError> for StoreCommandError {
+    fn from(e: crate::mcp::store::McpStoreWriteError) -> Self {
+        match e {
+            crate::mcp::store::McpStoreWriteError::Read(detail) => {
+                StoreCommandError::McpRegistryUnreadable(detail)
+            }
+            other => StoreCommandError::ConfigWriteFailure(other.to_string()),
         }
     }
 }
@@ -2183,12 +2210,12 @@ pub fn clear_profile_key(
         .map_err(StoreCommandError::KeychainFailure)
 }
 
-/// Upsert one MCP server into app-config (issue #301, ADR-0076). The frontend
-/// sends a [`McpServerConfig`] with an EMPTY id for a new server (Rust mints a
-/// uuid v4) or the existing id for an edit; Rust fills an empty `display_name`
-/// from the id, then replaces/appends. Returns the finalized config (with the
-/// stable id) so the frontend can reference the server in subsequent secret /
-/// remove calls.
+/// Upsert one MCP server into the independent registry (issue #301, ADR-0076,
+/// ADR-0166). The frontend sends a [`McpServerConfig`] with an EMPTY id for a
+/// new server (Rust mints a uuid v4) or the existing id for an edit; Rust
+/// fills an empty `display_name` from the id, then replaces/appends. Returns
+/// the finalized config (with the stable id) so the frontend can reference
+/// the server in subsequent secret / remove calls.
 #[tauri::command]
 pub fn upsert_mcp_server(
     live: State<'_, LiveProviderConfig>,
@@ -2199,7 +2226,41 @@ pub fn upsert_mcp_server(
     // server refuses an invalid header face, and the user-correctable
     // message surfaces through ConfigWriteFailure.
     live.upsert_mcp_server(server)
-        .map_err(|e| StoreCommandError::ConfigWriteFailure(e.to_string()))
+        .map_err(StoreCommandError::from)
+}
+
+/// List every configured MCP server (ADR-0166). A missing registry file is
+/// the empty list; a corrupt/unknown-version file surfaces as the typed
+/// [`StoreCommandError::McpRegistryUnreadable`] so the settings page renders
+/// the error + reset entry instead of mistaking the failure for an empty
+/// registry.
+#[tauri::command]
+pub fn list_mcp_servers(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<Vec<McpServerConfig>, StoreCommandError> {
+    live.try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)
+}
+
+/// Delete one MCP server by id (ADR-0166). Idempotent: an unknown id is
+/// ignored. Returns the updated full list so the settings page syncs without
+/// a re-fetch.
+#[tauri::command]
+pub fn delete_mcp_server(
+    live: State<'_, LiveProviderConfig>,
+    id: McpServerId,
+) -> Result<Vec<McpServerConfig>, StoreCommandError> {
+    live.remove_mcp_server(&id).map_err(StoreCommandError::from)
+}
+
+/// Reset the MCP registry to the empty document (ADR-0166). The explicit
+/// healing entry for a corrupt/unknown-version registry: overwrites the file
+/// atomically and returns the empty list.
+#[tauri::command]
+pub fn reset_mcp_registry(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<Vec<McpServerConfig>, StoreCommandError> {
+    live.reset_mcp_registry().map_err(StoreCommandError::from)
 }
 
 /// Upsert one CLI tool registration (issue #671, ADR-0108). Validates the
@@ -2313,70 +2374,37 @@ pub fn clear_mcp_server_header_secret(
         .map_err(StoreCommandError::KeychainFailure)
 }
 
-/// The result of a manual connection probe (issue #387). The settings page's
-/// per-row Test button triggers this: spawn the server, initialize, list tools,
-/// teardown, and return the outcome so the status dot + expandable tool list
-/// update without a full turn. Mirrors the shape the per-turn aggregator
-/// produces but is a standalone global IPC (not session-scoped).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct McpProbeResult {
-    /// Whether the spawn + initialize + tools/list cycle succeeded.
-    pub connected: bool,
-    /// The tools the server advertised (name + description only; empty when not
-    /// connected).
-    pub tools: Vec<crate::mcp::aggregator::McpToolInfo>,
-    /// The error message when `connected: false` (`None` on success).
-    pub error: Option<String>,
-}
-
-/// Default probe deadline when [`McpServerConfig::timeout_ms`] is `None`
-/// (issue #392). Generous enough for a well-behaved stdio server's spawn +
-/// initialize + tools/list cycle on a cold start.
-const PROBE_DEFAULT_TIMEOUT_MS: u32 = 30_000;
-
-/// Map a timeout-bounded probe outcome to an [`McpProbeResult`]. Both the
-/// stdio and SSE/HTTP branches produce the same shape after flattening:
-/// `Result<Vec<Value>, String>` (tools on success, error string on failure)
-/// wrapped in `tokio::time::timeout`. This helper consolidates the three-arm
-/// match (success / error / timeout) so the two transport branches share one
-/// mapping.
-fn probe_result_from_outcome(
-    outcome: Result<Result<Vec<serde_json::Value>, String>, tokio::time::error::Elapsed>,
-    server_id: &str,
-    deadline_ms: u32,
-) -> McpProbeResult {
-    match outcome {
-        Ok(Ok(tools)) => McpProbeResult {
-            connected: true,
-            tools: crate::mcp::aggregator::extract_tool_info(&tools),
-            error: None,
-        },
-        Ok(Err(e)) => {
-            log::warn!(target: "toptopduck::mcp", "probe for server {server_id} failed: {e}");
-            McpProbeResult {
-                connected: false,
-                tools: Vec::new(),
-                error: Some(e),
-            }
-        }
-        Err(_) => {
-            log::warn!(
-                target: "toptopduck::mcp",
-                "probe for server {server_id} timed out after {deadline_ms} ms"
-            );
-            McpProbeResult {
-                connected: false,
-                tools: Vec::new(),
-                error: Some(format!("probe timed out after {deadline_ms} ms")),
-            }
-        }
-    }
+/// The shared probe implementation (probe IPC + post-sign-in reconnect):
+/// runs [`crate::mcp::connect::probe`] on a blocking thread (the bounded
+/// connect drives the bridge runtime synchronously; issue #392 / #1880) and
+/// maps a join failure to the disconnected probe shape.
+async fn probe_server(live: &LiveProviderConfig, server: McpServerConfig) -> McpProbeResult {
+    let keychain = live.keychain().clone();
+    let oauth_store = live.oauth_store();
+    let keychain_for_join = keychain.clone();
+    let oauth_store_for_join = oauth_store.clone();
+    let server_for_join = server.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let deps = crate::mcp::connect::ConnectDeps {
+            keychain: &keychain,
+            oauth_store: Some(oauth_store),
+        };
+        crate::mcp::connect::probe(&server, &deps)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        let deps = crate::mcp::connect::ConnectDeps {
+            keychain: &keychain_for_join,
+            oauth_store: Some(oauth_store_for_join),
+        };
+        crate::mcp::connect::probe_join_error(&server_for_join, &deps, e)
+    })
 }
 
 /// Probe one MCP server's connectivity (issue #387). Global (not
 /// session-scoped): the settings page calls this to test a configured server
-/// without starting a turn. Connects via the transport dispatcher
-/// (issue #389: stdio / SSE / HTTP), performs initialize + tools/list, then
+/// without starting a turn. Connects via the rmcp transport dispatcher
+/// (stdio / Streamable HTTP), negotiates the lifecycle + lists tools, then
 /// tears down. Receives the full [`McpServerConfig`], resolves the server's
 /// secret env values from the keychain
 /// ([`McpServerConfig::keychain_env_keys`], ADR-0029 -- values never cross
@@ -2385,97 +2413,147 @@ fn probe_result_from_outcome(
 ///
 /// Async + deadline-bounded (issue #392): the entire spawn + initialize +
 /// tools/list cycle is wrapped in `tokio::time::timeout` with a deadline
-/// from `server.timeout_ms` (or the 30 s default). For stdio the child
-/// handle is held outside the deadline race so a timeout still owns the
-/// kill: the handshake future is dropped at expiry (a dropped future
-/// cannot kill anything), while the handle's tree kill + reap run after
-/// it.
+/// from `server.timeout_ms` (or the 30 s default). The connect task rides
+/// the bridge runtime and the kill slot cancels its rmcp lifecycle on
+/// expiry, which terminates a stdio child's whole process tree.
+///
+/// Since #1868, Streamable HTTP servers without a static `Authorization`
+/// header connect through the OAuth-aware transport and the result carries a
+/// typed `auth_status` (a 401 Bearer challenge surfaces as
+/// `AuthorizationRequired` with the classified reason).
 #[tauri::command]
 pub async fn probe_mcp_server(
     live: State<'_, LiveProviderConfig>,
     server: McpServerConfig,
 ) -> Result<McpProbeResult, StoreCommandError> {
-    let secrets = crate::mcp::aggregator::collect_secrets(live.keychain(), &server);
-    let header_secrets = crate::mcp::aggregator::collect_header_secrets(live.keychain(), &server);
-    let deadline_ms = server.timeout_ms.unwrap_or(PROBE_DEFAULT_TIMEOUT_MS);
-    let deadline = Duration::from_millis(deadline_ms as u64);
-    let server_id = server.id.as_str();
+    Ok(probe_server(&live, server).await)
+}
 
-    // Stdio: spawn the child in the async scope so we own the handle (and
-    // its tree guard) for kill-on-timeout. The handshake is natively async
-    // since #1457 (the retired spawn_blocking closure existed only to host
-    // the then-synchronous wire calls), so the deadline races it directly.
-    if let McpTransport::Stdio { .. } = &server.transport {
-        let mut child = match crate::mcp::client::spawn_stdio_child(&server, &secrets) {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!(target: "toptopduck::mcp", "probe for server {server_id} spawn failed: {e}");
-                return Ok(McpProbeResult {
-                    connected: false,
-                    tools: Vec::new(),
-                    error: Some(e.to_string()),
-                });
-            }
-        };
-        let stdin = child.take_stdin();
-        let stdout = child.take_stdout();
-        // The task needs an owned attribution label (issue #900).
-        let server_label = server.display_name.clone();
-
-        // The handshake rides a spawned bridge task so its polls land on
-        // the runtime the pipes registered on (`spawn_on_bridge`); the
-        // deadline race stays on this command's runtime, and an expiry
-        // merely detaches the task -- the kill + reap below end it.
-        // (`block_on` itself is not an option here: it panics from inside
-        // an async context.)
-        let outcome = tokio::time::timeout(deadline, async {
-            match (stdin, stdout) {
-                (Some(stdin), Some(stdout)) => {
-                    crate::mcp::client::spawn_transport_task(async move {
-                        crate::mcp::client::stdio_handshake(stdin, stdout, &server_label)
-                            .await
-                            .map_err(|e| e.to_string())
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?
-                }
-                _ => Err("child stdin/stdout not available".to_string()),
-            }
-        })
-        .await;
-
-        // Kill the whole tree (a wrapper's grandchildren die with it, #1456)
-        // and reap the direct child -- on the bridge runtime, for the same
-        // registration/polling pairing as the handshake.
-        let mut child = child;
-        crate::mcp::client::spawn_transport_task(async move { child.kill_and_reap().await })
-            .await
-            .expect("the reap task joins");
-        return Ok(probe_result_from_outcome(outcome, server_id, deadline_ms));
-    }
-
-    // SSE/HTTP: natively async since #1457 -- the deadline races the connect
-    // + tools/list directly (the retired spawn_blocking wrapper existed only
-    // to host the synchronous wire calls; its uncancellable-thread caveat is
-    // gone with it). HTTP bodies carry a per-read bound (HTTP_READ_TIMEOUT)
-    // so a hung read still resolves under the deadline. The SSE face's
-    // time-bounded parks (GET headers, endpoint event, POST acks)
-    // self-resolve the same way; its response-wait park carries no bound of
-    // its own and the probe path fires no stop signal -- a server that
-    // acks POSTs but never streams responses stays parked until the outer
-    // deadline drops the connect future, which closes the connection and
-    // ends the park (the timeout, not a transport kill, answers the user).
-    let result = tokio::time::timeout(deadline, async {
-        crate::mcp::client::connect_transport(&server, &secrets, &header_secrets, None)
-            .await
-            .map_err(|e| e.to_string())?
-            .list_tools(&server.display_name)
-            .await
-            .map_err(|e| e.to_string())
+/// Run the explicit OAuth sign-in flow for one server, then reconnect-probe
+/// it (ADR-0166 Decision 4, issue #1868). Refuses stdio servers and servers
+/// carrying a static `Authorization` header (mutual exclusion); the loopback
+/// listener exists only for this attempt and is closed on success, failure,
+/// timeout (10 minutes) or cancellation.
+#[tauri::command]
+pub async fn mcp_oauth_sign_in(
+    live: State<'_, LiveProviderConfig>,
+    id: McpServerId,
+) -> Result<McpProbeResult, StoreCommandError> {
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let server = servers
+        .into_iter()
+        .find(|server| server.id == id)
+        .ok_or_else(|| StoreCommandError::McpOAuthFailed("unknown MCP server".to_string()))?;
+    let url = match crate::mcp::oauth::McpAuthMode::of(&server) {
+        crate::mcp::oauth::McpAuthMode::Oauth(url) => url.to_string(),
+        crate::mcp::oauth::McpAuthMode::Static => {
+            return Err(StoreCommandError::McpOAuthFailed(
+                "a static Authorization header and OAuth are mutually exclusive".to_string(),
+            ));
+        }
+        crate::mcp::oauth::McpAuthMode::NotApplicable => {
+            return Err(StoreCommandError::McpOAuthFailed(
+                "OAuth sign-in is only supported for Streamable HTTP servers".to_string(),
+            ));
+        }
+    };
+    let headers = crate::mcp::connect::http_headers(&server, live.keychain());
+    let store = live.oauth_store();
+    let id_for_flow = id.clone();
+    let url_for_flow = url.clone();
+    crate::mcp::client::spawn_transport_task(async move {
+        crate::mcp::oauth::sign_in(
+            store,
+            &id_for_flow,
+            &url_for_flow,
+            &headers,
+            crate::mcp::oauth::SignInOptions::default(),
+        )
+        .await
     })
-    .await;
+    .await
+    .map_err(|e| StoreCommandError::McpOAuthFailed(format!("authorization task failed: {e}")))?
+    .map_err(|e| StoreCommandError::McpOAuthFailed(e.to_string()))?;
+    // Re-check the registry after the browser flow (ADR-0166 Decision 4): a
+    // concurrent edit may have added a static `Authorization` header, changed
+    // the URL, or removed the server while the flow was waiting on the
+    // browser. The new configuration then wins and the fresh grant is
+    // dropped rather than stranded in the keychain behind an unreachable
+    // Sign out.
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let still_candidate = servers.into_iter().any(|current| {
+        current.id == id
+            && match crate::mcp::oauth::McpAuthMode::of(&current) {
+                crate::mcp::oauth::McpAuthMode::Oauth(current_url) => current_url == url,
+                _ => false,
+            }
+    });
+    if !still_candidate {
+        // Account-level transfer: the whole record goes regardless of URL.
+        crate::mcp::oauth::OAuthAccount::new(live.oauth_store(), id.clone())
+            .clear()
+            .map_err(StoreCommandError::KeychainFailure)?;
+        return Err(StoreCommandError::McpOAuthFailed(
+            "the server configuration changed during sign-in; the OAuth grant was not kept"
+                .to_string(),
+        ));
+    }
+    Ok(probe_server(&live, server).await)
+}
 
-    Ok(probe_result_from_outcome(result, server_id, deadline_ms))
+/// Cancel an in-flight OAuth sign-in attempt (closes its loopback listener).
+/// Idempotent no-op when nothing is active.
+#[tauri::command]
+pub fn cancel_mcp_oauth(id: McpServerId) -> Result<(), StoreCommandError> {
+    crate::mcp::oauth::cancel_sign_in(&id);
+    Ok(())
+}
+
+/// Sign out of one MCP server's OAuth grant: clears credentials only and
+/// keeps the dynamic client registration + cached metadata (ADR-0166
+/// Decision 5). Returns the resulting typed status for the settings row.
+#[tauri::command]
+pub fn mcp_oauth_sign_out(
+    live: State<'_, LiveProviderConfig>,
+    id: McpServerId,
+) -> Result<crate::mcp::oauth::McpAuthStatus, StoreCommandError> {
+    // Account-level transfer: sign-out ignores the URL binding, so no server
+    // lookup is needed to clear the stored credentials.
+    crate::mcp::oauth::OAuthAccount::new(live.oauth_store(), id)
+        .sign_out()
+        .map_err(StoreCommandError::KeychainFailure)?;
+    Ok(crate::mcp::oauth::McpAuthStatus::Unauthorized)
+}
+
+/// Typed OAuth status for every configured server (issue #1868): stdio and
+/// static-Authorization servers report `NotRequired`; OAuth-capable servers
+/// report their stored record's status (or `NotRequired` before any state
+/// exists).
+#[tauri::command]
+pub fn list_mcp_oauth_statuses(
+    live: State<'_, LiveProviderConfig>,
+) -> Result<std::collections::BTreeMap<String, crate::mcp::oauth::McpAuthStatus>, StoreCommandError>
+{
+    let servers = live
+        .try_mcp_servers()
+        .map_err(StoreCommandError::McpRegistryUnreadable)?;
+    let store = live.oauth_store();
+    let mut statuses = std::collections::BTreeMap::new();
+    for server in servers {
+        let status = match crate::mcp::oauth::OAuthBinding::for_server(store.clone(), &server) {
+            Some(binding) => binding
+                .status()
+                .map_err(StoreCommandError::KeychainFailure)?
+                .unwrap_or(crate::mcp::oauth::McpAuthStatus::NotRequired),
+            None => crate::mcp::oauth::McpAuthStatus::NotRequired,
+        };
+        statuses.insert(server.id.as_str().to_string(), status);
+    }
+    Ok(statuses)
 }
 
 /// Discover MCP servers from an external tool's config (issue #390). Reads the
@@ -4208,8 +4286,10 @@ fn resolve_default_runtime(
         DefaultRuntime::BuiltIn => None,
         DefaultRuntime::External(id) => {
             let Some(spec) = resolve_adapter(id, merged) else {
-                // Only a hand-edited config reaches here (set_default_runtime
-                // rejects unknown ids), so warn on the config anomaly.
+                // A hand-edited config (set_default_runtime rejects unknown
+                // ids) or a retired id set while it was in the v1 table (e.g.
+                // gemini-cli, replaced by antigravity-cli) reaches here; warn
+                // on the out-of-table id either way.
                 log::warn!(
                     "default_runtime names an adapter outside the v1 table ({id}); \
                      degrading this start to the built-in runtime"
@@ -4268,9 +4348,11 @@ fn resume_runtime_choice(
         Some(LastRuntime::BuiltIn) => None,
         Some(LastRuntime::External(id)) => {
             let Some(spec) = resolve_adapter(id, merged) else {
-                // Only a hand-edited recipe reaches here (the stamp records a
-                // v1-table id), so warn on the anomaly. The field is kept on
-                // disk -- resolution degrades, never rewrites.
+                // A hand-edited recipe (the stamp records a v1-table id) or a
+                // retired id stamped while it was in the table (e.g.
+                // gemini-cli, replaced by antigravity-cli) reaches here; warn
+                // on the out-of-table id. The field is kept on disk --
+                // resolution degrades, never rewrites.
                 log::warn!(
                     "recipe last_runtime names an adapter outside the v1 table ({id}); \
                      degrading this resume to the built-in runtime"
@@ -5856,7 +5938,7 @@ mod tests {
             resolve_default_runtime(
                 &DefaultRuntime::BuiltIn,
                 v1_adapters(),
-                detected_ids(&["gemini-cli"])
+                detected_ids(&["antigravity-cli"])
             ),
             None
         );
@@ -5867,12 +5949,12 @@ mod tests {
         // A default naming a DETECTED adapter starts every session on that
         // exact CLI (issue #569 AC2).
         let spec = resolve_default_runtime(
-            &DefaultRuntime::External("gemini-cli".into()),
+            &DefaultRuntime::External("antigravity-cli".into()),
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         )
         .expect("detected default resolves external");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
     }
 
     #[test]
@@ -5880,25 +5962,26 @@ mod tests {
         // AC3/AC4: an undetected default degrades this start to built-in;
         // re-detection (the environment restored) makes the very same config
         // value resolve external again -- the field was never rewritten.
-        let default = DefaultRuntime::External("gemini-cli".into());
+        let default = DefaultRuntime::External("antigravity-cli".into());
         assert_eq!(
             resolve_default_runtime(&default, v1_adapters(), detected_ids(&[])),
             None,
             "undetected default degrades to built-in for this start"
         );
-        let spec = resolve_default_runtime(&default, v1_adapters(), detected_ids(&["gemini-cli"]))
-            .expect("re-detected default resolves external again");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        let spec =
+            resolve_default_runtime(&default, v1_adapters(), detected_ids(&["antigravity-cli"]))
+                .expect("re-detected default resolves external again");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
     }
 
     #[test]
     fn default_runtime_never_resolves_to_a_different_detected_cli() {
         // AC4: the default names a SPECIFIC CLI -- a missing one degrades to
         // built-in, never silently to another detected adapter (here codex is
-        // detected but the default names gemini-cli).
+        // detected but the default names antigravity-cli).
         assert_eq!(
             resolve_default_runtime(
-                &DefaultRuntime::External("gemini-cli".into()),
+                &DefaultRuntime::External("antigravity-cli".into()),
                 v1_adapters(),
                 detected_ids(&["codex"])
             ),
@@ -5910,7 +5993,18 @@ mod tests {
             resolve_default_runtime(
                 &DefaultRuntime::External("no-such-cli".into()),
                 v1_adapters(),
-                detected_ids(&["gemini-cli", "codex"])
+                detected_ids(&["antigravity-cli", "codex"])
+            ),
+            None
+        );
+        // The retired gemini-cli id is outside the table the same way: a
+        // persisted default degrades to built-in even with antigravity-cli
+        // detected.
+        assert_eq!(
+            resolve_default_runtime(
+                &DefaultRuntime::External("gemini-cli".into()),
+                v1_adapters(),
+                detected_ids(&["antigravity-cli"])
             ),
             None
         );
@@ -5924,19 +6018,19 @@ mod tests {
         // that exact CLI, and a recorded built-in runtime resumes built-in --
         // the machine-level default never overrides the session's own state.
         let spec = resume_runtime_choice(
-            Some(&LastRuntime::External("gemini-cli".into())),
+            Some(&LastRuntime::External("antigravity-cli".into())),
             None,
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         )
         .expect("a recorded detected runtime continues the session");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
         assert_eq!(
             resume_runtime_choice(
                 Some(&LastRuntime::BuiltIn),
                 Some(spec.clone()),
                 v1_adapters(),
-                detected_ids(&["gemini-cli"]),
+                detected_ids(&["antigravity-cli"]),
             ),
             None,
             "a recorded built-in runtime resumes built-in, default ignored"
@@ -5948,7 +6042,7 @@ mod tests {
         // Old-recipe compatibility (AC5): a pre-#589 recipe carries no
         // `last_runtime`, so the resume keeps the ADR-0098 Decision 2
         // semantics -- the RESOLVED default runtime, whatever it resolved to.
-        let fallback = crate::runtime::acp::adapter::gemini_cli();
+        let fallback = crate::runtime::acp::adapter::antigravity_cli();
         assert_eq!(
             resume_runtime_choice(
                 None,
@@ -5960,7 +6054,12 @@ mod tests {
             "no recorded runtime -> the resolved default lands verbatim"
         );
         assert_eq!(
-            resume_runtime_choice(None, None, v1_adapters(), detected_ids(&["gemini-cli"])),
+            resume_runtime_choice(
+                None,
+                None,
+                v1_adapters(),
+                detected_ids(&["antigravity-cli"])
+            ),
             None,
             "no recorded runtime + built-in default -> built-in"
         );
@@ -5972,7 +6071,7 @@ mod tests {
         // start (the persisted value itself is disk-side, untouched here);
         // re-detection makes the same recorded value resolve external again.
         // Resolution also never substitutes a different detected CLI.
-        let last = LastRuntime::External("gemini-cli".into());
+        let last = LastRuntime::External("antigravity-cli".into());
         assert_eq!(
             resume_runtime_choice(Some(&last), None, v1_adapters(), detected_ids(&[])),
             None,
@@ -5987,10 +6086,10 @@ mod tests {
             Some(&last),
             None,
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         )
         .expect("re-detected runtime resolves external again");
-        assert_eq!(spec.id.as_str(), "gemini-cli");
+        assert_eq!(spec.id.as_str(), "antigravity-cli");
         // An id outside the v1 table (hand-edited recipe) degrades the same
         // way -- resolution is total, the persisted field stays as written.
         assert_eq!(
@@ -5998,7 +6097,18 @@ mod tests {
                 Some(&LastRuntime::External("no-such-cli".into())),
                 None,
                 v1_adapters(),
-                detected_ids(&["gemini-cli", "codex"])
+                detected_ids(&["antigravity-cli", "codex"])
+            ),
+            None
+        );
+        // The retired gemini-cli id resolves the same way: a persisted recipe
+        // value degrades to built-in without blocking the resume.
+        assert_eq!(
+            resume_runtime_choice(
+                Some(&LastRuntime::External("gemini-cli".into())),
+                None,
+                v1_adapters(),
+                detected_ids(&["antigravity-cli"])
             ),
             None
         );
@@ -6050,7 +6160,7 @@ mod tests {
             )
             .expect("create session");
         let handle = store.get(&id).expect("get handle");
-        let gemini = crate::runtime::acp::adapter::gemini_cli();
+        let antigravity = crate::runtime::acp::adapter::antigravity_cli();
 
         // A stale pre-resume external choice + model -- the batch overwrites
         // both, never merges.
@@ -6066,13 +6176,13 @@ mod tests {
         apply_resumed_postures(
             &handle,
             SessionRuntimeFacts {
-                last_runtime: Some(LastRuntime::External("gemini-cli".into())),
+                last_runtime: Some(LastRuntime::External("antigravity-cli".into())),
                 model: Some("fake-opus".into()),
                 ..Default::default()
             },
             Some(crate::runtime::acp::adapter::codex()),
             v1_adapters(),
-            detected_ids(&["gemini-cli"]),
+            detected_ids(&["antigravity-cli"]),
         );
         assert_eq!(
             handle
@@ -6080,7 +6190,7 @@ mod tests {
                 .expect("the continuation lands")
                 .id
                 .as_str(),
-            "gemini-cli",
+            "antigravity-cli",
             "the recorded detected runtime overwrites the stale choice"
         );
         assert_eq!(
@@ -6094,7 +6204,7 @@ mod tests {
         apply_resumed_postures(
             &handle,
             SessionRuntimeFacts::default(),
-            Some(gemini.clone()),
+            Some(antigravity.clone()),
             v1_adapters(),
             detected_ids(&[]),
         );
@@ -6104,7 +6214,7 @@ mod tests {
                 .expect("the fallback lands")
                 .id
                 .as_str(),
-            "gemini-cli",
+            "antigravity-cli",
             "a pre-#589 recipe resumes on the resolved default"
         );
 
@@ -6114,10 +6224,10 @@ mod tests {
         apply_resumed_postures(
             &handle,
             SessionRuntimeFacts {
-                last_runtime: Some(LastRuntime::External("gemini-cli".into())),
+                last_runtime: Some(LastRuntime::External("antigravity-cli".into())),
                 ..Default::default()
             },
-            Some(gemini.clone()),
+            Some(antigravity.clone()),
             v1_adapters(),
             detected_ids(&[]),
         );
@@ -6180,7 +6290,7 @@ mod tests {
         // machine): a fresh-install config resolves to built-in regardless of
         // what is installed, and a hand-edited unknown adapter id degrades
         // without the PATH scan ever deciding anything. The
-        // detected-external case is environment-bound (gemini-cli may or may
+        // detected-external case is environment-bound (antigravity-cli may or may
         // not be on the dev box's PATH) and stays covered by the injected
         // seam tests above.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6356,16 +6466,16 @@ mod tests {
         // Decision 2).
         let (_dir, live) = posture_live();
         live.set_last_model_posture(
-            "gemini-cli",
+            "antigravity-cli",
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             },
         )
-        .expect("seed gemini-cli posture");
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        .expect("seed antigravity-cli posture");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         assert_eq!(
-            segment_start_posture(Some(&gemini), &live),
+            segment_start_posture(Some(&antigravity), &live),
             StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -6465,21 +6575,21 @@ mod tests {
         // (the pre-#590 dangling state the re-seed replaces).
         let (_dir, live) = posture_live();
         live.set_last_model_posture(
-            "gemini-cli",
+            "antigravity-cli",
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             },
         )
-        .expect("seed gemini-cli posture");
+        .expect("seed antigravity-cli posture");
         let (_store, handle) = posture_handle();
         handle.set_external_model_config(StampedPosture::unscoped(PosturePair {
             model: Some("claude-opus-4-5".into()),
             thought_level: Some("max".into()),
         }));
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
-        apply_runtime_switch(&handle, Some(gemini.clone()), &live);
-        assert_eq!(handle.runtime_choice(), Some(gemini));
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
+        apply_runtime_switch(&handle, Some(antigravity.clone()), &live);
+        assert_eq!(handle.runtime_choice(), Some(antigravity));
         assert_eq!(
             handle.external_model_config(),
             PosturePair {
@@ -6496,7 +6606,7 @@ mod tests {
         assert_eq!(stored.len(), 1, "the switch adds no backfill entries");
         assert_eq!(
             stored
-                .get("gemini-cli")
+                .get("antigravity-cli")
                 .map(|p| (&p.model, &p.thought_level)),
             Some((&Some("gemini-2.5-pro".into()), &Some("high".into()))),
             "the switch never writes the backfill map"
@@ -6543,14 +6653,14 @@ mod tests {
         // the last selection back.
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
-        apply_runtime_switch(&handle, Some(gemini.clone()), &live);
-        // An explicit selection while on gemini lands on its entry (the
+        apply_runtime_switch(&handle, Some(antigravity.clone()), &live);
+        // An explicit selection while on antigravity lands on its entry (the
         // same helper the set command calls -- the write point stays ONE).
         record_last_model_posture(
             &live,
-            Some(&gemini),
+            Some(&antigravity),
             &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
@@ -6559,7 +6669,7 @@ mod tests {
         // Switch away (codex has no entry -> the slot clears) and back.
         apply_runtime_switch(&handle, Some(codex), &live);
         assert_eq!(handle.external_model_config(), PosturePair::default());
-        apply_runtime_switch(&handle, Some(gemini), &live);
+        apply_runtime_switch(&handle, Some(antigravity), &live);
         assert_eq!(
             handle.external_model_config(),
             PosturePair {
@@ -6586,8 +6696,8 @@ mod tests {
                 thought_level: Some("old-level".into()),
             }));
         }
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
-        apply_runtime_switch(&handle, Some(gemini), &live);
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
+        apply_runtime_switch(&handle, Some(antigravity), &live);
         let s = handle.session_lock().expect("session lock");
         assert_eq!(
             s.runtime_facts().model.as_deref(),
@@ -6606,17 +6716,17 @@ mod tests {
         // The single write point: the post-set pair lands on the runtime
         // adapter's entry and survives a reload (issue #581 AC2).
         let (_dir, live) = posture_live();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         record_last_model_posture(
             &live,
-            Some(&gemini),
+            Some(&antigravity),
             &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             }),
         );
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -6686,10 +6796,10 @@ mod tests {
             crate::provider::keychain::KeychainStore::new(),
             dir.path().join("nonexistent").join("config.json"),
         );
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         record_last_model_posture(
             &live,
-            Some(&gemini),
+            Some(&antigravity),
             &StampedPosture::unscoped(PosturePair {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -6715,9 +6825,9 @@ mod tests {
         // are the observable.
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         handle.set_runtime_and_posture(
-            Some(gemini),
+            Some(antigravity),
             StampedPosture::unscoped(PosturePair {
                 model: Some("old-model".into()),
                 thought_level: Some("low".into()),
@@ -6742,7 +6852,7 @@ mod tests {
         assert_eq!(s.runtime_facts().thought_level.as_deref(), None);
         assert_eq!(
             s.runtime_facts().last_runtime,
-            Some(LastRuntime::External("gemini-cli".into()))
+            Some(LastRuntime::External("antigravity-cli".into()))
         );
         drop(s);
         // The handle slot serves the new pair to the lock-light reads.
@@ -6761,7 +6871,7 @@ mod tests {
         // The backfill entry lands under the READ runtime's namespace
         // (ADR-0100 Decision 3).
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: None,
@@ -6790,7 +6900,7 @@ mod tests {
             }
         );
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture {
                 model: Some("gemini-2.5-flash".into()),
                 thought_level: Some("high".into()),
@@ -6862,9 +6972,9 @@ mod tests {
         // external pair restored onto a degraded built-in start) is never
         // in scope.
         let scoped = StampedPosture::scoped(PosturePair::default(), TEST_ENDPOINT);
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         assert!(
-            posture_in_scope(Some(&gemini), &scoped, || None),
+            posture_in_scope(Some(&antigravity), &scoped, || None),
             "an external runtime's pair needs no endpoint"
         );
         assert!(posture_in_scope(None, &scoped, || Some(
@@ -6937,10 +7047,10 @@ mod tests {
         // switch's segment while a matching runtime lets the write land.
         let (_dir, live) = posture_live();
         let (_store, handle) = posture_handle();
-        let gemini = resolve_adapter("gemini-cli", v1_adapters()).expect("v1 adapter");
+        let antigravity = resolve_adapter("antigravity-cli", v1_adapters()).expect("v1 adapter");
         let codex = resolve_adapter("codex", v1_adapters()).expect("v1 adapter");
         handle.set_runtime_and_posture(
-            Some(gemini),
+            Some(antigravity),
             StampedPosture::unscoped(PosturePair {
                 model: Some("old-model".into()),
                 thought_level: None,
@@ -7376,58 +7486,6 @@ mod tests {
         assert!(
             matches!(err, SessionError::Engine(_)),
             "unknown adapter id surfaces as Engine, got {err:?}"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // probe_result_from_outcome (issue #392)
-    // -----------------------------------------------------------------------
-
-    /// Produce a `tokio::time::error::Elapsed` for testing (no public
-    /// constructor — obtained from a zero-duration timeout on a pending
-    /// future via a throwaway current-thread runtime).
-    fn make_elapsed() -> tokio::time::error::Elapsed {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("build test runtime");
-        rt.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_nanos(0),
-                std::future::pending::<()>(),
-            )
-            .await
-            .unwrap_err()
-        })
-    }
-
-    #[test]
-    fn probe_outcome_success_maps_to_connected_with_tools() {
-        let tools = vec![serde_json::json!({"name": "echo", "description": "d"})];
-        let result = probe_result_from_outcome(Ok(Ok(tools)), "srv", 30_000);
-        assert!(result.connected);
-        assert!(result.error.is_none());
-        assert_eq!(result.tools.len(), 1);
-    }
-
-    #[test]
-    fn probe_outcome_error_maps_to_disconnected_with_message() {
-        let result =
-            probe_result_from_outcome(Ok(Err("handshake failed".to_string())), "srv", 30_000);
-        assert!(!result.connected);
-        assert!(result.tools.is_empty());
-        assert_eq!(result.error.as_deref(), Some("handshake failed"));
-    }
-
-    #[test]
-    fn probe_outcome_timeout_maps_to_disconnected_with_deadline() {
-        let result = probe_result_from_outcome(Err(make_elapsed()), "srv", 5000);
-        assert!(!result.connected);
-        assert!(result.tools.is_empty());
-        let error = result.error.expect("timeout produces an error");
-        assert!(
-            error.contains("5000 ms"),
-            "error should include the deadline, got: {error}"
         );
     }
 

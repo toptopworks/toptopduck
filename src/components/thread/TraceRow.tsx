@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { FoldToggle } from "./FoldToggle";
 import { TraceList } from "./TraceList";
 import { TraceSummaryFold } from "./TraceSummaryFold";
-import { foldLabel } from "./turn-visual";
+import { countFailedCalls, foldLabel, summaryLanguage } from "./turn-visual";
 import type { OperationKind } from "../../types/approval";
 import type { TraceEntry } from "../../types/thread";
 
@@ -127,6 +127,46 @@ function SuccessGlyph({ success }: { success: boolean }) {
 // the delegation panel injection (issue #934) -- the sub-face passes none.
 // The live exchange's sealed round blocks (#1656) mount the same head via
 // the same function.
+// The failed-call count token shared by the trace fold head and the live
+// activity line head: destructive tone, same ×N form as the tool counts.
+export function FailedCount({ count }: { count: number }) {
+  const intl = useIntl();
+  if (count <= 0) return null;
+  return (
+    <span className="trace-failed-count text-destructive">
+      {intl.formatMessage(
+        { id: "thread.trace.failedCount", defaultMessage: "failed ×{count}" },
+        { count },
+      )}
+    </span>
+  );
+}
+
+// The step fold's head label, shared by the settled step fold and the live
+// sealed round block (#1656): the per-tool counts plus, when any call failed,
+// a destructive-colored failed-call count at the tail (same ×N form). The
+// count stays an inline text node (the button's accessible name still carries
+// it).
+export function FoldLabel({
+  calls,
+}: {
+  calls: ReadonlyArray<{ name: string; success: boolean }>;
+}) {
+  const intl = useIntl();
+  const failed = countFailedCalls(calls);
+  return (
+    <span>
+      {foldLabel(intl, calls)}
+      {failed > 0 && (
+        <>
+          {" · "}
+          <FailedCount count={failed} />
+        </>
+      )}
+    </span>
+  );
+}
+
 export function TraceStepFold({
   calls,
   renderSubTrace,
@@ -135,7 +175,6 @@ export function TraceStepFold({
   renderSubTrace?: (entry: TraceEntry) => ReactNode;
 }) {
   const [stepsExpanded, setStepsExpanded] = useState(false);
-  const intl = useIntl();
   if (calls.length === 0) return null;
   return (
     <>
@@ -145,7 +184,7 @@ export function TraceStepFold({
         onToggle={() => setStepsExpanded((v) => !v)}
         className="text-[13px]"
       >
-        {foldLabel(intl, calls)}
+        <FoldLabel calls={calls} />
       </FoldToggle>
       {stepsExpanded && (
         <TraceRowList entries={calls} renderSubTrace={renderSubTrace} />
@@ -196,6 +235,7 @@ export function TraceRow({
           summary={entry.summary}
           summaryDetail={entry.summary_detail}
           summaryClassName="trace-summary"
+          summaryLang={summaryLanguage(entry.name)}
           resultExcerpt={
             entry.success && entry.result_excerpt !== "" ? entry.result_excerpt : undefined
           }

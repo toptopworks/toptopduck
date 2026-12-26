@@ -594,6 +594,12 @@ pub struct RecipeTurn {
     /// additive, no format_version bump, the same precedent as `usage`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupancy: Option<crate::model::OccupancySnapshot>,
+    /// The turn's execution timing facts (ADR-0164 Decision 7): absent for
+    /// turns recorded before the field and for turns that closed no model
+    /// round-trip (serde default -- strictly additive, no format_version
+    /// bump, the same precedent as `usage`/`occupancy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<crate::model::TurnStats>,
     /// The turn's delivered-artifact manifest (ADR-0124, issue #1087):
     /// absolute paths + file names, merged from the
     /// dual channels at settle and frozen here. Empty for turns that
@@ -622,6 +628,7 @@ impl RecipeTurn {
             invocations: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             artifacts: Vec::new(),
         }
     }
@@ -650,6 +657,7 @@ impl RecipeTurn {
             invocations: Vec::new(),
             usage: None,
             occupancy: None,
+            stats: None,
             artifacts: Vec::new(),
         }
     }
@@ -1772,10 +1780,16 @@ mod tests {
                     reasoning_tokens: None,
                 },
             }],
+            provider: Some("DeepSeek Account".into()),
+            model: Some("deepseek-flash".into()),
         });
         let json = serde_json::to_string(&turn).expect("serialize");
+        assert!(json.contains("\"provider\"") && json.contains("\"model\""));
         let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.usage, turn.usage, "the aggregate round-trips verbatim");
+        let back_usage = back.usage.expect("usage round-trips");
+        assert_eq!(back_usage.provider.as_deref(), Some("DeepSeek Account"));
+        assert_eq!(back_usage.model.as_deref(), Some("deepseek-flash"));
         // A pre-field turn (usage key absent) opens with None.
         let mut legacy_value: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         legacy_value
@@ -1820,11 +1834,44 @@ mod tests {
         turn.occupancy = Some(crate::model::OccupancySnapshot {
             tokens: 9_000,
             limit: Some(200_000),
+            breakdown: Some(crate::model::OccupancyBreakdown {
+                system_tokens: 300,
+                tools_tokens: 1_200,
+                message_tokens: 5_000,
+            }),
         });
         let json = serde_json::to_string(&turn).expect("serialize");
         assert!(json.contains("\"occupancy\""), "the reading persists");
+        assert!(
+            json.contains("\"breakdown\""),
+            "the optional composition persists"
+        );
         let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.occupancy, turn.occupancy, "round-trips verbatim");
+        // #1837: an occupancy reading persisted before the breakdown field
+        // opens with `breakdown: None` (serde default, zero migration).
+        let mut no_breakdown: serde_json::Value = serde_json::from_str(&json).expect("json");
+        no_breakdown["occupancy"]
+            .as_object_mut()
+            .expect("occupancy object")
+            .remove("breakdown");
+        let legacy_breakdown: RecipeTurn =
+            serde_json::from_value(no_breakdown).expect("legacy breakdown opens");
+        assert_eq!(
+            legacy_breakdown.occupancy.expect("occupancy").breakdown,
+            None,
+            "absent breakdown opens as None"
+        );
+        // A breakdown-less reading omits the key (lean wire shape).
+        let mut lean = turn.clone();
+        if let Some(occupancy) = lean.occupancy.as_mut() {
+            occupancy.breakdown = None;
+        }
+        let lean_json = serde_json::to_string(&lean).expect("serialize");
+        assert!(
+            !lean_json.contains("\"breakdown\""),
+            "absent breakdown omits the key"
+        );
         // A pre-field turn (occupancy key absent) opens with None.
         let mut legacy_value: serde_json::Value = serde_json::from_str(&json).expect("json");
         legacy_value
@@ -1840,6 +1887,45 @@ mod tests {
     }
 
     #[test]
+    fn stats_round_trips_and_old_recipes_open_without_it() {
+        // ADR-0164 Decision 7: a stats-bearing turn round-trips the timing
+        // facts verbatim; a turn with no stats omits the key; and a turn
+        // persisted BEFORE the field opens with `None` (serde default, zero
+        // migration, no format_version bump).
+        let mut turn = RecipeTurn::without_audit(
+            "问一句",
+            RecipeOutcome::Textual {
+                text_kind: TextKind::Agent,
+                body: "答一句".into(),
+                assumption: None,
+            },
+        );
+        turn.stats = Some(crate::model::TurnStats {
+            steps: 2,
+            llm_ms: 1200,
+            tool_ms: 300,
+            ttft_ms: 250,
+            ttft_steps: 2,
+            decode_ms: 600,
+            decode_tokens: 120,
+        });
+        let json = serde_json::to_string(&turn).expect("serialize");
+        assert!(json.contains("\"stats\""), "the timing persists");
+        let back: RecipeTurn = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.stats, turn.stats, "round-trips verbatim");
+        let mut legacy_value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        legacy_value
+            .as_object_mut()
+            .expect("object")
+            .remove("stats");
+        let legacy: RecipeTurn = serde_json::from_value(legacy_value).expect("legacy opens");
+        assert_eq!(legacy.stats, None, "honest absent, no backfill");
+        turn.stats = None;
+        let json = serde_json::to_string(&turn).expect("serialize");
+        assert!(!json.contains("stats"), "absent stats omits the key");
+    }
+
+    #[test]
     fn external_provenance_round_trips_adapter_id() {
         // ADR-0101: an External turn persists the adapter id alongside the
         // runtime kind, so a mixed thread's reader can tell WHICH external CLI
@@ -1847,12 +1933,15 @@ mod tests {
         // cycle -- the recipe.json written on save reads back identically on resume.
         let provenance = TurnProvenance {
             runtime: Some(RuntimeKind::External),
-            adapter_id: Some("gemini-cli".into()),
+            adapter_id: Some("antigravity-cli".into()),
             adapter_display_name: None,
             skills: Vec::new(),
         };
         let json = serde_json::to_string(&provenance).expect("serialize");
-        assert_eq!(json, r#"{"runtime":"External","adapter_id":"gemini-cli"}"#);
+        assert_eq!(
+            json,
+            r#"{"runtime":"External","adapter_id":"antigravity-cli"}"#
+        );
         let back: TurnProvenance = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, provenance);
     }
@@ -1958,6 +2047,7 @@ mod tests {
         let turn = RecipeTurn {
             usage: None,
             occupancy: None,
+            stats: None,
             question: "多少人".into(),
             outcome: RecipeOutcome::Materialized {
                 promotions: vec![RecipePromotion {
@@ -2120,9 +2210,9 @@ mod tests {
                 current_thought_level: Some("high".into()),
                 model_config_id: Some("model".into()),
                 thought_level_config_id: Some("thought".into()),
-                adapter_id: Some("gemini-cli".into()),
+                adapter_id: Some("antigravity-cli".into()),
             }),
-            Some(LastRuntime::External("gemini-cli".into())),
+            Some(LastRuntime::External("antigravity-cli".into())),
         );
         let v = serde_json::to_value(&layered).expect("serialize");
         assert_eq!(v["model"], "fake-opus");
@@ -2136,7 +2226,7 @@ mod tests {
         assert_eq!(back.cached_discovered, layered.cached_discovered);
         assert_eq!(
             back.cached_discovered.and_then(|d| d.adapter_id),
-            Some("gemini-cli".to_string())
+            Some("antigravity-cli".to_string())
         );
     }
 
@@ -2162,17 +2252,17 @@ mod tests {
             None,
             None,
             None,
-            Some(LastRuntime::External("gemini-cli".into())),
+            Some(LastRuntime::External("antigravity-cli".into())),
         );
         let v = serde_json::to_value(&stamped).expect("serialize");
         assert_eq!(
             v["last_runtime"],
-            serde_json::json!({"kind": "external", "data": "gemini-cli"})
+            serde_json::json!({"kind": "external", "data": "antigravity-cli"})
         );
         let back: Recipe = serde_json::from_value(v).expect("round-trip");
         assert_eq!(
             back.last_runtime,
-            Some(LastRuntime::External("gemini-cli".into()))
+            Some(LastRuntime::External("antigravity-cli".into()))
         );
 
         // The built-in variant serializes contentless, same as the wire form.

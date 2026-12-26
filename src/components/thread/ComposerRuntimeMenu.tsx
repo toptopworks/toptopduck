@@ -66,7 +66,7 @@ export function ComposerRuntimeMenu({
   });
   const noCliDetected = intl.formatMessage({
     id: "composer.runtimePicker.noCliDetected",
-    defaultMessage: "None detected",
+    defaultMessage: "Not detected",
   });
   const noKeyMark = intl.formatMessage({
     id: "composer.providerPicker.noKeyMark",
@@ -150,7 +150,7 @@ export function ComposerRuntimeMenu({
           </p>
         )}
         {adapters.length === 0 && !activeAdapterStale && (
-          // The honest "None detected" placeholder for an empty table.
+          // The honest "Not detected" placeholder for an empty table.
           <RuntimeSelectItem
             value={NONE_DETECTED_VALUE}
             label={noCliDetected}

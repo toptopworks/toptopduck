@@ -18,7 +18,6 @@ use crate::cli_tools::config::CliToolRegistry;
 use crate::guardrail::{
     is_well_formed_memory_limit, DEFAULT_MAX_RESULT_ROWS, MAX_THREADS, MEMORY_LIMIT,
 };
-use crate::mcp::config::McpServerRegistry;
 use crate::model::{ProfileId, ProviderConfig, DEFAULT_PROVIDER_BASE_URL};
 use crate::turn_window::WINDOW_TURNS;
 use crate::workingset::DEFAULT_RESULT_COUNT_CAP;
@@ -337,19 +336,14 @@ pub struct AppConfig {
     /// defaults rather than rejecting the whole document.
     #[serde(default)]
     pub shell: ShellPrefs,
-    /// User-configured external MCP servers (issue #301, ADR-0076).
-    /// Forward-compat: a pre-#301 file has no `mcp_servers` key, so
-    /// serde(default) fills an empty registry rather than rejecting the whole
-    /// document. Secret env values live in the OS keychain, never here
-    /// (ADR-0029/0036 -- see [`McpServerRegistry`]).
-    #[serde(default)]
-    pub mcp_servers: McpServerRegistry,
     /// User-registered CLI tools (issue #671, ADR-0108/0109): the second
-    /// external tool source's registry, living next to the MCP registry
-    /// (ADR-0109 Decision 9). Forward-compat: a pre-#671 file has no
-    /// `cli_tools` key, so serde(default) fills an empty registry rather
-    /// than rejecting the whole document. All values are non-secret (the
-    /// read-time secret-name scan backstops hand-edits, as for MCP env).
+    /// external tool source's registry. The external MCP server registry lives
+    /// in its own `<app_data>/mcp.json` artifact (ADR-0166); a legacy
+    /// `mcp_servers` key in this file is ignored as an unknown field (no
+    /// migration) and dropped on the next write. Forward-compat: a pre-#671
+    /// file has no `cli_tools` key, so serde(default) fills an empty registry
+    /// rather than rejecting the whole document. All values are non-secret
+    /// (the read-time secret-name scan backstops hand-edits).
     #[serde(default)]
     pub cli_tools: CliToolRegistry,
     /// Managed sessions directory override (issue #452, ADR-0089 Decision 2).
@@ -357,7 +351,7 @@ pub struct AppConfig {
     /// Some(path) = user-chosen directory. Forward-compat: a pre-#452 file has
     /// no `sessions_dir` key, so serde(default) fills None rather than
     /// rejecting the whole document. The format_version is NOT bumped — the
-    /// new field is additive (same pattern as `mcp_servers` / `shell`).
+    /// new field is additive (same pattern as `shell` / `cli_tools`).
     #[serde(default)]
     pub sessions_dir: Option<String>,
     /// The default runtime new sessions + resumes start on (ADR-0098 Decision
@@ -447,7 +441,6 @@ impl AppConfig {
             export: ExportDefaults::default(),
             tunables: Tunables::default(),
             shell: ShellPrefs::default(),
-            mcp_servers: McpServerRegistry::default(),
             cli_tools: CliToolRegistry::default(),
             sessions_dir: None,
             default_runtime: DefaultRuntime::default(),
@@ -528,14 +521,9 @@ impl AppConfig {
         self.engine.sanitize();
         self.tunables.window_turns = self.tunables.window_turns.max(1);
         self.tunables.result_count_cap = self.tunables.result_count_cap.max(1);
-        // Drop duplicate MCP server ids so the keychain-account suffix
-        // (`mcp-<id>-<env_key>`, issue #301) stays unambiguous. A hand-edited
-        // file with dupes keeps the first occurrence per id; the gateway
-        // surfaces a connection fault for any malformed entry at spawn time
-        // rather than the config layer guessing validity.
-        self.mcp_servers.normalize();
         // Same invariant class for the CLI registry: unique names, first
-        // occurrence wins (the MCP registry's honest-degrade precedent).
+        // occurrence wins (the MCP registry's honest-degrade precedent; the
+        // MCP registry itself now lives in `<app_data>/mcp.json`, ADR-0166).
         self.cli_tools.normalize();
         // Trim whitespace on the sessions_dir override; an all-whitespace
         // value collapses to None so the runtime falls back to the default
@@ -1177,93 +1165,6 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str(json).expect("partial shell deserialize");
         assert_eq!(cfg.shell, ShellPrefs::default());
     }
-
-    // --- mcp_servers (issue #301) -----------------------------------------
-
-    #[test]
-    fn mcp_servers_defaults_empty() {
-        // A fresh config ships with no preconfigured external servers -- the
-        // user adds them from settings. An empty registry is the honest-degrade
-        // target + the first-launch shape.
-        let cfg = AppConfig::defaults();
-        assert!(cfg.mcp_servers.servers.is_empty());
-    }
-
-    #[test]
-    fn mcp_servers_round_trips_a_configured_server() {
-        // A config with one stdio server (the common shape) survives a serde
-        // round trip identically -- the artifact is a faithful record.
-        let mut cfg = AppConfig::defaults();
-        let mut env = std::collections::BTreeMap::new();
-        env.insert("LOG_LEVEL".into(), "info".into());
-        cfg.mcp_servers
-            .servers
-            .push(crate::mcp::config::McpServerConfig {
-                id: crate::mcp::config::McpServerId("github-mcp".into()),
-                display_name: "GitHub".into(),
-                transport: crate::mcp::config::McpTransport::stdio(
-                    "/usr/local/bin/github-mcp",
-                    vec!["--stdio".into()],
-                ),
-                env,
-                keychain_env_keys: Vec::new(),
-                keychain_header_keys: Vec::new(),
-                timeout_ms: None,
-                enabled: true,
-            });
-        let json = serde_json::to_string(&cfg).expect("serialize");
-        let back: AppConfig = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, cfg);
-        assert_eq!(back.mcp_servers.servers.len(), 1);
-    }
-
-    #[test]
-    fn mcp_servers_absent_fills_empty_for_forward_compat() {
-        // A pre-#301 app-config file has NO `mcp_servers` key. serde(default)
-        // on the field + McpServerRegistry::default must fill an empty registry
-        // rather than rejecting the whole document (the user's prior theme /
-        // locale / provider survive an app upgrade). Mirrors the shell-pref
-        // forward-compat pattern.
-        let json = r#"{"format_version":2,"theme":"dark"}"#;
-        let cfg: AppConfig = serde_json::from_str(json).expect("partial deserialize");
-        assert_eq!(cfg.theme, Theme::Dark);
-        assert!(
-            cfg.mcp_servers.servers.is_empty(),
-            "absent mcp_servers -> empty"
-        );
-    }
-
-    #[test]
-    fn normalize_dedupes_mcp_servers_by_id() {
-        // A hand-edited config with duplicate server ids is repaired on write:
-        // normalize drops the second occurrence, so the keychain-account suffix
-        // (`mcp-<id>-<env_key>`) stays unambiguous.
-        use crate::mcp::config::{McpServerConfig, McpServerId, McpTransport};
-        let mut cfg = AppConfig::defaults();
-        let make = |id: &str, name: &str| McpServerConfig {
-            id: McpServerId(id.into()),
-            display_name: name.into(),
-            transport: McpTransport::stdio("/bin/srv", Vec::new()),
-            env: std::collections::BTreeMap::new(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms: None,
-            enabled: true,
-        };
-        cfg.mcp_servers.servers = vec![
-            make("dup", "First"),
-            make("dup", "Second"),
-            make("uniq", "Unique"),
-        ];
-        cfg.normalize();
-        assert_eq!(cfg.mcp_servers.servers.len(), 2, "duplicate id dropped");
-        assert_eq!(
-            cfg.mcp_servers.servers[0].display_name, "First",
-            "first kept"
-        );
-        assert_eq!(cfg.mcp_servers.servers[1].id, McpServerId("uniq".into()));
-    }
-
     // --- sessions_dir (issue #452) -----------------------------------------
 
     #[test]
@@ -1303,7 +1204,7 @@ mod tests {
     fn sessions_dir_absent_fills_none_for_forward_compat() {
         // A pre-#452 config file has no `sessions_dir` key. serde(default)
         // fills None rather than rejecting the document (same forward-compat
-        // pattern as mcp_servers / shell).
+        // pattern as shell / cli_tools).
         let json = r#"{"format_version":2,"theme":"dark"}"#;
         let cfg: AppConfig = serde_json::from_str(json).expect("partial deserialize");
         assert_eq!(cfg.theme, Theme::Dark);
@@ -1333,7 +1234,7 @@ mod tests {
     fn default_runtime_absent_fills_built_in_for_forward_compat() {
         // A pre-#569 config file has no `default_runtime` key. serde(default)
         // fills BuiltIn rather than rejecting the document (same forward-compat
-        // pattern as sessions_dir / mcp_servers).
+        // pattern as sessions_dir / shell).
         let json = r#"{"format_version":2,"theme":"dark"}"#;
         let cfg: AppConfig = serde_json::from_str(json).expect("partial deserialize");
         assert_eq!(cfg.default_runtime, DefaultRuntime::BuiltIn);
@@ -1345,12 +1246,12 @@ mod tests {
         // is not currently detected (ADR-0098 Decision 3: no write-time
         // validation; degradation is per-startup resolution, never a rewrite).
         let mut cfg = AppConfig::defaults();
-        cfg.default_runtime = DefaultRuntime::External("gemini-cli".into());
+        cfg.default_runtime = DefaultRuntime::External("antigravity-cli".into());
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: AppConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(
             back.default_runtime,
-            DefaultRuntime::External("gemini-cli".into())
+            DefaultRuntime::External("antigravity-cli".into())
         );
     }
 
@@ -1381,7 +1282,7 @@ mod tests {
         // re-enables automatically once the environment returns.
         let mut cfg = AppConfig::defaults();
         cfg.last_model_postures.insert(
-            "gemini-cli".into(),
+            "antigravity-cli".into(),
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -1408,7 +1309,7 @@ mod tests {
         // preference (issue #581 AC5).
         let mut cfg = AppConfig::defaults();
         cfg.last_model_postures.insert(
-            "  gemini-cli  ".into(),
+            "  antigravity-cli  ".into(),
             ModelPosture {
                 model: Some("  gemini-2.5-pro  ".into()),
                 thought_level: Some("   ".into()),
@@ -1438,7 +1339,7 @@ mod tests {
         cfg.normalize();
         let expected: BTreeMap<String, ModelPosture> = [
             (
-                "gemini-cli",
+                "antigravity-cli",
                 ModelPosture {
                     model: Some("gemini-2.5-pro".into()),
                     thought_level: None,

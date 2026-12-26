@@ -1,19 +1,17 @@
 //! Platform process-tree termination (ADR-0108 Decision 5).
 //!
-//! Shared by the two child-spawning faces — the CLI tool executor and the MCP
-//! stdio transport (#1456) — so a wrapper process (`npx`, `uvx`, a shell) and
-//! the grandchildren it spawns die with the kill, instead of the bare
-//! direct-child kill orphaning them. Windows: assign the child to a job
+//! Used by the CLI tool executor so a wrapper process (`npx`, `uvx`, a
+//! shell) and the grandchildren it spawns die with the kill, instead of the
+//! bare direct-child kill orphaning them. (The MCP stdio transport shared
+//! this face until #1867 moved it onto rmcp's own process-tree cleanup.) Windows: assign the child to a job
 //! object with kill-on-close, so closing the job handle (or terminating it)
 //! kills the whole tree. Unix: put the child in its own process group at
 //! spawn, then `killpg` on cancel.
 
 use std::process::Command;
 
-/// The spawn-side facts the [`guard`] needs, implemented for both child
-/// types (`std::process::Child` and `tokio::process::Child`). The tokio child
-/// answers `None` once it has been polled to completion — a `guard` built at
-/// spawn time always sees the live answer.
+/// The spawn-side facts the [`guard`] needs, implemented for
+/// `std::process::Child`.
 pub(crate) trait TreeChild {
     /// The OS process id (the Unix process-group leader's pgid, via
     /// [`prepare_command`]).
@@ -38,21 +36,8 @@ impl TreeChild for std::process::Child {
     }
 }
 
-impl TreeChild for tokio::process::Child {
-    #[cfg(unix)]
-    fn tree_id(&self) -> Option<u32> {
-        self.id()
-    }
-
-    #[cfg(windows)]
-    fn tree_handle(&self) -> Option<std::os::windows::io::RawHandle> {
-        self.raw_handle()
-    }
-}
-
 /// Pre-spawn platform hook: Unix starts the child as its own process group
-/// leader (pgid = child pid); Windows defers to [`TreeGuard`]. Tokio callers
-/// reach the same hook through `Command::as_std_mut()`.
+/// leader (pgid = child pid); Windows defers to [`TreeGuard`].
 pub(crate) fn prepare_command(_command: &mut Command) {
     #[cfg(unix)]
     {
@@ -102,8 +87,8 @@ pub(crate) struct TreeGuard {
 // SAFETY: the job HANDLE is a kernel-object reference, not a memory
 // pointer -- moving it between threads is safe (TerminateJobObject /
 // CloseHandle are thread-safe), and Drop closes it exactly once on
-// whichever thread drops the guard. The MCP transport's kill handle
-// publishes the guard to deadline/cancel threads, so it must be Send.
+// whichever thread drops the guard. Kill paths publish the guard across
+// threads (the executor's cancel face), so it must be Send.
 unsafe impl Send for TreeGuard {}
 
 impl TreeGuard {

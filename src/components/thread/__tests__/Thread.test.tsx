@@ -78,6 +78,12 @@ function renderThread(ui: ReactElement) {
   );
 }
 
+// The SQL summaries render as highlighted token spans (ADR-0165), so
+// getByText / queryByText miss them once the spans mount; the summary rows
+// assert on text content instead (plain rows ride the same list).
+const summaryTexts = (container: HTMLElement): string[] =>
+  Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
+
 // The rerender tree factory: every settle/swap rerender in this suite
 // rebuilds the full provider stack (RTL's rerender replaces the tree, so
 // the providers must ride every call), and the sites differ only in
@@ -1080,11 +1086,11 @@ describe("Thread", () => {
       expect(head).toHaveAttribute("aria-expanded", "false");
       expect(container.querySelector(".trace-toggle")).toBeNull();
       expect(screen.queryByText("no such table")).not.toBeInTheDocument();
-      expect(screen.queryByText("SELECT count(*) FROM people")).not.toBeInTheDocument();
+      expect(summaryTexts(container)).not.toContain("SELECT count(*) FROM people");
     });
 
     it("expands to the full tool-call chain on toggle (args, badge, failure excerpt)", () => {
-      renderThread(
+      const { container } = renderThread(
         <Thread
           entries={[turnEntry(tracedRecord())]}
           selectedResult={null}
@@ -1093,13 +1099,13 @@ describe("Thread", () => {
       );
       // Issue #1282: the head opens first; the per-round folds live inside it.
       fireEvent.click(screen.getByRole("button", { name: /已取消/ }));
-      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" }));
-      const toggle = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" });
+      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" }));
+      const toggle = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" });
       expect(toggle).toHaveAttribute("aria-expanded", "true");
       // Both calls render with their summaries + operation badges.
       expect(screen.getByText("explore")).toBeInTheDocument();
       expect(screen.getByText("materialize")).toBeInTheDocument();
-      expect(screen.getByText("SELECT count(*) FROM people")).toBeInTheDocument();
+      expect(summaryTexts(container)).toContain("SELECT count(*) FROM people");
       expect(screen.getByText("读")).toBeInTheDocument(); // read badge
       expect(screen.getByText("写")).toBeInTheDocument(); // write badge
       // The failure excerpt is the retrospection anchor; success carries none.
@@ -1327,7 +1333,7 @@ describe("Thread", () => {
       // Thinking + steps folds are per round, both default collapsed.
       const thinking = screen.getByRole("button", { name: "思考 · 1.5s" });
       expect(thinking).toHaveAttribute("aria-expanded", "false");
-      const round1 = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" });
+      const round1 = screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" });
       const round2 = screen.getByRole("button", { name: "轨迹 · explore ×1" });
       expect(round1).toHaveAttribute("aria-expanded", "false");
       expect(round2).toHaveAttribute("aria-expanded", "false");
@@ -1336,18 +1342,21 @@ describe("Thread", () => {
     });
 
     it("expands each round's thinking + steps folds independently", () => {
-      renderChat(chatRecord());
+      const { container } = renderChat(chatRecord());
       // Issue #1282: the head opens first; the per-round folds live inside it.
       fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
       fireEvent.click(screen.getByRole("button", { name: "思考 · 1.5s" }));
       expect(screen.getByText("先推理一下")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1" }));
-      expect(screen.getByText("SELECT 1")).toBeInTheDocument();
-      expect(screen.getByText("SELECT 2")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1 · materialize ×1 · 失败 ×1" }));
+      // The SQL summaries render as highlighted token spans (ADR-0165), so
+      // assert on the summary elements' text content rather than one text node.
+      const summaries = () =>
+        Array.from(container.querySelectorAll(".trace-summary")).map((el) => el.textContent);
+      expect(summaries()).toEqual(["SELECT 1", "SELECT 2"]);
       // Round 2's fold stays collapsed -- its call is still hidden.
-      expect(screen.queryByText("SELECT 3")).not.toBeInTheDocument();
+      expect(summaries()).not.toContain("SELECT 3");
       fireEvent.click(screen.getByRole("button", { name: "轨迹 · explore ×1" }));
-      expect(screen.getByText("SELECT 3")).toBeInTheDocument();
+      expect(summaries()).toContain("SELECT 3");
     });
 
     it("folds an all-prose round (no calls, no thinking) behind the head, with no inner fold chrome", () => {
@@ -1666,7 +1675,7 @@ describe("Thread", () => {
       // their per-round fold lines (heads visible, bodies folded).
       expect(screen.getByText("先看一眼数据。")).toBeInTheDocument();
       expect(screen.getByText("思考 · 0.9s")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "轨迹 · explore ×1" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "轨迹 · explore ×1 · 失败 ×1" })).toHaveAttribute(
         "aria-expanded",
         "false",
       );
@@ -2062,7 +2071,7 @@ describe("Thread", () => {
         ],
         provenance: { skills: [] },
       };
-      const { rerender } = renderThread(
+      const { container, rerender } = renderThread(
         <Thread entries={[]} selectedResult={null} onSelectResult={() => {}} liveTurn={liveTurn} />,
       );
       const head = screen.getByRole("button", { name: /思考中/ });
@@ -2071,7 +2080,7 @@ describe("Thread", () => {
       rerender(threadTree({ entries: [turnEntry(record)], liveTurn: null }));
       const processHead = screen.getByRole("button", { name: /已取消/ });
       expect(processHead).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByText("SELECT 1")).not.toBeInTheDocument();
+      expect(summaryTexts(container)).not.toContain("SELECT 1");
     });
 
     it("the posture survives identity churn and never leaks across turns (issue #1606)", () => {
@@ -2464,10 +2473,10 @@ describe("Thread", () => {
             turnEntry(runtimeTurn({ kind: "built_in" })),
             turnEntry(runtimeTurn({ kind: "built_in" })),
             turnEntry(
-              runtimeTurn({ kind: "external", data: { adapter_id: "gemini-cli", display_name: null } }),
+              runtimeTurn({ kind: "external", data: { adapter_id: "antigravity-cli", display_name: null } }),
             ),
             turnEntry(
-              runtimeTurn({ kind: "external", data: { adapter_id: "gemini-cli", display_name: null } }),
+              runtimeTurn({ kind: "external", data: { adapter_id: "antigravity-cli", display_name: null } }),
             ),
           ]}
           selectedResult={null}
@@ -2476,7 +2485,7 @@ describe("Thread", () => {
       );
       // Per-turn attribution: both external turns carry the marker (an
       // unmarked stretch reads as the default runtime), never the built-in.
-      expect(screen.getAllByText("gemini-cli")).toHaveLength(2);
+      expect(screen.getAllByText("antigravity-cli")).toHaveLength(2);
       expect(screen.queryByText("内置")).not.toBeInTheDocument();
     });
 

@@ -63,6 +63,13 @@ function UnsupportedReason({ kind }: { kind: PluginUnsupportedKind }) {
           defaultMessage="Hooks are not imported or executed."
         />
       );
+    case "mcp_sse":
+      return (
+        <FormattedMessage
+          id="settings.plugins.installDialog.unsupported.mcpSse"
+          defaultMessage="Legacy SSE MCP servers are not imported."
+        />
+      );
     default: {
       const unhandled: never = kind;
       throw new Error(
@@ -497,8 +504,8 @@ export function PluginInstallDialog({
                     <div>
                       <p className="mb-1 text-sm font-medium">
                         <FormattedMessage
-                          id="settings.plugins.installDialog.mcpHeading"
-                          defaultMessage="MCP servers"
+                          id="settings.nav.mcp"
+                          defaultMessage="MCP Servers"
                         />
                         <span className="text-muted-foreground font-normal">
                           {" "}
@@ -556,7 +563,7 @@ export function PluginInstallDialog({
                     <div>
                       <p className="mb-1 text-sm font-medium">
                         <FormattedMessage
-                          id="settings.plugins.installDialog.skillsHeading"
+                          id="common.skills"
                           defaultMessage="Skills"
                         />
                         <span className="text-muted-foreground font-normal">
@@ -655,7 +662,7 @@ export function PluginInstallDialog({
         <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             <FormattedMessage
-              id="settings.plugins.installDialog.cancel"
+              id="common.cancel"
               defaultMessage="Cancel"
             />
           </Button>

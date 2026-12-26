@@ -7,17 +7,17 @@
 // The MCP transport for a configured server. Internally tagged on `type` with
 // snake_case variant names, mirroring the Rust McpTransport serde shape
 // (crate::mcp::config). stdio = the app spawns `command` with `args` and speaks
-// newline-delimited JSON-RPC over the child's stdin/stdout; sse / http carry a
-// single endpoint url plus NON-SECRET request headers (issue #901) -- secret
-// header values ride in the keychain via keychain_header_keys, never here.
-// Rust always serializes `headers` (serde default, no skip), so the field is
-// NOT optional.
+// newline-delimited JSON-RPC over the child's stdin/stdout; http (Streamable
+// HTTP) carries a single endpoint url plus NON-SECRET request headers (issue
+// #901) -- secret header values ride in the keychain via
+// keychain_header_keys, never here. Legacy SSE is retired (ADR-0166). Rust
+// always serializes `headers` (serde default, no skip), so the field is NOT
+// optional.
 export type McpTransport =
   // `cwd` is the optional working directory Agent Plugins packages declare;
   // a plugin install expands ${PLUGIN_ROOT} / ${PLUGIN_DATA} to absolute
   // paths before persisting. Rust omits the field when absent.
   | { type: "stdio"; command: string; args: string[]; cwd?: string | null }
-  | { type: "sse"; url: string; headers: Record<string, string> }
   | { type: "http"; url: string; headers: Record<string, string> };
 
 // One user-configured MCP server (ADR-0076, issue #301). The connection
@@ -46,7 +46,7 @@ export interface McpServerConfig {
   // serde(default) -- empty serializes as [] (the project convention), so
   // this field is `string[]`, NOT optional.
   keychain_env_keys: string[];
-  // The header names (on an sse/http transport) whose VALUES live in the OS
+  // The header names (on an http transport) whose VALUES live in the OS
   // keychain under `mcp-<id>-header-<name>` (issue #901) -- the header-face
   // counterpart of `keychain_env_keys`. The client merges each resolved value
   // into the transport's request headers at connect time; the values NEVER
@@ -80,13 +80,6 @@ export interface McpServerConfig {
 // placeholder value impossible: consumers of a Draft cannot read `enabled`.
 export type McpServerDraft = Omit<McpServerConfig, "enabled">;
 
-// The user-configured MCP server registry carried by AppConfig.mcp_servers
-// (issue #301). Mirrors the Rust McpServerRegistry: insertion-ordered server
-// list, unique-id invariant enforced server-side on every write.
-export interface McpServerRegistry {
-  servers: McpServerConfig[];
-}
-
 // One tool entry a connected server advertised, projected to just the fields
 // the UI needs (issue #387). Mirrors the Rust McpToolInfo -- the server-native
 // name (no namespace prefix) + human-readable description.
@@ -109,7 +102,27 @@ export interface McpProbeResult {
   // carries non-fatal post-save warnings -- e.g. a keychain clear failure
   // after a successful upsert -- where connected stays true (issue #904).
   error: string | null;
+  // Typed OAuth authorization state (issue #1868). Omitted when the server
+  // does not take part in OAuth (stdio / static Authorization header / a
+  // public remote server with no stored record).
+  auth_status?: McpAuthStatus | null;
 }
+
+// Typed OAuth authorization state (issue #1868). Mirrors the Rust
+// crate::mcp::oauth::McpAuthStatus (adjacently tagged `kind` / `data`).
+export type McpAuthStatus =
+  | {
+    kind:
+      | "not_required"
+      | "authorized"
+      | "unauthorized"
+      | "expired"
+      | "rejected";
+  }
+  | {
+    kind: "insufficient_scope";
+    data: { required_scope: string | null };
+  };
 
 // The external source to import MCP servers from (issue #390). Mirrors the
 // Rust ImportSource enum (serde rename = snake_case string over IPC).

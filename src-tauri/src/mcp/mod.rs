@@ -11,33 +11,35 @@
 //!   issue #301 AC#1) + the upsert/remove CRUD helpers (slice B).
 //! - [`secrets`]: the OS keychain secret store for a server's secret env values
 //!   (slice B, issue #301).
-//! - [`client`]: the stdio JSON-RPC client the gateway drives per turn (slice
-//!   C1, issue #301).
+//! - [`client`]: the rmcp client (stdio + Streamable HTTP) the gateway drives
+//!   per turn (slice C1, issue #301; rmcp core since #1867).
 //! - [`framing`]: newline-delimited JSON-RPC read/write (MCP stdio framing),
-//!   shared by the stdio client and the gateway server.
+//!   consumed by the gateway server's serve loop.
 //! - [`aggregator`]: the merged tool-surface view + `tools/call` router over
 //!   connected external servers (slice C-gw, issue #301).
 //! - [`meta_tools`]: the fixed discovery trio (`mcp_list_servers` /
 //!   `mcp_search_tools` / `mcp_invoke`) that replaces the flattened
 //!   per-tool advertisement (ADR-0105, issue #657).
 
-/// The MCP protocol version the gateway speaks on both ends (ADR-0076). The
-/// client ([`client`]) advertises it at `initialize`; the server-side initialize
-/// response ([`crate::session::gateway`]) echoes it. Pinned in one place so the
-/// gateway's two ends never diverge; the server may negotiate via its
-/// initialize result, which the gateway logs but does not otherwise act on in
-/// slice C1. The `mcp-fake-server` test fixture mirrors this literal (see
-/// `tests/fixtures/mcp_fake_server.rs`) -- it is a separate `[[bin]]` with no
-/// lib import, so it cannot reference this constant and must be bumped in
-/// lock-step when this value changes.
+/// The MCP protocol version the app's own gateway server advertises to its
+/// external clients (ADR-0076). The outbound client ([`client`]) negotiates
+/// through rmcp instead (Auto: 2026-07-28 preferred, 2025-11-25 legacy
+/// fallback, ADR-0166). Pinned in one place so the gateway server's initialize
+/// response and its tests never diverge. The `mcp-fake-server` fixture mirrors
+/// the legacy version (see `tests/fixtures/mcp_fake_server.rs`) -- it is a
+/// separate `[[bin]]` with no lib import.
 pub(crate) const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub mod aggregator;
 pub mod client;
 pub mod config;
+pub mod connect;
 pub(crate) mod framing;
 pub mod import;
+pub mod lifecycle;
 pub mod meta_tools;
+pub mod oauth;
 pub mod secrets;
+pub mod store;
 
 pub use client::McpClient;

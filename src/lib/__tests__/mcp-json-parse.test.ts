@@ -140,14 +140,14 @@ describe("normalizeJsonToConfig", () => {
     const json = {
       id: "srv-1",
       display_name: "legacy",
-      transport: { type: "sse", url: "https://example.com/sse" },
+      transport: { type: "http", url: "https://example.com/mcp" },
       env: {},
       keychain_env_keys: [],
     };
     const config = normalizeJsonToConfig(json, "");
     expect(config.transport).toEqual({
-      type: "sse",
-      url: "https://example.com/sse",
+      type: "http",
+      url: "https://example.com/mcp",
       headers: {},
     });
     expect(config.keychain_header_keys).toEqual([]);
@@ -186,23 +186,20 @@ describe("normalizeJsonToConfig", () => {
     expect(() => normalizeJsonToConfig(json, "")).toThrow();
   });
 
-  it("detects SSE transport from type field", () => {
+  it("rejects a legacy sse type instead of silently converting it", () => {
     const json = {
-      "sse-server": {
+      "legacy-server": {
         url: "https://example.com/sse",
         type: "sse",
       },
     };
 
-    const config = normalizeJsonToConfig(json, "");
-    expect(config.transport).toEqual({
-      type: "sse",
-      url: "https://example.com/sse",
-      headers: {},
-    });
+    expect(() => normalizeJsonToConfig(json, "")).toThrow(
+      /retired SSE transport/,
+    );
   });
 
-  it("routes web-format headers onto transport.headers for http/sse servers (issue #901)", () => {
+  it("routes web-format headers onto transport.headers for http servers (issue #901)", () => {
     const json = {
       "api-server": {
         type: "http",
@@ -229,9 +226,9 @@ describe("normalizeJsonToConfig", () => {
     expect(config.keychain_env_keys).toEqual([]);
   });
 
-  it("falls back to env for http/sse when headers absent (non-standard shape)", () => {
+  it("falls back to env for http when headers absent (non-standard shape)", () => {
     // Some non-standard web formats put the header map under "env" on an
-    // http/sse row: the fallback still routes it to the HEADER face.
+    // http row: the fallback still routes it to the HEADER face.
     const json = {
       "api-server": {
         type: "http",

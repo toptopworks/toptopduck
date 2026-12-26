@@ -5,7 +5,13 @@
 // events, and persisted session sidebar metadata.
 
 import type { OperationKind } from "./approval";
-import type { ThinkingTrace, TraceEntry } from "./thread";
+import type {
+  OccupancySnapshot,
+  ThinkingTrace,
+  TokenUsage,
+  TraceEntry,
+  TurnStats,
+} from "./thread";
 
 // --- Session-scoped command errors ---------------------------------------
 
@@ -180,7 +186,9 @@ export type StoreCommandError =
   | { kind: "ConfigWriteFailure"; data: string }
   | { kind: "NoActiveProfile" }
   | { kind: "UnknownAdapter"; data: string }
-  | { kind: "InvalidCliTool"; data: string };
+  | { kind: "InvalidCliTool"; data: string }
+  | { kind: "McpRegistryUnreadable"; data: string }
+  | { kind: "McpOAuthFailed"; data: string };
 
 // A non-blocking source status notice from the resume watermark hit path
 // (ADR-0136): the hit opens even when a source file was moved/deleted/changed
@@ -284,7 +292,21 @@ export type TurnPhase =
   // live buffer (same-name parallels included). Only the non-delta
   // variants ever ride here; TextDelta and ThinkingDelta are filtered at
   // the Rust sink.
-  | { DelegationSubEvent: { delegation_id: string; phase: TurnPhase } };
+  | { DelegationSubEvent: { delegation_id: string; phase: TurnPhase } }
+  // ADR-0164 Decision 7 (issue #1836): the in-flight turn's boundary
+  // snapshot -- the current turn's complete accumulated stats plus the
+  // latest optional usage / occupancy. Fired ONLY at round-trip settlement
+  // and each tool result settling (never per delta); the frontend overlays
+  // this whole value and the turn-end refetch converges to the record.
+  | { StatsSnapshot: StatsSnapshotPayload };
+
+// The `StatsSnapshot` phase payload (ADR-0164 Decision 7). Mirrors the Rust
+// TurnPhase::StatsSnapshot variant; absent optionals omit the key.
+export interface StatsSnapshotPayload {
+  stats: TurnStats;
+  usage?: TokenUsage;
+  occupancy?: OccupancySnapshot;
+}
 
 // A `turn-progress` side-channel event addressed by sessionId (ADR-0059,
 // issue #76). Mirrors the Rust `TurnProgress`. The phase never enters the

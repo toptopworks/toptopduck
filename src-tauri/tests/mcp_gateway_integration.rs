@@ -13,10 +13,11 @@ mod common;
 
 use std::collections::BTreeMap;
 
+use common::drive;
 use serde_json::{json, Value};
 
 use toptopduck_lib::mcp::aggregator::{McpAggregator, RouteError};
-use toptopduck_lib::mcp::client::SecretEnv;
+use toptopduck_lib::mcp::client::{connect_transport, ConnectRequest};
 use toptopduck_lib::mcp::config::{McpServerConfig, McpServerId, McpTransport};
 use toptopduck_lib::mcp::McpClient;
 
@@ -36,6 +37,28 @@ fn fake_config(id: &str, display: &str) -> McpServerConfig {
         id: McpServerId(id.into()),
         display_name: display.into(),
         transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
+        env: BTreeMap::new(),
+        keychain_env_keys: Vec::new(),
+        keychain_header_keys: Vec::new(),
+        timeout_ms: None,
+        enabled: true,
+    }
+}
+
+/// Build a Streamable HTTP `McpServerConfig` pointing at a test server.
+fn http_config(
+    id: &str,
+    display: &str,
+    url: &str,
+    headers: BTreeMap<String, String>,
+) -> McpServerConfig {
+    McpServerConfig {
+        id: McpServerId(id.into()),
+        display_name: display.into(),
+        transport: McpTransport::Http {
+            url: url.into(),
+            headers,
+        },
         env: BTreeMap::new(),
         keychain_env_keys: Vec::new(),
         keychain_header_keys: Vec::new(),
@@ -307,6 +330,65 @@ fn connect_all_page_cap_marks_the_server_failed_with_reason() {
     );
 }
 
+/// Issue #900: the tool cap trips when a server keeps paging with unique
+/// tools; the manifest names the dimension and no partial catalog mounts.
+#[test]
+fn connect_all_tool_cap_marks_the_server_failed_with_reason() {
+    let mut flood = fake_config("srv-flood", "FloodMCP");
+    flood
+        .env
+        .insert("FAKE_FLOOD_TOOLS".to_string(), "1".to_string());
+    let mut agg = McpAggregator::empty();
+    let results = agg.connect_all(&[flood], &common::keychain());
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].connected);
+    let error = results[0].error.as_deref().expect("the failure reason");
+    assert!(
+        error.contains("FloodMCP") && error.contains("tool cap"),
+        "the reason names the server and the tripped dimension: {error}"
+    );
+    assert!(agg.search_catalog("")["tools"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+/// Issue #900: a repeated tool name on one page is folded once, first sight
+/// winning.
+#[test]
+fn list_tools_dedups_repeated_tool_names_keeping_first_sight() {
+    let mut config = fake_config("srv-dup", "DupMCP");
+    config
+        .env
+        .insert("FAKE_DUP_TOOLS".to_string(), "1".to_string());
+    let mut client =
+        drive(connect_transport(&config, &ConnectRequest::default())).expect("connect dup server");
+    let tools = drive(client.list_tools("DupMCP")).expect("tools/list");
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, vec!["echo", "add"]);
+    assert_eq!(tools[0]["description"], "first echo");
+}
+
+/// A non-string `nextCursor` is a protocol violation and fails the
+/// traversal rather than silently truncating the catalog.
+#[test]
+fn list_tools_fails_on_a_non_string_cursor() {
+    let mut config = fake_config("srv-bad-cursor", "BadCursorMCP");
+    config
+        .env
+        .insert("FAKE_BAD_CURSOR".to_string(), "1".to_string());
+    let mut client = drive(connect_transport(&config, &ConnectRequest::default()))
+        .expect("connect bad-cursor server");
+    let err = drive(client.list_tools("BadCursorMCP"))
+        .expect_err("a non-string cursor must fail the traversal");
+    use toptopduck_lib::mcp::client::ClientError;
+    assert!(
+        matches!(err, ClientError::Transport(ref e) if !e.is_empty()),
+        "a non-string cursor fails the rmcp response decode and surfaces as a \
+         transport fault with attribution, got {err:?}"
+    );
+}
+
 #[test]
 fn connect_all_assigns_unique_slug_suffix_on_display_name_collision() {
     // Two servers sharing display name "FakeMCP": the first keeps the bare slug
@@ -432,28 +514,25 @@ fn route_to_unknown_slug_surfaces_unknown_server_error() {
 #[test]
 fn connect_one_injects_secrets_into_the_child_env() {
     // The gateway resolves `keychain_env_keys` at spawn (ADR-0029) and injects
-    // each value into the child env via `StdioClient::connect_with_kill`.
-    // `connect_one` takes the already-resolved `SecretEnv` pairs (the
-    // keychain READ is exercised by the slice B unit tests); this test
-    // verifies the INJECTION -- a declared secret reaches the spawned child,
-    // an undeclared key stays unset. Uses `connect_one` (not `connect_all`)
-    // to bypass the keychain (a real OS store, not an in-memory mock) and
-    // inject the pair directly. The key name is distinctive to avoid
+    // each value into the child env via the stdio connect path (issue #1880:
+    // `connect_one` resolves from the keychain itself). This test verifies the
+    // INJECTION -- a declared secret reaches the spawned child, an undeclared
+    // key stays unset. Uses the process-local persistent keychain so the write
+    // reads back through the next Entry. The key name is distinctive to avoid
     // collision with a real env var on the host running the tests.
     let secret_value = "test-secret-xyz";
-    let secrets: Vec<SecretEnv> = vec![("TOPTOPDUCK_TEST_MCP_SECRET".into(), secret_value.into())];
-    let config = McpServerConfig {
-        id: McpServerId("secret-srv".into()),
-        display_name: "SecretMCP".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env: BTreeMap::new(),
-        keychain_env_keys: vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()],
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut config = fake_config("secret-srv", "SecretMCP");
+    config.keychain_env_keys = vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()];
+    let keychain = common::persistent_keychain();
+    toptopduck_lib::mcp::secrets::set_mcp_secret(
+        &keychain,
+        &config.id,
+        "TOPTOPDUCK_TEST_MCP_SECRET",
+        secret_value,
+    )
+    .expect("store test secret");
     let mut agg = McpAggregator::empty();
-    agg.connect_one(&config, &secrets, &[]);
+    agg.connect_one(&config, &keychain);
 
     // The declared secret reaches the child env (the fake server's echo_env
     // tool reflects std::env::var).
@@ -497,7 +576,7 @@ fn connect_one_injects_secrets_into_the_child_env() {
 fn connect_all_returns_per_server_connect_results_with_failure_reasons() {
     // The per-server ConnectResult (issue #301 slice D) pins the shape for
     // the three reachable return paths in connect_one -- success, stdio spawn
-    // failure, and HTTP transport failure (issue #389: SSE/HTTP now attempt
+    // failure, and HTTP transport failure (remote transports attempt
     // to connect instead of being rejected upfront as "unsupported
     // transport").
     // (The fourth path, tools/list failure, needs a fixture that corrupts
@@ -506,19 +585,12 @@ fn connect_all_returns_per_server_connect_results_with_failure_reasons() {
     let keychain = common::keychain();
     let mut agg = McpAggregator::empty();
     let bad_spawn = broken_config("bad-spawn", "BadSpawn");
-    let http_fail = McpServerConfig {
-        id: McpServerId("http-fail".into()),
-        display_name: "HttpFail".into(),
-        transport: McpTransport::Http {
-            url: "http://127.0.0.1:1".into(),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let http_fail = http_config(
+        "http-fail",
+        "HttpFail",
+        "http://127.0.0.1:1",
+        BTreeMap::new(),
+    );
     let good = fake_config("good", "Good");
 
     // connect_all preserves the configured order in its returned Vec.
@@ -556,10 +628,54 @@ fn connect_all_returns_per_server_connect_results_with_failure_reasons() {
 }
 
 // ---------------------------------------------------------------------------
-// SSE + HTTP transport integration tests (issue #389)
+// Protocol negotiation (ADR-0166, issue #1867)
 // ---------------------------------------------------------------------------
 
-use std::collections::VecDeque;
+/// A legacy stdio server rejects `server/discover` with a JSON-RPC error, so
+/// rmcp's Auto lifecycle falls back to the 2025-11-25 initialize handshake.
+#[test]
+fn stdio_legacy_server_negotiates_via_initialize_fallback() {
+    let mut client = drive(connect_transport(
+        &fake_config("legacy", "Legacy"),
+        &ConnectRequest::default(),
+    ))
+    .expect("legacy stdio connect");
+    assert_eq!(
+        client.negotiated_protocol_version().as_deref(),
+        Some("2024-11-05"),
+        "server's initialize result version is adopted"
+    );
+    let tools = drive(client.list_tools("Legacy")).expect("tools/list");
+    assert_eq!(tools.len(), 3);
+}
+
+/// A modern stdio server answers `server/discover` with 2026-07-28 and the
+/// session stays on it; tool results keep the content / isError /
+/// structuredContent envelope.
+#[test]
+fn stdio_modern_server_negotiates_2026_07_28_via_discover() {
+    let mut config = fake_config("modern", "Modern");
+    config
+        .env
+        .insert("FAKE_MODERN".to_string(), "1".to_string());
+    let mut client = drive(connect_transport(&config, &ConnectRequest::default()))
+        .expect("modern stdio connect");
+    assert_eq!(
+        client.negotiated_protocol_version().as_deref(),
+        Some("2026-07-28")
+    );
+    let tools = drive(client.list_tools("Modern")).expect("tools/list");
+    assert_eq!(tools.len(), 3);
+    let result = drive(client.call("add", &json!({"a": 20, "b": 22}))).expect("tools/call");
+    assert_eq!(result["content"][0]["text"], "42");
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["sum"], 42);
+}
+
+// ---------------------------------------------------------------------------
+// Streamable HTTP transport integration tests (ADR-0166; SSE retired)
+// ---------------------------------------------------------------------------
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -567,20 +683,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-/// Per-server shared state: carries the SSE response queue (for legacy SSE
-/// mode) and the shutdown flag. Each connection handler gets a clone of the
-/// `Arc` so the GET stream thread and POST handler thread can coordinate.
+/// Per-server shared state: carries the shutdown flag and every request's
+/// captured headers (name lowercased, value verbatim), appended per
+/// connection in arrival order (issue #901): the header-injection pins read
+/// this back to assert what the transport actually put on the wire.
 struct ServerState {
-    sse_queue: Mutex<VecDeque<String>>,
     shutdown: AtomicBool,
-    /// Set by the SseMalformed POST handler when a `tools/call` has been
-    /// acknowledged; the GET loop then injects one malformed `message` event
-    /// (issue #647 on the async face, #1455) and clears the flag.
-    malformed_due: AtomicBool,
-    /// Every request's captured headers (name lowercased, value verbatim),
-    /// appended per connection in arrival order (issue #901): the
-    /// header-injection pins read this back to assert what the transports
-    /// actually put on the wire.
     captured_headers: Mutex<Vec<(String, String)>>,
 }
 
@@ -590,72 +698,14 @@ enum ServerMode {
     /// Streamable HTTP: each POST gets a JSON response.
     Http,
     /// Streamable HTTP with SSE response: each POST gets a
-    /// `text/event-stream` response carrying the JSON-RPC envelope (exercises
-    /// `HttpClient`'s SSE branch, issue #389).
+    /// `text/event-stream` response carrying the JSON-RPC envelope.
     HttpSse,
-    /// Streamable HTTP whose SSE `message` event carries non-JSON data —
-    /// exercises `HttpClient`'s malformed-SSE-data framing error (the
-    /// streamable-HTTP half of the shared `malformed_sse_event` attribution).
-    HttpSseMalformed,
-    /// Legacy SSE: GET opens SSE stream; POST sends messages.
-    Sse,
-    /// Legacy SSE that accepts the POST but never forwards the response
-    /// onto the GET stream (issue #889): the request parks on the stream read of a
-    /// live-but-silent connection -- the deadline fixture for the SSE half.
-    SseSilent,
-    /// Legacy SSE whose silence starts at the handshake (issue #897): the
-    /// endpoint event rides the GET stream, every POST is acknowledged,
-    /// but no response event is EVER forwarded -- the initialize request
-    /// parks mid-connect, the connect-phase half that `SseSilent` (which
-    /// silences only `tools/call`) never modeled.
-    SseHandshakeSilent,
-    /// Legacy SSE that sends `event: message` (not `event: endpoint`) as the
-    /// first event — exercises `SseClient`'s first-event rejection guard (H1,
-    /// issue #389).
-    SseBadFirstEvent,
     /// Streamable HTTP answering every POST with `301` + a Location header —
     /// exercises the no-redirect guardrail: the error must name the refused
     /// redirect, not follow it (issue #901).
     HttpRedirect,
-    /// Legacy SSE answering the GET stream with `301` + a Location header —
-    /// the SSE half of the no-redirect guardrail (issue #901).
-    SseRedirectGet,
-    /// Legacy SSE answering ONE JSON-RPC method's POST with `301` + a
-    /// Location header (issue #904): the GET stream and every other POST
-    /// behave stock, so the handshake advances exactly far enough to reach
-    /// the parameterized method — pinning `check_no_redirect` on both POST
-    /// paths in isolation (`initialize` rides `SseClient::request`, the
-    /// `notifications/initialized` ack rides `post_notification`).
-    SseRedirectPost(&'static str),
-    /// Legacy SSE whose endpoint event advertises an absolute CROSS-ORIGIN
-    /// POST url — exercises the same-origin guardrail: refused when headers
-    /// are configured, plain connection failure (no guard) when not
-    /// (issue #901).
-    SseCrossOriginEndpoint,
-    /// Legacy SSE that answers the GET with SSE headers and then never
-    /// sends the `endpoint` event — the connect-phase silent window. The
-    /// ack window (#1455: the retired tick's honest core) must fail the
-    /// connect on its own, and a kill landing inside the window must break
-    /// it immediately (the endpoint read is raced against the stop wake).
-    SseEndpointSilent,
-    /// Streamable HTTP answering every POST with `404` — pins the
-    /// transport-level non-2xx refusal: the retired ureq face surfaced
-    /// statuses >= 400 from its error channel, and the reqwest face carries
-    /// the same classification explicitly (#1455), so an HTTP error status
-    /// reads as an HTTP fault, not as a bogus JSON-RPC envelope.
+    /// Streamable HTTP answering every POST with `404`.
     HttpErrorStatus,
-    /// Legacy SSE whose GET stream is stock but every POST is answered
-    /// `500` — pins the same non-2xx refusal on the SSE face (#1455): the
-    /// handshake's initialize POST rides `SseClient::request`, where a
-    /// dropped guard would read the 500 as an ack and park the call on the
-    /// stream read (which carries no bound of its own).
-    SseErrorStatus,
-    /// Legacy SSE whose GET stream injects one malformed `message` event
-    /// once a `tools/call` POST has been acknowledged — exercises the #647
-    /// fail-fast on the async face (#1455): the waiting request gets a
-    /// `Framing(InvalidData)` attribution, and the poisoned stream fails
-    /// later requests fast with `ServerClosed`.
-    SseMalformed,
 }
 
 /// A minimal in-process HTTP MCP server for integration testing (issue #389).
@@ -673,9 +723,7 @@ impl HttpMcpServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let state = Arc::new(ServerState {
-            sse_queue: Mutex::new(VecDeque::new()),
             shutdown: AtomicBool::new(false),
-            malformed_due: AtomicBool::new(false),
             captured_headers: Mutex::new(Vec::new()),
         });
         let state_clone = state.clone();
@@ -708,7 +756,6 @@ impl Drop for HttpMcpServer {
 /// connections. Each accepted connection runs on its own thread with a clone
 /// of the shared state.
 fn run_server(listener: TcpListener, mode: ServerMode, state: Arc<ServerState>) {
-    let base_url = format!("http://{}", listener.local_addr().expect("local_addr"));
     while !state.shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -719,8 +766,7 @@ fn run_server(listener: TcpListener, mode: ServerMode, state: Arc<ServerState>) 
                 // same trap the unit fixture hit).
                 let _ = stream.set_nonblocking(false);
                 let st = state.clone();
-                let url = base_url.clone();
-                thread::spawn(move || handle_connection(stream, mode, st, &url));
+                thread::spawn(move || handle_connection(stream, mode, st));
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(50));
@@ -732,12 +778,7 @@ fn run_server(listener: TcpListener, mode: ServerMode, state: Arc<ServerState>) 
 
 /// Handle one HTTP connection. Parses the request line + headers, reads the
 /// body, and dispatches by method + transport mode.
-fn handle_connection(
-    mut stream: TcpStream,
-    mode: ServerMode,
-    state: Arc<ServerState>,
-    base_url: &str,
-) {
+fn handle_connection(mut stream: TcpStream, mode: ServerMode, state: Arc<ServerState>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
     let request_line = match read_line(&mut reader) {
         Some(l) => l,
@@ -789,55 +830,7 @@ fn handle_connection(
         (ServerMode::HttpSse, "POST") => {
             handle_jsonrpc_sse_post(&mut stream, &body, "http-sse-fake")
         }
-        (ServerMode::HttpSseMalformed, "POST") => handle_jsonrpc_sse_malformed_post(&mut stream),
-        (ServerMode::Sse, "GET") => handle_sse_stream(&mut stream, &state, base_url),
-        (ServerMode::Sse, "POST") => handle_sse_post(&mut stream, &body, &state),
-        (ServerMode::SseSilent, "GET") => handle_sse_stream(&mut stream, &state, base_url),
-        (ServerMode::SseSilent, "POST") => handle_sse_post_silent(&mut stream, &body, &state),
-        (ServerMode::SseHandshakeSilent, "GET") => handle_sse_stream(&mut stream, &state, base_url),
-        (ServerMode::SseHandshakeSilent, "POST") => {
-            handle_sse_post_handshake_silent(&mut stream, &body)
-        }
-        (ServerMode::SseBadFirstEvent, "GET") => {
-            handle_sse_stream_bad_first_event(&mut stream, base_url);
-        }
         (ServerMode::HttpRedirect, "POST") => handle_redirect(&mut stream, "/moved"),
-        (ServerMode::SseRedirectGet, "GET") => handle_redirect(&mut stream, "/elsewhere"),
-        (ServerMode::SseRedirectPost(_), "GET") => handle_sse_stream(&mut stream, &state, base_url),
-        (ServerMode::SseRedirectPost(method), "POST") => {
-            handle_sse_post_redirect(&mut stream, &body, &state, method)
-        }
-        (ServerMode::SseCrossOriginEndpoint, "GET") => {
-            // A cross-origin absolute endpoint: port 9 (discard) is not this
-            // listener's port, so the origin differs by construction.
-            handle_sse_stream_with_endpoint(&mut stream, "http://127.0.0.1:9/message");
-        }
-        (ServerMode::SseEndpointSilent, "GET") => {
-            use std::io::Read as _;
-            let header = "HTTP/1.1 200 OK
-Content-Type: text/event-stream
-
-";
-            let _ = stream.write_all(header.as_bytes());
-            // Hold the stream open in silence: closing it would surface EOF
-            // (a different error), not the ack window the pin drives.
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut sink = [0u8; 64];
-            loop {
-                match stream.read(&mut sink) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
-                }
-            }
-        }
-        (ServerMode::SseMalformed, "GET") => {
-            handle_sse_stream_malformed(&mut stream, &state, base_url)
-        }
-        (ServerMode::SseMalformed, "POST") => handle_sse_post_malformed(&mut stream, &body, &state),
-        (ServerMode::SseErrorStatus, "GET") => handle_sse_stream(&mut stream, &state, base_url),
-        (ServerMode::SseErrorStatus, "POST") => {
-            write_response(&mut stream, 500, "application/json", "internal error")
-        }
         _ => {
             write_response(&mut stream, 404, "text/plain", "not found");
         }
@@ -865,8 +858,8 @@ fn handle_jsonrpc_post(stream: &mut TcpStream, body: &[u8], server_name: &str) {
 }
 
 /// POST handler for streamable HTTP with SSE response: parse JSON-RPC, wrap the
-/// response in a single SSE `message` event (exercises `HttpClient`'s
-/// `text/event-stream` branch, issue #389 I3).
+/// response in a single SSE `message` event (exercises the streamable HTTP
+/// client's `text/event-stream` branch, issue #389 I3).
 fn handle_jsonrpc_sse_post(stream: &mut TcpStream, body: &[u8], server_name: &str) {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
@@ -886,20 +879,9 @@ fn handle_jsonrpc_sse_post(stream: &mut TcpStream, body: &[u8], server_name: &st
     }
 }
 
-/// POST handler for streamable HTTP whose SSE `message` event carries
-/// non-JSON data: the client must fail the request with the framing
-/// attribution instead of skipping the event and waiting for a well-formed
-/// one. The request body is drained by the shared accept path.
-fn handle_jsonrpc_sse_malformed_post(stream: &mut TcpStream) {
-    let body = "event: message\r\ndata: not-json\r\n\r\n";
-    write_response(stream, 200, "text/event-stream", body);
-}
-
-// --- Legacy SSE handlers ---------------------------------------------------
-
 /// Answer with `301` + a Location header and hold the connection briefly
-/// (issue #901): the no-redirect guardrail pins must see the redirect status,
-/// not a followed second hop.
+/// (issue #901): the no-redirect guardrail must see the redirect status, not
+/// a followed second hop.
 fn handle_redirect(stream: &mut TcpStream, location: &str) {
     let header = format!(
         "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -907,211 +889,6 @@ fn handle_redirect(stream: &mut TcpStream, location: &str) {
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.flush();
     thread::sleep(Duration::from_millis(200));
-}
-
-/// Open an SSE stream whose first event is a well-formed `endpoint` event
-/// carrying the GIVEN url verbatim (issue #901): unlike
-/// [`handle_sse_stream`], which derives the endpoint from the listener's own
-/// base url, this pins the server-advertised-absolute-endpoint shape the
-/// same-origin guardrail reasons about.
-fn handle_sse_stream_with_endpoint(stream: &mut TcpStream, endpoint_url: &str) {
-    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n";
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.flush();
-
-    let endpoint = format!("event: endpoint\r\ndata: {endpoint_url}\r\n\r\n");
-    let _ = stream.write_all(endpoint.as_bytes());
-    let _ = stream.flush();
-    thread::sleep(Duration::from_secs(5));
-}
-
-/// GET handler for SSE transport that sends `event: message` as the first
-/// event instead of `event: endpoint` — exercises `SseClient`'s first-event
-/// rejection guard (H1, issue #389 I4).
-fn handle_sse_stream_bad_first_event(stream: &mut TcpStream, base_url: &str) {
-    let header = "HTTP/1.1 200 OK\r\n\
-                  Content-Type: text/event-stream\r\n\
-                  Cache-Control: no-cache\r\n\
-                  Connection: keep-alive\r\n\
-                  \r\n";
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.flush();
-
-    // Send a `message` event first (wrong — should be `endpoint`).
-    let payload = json!({"jsonrpc": "2.0", "id": 1, "result": {}}).to_string();
-    let bad = format!("event: message\r\ndata: {}\r\n\r\n", payload);
-    let _ = stream.write_all(bad.as_bytes());
-    let _ = stream.flush();
-
-    // Keep the connection open briefly so the client reads the first event.
-    let _ = base_url;
-    thread::sleep(Duration::from_secs(5));
-}
-
-/// GET handler for SSE transport: write SSE headers + endpoint event, then
-/// poll the shared queue for responses to relay as SSE events.
-fn handle_sse_stream(stream: &mut TcpStream, state: &ServerState, base_url: &str) {
-    let header = "HTTP/1.1 200 OK\r\n\
-                  Content-Type: text/event-stream\r\n\
-                  Cache-Control: no-cache\r\n\
-                  Connection: keep-alive\r\n\
-                  \r\n";
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.flush();
-
-    // Send the endpoint event with the full POST URL.
-    let post_url = format!("{}/message", base_url);
-    let endpoint = format!("event: endpoint\r\ndata: {}\r\n\r\n", post_url);
-    let _ = stream.write_all(endpoint.as_bytes());
-    let _ = stream.flush();
-
-    // Poll the queue for responses until shutdown or the client disconnects.
-    while !state.shutdown.load(Ordering::SeqCst) {
-        while let Some(resp) = state.sse_queue.lock().unwrap().pop_front() {
-            let sse = format!("event: message\r\ndata: {}\r\n\r\n", resp);
-            if stream.write_all(sse.as_bytes()).is_err() {
-                return;
-            }
-            let _ = stream.flush();
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Parse one SSE POST body as JSON-RPC: a malformed body is answered with a
-/// 400 and yields `None` (shared by every SSE POST handler).
-fn parse_sse_post(stream: &mut TcpStream, body: &[u8]) -> Option<Value> {
-    match serde_json::from_slice(body) {
-        Ok(v) => Some(v),
-        Err(_) => {
-            write_response(stream, 400, "text/plain", "bad json");
-            None
-        }
-    }
-}
-
-/// The shared tail of both SSE POST handlers: push the response onto the
-/// shared queue (the GET thread writes it as an SSE event), return 202.
-fn enqueue_and_ack_sse_response(stream: &mut TcpStream, req: &Value, state: &ServerState) {
-    let resp = build_rpc_response(req, "sse-fake");
-    if resp != Value::Null {
-        state.sse_queue.lock().unwrap().push_back(resp.to_string());
-    }
-    write_response(stream, 202, "application/json", "");
-}
-
-/// POST handler for SSE transport: process JSON-RPC, push response to the
-/// shared queue (the GET thread writes it as an SSE event), return 202.
-fn handle_sse_post(stream: &mut TcpStream, body: &[u8], state: &ServerState) {
-    let Some(req) = parse_sse_post(stream, body) else {
-        return;
-    };
-    enqueue_and_ack_sse_response(stream, &req, state);
-}
-
-/// POST handler for the silent-SSE fixture (issue #889): the handshake
-/// (`initialize` / `tools/list`) is answered normally so the connect phase
-/// succeeds, but a `tools/call` is acknowledged and never forwarded onto
-/// the GET stream -- the request parks on the stream read of a live-but-silent
-/// connection, the SSE half of the deadline shape.
-fn handle_sse_post_silent(stream: &mut TcpStream, body: &[u8], state: &ServerState) {
-    let Some(req) = parse_sse_post(stream, body) else {
-        return;
-    };
-    if req.get("method").and_then(Value::as_str) == Some("tools/call") {
-        write_response(stream, 202, "application/json", "");
-        return;
-    }
-    enqueue_and_ack_sse_response(stream, &req, state);
-}
-
-/// POST handler for the handshake-silent SSE fixture (issue #897): every
-/// POST is acknowledged (202) but nothing is ever enqueued -- the initialize
-/// handshake itself parks the request on a live-but-silent
-/// connection.
-fn handle_sse_post_handshake_silent(stream: &mut TcpStream, body: &[u8]) {
-    if parse_sse_post(stream, body).is_none() {
-        return;
-    }
-    write_response(stream, 202, "application/json", "");
-}
-
-/// GET handler for the malformed-message SSE fixture (issue #647 on the
-/// async face, #1455): a stock SSE stream (endpoint event + queued
-/// responses) that injects ONE malformed `message` event the moment a
-/// `tools/call` POST has been acknowledged (the POST handler's flag) -- the
-/// event reaches the request parked on the stream read.
-fn handle_sse_stream_malformed(stream: &mut TcpStream, state: &ServerState, base_url: &str) {
-    let header = "HTTP/1.1 200 OK\r\n\
-                  Content-Type: text/event-stream\r\n\
-                  Cache-Control: no-cache\r\n\
-                  Connection: keep-alive\r\n\
-                  \r\n";
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.flush();
-
-    let post_url = format!("{}/message", base_url);
-    let endpoint = format!("event: endpoint\r\ndata: {}\r\n\r\n", post_url);
-    let _ = stream.write_all(endpoint.as_bytes());
-    let _ = stream.flush();
-
-    while !state.shutdown.load(Ordering::SeqCst) {
-        while let Some(resp) = state.sse_queue.lock().unwrap().pop_front() {
-            let sse = format!("event: message\r\ndata: {}\r\n\r\n", resp);
-            if stream.write_all(sse.as_bytes()).is_err() {
-                return;
-            }
-            let _ = stream.flush();
-        }
-        if state.malformed_due.swap(false, Ordering::SeqCst) {
-            let malformed = "event: message\r\ndata: not-json\r\n\r\n";
-            if stream.write_all(malformed.as_bytes()).is_err() {
-                return;
-            }
-            let _ = stream.flush();
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// POST handler for the malformed-message SSE fixture: the handshake
-/// (`initialize` / `tools/list`) is answered normally through the queue, but
-/// a `tools/call` is acknowledged and arms the GET stream's malformed-event
-/// injection instead of a response.
-fn handle_sse_post_malformed(stream: &mut TcpStream, body: &[u8], state: &ServerState) {
-    let Some(req) = parse_sse_post(stream, body) else {
-        return;
-    };
-    if req.get("method").and_then(Value::as_str) == Some("tools/call") {
-        write_response(stream, 202, "application/json", "");
-        state.malformed_due.store(true, Ordering::SeqCst);
-        return;
-    }
-    enqueue_and_ack_sse_response(stream, &req, state);
-}
-
-/// POST handler for the redirect-on-one-method SSE fixture (issue #904): the
-/// parameterized method's POST is answered `301` + Location, every other
-/// POST behaves stock. The redirect ALSO shuts the fixture down, closing the
-/// GET stream: a mutant client that skips the redirect check parks its
-/// stream read on a connection that will never carry the response -- with the stream
-/// closed it surfaces a terminal `ServerClosed` instead, so the pin fails
-/// with an assertion (wrong error), not a hang.
-fn handle_sse_post_redirect(
-    stream: &mut TcpStream,
-    body: &[u8],
-    state: &ServerState,
-    redirect_method: &str,
-) {
-    let Some(req) = parse_sse_post(stream, body) else {
-        return;
-    };
-    if req.get("method").and_then(Value::as_str) == Some(redirect_method) {
-        state.shutdown.store(true, Ordering::SeqCst);
-        handle_redirect(stream, "/sse-post-redirected");
-        return;
-    }
-    enqueue_and_ack_sse_response(stream, &req, state);
 }
 
 // --- Shared JSON-RPC response builder --------------------------------------
@@ -1214,14 +991,6 @@ fn write_response(stream: &mut TcpStream, status: u16, content_type: &str, body:
 }
 
 /// Drive one async-client future on the transport bridge runtime: clients
-/// that carry live IO (the SSE stream above all) must have every poll on
-/// that one runtime -- a throwaway current-thread runtime per call leaves
-/// the carried IO's wakers bound to a dead runtime and the next call dies
-/// mid-body ("error decoding response body").
-fn drive<F: std::future::Future>(fut: F) -> F::Output {
-    toptopduck_lib::mcp::client::block_on(fut)
-}
-
 // --- HTTP transport integration tests --------------------------------------
 
 #[test]
@@ -1229,9 +998,9 @@ fn http_transport_connect_tools_list_and_call() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
     let url = format!("{}/mcp", server.url());
 
-    let mut client = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let mut client = drive(connect_transport(
+        &http_config("http-fake", "http-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     ))
     .expect("http connect");
 
@@ -1253,19 +1022,7 @@ fn http_transport_aggregator_connect_and_route() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
     let url = format!("{}/mcp", server.url());
 
-    let config = McpServerConfig {
-        id: McpServerId("http-srv".into()),
-        display_name: "HttpMCP".into(),
-        transport: McpTransport::Http {
-            url,
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
+    let config = http_config("http-srv", "HttpMCP", &url, BTreeMap::new());
     let keychain = common::keychain();
     let mut agg = McpAggregator::empty();
     let results = agg.connect_all(&[config], &keychain);
@@ -1287,7 +1044,7 @@ fn http_transport_aggregator_connect_and_route() {
 
 // --- Streamable HTTP SSE response tests (issue #389 I3) ---------------------
 
-/// `HttpClient` handles `text/event-stream` responses (streamable HTTP), not
+/// The streamable HTTP client handles `text/event-stream` responses, not
 /// just plain JSON. The fixture wraps each JSON-RPC response in a single SSE
 /// `message` event (issue #389 I3).
 #[test]
@@ -1295,9 +1052,9 @@ fn http_transport_handles_sse_response_branch() {
     let server = HttpMcpServer::spawn(ServerMode::HttpSse);
     let url = format!("{}/mcp", server.url());
 
-    let mut client = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let mut client = drive(connect_transport(
+        &http_config("http-sse-fake", "http-sse-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     ))
     .expect("http-sse connect");
 
@@ -1309,187 +1066,6 @@ fn http_transport_handles_sse_response_branch() {
     assert_eq!(first_text(&result), "42");
 }
 
-/// `HttpClient`'s SSE branch fails the request when the `message` event's
-/// data is not JSON: `Framing(InvalidData)` carrying the malformed-JSON
-/// wording — the streamable-HTTP half of the shared attribution (the legacy
-/// reader thread's half is pinned in the unit tests). The handshake itself
-/// hits the malformed event, so the failure surfaces at `connect`.
-#[test]
-fn http_transport_sse_malformed_data_fails_as_framing() {
-    let server = HttpMcpServer::spawn(ServerMode::HttpSseMalformed);
-    let url = format!("{}/mcp", server.url());
-
-    let err = match drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
-    )) {
-        Ok(_) => panic!("malformed SSE data must fail the request"),
-        Err(e) => e,
-    };
-    match err {
-        toptopduck_lib::mcp::client::ClientError::Framing(ref e) => {
-            assert_eq!(
-                e.kind(),
-                std::io::ErrorKind::InvalidData,
-                "malformed -> Framing(InvalidData), got {e:?}"
-            );
-            assert!(
-                e.to_string().contains("malformed JSON in SSE event"),
-                "the shared wording, got {e}"
-            );
-        }
-        other => panic!("expected Err(Framing), got {other:?}"),
-    }
-}
-
-// --- SSE first-event rejection tests (issue #389 I4) ------------------------
-
-/// `SseClient::connect` rejects a server whose first SSE event is not
-/// `event: endpoint` (H1 security guard). The fixture sends
-/// `event: message` first (issue #389 I4).
-#[test]
-fn sse_transport_rejects_non_endpoint_first_event() {
-    let server = HttpMcpServer::spawn(ServerMode::SseBadFirstEvent);
-    let url = format!("{}/sse", server.url());
-
-    let result = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ));
-    let err = match result {
-        Ok(_) => panic!("non-endpoint first event should be rejected"),
-        Err(e) => e,
-    };
-    let msg = err.to_string();
-    assert!(
-        msg.contains("expected") && msg.contains("endpoint"),
-        "rejection reason mentions endpoint expectation, got: {msg}"
-    );
-}
-
-// --- SSE transport integration tests ---------------------------------------
-
-/// #647 on the async face (#1455): a malformed `message` event reaches the
-/// request parked on the stream read and fails it FAST with the shared
-/// `Framing(InvalidData)` attribution -- instead of hanging until the turn
-/// watchdog cancels -- and the poisoned stream fails a later request
-/// immediately with `ServerClosed` (the retired reader thread exited after
-/// forwarding; the async client carries that as the poison flag).
-#[test]
-fn sse_transport_malformed_message_fails_the_waiting_request_and_poisons_the_stream() {
-    use toptopduck_lib::mcp::client::ClientError;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseMalformed);
-    let url = format!("{}/sse", server.url());
-
-    let mut client = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .expect("the handshake is answered normally");
-    let err = match drive(client.call("echo", &json!({"message": "x"}))) {
-        Ok(_) => panic!("the malformed event must fail the waiting call"),
-        Err(e) => e,
-    };
-    match err {
-        ClientError::Framing(ref e) => {
-            assert_eq!(
-                e.kind(),
-                std::io::ErrorKind::InvalidData,
-                "malformed -> Framing(InvalidData), got {e:?}"
-            );
-            assert!(
-                e.to_string().contains("malformed JSON in SSE event"),
-                "the shared attribution wording, got {e}"
-            );
-        }
-        other => panic!("expected Err(Framing), got {other:?}"),
-    }
-    // Poisoned: the next call fails fast without touching the stream.
-    let started = std::time::Instant::now();
-    let err2 = match drive(client.call("echo", &json!({"message": "x"}))) {
-        Err(e) => e,
-        Ok(_) => panic!("a poisoned stream must refuse later requests"),
-    };
-    assert!(
-        matches!(err2, ClientError::ServerClosed),
-        "poisoned -> ServerClosed, got {err2:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "the poisoned refusal is immediate, no stream park"
-    );
-}
-
-/// The connect-phase silent window (#1455): a stream that opens but never
-/// carries the `endpoint` event fails the connect on its own within the ack
-/// window — the retired two-second read timeout's self-resolving core, which
-/// is what lets a probe's bounded parks (this endpoint read, and every POST
-/// ack) wind down after their deadline (issue #392); the response-wait park
-/// carries no such bound.
-#[test]
-fn sse_transport_endpoint_silence_fails_the_connect_within_the_ack_window() {
-    use std::time::Instant;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseEndpointSilent);
-    let url = format!("{}/sse", server.url());
-
-    let started = Instant::now();
-    let err = match drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    )) {
-        Err(e) => e,
-        Ok(_) => panic!("a stream with no endpoint event must fail the connect"),
-    };
-    let msg = err.to_string();
-    assert!(
-        msg.contains("no endpoint event within"),
-        "names the ack window, got: {msg}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "the ack window self-resolves the connect, took {:?}",
-        started.elapsed()
-    );
-}
-
-/// #1455's immediacy AC: a request parked on a live-but-silent SSE stream
-/// (the SseSilent fixture) returns the moment the kill handle fires -- the
-/// retired sync design waited out a two-second read-timeout tick; the
-/// async face's `select!` wake must land far inside that bound.
-#[test]
-fn sse_transport_stop_wake_is_immediate_under_a_parked_request() {
-    use std::time::Instant;
-    use toptopduck_lib::mcp::client::ClientError;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseSilent);
-    let url = format!("{}/sse", server.url());
-
-    let mut client = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .expect("the handshake is answered normally");
-    let kill = client.kill_handle();
-
-    let caller = std::thread::spawn(move || drive(client.call("echo", &json!({"message": "x"}))));
-    // Let the call park: the POST is acknowledged, the stream stays silent.
-    thread::sleep(Duration::from_millis(300));
-    let started = Instant::now();
-    kill.kill();
-    let outcome = caller.join().expect("the parked call returns, not panics");
-    assert!(
-        matches!(outcome, Err(ClientError::ServerClosed)),
-        "killed park -> ServerClosed, got {outcome:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_millis(1_500),
-        "the stop wake lands far inside the retired 2s tick, took {:?}",
-        started.elapsed()
-    );
-}
-
 /// The non-2xx refusal (#1455): a streamable-HTTP 404 fails the request as
 /// a transport-level `Http` error naming the status -- the classification the
 /// retired ureq face carried through its error channel -- never as a JSON-RPC
@@ -1499,183 +1075,18 @@ fn http_transport_refuses_a_non_2xx_status_as_an_http_fault() {
     let server = HttpMcpServer::spawn(ServerMode::HttpErrorStatus);
     let url = format!("{}/mcp", server.url());
 
-    let err = match drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let err = match drive(connect_transport(
+        &http_config("http-fake", "http-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     )) {
         Err(e) => e,
         Ok(_) => panic!("a 404 POST must fail the handshake, not parse the error body"),
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("HTTP error status 404"),
+        msg.contains("HTTP transport error") && msg.contains("404"),
         "names the refused status, got: {msg}"
     );
-}
-
-/// The non-2xx refusal on the SSE face (#1455): the handshake's initialize
-/// POST (which rides `SseClient::request`) is answered `500` and must fail
-/// as a transport-level `Http` fault naming the status -- not read as an
-/// ack and left parking on the stream read, which carries no bound of its
-/// own. Asserted by VARIANT, the shape the HTTP-face pin and the four
-/// redirect pins lack: a message-string assert stays green through a
-/// variant-mapping refactor.
-#[test]
-fn sse_transport_refuses_a_non_2xx_post_as_an_http_fault() {
-    use toptopduck_lib::mcp::client::ClientError;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseErrorStatus);
-    let url = format!("{}/sse", server.url());
-
-    // The connect rides a thread with a bound: a dropped guard would read
-    // the 500 as an ack and park the handshake on the stream read, which
-    // carries no bound of its own -- the pin must surface that regression
-    // as a red assert, not a hang.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(drive(toptopduck_lib::mcp::client::SseClient::connect(
-            &url,
-            &BTreeMap::new(),
-        )));
-    });
-    let err = match rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(Err(e)) => e,
-        Ok(Ok(_)) => panic!("a 500 POST must fail the handshake, not parse the ack"),
-        Err(_) => panic!("the 500 refusal is immediate, not a park on the unbounded stream read"),
-    };
-    match err {
-        ClientError::Http(ref msg) => assert!(
-            msg.contains("HTTP error status 500"),
-            "names the refused status, got: {msg}"
-        ),
-        other => panic!("expected the Http variant, got {other:?}"),
-    }
-}
-
-/// Poisoning at stream death (#1455, review round): a call whose parked
-/// stream read ends at the GET stream's death poisons the client, so the
-/// NEXT call refuses at the entry check -- without the poison it would
-/// burn a full POST round against the now-dead listener and surface the
-/// connection refusal as an `Http` error instead. The death itself
-/// surfaces either way Windows races the fixture's close: a clean EOF
-/// (`ServerClosed`) or a reset (`Framing` transport fault) -- both arms
-/// poison, and both are accepted here.
-#[test]
-fn sse_transport_poisons_the_stream_at_eof_so_a_later_call_skips_the_post() {
-    use toptopduck_lib::mcp::client::ClientError;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseSilent);
-    let url = format!("{}/sse", server.url());
-
-    let mut client = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .expect("the handshake is answered normally");
-
-    // Park THIS thread's call on the stream read (the SseSilent fixture
-    // acks the POST and never forwards the response), then kill the fixture
-    // from a side thread: its Drop closes the GET stream, so the parked
-    // read ends at EOF. The kill waits until the POST has actually arrived
-    // (each request is its own connection, so the header capture grows)
-    // instead of a fixed sleep a loaded parallel run can outrun.
-    let state = Arc::clone(&server.state);
-    let killer = std::thread::spawn(move || {
-        let seen = state.captured_headers.lock().expect("poisoned").len();
-        for _ in 0..500 {
-            if state.captured_headers.lock().expect("poisoned").len() > seen {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        drop(server);
-    });
-    let first = drive(client.call("echo", &json!({"message": "x"})));
-    match first {
-        Err(ClientError::ServerClosed) | Err(ClientError::Framing(_)) => {}
-        other => {
-            panic!("the stream death surfaces as ServerClosed or a Framing fault, got {other:?}")
-        }
-    }
-    killer
-        .join()
-        .expect("the fixture-drop thread exits, not panics");
-
-    // The poisoned client refuses instantly: no POST leaves, so the dead
-    // listener's connection refusal cannot surface here.
-    let second = drive(client.call("echo", &json!({"message": "x"})));
-    assert!(
-        matches!(second, Err(ClientError::ServerClosed)),
-        "poisoned -> ServerClosed at the entry check, got {second:?}"
-    );
-}
-
-#[test]
-fn sse_transport_connect_tools_list_and_call() {
-    let server = HttpMcpServer::spawn(ServerMode::Sse);
-    let url = format!("{}/sse", server.url());
-
-    let mut client = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .expect("sse connect");
-
-    let tools = drive(client.list_tools("sse-fake")).expect("tools/list");
-    assert_eq!(tools.len(), 2, "sse server advertises echo + add");
-    assert_eq!(tools[0]["name"], "echo");
-    assert_eq!(tools[1]["name"], "add");
-
-    let result = drive(client.call("add", &json!({"a": 3, "b": 4}))).expect("tools/call");
-    assert_eq!(first_text(&result), "7");
-
-    let echo = drive(client.call("echo", &json!({"message": "hello-sse"}))).expect("echo call");
-    assert_eq!(first_text(&echo), "Echo: hello-sse");
-
-    // Dropping the client drops the stream receiver, which ends the pump
-    // task and its connection with it.
-    drop(client);
-}
-
-#[test]
-fn sse_transport_aggregator_connect_and_route() {
-    let server = HttpMcpServer::spawn(ServerMode::Sse);
-    let url = format!("{}/sse", server.url());
-
-    let config = McpServerConfig {
-        id: McpServerId("sse-srv".into()),
-        display_name: "SseMCP".into(),
-        transport: McpTransport::Sse {
-            url,
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
-    let keychain = common::keychain();
-    let mut agg = McpAggregator::empty();
-    let results = agg.connect_all(&[config], &keychain);
-    assert_eq!(results.len(), 1);
-    assert!(results[0].connected, "sse server connected via aggregator");
-
-    // The catalog carries the server's tools as handle cards (ADR-0105).
-    let handles = catalog_handles(&agg.search_catalog(""));
-    assert!(
-        handles.iter().any(|h| h == "mcp__ssemcp__add"),
-        "handle cards, got {handles:?}"
-    );
-
-    let result = agg
-        .route("mcp__ssemcp__add", &json!({"a": 5, "b": 6}))
-        .expect("route ok");
-    assert_eq!(first_text(&result), "11");
-
-    // Dropping the aggregator drops each SseClient with it (the stream
-    // receiver's drop ends the pump and its connection).
-    drop(agg);
 }
 
 /// Extract the first text block from an MCP tools/call envelope (test helper).
@@ -1695,8 +1106,8 @@ fn with_tool_output_injects_env_var_into_child() {
     // `TOPTOPDUCK_TOOL_OUTPUT_DIR` into each stdio server's child env at spawn.
     // The fake server's `echo_env` tool reflects the child process's env, so
     // routing a call to it verifies the full chain: aggregator field ->
-    // connect_transport -> StdioClient::connect_with_kill -> stdio_command env injection
-    // -> spawned child sees the var.
+    // connect_transport -> stdio transport env injection -> spawned child
+    // sees the var.
     use toptopduck_lib::mcp::client::TOOL_OUTPUT_ENV;
     let dir = "/tmp/toptopduck-test-tool-output-432";
     let mut agg = McpAggregator::with_tool_output(dir.to_string());
@@ -1873,6 +1284,37 @@ fn connect_deadline_skips_a_never_responding_stdio_server() {
     assert_eq!(catalog_handles(&agg.search_catalog("")).len(), 0);
 }
 
+/// A zero budget deterministically exercises the kill rendezvous the
+/// aggregator's comment contracts ("a 0 ms budget surfaces as this gateway
+/// fault", issue #899 note): the deadline fires before the transport's
+/// handle exists, and whichever side lands second performs the kill -- the
+/// connect self-terminates instead of parking. Pinned per the #1872 review:
+/// the mutation removing the publish-side expired re-check survived a quiet
+/// run, so the probabilistic coverage needed a deterministic leg.
+#[test]
+fn zero_budget_connect_self_terminates_through_the_kill_rendezvous() {
+    use std::time::Instant;
+
+    let mut config = fake_config("srv-zero-budget", "ZeroBudgetMCP");
+    config.timeout_ms = Some(0);
+    let started = Instant::now();
+    let mut agg = McpAggregator::empty();
+    let results = agg.connect_all(&[config], &common::keychain());
+
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "a zero budget does not park the connect"
+    );
+    assert_eq!(results.len(), 1);
+    let r = &results[0];
+    assert!(!r.connected, "a zero-budget server is skipped");
+    let error = r.error.as_deref().expect("the timeout reason");
+    assert!(
+        error.contains("timed out") && error.contains("ZeroBudgetMCP"),
+        "attribution names the server + the timeout, got: {error}"
+    );
+}
+
 /// A `tools/call` parked on a swallowing server returns at the deadline with
 /// server + tool attribution, and the server is unavailable for the rest of
 /// the turn: the next call fails fast instead of re-parking for the full
@@ -1883,8 +1325,11 @@ fn route_deadline_attributed_and_server_unavailable_for_the_turn() {
     use toptopduck_lib::mcp::client::ClientError;
 
     let mut agg = McpAggregator::empty();
+    // The budget is generous (not 2 s): the cold-start full-suite run spawns
+    // every fixture at once and the handshake can queue past a tight budget
+    // on Windows; the pinned behaviors below do not depend on its value.
     let results = agg.connect_all(
-        &[hang_call_config("hang-2", "HangCall", 2_000)],
+        &[hang_call_config("hang-2", "HangCall", 8_000)],
         &common::keychain(),
     );
     // The mounted-name count holds even when a connect failed (the trio
@@ -1892,7 +1337,8 @@ fn route_deadline_attributed_and_server_unavailable_for_the_turn() {
     // observable that actually distinguishes a healthy handshake.
     assert!(
         results[0].connected,
-        "the handshake answered normally -- only tools/call swallows"
+        "the handshake answered normally -- only tools/call swallows; error was: {:?}",
+        results[0].error
     );
 
     let started = Instant::now();
@@ -1902,7 +1348,7 @@ fn route_deadline_attributed_and_server_unavailable_for_the_turn() {
         Err(other) => panic!("expected RouteError::Client, got {other:?}"),
     };
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(11),
         "the call park is bounded by the deadline"
     );
     let msg = err.to_string();
@@ -1993,174 +1439,6 @@ fn cancel_teardown_unblocks_a_parked_call_and_stands_down_when_done() {
         first_text(&result),
         "Echo: still alive",
         "the live server answers after stand-down"
-    );
-}
-
-/// The SSE half (issue #889): a live connection that acknowledges the POST
-/// but never delivers the response event parks the stream read -- the same
-/// per-call deadline bounds it with the same attribution shape.
-#[test]
-fn route_deadline_bounds_a_silent_sse_connection() {
-    use std::time::Instant;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseSilent);
-    let config = McpServerConfig {
-        id: McpServerId("sse-silent".into()),
-        display_name: "SilentSSE".into(),
-        transport: McpTransport::Sse {
-            url: format!("{}/sse", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        timeout_ms: Some(250),
-        enabled: true,
-    };
-    let mut agg = McpAggregator::empty();
-    let results = agg.connect_all(&[config], &common::keychain());
-    assert!(
-        results[0].connected,
-        "the handshake answered normally -- only tools/call goes silent"
-    );
-
-    let started = Instant::now();
-    let err = match agg.route("mcp__silentsse__echo", &json!({"message": "x"})) {
-        Err(RouteError::Client(e)) => e,
-        other => panic!("deadline expected, got {other:?}"),
-    };
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "the stream-read park is bounded by the deadline"
-    );
-    let msg = err.to_string();
-    assert!(
-        msg.contains("SilentSSE") && msg.contains("timed out"),
-        "attribution names the server + the timeout, got: {msg}"
-    );
-}
-
-/// The SSE cancel half (issue #889): a token fire while the request is
-/// parked on a silent stream fires the transport's stop signal -- the
-/// parked read wakes immediately, and the call returns `ServerClosed` well
-/// under the budget.
-#[test]
-fn cancel_teardown_unblocks_a_silent_sse_park() {
-    use std::time::Instant;
-    use toptopduck_lib::cancel::CancelToken;
-    use toptopduck_lib::mcp::client::ClientError;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseSilent);
-    let config = McpServerConfig {
-        id: McpServerId("sse-silent-cancel".into()),
-        display_name: "SilentSSECancel".into(),
-        transport: McpTransport::Sse {
-            url: format!("{}/sse", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        // A long budget: only the CANCEL path can unblock this test in time.
-        timeout_ms: Some(60_000),
-        enabled: true,
-    };
-    let cancel = Arc::new(CancelToken::new());
-    let turn_done = Arc::new(AtomicBool::new(false));
-    let mut agg = McpAggregator::empty();
-    let results = agg.connect_all(&[config], &common::keychain());
-    assert!(results[0].connected, "the handshake answered normally");
-    agg.arm_cancel_teardown(Arc::clone(&cancel), Arc::clone(&turn_done));
-
-    let firer = Arc::clone(&cancel);
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        firer.request();
-    });
-
-    let started = Instant::now();
-    let err = match agg.route("mcp__silentssecancel__echo", &json!({"message": "x"})) {
-        Ok(_) => panic!("a cancelled park must not succeed"),
-        Err(RouteError::Client(e)) => e,
-        Err(other) => panic!("expected RouteError::Client, got {other:?}"),
-    };
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "cancel unblocks the stream-read park well under the 60s budget"
-    );
-    assert!(
-        matches!(err, ClientError::ServerClosed),
-        "a stop-fired wake breaks the parked read into ServerClosed, got {err:?}"
-    );
-}
-
-/// Issue #897: the SSE half of the connect-phase cancel. The silence starts
-/// at the handshake (every POST acked, no response event ever forwarded), so
-/// the initialize request parks mid-connect with nobody but the
-/// pre-registered stop signal to break it -- arming before `connect_all`
-/// means the token fire wakes the parked read immediately (no wake-tick
-/// window since #1455) and the connect returns a transport death well
-/// inside the 60s budget. The failure must be the killed transport,
-/// not a skip: the fire landed mid-connect, so only the first server was
-/// parked (an inverted gap check -- armed means skip -- turns the wording
-/// assertion red at 0s).
-///
-/// No fixture mirrors this for streamable HTTP (issue #897): its kill is a
-/// no-op (`TransportKill::Http`) and the connect phase is bounded by the
-/// per-read timeout + the phase budget instead of a kill.
-#[test]
-fn connect_phase_cancel_unblocks_a_silent_sse_handshake() {
-    use std::time::Instant;
-    use toptopduck_lib::cancel::CancelToken;
-
-    let server = HttpMcpServer::spawn(ServerMode::SseHandshakeSilent);
-    let config = McpServerConfig {
-        id: McpServerId("sse-hs-silent".into()),
-        display_name: "HandshakeSilentSSE".into(),
-        transport: McpTransport::Sse {
-            url: format!("{}/sse", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: Vec::new(),
-        // A long budget: only the CANCEL path can unblock this test in time.
-        timeout_ms: Some(60_000),
-        enabled: true,
-    };
-    let cancel = Arc::new(CancelToken::new());
-    let turn_done = Arc::new(AtomicBool::new(false));
-    let mut agg = McpAggregator::empty();
-    // The post-#892 arming posture: the watcher is live BEFORE the connects
-    // (the session paths arm ahead of `connect_all`).
-    agg.arm_cancel_teardown(Arc::clone(&cancel), Arc::clone(&turn_done));
-
-    let firer = Arc::clone(&cancel);
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        firer.request();
-    });
-
-    let started = Instant::now();
-    let results = agg.connect_all(&[config], &common::keychain());
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "cancel unblocks the parked handshake well under the 60s budget"
-    );
-    assert_eq!(results.len(), 1, "every attempt still reports an outcome");
-    assert!(
-        !results[0].connected,
-        "the killed handshake must not connect: {:?}",
-        results[0].error
-    );
-    assert!(
-        !results[0]
-            .error
-            .as_deref()
-            .unwrap_or("")
-            .contains("skipped"),
-        "the parked handshake died a transport death, not a skip: {:?}",
-        results[0].error
     );
 }
 
@@ -2381,8 +1659,8 @@ fn captured_has(server: &HttpMcpServer, name: &str, value: &str) -> bool {
     captured.iter().any(|(n, v)| n == name && v == value)
 }
 
-/// The configured (non-secret) headers reach the wire: `HttpClient` attaches
-/// them to every POST (issue #901 AC: the injection is assertable by the
+/// The configured (non-secret) headers reach the wire: the HTTP transport
+/// attaches them to every POST (issue #901 AC: the injection is assertable by the
 /// fixture). initialize + tools/list both POST, so the pair is captured
 /// twice over; one hit suffices.
 #[test]
@@ -2392,8 +1670,9 @@ fn http_transport_sends_configured_headers_on_every_post() {
     let mut headers = BTreeMap::new();
     headers.insert("X-Test-Token".into(), "plain-config-value".into());
 
-    let mut client = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url, &headers,
+    let mut client = drive(connect_transport(
+        &http_config("hdr-fake", "hdr-fake", &url, headers),
+        &ConnectRequest::default(),
     ))
     .expect("http connect");
     drive(client.list_tools("hdr-fake")).expect("tools/list");
@@ -2408,30 +1687,31 @@ fn http_transport_sends_configured_headers_on_every_post() {
 /// The header face through the AGGREGATOR with the secret value resolved
 /// from the keychain face (issue #901 AC: the secret value never enters the
 /// config -- `transport.headers` is empty; `keychain_header_keys` names it;
-/// the fixture sees the injected value). The keychain itself is bypassed by
-/// passing the resolved pair straight to `connect_one` (its documented
-/// seam -- the command / aggregator resolve from the OS store in production).
+/// the fixture sees the injected value). Issue #1880: `connect_one` resolves
+/// both secret faces from the keychain it receives; the process-local
+/// persistent keychain backs the write so it reads back on connect.
 #[test]
 fn aggregator_injects_keychain_header_secrets_into_http_requests() {
     let server = HttpMcpServer::spawn(ServerMode::Http);
-    let config = McpServerConfig {
-        id: McpServerId("hdr-secret".into()),
-        display_name: "HdrSecret".into(),
-        transport: McpTransport::Http {
-            url: format!("{}/mcp", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        // The SECRET header rides only as a name -- the value lives in the
-        // keychain face, never in this config.
-        keychain_header_keys: vec!["X-Test-Token".into()],
-        timeout_ms: None,
-        enabled: true,
-    };
+    let mut config = http_config(
+        "hdr-secret",
+        "HdrSecret",
+        &format!("{}/mcp", server.url()),
+        BTreeMap::new(),
+    );
+    // The SECRET header rides only as a name -- the value lives in the
+    // keychain face, never in this config.
+    config.keychain_header_keys = vec!["X-Test-Token".into()];
+    let keychain = common::persistent_keychain();
+    toptopduck_lib::mcp::secrets::set_mcp_header_secret(
+        &keychain,
+        &config.id,
+        "X-Test-Token",
+        "keychain-value",
+    )
+    .expect("store test header secret");
     let mut agg = McpAggregator::empty();
-    let header_secrets: Vec<SecretEnv> = vec![("X-Test-Token".into(), "keychain-value".into())];
-    agg.connect_one(&config, &[], &header_secrets);
+    agg.connect_one(&config, &keychain);
 
     assert!(
         captured_has(&server, "x-test-token", "keychain-value"),
@@ -2440,299 +1720,70 @@ fn aggregator_injects_keychain_header_secrets_into_http_requests() {
     );
 }
 
-/// The probe's remote transport entry (issue #904): `probe_mcp_server`
-/// resolves both secret faces from the keychain then hands the pairs to
-/// `connect_transport` -- the no-kill entry no other test drives (the
-/// aggregator's `connect_one` wraps the kill-slot variant). This pins that
-/// entry's header-face distribution: the declared name + resolved pair
-/// reach the wire exactly as the aggregator path delivers them (a probe
-/// regression that drops the resolved pairs here goes red, not green).
+/// Issue #1880: `connect::http_headers` resolves the keychain header secrets
+/// and merges them over the static ones. The lib unit tests pin only the
+/// static face (the unit-test keychain cannot write-then-read); this suite's
+/// persistent keychain backs the write so the SECRET side -- including a
+/// keychain value overriding the static header of the same name -- lands
+/// here.
 #[test]
-fn connect_transport_injects_keychain_header_secrets_into_http_requests() {
-    let server = HttpMcpServer::spawn(ServerMode::Http);
-    let config = McpServerConfig {
-        id: McpServerId("probe-hdr".into()),
-        display_name: "ProbeHdr".into(),
-        transport: McpTransport::Http {
-            url: format!("{}/mcp", server.url()),
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: vec!["X-Test-Token".into()],
-        timeout_ms: None,
-        enabled: true,
-    };
-    let header_secrets: Vec<SecretEnv> =
-        vec![("X-Test-Token".into(), "probe-keychain-value".into())];
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
-        &config,
-        &[],
-        &header_secrets,
-        None,
-    ))
-    .expect("connect via the probe's transport entry");
-    drive(client.list_tools("ProbeHdr")).expect("tools/list");
+fn http_headers_merges_keychain_secrets_over_static_headers() {
+    let mut config = http_config(
+        "hdr-merge",
+        "HdrMerge",
+        "https://example.test/mcp",
+        BTreeMap::from([
+            ("X-Client".into(), "static".into()),
+            ("Authorization".into(), "Bearer static".into()),
+        ]),
+    );
+    config.keychain_header_keys = vec!["X-Test-Token".into(), "Authorization".into()];
+    let keychain = common::persistent_keychain();
+    toptopduck_lib::mcp::secrets::set_mcp_header_secret(
+        &keychain,
+        &config.id,
+        "X-Test-Token",
+        "keychain-token",
+    )
+    .expect("store token");
+    toptopduck_lib::mcp::secrets::set_mcp_header_secret(
+        &keychain,
+        &config.id,
+        "Authorization",
+        "Bearer keychain",
+    )
+    .expect("store authorization");
 
-    assert!(
-        captured_has(&server, "x-test-token", "probe-keychain-value"),
-        "the probe entry put the keychain-resolved header on the wire, got {:?}",
-        server.state.captured_headers.lock().expect("poisoned")
+    let headers = toptopduck_lib::mcp::connect::http_headers(&config, &keychain);
+    assert_eq!(headers.get("X-Client").map(String::as_str), Some("static"));
+    assert_eq!(
+        headers.get("X-Test-Token").map(String::as_str),
+        Some("keychain-token")
+    );
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer keychain"),
+        "the keychain secret overrides the static header of the same name"
     );
 }
 
-/// The aggregator's stdio transport entry (issue #904): `connect_transport`
-/// routes a stdio config to `StdioClient::connect_with_kill`, sharing the
-/// `stdio_command` env-injection seam with the probe's `spawn_stdio_child`
-/// (which never goes through `connect_transport` -- the probe's stdio arm
-/// in commands.rs spawns and handshakes the child directly, and is not
-/// itself driven by any test). The resolved keychain env pair reaches the
-/// spawned child's environment through that shared seam (the echo_env tool
-/// reflects std::env::var). The keychain is bypassed at the documented
-/// seam: the probe resolves from the OS store in production, the resolved
-/// pair rides here.
-#[test]
-fn connect_transport_injects_keychain_env_secrets_into_the_child_env() {
-    let config = McpServerConfig {
-        id: McpServerId("probe-env".into()),
-        display_name: "ProbeEnv".into(),
-        transport: McpTransport::stdio(FAKE_BIN, Vec::new()),
-        env: BTreeMap::new(),
-        keychain_env_keys: vec!["TOPTOPDUCK_TEST_MCP_SECRET".into()],
-        keychain_header_keys: Vec::new(),
-        timeout_ms: None,
-        enabled: true,
-    };
-    let secrets: Vec<SecretEnv> = vec![(
-        "TOPTOPDUCK_TEST_MCP_SECRET".into(),
-        "probe-env-value".into(),
-    )];
-    let mut client = drive(toptopduck_lib::mcp::client::connect_transport(
-        &config,
-        &secrets,
-        &[],
-        None,
-    ))
-    .expect("stdio connect via the probe's transport entry");
-    let result = drive(client.call("echo_env", &json!({"key": "TOPTOPDUCK_TEST_MCP_SECRET"})))
-        .expect("echo_env call ok");
-    let text = result
-        .get("content")
-        .and_then(|c| c.get(0))
-        .and_then(|b| b.get("text"))
-        .and_then(|t| t.as_str())
-        .expect("content text");
-    assert_eq!(text, "probe-env-value");
-}
-
-/// The SSE transport attaches headers to BOTH faces: the GET stream open and
-/// every POST to the advertised endpoint (issue #901). initialize + tools/list
-/// produce one GET and two POSTs; both faces must show the pair.
-#[test]
-fn sse_transport_sends_headers_on_get_stream_and_post() {
-    let server = HttpMcpServer::spawn(ServerMode::Sse);
-    let url = format!("{}/sse", server.url());
-    let mut headers = BTreeMap::new();
-    headers.insert("X-Test-Token".into(), "sse-config-value".into());
-
-    let mut client = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url, &headers,
-    ))
-    .expect("sse connect");
-    drive(client.list_tools("sse-hdr-fake")).expect("tools/list");
-
-    // The GET stream + at least one POST: two requests carrying the pair.
-    let captured = server.state.captured_headers.lock().expect("poisoned");
-    let hits = captured
-        .iter()
-        .filter(|(n, v)| n == "x-test-token" && v == "sse-config-value")
-        .count();
-    drop(captured);
-    assert!(
-        hits >= 2,
-        "the GET stream and a POST both carried the header ({hits} hits, got {:?})",
-        server.state.captured_headers.lock().expect("poisoned")
-    );
-}
-
-/// A header-authenticated SSE connect REFUSES a cross-origin endpoint event:
-/// the error names the refusal and BOTH origins (issue #901 guardrail two --
-/// the POST target comes from the server's own event, so without the guard a
-/// compromised server aims the authenticated POST at any host).
-#[test]
-fn sse_transport_rejects_cross_origin_endpoint_when_headers_configured() {
-    let server = HttpMcpServer::spawn(ServerMode::SseCrossOriginEndpoint);
-    let url = format!("{}/sse", server.url());
-    let mut headers = BTreeMap::new();
-    headers.insert("X-Test-Token".into(), "v".into());
-
-    let err = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url, &headers,
-    ))
-    .err()
-    .expect("cross-origin endpoint must be refused");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("cross-origin"),
-        "names the refusal, got: {msg}"
-    );
-    assert!(
-        msg.contains("http://127.0.0.1:9")
-            && msg.contains(&format!("http://127.0.0.1:{}", server.port)),
-        "names both origins (post {} vs sse {}), got: {msg}",
-        "http://127.0.0.1:9",
-        server.port
-    );
-}
-
-/// The stock behavior half of the guardrail (issue #901): with NO headers
-/// configured, a cross-origin endpoint stays accepted at the origin check --
-/// the connect proceeds to the advertised (dead) host and fails as a plain
-/// connection error, not a guard refusal. Existing header-less configs keep
-/// their pre-#901 semantics.
-#[test]
-fn sse_transport_cross_origin_endpoint_without_headers_is_not_guard_refused() {
-    let server = HttpMcpServer::spawn(ServerMode::SseCrossOriginEndpoint);
-    let url = format!("{}/sse", server.url());
-
-    let err = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .err()
-    .expect("the dead advertised host still fails the connect");
-    let msg = err.to_string();
-    assert!(
-        !msg.contains("cross-origin"),
-        "no headers -> no same-origin guard, got: {msg}"
-    );
-}
-
-/// The no-redirect guardrail, HTTP half (issue #901 guardrail one): a 301 is
-/// NOT followed -- the error names the redirect and its target explicitly.
+/// The no-redirect guardrail, HTTP half (issue #901 guardrail one): the
+/// egress client pins redirects off, so a 301 surfaces as an HTTP transport
+/// error naming the status instead of being followed.
 #[test]
 fn http_transport_refuses_redirect_instead_of_following() {
     let server = HttpMcpServer::spawn(ServerMode::HttpRedirect);
     let url = format!("{}/mcp", server.url());
 
-    let err = drive(toptopduck_lib::mcp::client::HttpClient::connect(
-        &url,
-        &BTreeMap::new(),
+    let err = drive(connect_transport(
+        &http_config("http-fake", "http-fake", &url, BTreeMap::new()),
+        &ConnectRequest::default(),
     ))
     .err()
     .expect("a redirecting endpoint must fail the connect");
     let msg = err.to_string();
     assert!(
-        msg.contains("301") && msg.contains("/moved"),
-        "names the status + target, got: {msg}"
-    );
-    assert!(
-        msg.contains("redirect") && msg.to_lowercase().contains("refus"),
-        "names the refusal, got: {msg}"
-    );
-}
-
-/// The no-redirect guardrail, SSE GET half (issue #901): the stream open hits
-/// the same agent-level refusal.
-#[test]
-fn sse_transport_refuses_redirect_on_get_stream() {
-    let server = HttpMcpServer::spawn(ServerMode::SseRedirectGet);
-    let url = format!("{}/sse", server.url());
-
-    let err = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .err()
-    .expect("a redirecting stream must fail the connect");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("301") && msg.contains("redirect") && msg.contains("/elsewhere"),
-        "names the refused redirect, got: {msg}"
-    );
-}
-
-/// The no-redirect guardrail, SSE POST-request half (issue #904): the
-/// `initialize` POST rides `SseClient::request` -- a `301` answer is refused
-/// with the redirect named (status + target), not followed and not parked on.
-/// The GET stream and the endpoint event behave stock, so the connect
-/// reaches the POST before failing.
-#[test]
-fn sse_transport_refuses_redirect_on_initialize_post() {
-    let server = HttpMcpServer::spawn(ServerMode::SseRedirectPost("initialize"));
-    let url = format!("{}/sse", server.url());
-
-    let err = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .err()
-    .expect("a redirecting initialize POST must fail the connect");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("301") && msg.contains("redirect") && msg.contains("/sse-post-redirected"),
-        "names the refused redirect, got: {msg}"
-    );
-}
-
-/// The no-redirect guardrail, SSE notification half (issue #904): the
-/// `notifications/initialized` ack rides `post_notification` -- its `301`
-/// answer is an explicit refusal, not a silent drop of the handshake ack.
-/// Only that one POST redirects: `initialize` answers stock, so the failure
-/// is attributable to the notification path (a connect error here means the
-/// ack's redirect was refused, not the handshake request's).
-#[test]
-fn sse_transport_refuses_redirect_on_initialized_notification() {
-    let server = HttpMcpServer::spawn(ServerMode::SseRedirectPost("notifications/initialized"));
-    let url = format!("{}/sse", server.url());
-
-    let err = drive(toptopduck_lib::mcp::client::SseClient::connect(
-        &url,
-        &BTreeMap::new(),
-    ))
-    .err()
-    .expect("a redirecting notification POST must fail the connect");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("301") && msg.contains("redirect") && msg.contains("/sse-post-redirected"),
-        "names the refused redirect, got: {msg}"
-    );
-}
-
-/// Guardrail two keys on the CONFIGURED face (review fix): a server that
-/// declares only a SECRET header name (`keychain_header_keys`) -- whose
-/// keychain value is missing here, so the merged runtime map is empty --
-/// still counts as header-authenticated and refuses a cross-origin endpoint
-/// (issue #901: "配置了任意 header（密或非密）时").
-#[test]
-fn sse_transport_guard_trips_on_a_declared_secret_name_without_a_resolved_value() {
-    let server = HttpMcpServer::spawn(ServerMode::SseCrossOriginEndpoint);
-    let config = McpServerConfig {
-        id: McpServerId("hdr-secret-only".into()),
-        display_name: "HdrSecretOnly".into(),
-        transport: McpTransport::Sse {
-            url: format!("{}/sse", server.url()),
-            // No plain headers; the declaration alone carries the guard.
-            headers: BTreeMap::new(),
-        },
-        env: BTreeMap::new(),
-        keychain_env_keys: Vec::new(),
-        keychain_header_keys: vec!["X-Test-Token".into()],
-        timeout_ms: None,
-        enabled: true,
-    };
-    // No keychain entry exists, so the resolved header_secrets are empty --
-    // exactly the shape the merged-map check would have waved through.
-    let keychain = common::keychain();
-    let mut agg = McpAggregator::empty();
-    agg.connect_all(&[config], &keychain);
-
-    let listing = agg.server_listing();
-    let error = listing["servers"][0]["error"]
-        .as_str()
-        .expect("the connect failed");
-    assert!(
-        error.contains("cross-origin"),
-        "the declared secret name alone trips the guard, got: {error}"
+        msg.contains("HTTP transport error") && msg.contains("301"),
+        "names the refused status, got: {msg}"
     );
 }

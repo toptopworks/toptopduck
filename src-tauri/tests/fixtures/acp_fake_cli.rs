@@ -2,7 +2,7 @@
 //!
 //! A minimal binary that speaks the ACP v1 stdio JSON-RPC subset so the adapter
 //! engine ([`toptopduck_lib::runtime::acp::engine`]) can be exercised end-to-end
-//! in CI without the real gemini-cli install + login. Declared as a `[[bin]]`
+//! in CI without the real antigravity-cli install + login. Declared as a `[[bin]]`
 //! in `Cargo.toml`; integration tests resolve its path via
 //! `env!("CARGO_BIN_EXE_acp-fake-cli")` and pick the scripted behavior via the
 //! `ACP_FAKE_SCENARIO` env var.
@@ -487,8 +487,9 @@ fn play_scenario(
             respond_prompt(out, &id, StopReason::EndTurn);
         }
         // Issue #1222: the tool_call notification carries the CLI's own
-        // flattened gateway rename (`<server>_<tool>`, the real gemini-cli
-        // wire shape) plus a misleading kind -- the fold layer must
+        // flattened gateway rename (`<server>_<tool>`, the shape observed on
+        // the retired gemini-cli and presumed inherited by antigravity-cli
+        // pending #342) plus a misleading kind -- the fold layer must
         // normalize the identity AND override the badge with the gateway's
         // classification.
         "gateway_rename_title" => {

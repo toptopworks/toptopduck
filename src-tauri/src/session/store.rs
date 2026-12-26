@@ -1398,12 +1398,12 @@ mod tests {
             "a fresh session defaults to the built-in runtime"
         );
 
-        let spec = crate::runtime::acp::adapter::gemini_cli();
+        let spec = crate::runtime::acp::adapter::antigravity_cli();
         handle.set_runtime_choice(Some(spec.clone()));
         let chosen = handle
             .runtime_choice()
             .expect("an external choice round-trips");
-        assert_eq!(chosen.id.as_str(), "gemini-cli");
+        assert_eq!(chosen.id.as_str(), "antigravity-cli");
 
         // The resume restore writes through the same setter -- an overwrite,
         // not a reset to the machine-level default.
@@ -1432,23 +1432,26 @@ mod tests {
         let handle = store.get(&id).expect("get handle");
 
         // The combined write lands both fields; every read shape sees it.
-        let spec = crate::runtime::acp::adapter::gemini_cli();
+        let spec = crate::runtime::acp::adapter::antigravity_cli();
         let posture = StampedPosture::unscoped(PosturePair {
             model: Some("fake-opus".into()),
             thought_level: Some("high".into()),
         });
         handle.set_runtime_and_posture(Some(spec), posture.clone());
-        assert_eq!(handle.runtime_choice().unwrap().id.as_str(), "gemini-cli");
+        assert_eq!(
+            handle.runtime_choice().unwrap().id.as_str(),
+            "antigravity-cli"
+        );
         assert_eq!(handle.external_model_config(), posture.pair);
         let (runtime, pair) = handle.runtime_and_posture();
-        assert_eq!(runtime.unwrap().id.as_str(), "gemini-cli");
+        assert_eq!(runtime.unwrap().id.as_str(), "antigravity-cli");
         assert_eq!(pair, posture);
 
         // A single-field write only touches its field; the combined read
         // still returns both under the one lock.
         handle.set_external_model_config(StampedPosture::default());
         let (runtime, pair) = handle.runtime_and_posture();
-        assert_eq!(runtime.as_ref().unwrap().id.as_str(), "gemini-cli");
+        assert_eq!(runtime.as_ref().unwrap().id.as_str(), "antigravity-cli");
         assert_eq!(pair, StampedPosture::default());
         assert_eq!(handle.stamped_posture(), StampedPosture::default());
 
@@ -1513,7 +1516,7 @@ mod tests {
             current_thought_level: None,
             model_config_id: Some("model".into()),
             thought_level_config_id: Some("reasoning_effort".into()),
-            adapter_id: Some("gemini-cli".into()),
+            adapter_id: Some("antigravity-cli".into()),
         };
         handle.set_cached_discovered(catalog.clone());
         assert_eq!(handle.cached_discovered(), Some(catalog.clone()));

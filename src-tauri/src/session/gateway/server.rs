@@ -1440,7 +1440,7 @@ mod tests {
     fn serve_one_rpc(mut stream: TcpStream) {
         // Every early return below eprintln!s its failure (issue #663
         // review): the fixture answers transport faults with an empty 202,
-        // which would otherwise surface later as an unrelated rmcp timeout
+        // which would otherwise surface later as a confusing transport error
         // -- the exact "confusing failure" mode `live_ctx` avoids at connect.
         let read_half = match stream.try_clone() {
             Ok(s) => s,
@@ -1561,7 +1561,13 @@ mod tests {
                                "isError": true}),
                 }
             }
-            _ => return Value::Null,
+            // Legacy fixture: reject the rmcp Auto probe (`server/discover`)
+            // with a correlated JSON-RPC error so the lifecycle falls back to
+            // `initialize`.
+            _ => {
+                return json!({"jsonrpc": "2.0", "id": id,
+                              "error": {"code": -32601, "message": "method not found"}})
+            }
         };
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     }

@@ -1287,11 +1287,14 @@ mod tests {
         assert_eq!((icon.width(), icon.height()), (44, 44));
         let rgba = icon.rgba();
         assert!(
-            rgba.chunks_exact(4).all(|px| px[..3] == [0, 0, 0]),
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[..3] == [0, 0, 0]),
             "template pixels must be pure black RGB"
         );
         assert!(
-            rgba.chunks_exact(4).any(|px| px[3] > 0),
+            rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
             "silhouette must keep visible alpha"
         );
     }

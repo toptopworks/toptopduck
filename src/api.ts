@@ -20,6 +20,7 @@ import type {
 import type {
   DiscoveryResult,
   ImportSource,
+  McpAuthStatus,
   McpProbeResult,
   McpServerConfig,
 } from "./types/mcp";
@@ -1022,12 +1023,20 @@ export async function getSessionsDir(): Promise<string> {
 
 // --- User-configured external MCP servers (ADR-0076, issue #301) ---------
 //
-// CRUD over a user's external MCP servers (app-config) + per-secret keychain
-// storage. The server config + its NON-SECRET env values live in app-config
-// (getAppConfig carries the registry as `mcp_servers`); a SECRET env value
-// lives in the OS keychain under mcp-<id>-<env_key> and crosses IPC exactly
-// once here (into Rust), never back out (ADR-0029 invariant 3). The settings UI
-// that drives these lands in #302.
+// CRUD over a user's external MCP servers + per-secret keychain storage.
+// The server config + its NON-SECRET env values live in the independent
+// versioned `<app_data>/mcp.json` registry (ADR-0166 Decision 1), read and
+// written through the dedicated IPC commands below; a SECRET env value lives
+// in the OS keychain under mcp-<id>-<env_key> and crosses IPC exactly once
+// here (into Rust), never back out (ADR-0029 invariant 3).
+
+// List every configured MCP server. A missing registry file is the empty
+// list; a corrupt / unknown-version file rejects with the typed
+// StoreCommandError::McpRegistryUnreadable so the settings pane can surface
+// the error + reset entry without affecting other preferences.
+export async function listMcpServers(): Promise<McpServerConfig[]> {
+  return invoke<McpServerConfig[]>("list_mcp_servers");
+}
 
 // Upsert one MCP server. Send an empty `id` for a new server (Rust mints a uuid
 // v4); send the existing id to edit. Rust fills `display_name` from the id when
@@ -1035,6 +1044,19 @@ export async function getSessionsDir(): Promise<string> {
 // the server in subsequent secret calls.
 export async function upsertMcpServer(server: McpServerConfig): Promise<McpServerConfig> {
   return invoke<McpServerConfig>("upsert_mcp_server", { server });
+}
+
+// Delete one MCP server by id (idempotent). Returns the updated full list so
+// the settings pane syncs without a re-fetch.
+export async function deleteMcpServer(id: string): Promise<McpServerConfig[]> {
+  return invoke<McpServerConfig[]>("delete_mcp_server", { id });
+}
+
+// Reset the MCP registry to the empty document (the corrupt-read recovery
+// entry). Overwrites a corrupt / unknown-version file atomically; returns the
+// empty list.
+export async function resetMcpRegistry(): Promise<McpServerConfig[]> {
+  return invoke<McpServerConfig[]>("reset_mcp_registry");
 }
 
 // --- Registered CLI tools (issue #671, ADR-0108/0109) -----------------------
@@ -1113,6 +1135,33 @@ export async function clearMcpServerHeaderSecret(
 // with an unsupported-transport error.
 export async function probeMcpServer(server: McpServerConfig): Promise<McpProbeResult> {
   return invoke<McpProbeResult>("probe_mcp_server", { server });
+}
+
+// Typed OAuth authorization state for every configured server (issue #1868).
+// stdio / static-Authorization servers report `not_required`; OAuth-capable
+// servers report their stored record's status (or `not_required` before any
+// state exists).
+export async function listMcpOAuthStatuses(): Promise<Record<string, McpAuthStatus>> {
+  return invoke<Record<string, McpAuthStatus>>("list_mcp_oauth_statuses");
+}
+
+// Run the explicit OAuth sign-in flow for one server (opens the system
+// browser, waits for the loopback callback up to 10 minutes) and reconnect-
+// probe it. Resolves with the probe result (tools listed + typed auth_status).
+export async function signInMcpOAuth(id: string): Promise<McpProbeResult> {
+  return invoke<McpProbeResult>("mcp_oauth_sign_in", { id });
+}
+
+// Cancel an in-flight sign-in attempt for one server (closes its loopback
+// listener). Idempotent.
+export async function cancelMcpOAuth(id: string): Promise<void> {
+  await invoke<void>("cancel_mcp_oauth", { id });
+}
+
+// Sign out of one server's OAuth grant: clears credentials only, keeping the
+// client registration and cached metadata. Returns the resulting status.
+export async function signOutMcpOAuth(id: string): Promise<McpAuthStatus> {
+  return invoke<McpAuthStatus>("mcp_oauth_sign_out", { id });
 }
 
 // Discover MCP servers from an external tool's config (issue #390). The backend

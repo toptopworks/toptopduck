@@ -4,7 +4,6 @@ import type { DatasetDescriptor, RowPage } from "../../types/dataset";
 import type { ResumeProgress, TurnProgress } from "../../types/session";
 import type { ThreadEntry, TurnOutcome } from "../../types/thread";
 import type { AppConfig } from "../../types/app-config";
-import type { McpServerConfig } from "../../types/mcp";
 import type { AdapterEntry, SessionRuntimeChoice } from "../../types/runtime";
 import type { SkillListing } from "../../types/skills";
 // Type-only: erased at runtime, so it does not re-enter the suite files'
@@ -324,21 +323,6 @@ export function baseAppConfig(
     format_version: 1,
     shell: { ...shell },
   });
-}
-
-// A minimal configured MCP server (issue #301 wire shape) so a composer "+"
-// test can flip the registry non-empty and leave the degraded mode.
-export function mcpServer(id: string): McpServerConfig {
-  return {
-    id,
-    display_name: id,
-    transport: { type: "stdio", command: "/bin/srv", args: [] },
-    env: {},
-    keychain_env_keys: [],
-    keychain_header_keys: [],
-    timeout_ms: null,
-    enabled: true,
-  };
 }
 
 // An unmapped wire shape: a choice kind choiceToTurnRuntime does not map, so

@@ -1,10 +1,10 @@
-//! The app-config model for a user-configured MCP server (ADR-0076, issue #301
-//! AC#1).
+//! The model for a user-configured MCP server (ADR-0076, issue #301 AC#1;
+//! persisted in its own `<app_data>/mcp.json` registry since ADR-0166).
 //!
 //! Three types form the contract:
 //! - [`McpServerId`]: stable opaque identity (minted once, never mutated),
 //!   the keychain-account suffix anchor.
-//! - [`McpTransport`]: the connection shape (stdio subprocess / sse / http).
+//! - [`McpTransport`]: the connection shape (stdio subprocess / streamable http).
 //! - [`McpServerConfig`]: one server's descriptor + NON-SECRET env values.
 //!
 //! ## Secrets-never (ADR-0029/0036/0038)
@@ -16,21 +16,22 @@
 //!
 //! 1. **Structural**: there is no `api_key` / `token` / `secret` field on any
 //!    type here, so the write path cannot persist one through the type system.
-//! 2. **Read-time scan** ([`crate::app_config::io`]): the existing recursive
-//!    secret-name scan refuses the WHOLE config file if any key under any depth
-//!    matches a secret name -- including a smuggled `env` entry like
+//! 2. **Read-time scan** ([`crate::app_config::io::find_scan_hit`], applied to
+//!    the registry file by [`crate::mcp::store`]): the recursive secret-name
+//!    scan refuses the WHOLE registry file if any key under any depth matches
+//!    a secret name -- including a smuggled `env` entry like
 //!    `{"API_KEY": "sk-..."}`. So a hand-edited file cannot keep a plaintext
-//!    secret behind the type system; the honest-degrade target loads instead.
+//!    secret behind the type system.
 //!
 //! The keychain account scheme for an MCP secret is `mcp-<server_id>-<env_key>`
 //! (one OS entry per server + env name, so two servers both needing `API_KEY`
-//! never collide). The store methods that read/write those entries land in a
-//! later slice; this module pins the addressing anchor (the id) the scheme
-//! composes onto.
+//! never collide). The store methods that read/write those entries live in
+//! [`crate::mcp::secrets`]; this module pins the addressing anchor (the id)
+//! the scheme composes onto.
 //!
 //! ## Remote headers (issue #901)
 //!
-//! The sse / http transport variants carry `headers` -- NON-SECRET request
+//! The http transport variant carries `headers` -- NON-SECRET request
 //! header values attached to every request on that transport (the remote
 //! counterpart of the stdio env face). A SECRET header value (an
 //! `Authorization: Bearer` token) lives in the OS keychain under
@@ -93,9 +94,10 @@ impl AsRef<str> for McpServerId {
 /// Internally tagged (`type` field) + snake_case variant names, matching the
 /// ACP wire [`crate::runtime::acp::wire::McpServer`] convention so the
 /// hand-edited config form reads identically to the ACP-injected descriptor:
-/// `{"type":"stdio","command":"...","args":[...]}`. The http / sse variants
-/// carry a single `url`; the MCP client (later slice) differentiates the
-/// transport at connect time.
+/// `{"type":"stdio","command":"...","args":[...]}`. The http variant
+/// carries a single `url`; the MCP client differentiates the transport at
+/// connect time. Legacy SSE was retired (ADR-0166): an old `mcp.json` entry
+/// with `"type":"sse"` fails deserialization as a typed parse error.
 ///
 /// `command` / `args` on [`McpTransport::Stdio`] default empty so a partial
 /// hand-edit (a server under construction) deserializes rather than rejecting
@@ -124,28 +126,17 @@ pub enum McpTransport {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
-    /// A Server-Sent-Events MCP transport: the client opens `url` for a
-    /// bidirectional SSE channel; JSON-RPC requests are POSTed to the
-    /// server-advertised endpoint (issue #389).
-    Sse {
-        url: String,
-        /// NON-SECRET request header values attached to the SSE GET stream and
-        /// every POST on this transport (issue #901). Secret header values
-        /// live in the OS keychain (`McpServerConfig::keychain_header_keys`);
-        /// a header name matching the secret-name scan is refused at config
-        /// read time. `BTreeMap` so serialization is deterministic (same
-        /// convention as [`McpServerConfig::env`]). `#[serde(default)]` so a
-        /// config written before this field existed deserializes to empty.
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-    },
     /// A streamable-HTTP MCP transport (MCP spec rev): the client POSTs JSON-RPC
     /// to `url` (issue #389).
     Http {
         url: String,
-        /// NON-SECRET request header values attached to every POST on this
-        /// transport (issue #901; same contract as [`McpTransport::Sse`]'s
-        /// `headers`).
+        /// NON-SECRET request header values attached to every request on this
+        /// transport (issue #901). Secret header values live in the OS
+        /// keychain (`McpServerConfig::keychain_header_keys`); a header name
+        /// matching the secret-name scan is refused at config read time.
+        /// `BTreeMap` so serialization is deterministic (same convention as
+        /// [`McpServerConfig::env`]). `#[serde(default)]` so a config written
+        /// before this field existed deserializes to empty.
         #[serde(default)]
         headers: BTreeMap<String, String>,
     },
@@ -208,7 +199,7 @@ pub struct McpServerConfig {
     /// the server still runs with its non-secret env).
     #[serde(default)]
     pub keychain_env_keys: Vec<String>,
-    /// The header names (on an sse/http transport) whose VALUES live in the OS
+    /// The header names (on an http transport) whose VALUES live in the OS
     /// keychain under `mcp-<id>-header-<key>` (issue #901) -- the header-face
     /// counterpart of [`Self::keychain_env_keys`]. The client merges each
     /// keychain-resolved value into the transport's request headers at connect
@@ -227,8 +218,8 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub keychain_header_keys: Vec<String>,
     /// Per-server call timeout in milliseconds (issue #301). `None` = the
-    /// gateway's default timeout applies (the gateway client lands in a later
-    /// slice); `Some(ms)` overrides per server. `#[serde(default)]` so a config
+    /// gateway's default timeout applies; `Some(ms)` overrides per server.
+    /// `#[serde(default)]` so a config
     /// written before this field existed deserializes to `None` (forward-compat,
     /// mirroring `AppConfig.last_dir`). The gateway enforces the value at
     /// connect / call time -- this layer does NOT validate it (0 / huge values
@@ -276,13 +267,13 @@ fn is_header_tchar(c: char) -> bool {
 /// 3. A configured name must not look like a credential (the expanded
 ///    read-time scan list): the value belongs in the OS keychain behind the
 ///    form's Secret row. A persisted literal would sail through the save and
-///    be refused by the read-time scan at the NEXT launch -- degrading the
-///    whole app-config to defaults -- so the write boundary must reject
+///    be refused by the read-time scan at the NEXT launch -- refusing the
+///    whole MCP registry file -- so the write boundary must reject
 ///    what the read boundary would nuke the file over.
-/// 4. `Accept` and `Content-Type` are protocol-managed: the transports set
-///    them per request shape (the event-stream Accept on the SSE GET, the
-///    JSON Content-Type on every POST), and a configured copy silently
-///    breaks the protocol handshake with a far-away error.
+/// 4. `Accept` and `Content-Type` are protocol-managed: the transport sets
+///    them per request shape (the event-stream + JSON Accept, the JSON
+///    Content-Type on every POST), and a configured copy silently breaks the
+///    protocol handshake with a far-away error.
 /// 5. Header names are unique case-insensitively across the configured map
 ///    and the keychain list: HTTP header names fold to lowercase, and a
 ///    case-variant pair would send two headers on the wire.
@@ -294,7 +285,7 @@ fn is_header_tchar(c: char) -> bool {
 ///    env BASE list, not the expanded header list (issue #906): the value
 ///    belongs in the OS keychain behind the form's Secret row, and a
 ///    persisted plaintext literal would be refused by the read-time scan at
-///    the next launch, degrading the whole app-config to defaults. The
+///    the next launch, degrading the whole MCP registry file. The
 ///    keychain list is irrelevant here: the read-time scan keys off the env
 ///    name alone, and `keychain_env_keys` entries are array elements, not
 ///    object keys, so they never trip it.
@@ -312,6 +303,15 @@ pub fn validate_mcp_server_headers(server: &McpServerConfig) -> Result<(), Strin
                 "MCP server `{}`: env key {env_key:?} starts with `{HEADER_ACCOUNT_INFIX}` -- \
                  its keychain account collides with the header secret named {header_name:?} on \
                  this server; rename the env key",
+                server.id
+            ));
+        }
+        // Rule 8 (issue #1868): the OAuth record owns `mcp-<id>-oauth`, the
+        // same account an env key literally named `oauth` would mint.
+        if env_key == crate::mcp::secrets::OAUTH_ENV_KEY {
+            return Err(format!(
+                "MCP server `{}`: env key {env_key:?} collides with the server's OAuth \
+                 credential account; rename the env key",
                 server.id
             ));
         }
@@ -345,7 +345,7 @@ pub fn validate_mcp_server_headers(server: &McpServerConfig) -> Result<(), Strin
             }
             return Ok(());
         }
-        McpTransport::Sse { headers, .. } | McpTransport::Http { headers, .. } => headers,
+        McpTransport::Http { headers, .. } => headers,
     };
     for (name, value) in headers {
         if !is_valid_header_name(name) {
@@ -419,9 +419,9 @@ pub(crate) fn is_valid_header_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_header_tchar)
 }
 
-/// Protocol-managed header names the transports set per request shape
-/// (issue #901): a configured copy silently overrides the SSE stream's
-/// `Accept: text/event-stream` or the POST's JSON `Content-Type`.
+/// Protocol-managed header names the transport sets per request shape
+/// (issue #901): a configured copy silently overrides the `Accept` or the
+/// POST's JSON `Content-Type`.
 fn is_protocol_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("accept") || name.eq_ignore_ascii_case("content-type")
 }
@@ -430,26 +430,41 @@ fn is_protocol_header(name: &str) -> bool {
 // Registry
 // ---------------------------------------------------------------------------
 
-/// The user-configured MCP server registry (issue #301): the named wrapper
-/// [`crate::app_config::AppConfig`] carries as its `mcp_servers` field. Parallels
-/// [`crate::model::ProviderConfig`] as a cohesive sub-structure with its own
-/// invariant + upsert helper. Default is empty -- the app ships
-/// with no preconfigured external servers; the user adds them from settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// MCP registry schema version (ADR-0166 Decision 1): the independent
+/// `<app_data>/mcp.json` document's `format_version`.
+pub const MCP_REGISTRY_FORMAT_VERSION: u32 = 1;
+
+/// The user-configured MCP server registry (issue #301, ADR-0166): the
+/// versioned document stored in `<app_data>/mcp.json`. Default is empty --
+/// the app ships with no preconfigured external servers; the user adds them
+/// from settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerRegistry {
+    /// Schema version of the registry file (`MCP_REGISTRY_FORMAT_VERSION`).
+    pub format_version: u32,
     /// The configured servers, in the order the user added them (the settings
     /// UI renders this order; upsert preserves it).
     #[serde(default)]
     pub servers: Vec<McpServerConfig>,
 }
 
+impl Default for McpServerRegistry {
+    fn default() -> Self {
+        Self {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
+            servers: Vec::new(),
+        }
+    }
+}
+
 impl McpServerRegistry {
     /// Enforce the registry invariant: unique ids. A hand-edited file with
     /// duplicate ids keeps the FIRST occurrence of each and drops the rest
-    /// (ADR-0038 honest-degrade style -- the config does not brick; the
-    /// keychain-account suffix `mcp-<id>-...` stays unambiguous). Called by
-    /// [`crate::app_config::AppConfig::normalize`] on every write.
+    /// (the config does not brick; the keychain-account suffix `mcp-<id>-...`
+    /// stays unambiguous). Called on every registry write through
+    /// [`crate::mcp::lifecycle::McpRegistry`].
     pub fn normalize(&mut self) {
+        self.format_version = MCP_REGISTRY_FORMAT_VERSION;
         let mut seen = std::collections::HashSet::new();
         self.servers.retain(|s| seen.insert(s.id.clone()));
     }
@@ -525,19 +540,19 @@ mod tests {
     }
 
     #[test]
-    fn sse_transport_serializes_url_and_default_empty_headers() {
-        let t = McpTransport::Sse {
-            url: "https://example.test/sse".into(),
-            headers: BTreeMap::new(),
-        };
-        let json = serde_json::to_value(&t).unwrap();
-        assert_eq!(json["type"], "sse");
-        assert_eq!(json["url"], "https://example.test/sse");
-        // serde(default) on the field, no skip_serializing_if: an empty
-        // header map still serializes as {} (the project's stable on-disk
-        // shape convention), and a config written without the field
-        // deserializes to the same empty map.
-        assert_eq!(json["headers"], serde_json::json!({}));
+    fn retired_sse_transport_is_refused_at_deserialize() {
+        // Issue #1867 / ADR-0166: SSE is retired. An old mcp.json entry with
+        // "type":"sse" fails deserialization (the typed registry read error
+        // + reset path, #1866) instead of resurrecting the retired transport.
+        let err = serde_json::from_value::<McpTransport>(serde_json::json!({
+            "type": "sse",
+            "url": "https://example.test/sse"
+        }))
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("sse"),
+            "the refusal names the unknown variant, got: {err}"
+        );
     }
 
     #[test]
@@ -706,6 +721,7 @@ mod tests {
         // each and drops the rest, so the keychain-account suffix stays
         // unambiguous (mcp-<id>-<env_key> points at one server).
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![
                 McpServerConfig {
                     id: McpServerId("dup".into()),
@@ -753,6 +769,7 @@ mod tests {
         // A clean registry is unaffected; a second normalize on a deduped one
         // changes nothing.
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![McpServerConfig {
                 id: McpServerId("solo".into()),
                 display_name: "Solo".into(),
@@ -860,6 +877,7 @@ mod tests {
     #[test]
     fn registry_upsert_replaces_existing_by_id() {
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![McpServerConfig {
                 id: McpServerId("github-mcp".into()),
                 display_name: "Old".into(),
@@ -897,6 +915,7 @@ mod tests {
     #[test]
     fn registry_upsert_appends_when_id_new() {
         let mut reg = McpServerRegistry {
+            format_version: MCP_REGISTRY_FORMAT_VERSION,
             servers: vec![McpServerConfig {
                 id: McpServerId("alpha".into()),
                 display_name: "Alpha".into(),
@@ -1027,8 +1046,8 @@ mod tests {
         };
         validate_mcp_server_headers(&remote).expect("legal headers validate");
         let empty = McpServerConfig {
-            transport: McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             },
             ..remote
@@ -1133,8 +1152,8 @@ mod tests {
         let mut remote = McpServerConfig {
             id: McpServerId("remote".into()),
             display_name: "Remote".into(),
-            transport: McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             },
             env: BTreeMap::new(),
@@ -1174,12 +1193,38 @@ mod tests {
         validate_mcp_server_headers(&stdio).expect("a non-leading substring is no collision");
     }
 
+    /// An env key literally named `oauth` is refused at the write boundary:
+    /// its keychain account `mcp-<id>-oauth` is the OAuth record's account
+    /// (issue #1868).
+    #[test]
+    fn header_validation_refuses_the_oauth_env_key_collision() {
+        let mut server = McpServerConfig {
+            id: McpServerId("oauth-env".into()),
+            display_name: "OauthEnv".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
+                headers: BTreeMap::new(),
+            },
+            env: BTreeMap::new(),
+            keychain_env_keys: vec!["oauth".into()],
+            keychain_header_keys: Vec::new(),
+            timeout_ms: None,
+            enabled: true,
+        };
+        let err = validate_mcp_server_headers(&server)
+            .expect_err("the oauth env key collides with the OAuth account");
+        assert!(err.contains("oauth") && err.contains("OAuth"), "got: {err}");
+        server.keychain_env_keys = vec!["OAUTH".into()];
+        validate_mcp_server_headers(&server)
+            .expect("accounts are case-sensitive, uppercase OAUTH is distinct");
+    }
+
     /// A plain (non-keychain) env key whose NAME looks like a secret is
     /// refused at the write boundary (issue #906) -- the env face of the
     /// credential-name rule. The form's Secret row is the intended route
     /// (the value rides the OS keychain); a persisted plaintext literal
     /// would sail through the save and be refused by the read-time env scan
-    /// at the NEXT launch -- degrading the whole app-config to defaults.
+    /// at the NEXT launch -- degrading the whole MCP registry file.
     #[test]
     fn header_validation_refuses_plaintext_secret_named_env_keys_on_both_transports() {
         // stdio (env's active face): a base-list secret name in plain `env`
@@ -1215,8 +1260,8 @@ mod tests {
         // The same refusal on a remote transport: the dormant env face
         // outlives transport flips, so the guard is transport-independent.
         let mut remote = McpServerConfig {
-            transport: McpTransport::Sse {
-                url: "https://example.test/sse".into(),
+            transport: McpTransport::Http {
+                url: "https://example.test/mcp".into(),
                 headers: BTreeMap::new(),
             },
             ..stdio
@@ -1271,7 +1316,7 @@ mod tests {
     /// A configured header NAME that looks like a credential is refused at
     /// the write boundary (issue #901): a persisted literal would be refused
     /// by the read-time scan at the next launch -- degrading the whole
-    /// app-config to defaults -- so the save must reject it first, pointing
+    /// MCP registry file -- so the save must reject it first, pointing
     /// the user at the Secret row / keychain face. The same name declared in
     /// `keychain_header_keys` is exactly where it belongs and validates.
     #[test]
@@ -1329,8 +1374,8 @@ mod tests {
             let configured = McpServerConfig {
                 id: McpServerId("remote".into()),
                 display_name: "Remote".into(),
-                transport: McpTransport::Sse {
-                    url: "https://example.test/sse".into(),
+                transport: McpTransport::Http {
+                    url: "https://example.test/mcp".into(),
                     headers,
                 },
                 env: BTreeMap::new(),

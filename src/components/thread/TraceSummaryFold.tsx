@@ -31,6 +31,7 @@ import { useState, type ReactNode } from "react";
 import { useIntl } from "react-intl";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { HighlightedText } from "../../lib/code-highlight/HighlightedText";
 import { SUMMARY_ROW_REVEAL_CLASS } from "./turn-visual";
 
 /** The hook class anchoring the truncated summary span (test / selector
@@ -72,6 +73,7 @@ export function TraceSummaryFold({
   summary,
   summaryDetail,
   summaryClassName,
+  summaryLang = null,
   head = null,
   resultExcerpt,
   replacements,
@@ -87,6 +89,11 @@ export function TraceSummaryFold({
   /** The hook class for the truncated summary span -- the visual
    * utilities live here, shared. */
   summaryClassName: SummaryHookClass;
+  /** Highlighter language for the summary text (the SQL of an explore /
+   *  materialize call, ADR-0165's shared primitive); null/absent keeps plain
+   *  text. The literal union keeps a typo'd grammar id a compile error at
+   *  the call site instead of a silent plain fallback. */
+  summaryLang?: "sql" | null;
   /** The site-specific line head (spinner / shield, tool name, badges)
    * rendered before the summary. In the block posture it rides above the
    * block as a plain row (never part of the click target -- the head's
@@ -163,7 +170,7 @@ export function TraceSummaryFold({
             role={expanded ? "region" : undefined}
             aria-label={expanded ? regionLabel : undefined}
           >
-            {expanded ? expandText : summary}
+            <HighlightedText text={expanded ? expandText : summary} lang={summaryLang} />
           </p>
           <SummaryFoldChevron expanded={expanded} className="mt-0.5" />
         </div>
@@ -183,7 +190,7 @@ export function TraceSummaryFold({
             summaryClassName,
           )}
         >
-          {summary}
+          <HighlightedText text={summary} lang={summaryLang} />
         </span>
         <SummaryFoldChevron
           expanded={expanded}
@@ -217,13 +224,15 @@ export function TraceSummaryFold({
             </span>
           )}
           {resultExcerpt === undefined ? (
-            expandText
+            <HighlightedText text={expandText} lang={summaryLang} />
           ) : (
             // Both faces of the call in one capped block (issue #1604):
             // the argument summary left, the result excerpt right of the
             // divider -- each column free to wrap, the cap bounds the pair.
             <span className="flex gap-2">
-              <span className="min-w-0 flex-1">{expandText}</span>
+              <span className="min-w-0 flex-1">
+                <HighlightedText text={expandText} lang={summaryLang} />
+              </span>
               <span className="min-w-0 flex-1 border-l border-border pl-2">
                 {resultExcerpt}
               </span>

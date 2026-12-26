@@ -2170,7 +2170,7 @@ mod tests {
     fn parked_body() -> ApprovalRequestBody {
         ApprovalRequestBody {
             request_id: "placeholder".into(),
-            server: "gemini-cli".into(),
+            server: "antigravity-cli".into(),
             tool: "bash ls".into(),
             operation_kind: OperationKind::Execute,
             summary: "bash ls".into(),
@@ -2183,7 +2183,7 @@ mod tests {
     fn park_mints_uuid_emits_request_and_settle_escalates_trust() {
         let state = ApprovalState::new();
         let sink = RecordingSink::default();
-        let key = ToolKey::external("gemini-cli", "bash");
+        let key = ToolKey::external("antigravity-cli", "bash");
         let parked = state.park(parked_body(), &sink).expect("slot free");
         let recorded = sink.last_request().expect("request emitted");
         assert_eq!(recorded.request_id, parked.request_id.to_string());

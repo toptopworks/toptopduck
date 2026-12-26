@@ -84,7 +84,7 @@ export function VizExportFrame({
   // The one naming rule: the spec title sanitized, else the catalog word.
   const stem = vizExportName(
     spec,
-    intl.formatMessage({ id: "viz.export.fallbackName", defaultMessage: "chart" }),
+    intl.formatMessage({ id: "session.tab.viz", defaultMessage: "Chart" }),
   );
 
   // Serialization failures (a dead/edge-case view, a canvas reject) carry no

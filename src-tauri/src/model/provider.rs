@@ -16,7 +16,7 @@ pub const DEFAULT_PROVIDER_BASE_URL: &str = "https://api.anthropic.com";
 
 /// The reserved prefix of the built-in runtime's entry in
 /// `last_model_postures` (ADR-0154): the map's other keys are external
-/// adapter ids (`gemini-cli`, `user:…`), so the built-in entry -- keyed by
+/// adapter ids (`antigravity-cli`, `user:…`), so the built-in entry -- keyed by
 /// the endpoint its posture was selected against -- lives under a prefix no
 /// adapter table or registry can ever mint. The built-in posture pair's
 /// scope carries the same string, so the two compare verbatim.

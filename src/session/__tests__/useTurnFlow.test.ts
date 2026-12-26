@@ -1,8 +1,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flatIntl } from "../../components/common/__tests__/helpers";
 import { sessionKeys } from "../queryKeys";
+import { clearAllLiveStats, getLiveStats, publishLiveStats } from "../liveStats";
 import {
   buildLiveRounds,
   choiceToTurnRuntime,
@@ -114,6 +115,10 @@ function setup() {
 function emitProgress(sessionId: string, phase: TurnProgress["phase"]) {
   act(() => turnProgressCb.current!({ session_id: sessionId, phase }));
 }
+
+afterEach(() => {
+  clearAllLiveStats();
+});
 
 describe("useTurnFlow", () => {
   beforeEach(() => {
@@ -2148,6 +2153,97 @@ describe("useTurnFlow", () => {
       expect(result.current.liveTurn?.pausedSince).toBe(9_000);
       rerender({ approvals: [entry(5_000, "resolved"), entry(9_000, "resolved")] });
       expect(result.current.liveTurn?.pausedSince).toBeNull();
+    });
+  });
+});
+
+describe("StatsSnapshot live publishing (ADR-0164 Decision 7)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    turnProgressCb.current = null;
+  });
+
+  it("writes the boundary snapshot to the live stats channel and clears it at settle", async () => {
+    const { deps } = setup();
+    let resolveAsk!: (o: TurnOutcome) => void;
+    vi.mocked(askQuestion).mockImplementation(
+      () => new Promise<TurnOutcome>((res) => { resolveAsk = res; }),
+    );
+    const { result } = renderHook(() => useTurnFlow(SID, deps));
+    await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+    let ask!: Promise<void>;
+    act(() => {
+      ask = result.current.handleAsk("q");
+    });
+    const snapshot = {
+      stats: {
+        steps: 1,
+        llm_ms: 100,
+        tool_ms: 0,
+        ttft_ms: 10,
+        ttft_steps: 1,
+        decode_ms: 50,
+        decode_tokens: 20,
+      },
+      usage: {
+        input_tokens: 100,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 20,
+      },
+      occupancy: { tokens: 100, limit: 200_000 },
+    };
+    emitProgress(SID, { StatsSnapshot: snapshot });
+    expect(getLiveStats(SID)).toEqual(snapshot);
+    // A later delta must not clobber the boundary snapshot.
+    emitProgress(SID, { TextDelta: { delta: "x" } });
+    expect(getLiveStats(SID)).toEqual(snapshot);
+
+    await act(async () => {
+      resolveAsk(textualOutcome("done"));
+      await ask;
+    });
+    expect(getLiveStats(SID)).toBeNull();
+  });
+
+  it("drops a late StatsSnapshot after the turn settled (no resurrect)", async () => {
+    const { deps } = setup();
+    vi.mocked(askQuestion).mockResolvedValue(textualOutcome("done"));
+    const { result } = renderHook(() => useTurnFlow(SID, deps));
+    await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+    await act(async () => {
+      await result.current.handleAsk("q");
+    });
+    emitProgress(SID, {
+      StatsSnapshot: {
+        stats: { steps: 1, llm_ms: 1, tool_ms: 0, ttft_ms: 0, ttft_steps: 0, decode_ms: 0, decode_tokens: 0 },
+      },
+    });
+    expect(getLiveStats(SID)).toBeNull();
+  });
+
+  it("clears a stale live snapshot when a fresh ask starts", async () => {
+    const { deps } = setup();
+    let resolveAsk!: (o: TurnOutcome) => void;
+    vi.mocked(askQuestion).mockImplementation(
+      () => new Promise<TurnOutcome>((res) => { resolveAsk = res; }),
+    );
+    const { result } = renderHook(() => useTurnFlow(SID, deps));
+    await waitFor(() => expect(turnProgressCb.current).not.toBeNull());
+    // A stale leaf a previous turn left behind (the settle clear is the
+    // primary guard; the submit clear is defense-in-depth).
+    const stale = {
+      stats: { steps: 2, llm_ms: 500, tool_ms: 0, ttft_ms: 0, ttft_steps: 0, decode_ms: 0, decode_tokens: 0 },
+    };
+    publishLiveStats(SID, stale);
+    let ask!: Promise<void>;
+    act(() => {
+      ask = result.current.handleAsk("q");
+    });
+    expect(getLiveStats(SID)).toBeNull();
+    await act(async () => {
+      resolveAsk(textualOutcome("done"));
+      await ask;
     });
   });
 });

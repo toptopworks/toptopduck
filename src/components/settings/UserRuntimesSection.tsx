@@ -283,7 +283,7 @@ export function EditorForm({
               }}
             >
               <FolderOpen className="size-3.5" aria-hidden />
-              <FormattedMessage id="settings.runtime.userRun.editor.browseAction" defaultMessage="Browse…" />
+              <FormattedMessage id="common.browse" defaultMessage="Browse…" />
             </Button>
           </div>
         </SettingsRow>
@@ -292,7 +292,7 @@ export function EditorForm({
           dense
           title={(
             <Label htmlFor="user-runtime-args" className="text-muted-foreground">
-              <FormattedMessage id="settings.runtime.userRun.editor.args" defaultMessage="Arguments" />
+              <FormattedMessage id="settings.cli.form.params" defaultMessage="Parameters" />
             </Label>
           )}
         >
@@ -340,7 +340,7 @@ export function EditorForm({
         {test.status === "ok" && (
           <p className="px-4 py-1.5 text-sm">
             <NameBadge variant="success">
-              <FormattedMessage id="settings.runtime.userRun.editor.testOk" defaultMessage="Connected" />
+              <FormattedMessage id="settings.mcp.statusConnected" defaultMessage="Connected" />
             </NameBadge>
           </p>
         )}
@@ -523,7 +523,7 @@ export function UserRuntimesSection({
                 !row.enabled ? (
                   <NameBadge>
                     <FormattedMessage
-                      id="settings.runtime.userRun.disabled"
+                      id="common.disabled"
                       defaultMessage="Disabled"
                     />
                   </NameBadge>

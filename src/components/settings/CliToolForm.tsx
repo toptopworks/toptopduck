@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { FolderOpen, Loader2, Plus, Trash2 } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 
 import type { AppConfig } from "../../types/app-config";
 import type { CliToolConfig, CliToolParam } from "../../types/cli-tool";
 import { upsertCliTool } from "../../api";
-import { fmtError } from "../../lib/error-presentation";
+import { errorDetail, fmtError } from "../../lib/error-presentation";
+import { log } from "../../lib/log";
+import { TechnicalDetailsFold } from "../common/TechnicalDetailsFold";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -29,6 +32,7 @@ import {
   SettingsRow,
 } from "./settings-chrome";
 import { EnvRowsEditor } from "./EnvRowsEditor";
+import { deriveCliToolName } from "./cli-tool-name";
 
 // Add/edit form for one CLI tool registration (issue #671, ADR-0108
 // Decision 2). A full-page replacement for the tool list (the McpServerForm
@@ -43,14 +47,28 @@ import { EnvRowsEditor } from "./EnvRowsEditor";
 
 const KEBAB_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
+/** The form error lane: the locale message as the primary row plus the
+ *  backend detail for the technical-details fold (issue #1854). A client
+ *  pre-flight refusal has no detail and stays a single line. */
+interface CliToolFormError {
+  message: string;
+  detail: string | null;
+}
+
 export function CliToolForm({
   initialTool,
   isEdit,
+  existingNames,
   onSaved,
   onCancel,
 }: {
   initialTool: CliToolConfig;
   isEdit: boolean;
+  /** Names of the already-registered entries: create-mode saves refuse a
+   *  duplicate here because the backend upsert silently replaces on a name
+   *  match (issue #1853). Edit mode is the replace path's owner and skips
+   *  this check. */
+  existingNames: readonly string[];
   /** Receives the updated FULL app-config the backend command returned
    *  (ADR-0109 Decision 9); the section commits it wholesale. */
   onSaved: (next: AppConfig) => void;
@@ -62,7 +80,7 @@ export function CliToolForm({
   const [envRows, setEnvRows] = useState(
     Object.entries(initialTool.env).map(([key, value]) => ({ key, value })),
   );
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<CliToolFormError | null>(null);
   const [saving, setSaving] = useState(false);
   // The MCP form's KvEditor posture: a section starts collapsed when it has
   // no rows; expanding an empty section seeds one blank row to fill.
@@ -116,6 +134,20 @@ export function CliToolForm({
           "The name can only use lowercase letters, digits, and hyphens (like my-tool).",
       });
     }
+    // A create-mode name that collides with an existing registration would
+    // otherwise reach the backend upsert's same-name replace and silently
+    // overwrite that entry (issue #1853). Edit mode is that replace path's
+    // own-user update and stays allowed.
+    if (!isEdit && existingNames.includes(tool.name)) {
+      return intl.formatMessage(
+        {
+          id: "settings.cli.form.nameConflict",
+          defaultMessage:
+            "A CLI tool named \"{name}\" already exists. Choose another name.",
+        },
+        { name: tool.name },
+      );
+    }
     if (!tool.description.trim() || !tool.executable.trim()) {
       return intl.formatMessage({
         id: "settings.cli.form.requiredHint",
@@ -134,10 +166,42 @@ export function CliToolForm({
     return null;
   }
 
+  function presentError(e: unknown) {
+    setError({ message: fmtError(e, intl), detail: errorDetail(e) });
+  }
+
+  /** Pick the executable through the system file dialog (issue #1851). The
+   *  chosen absolute path fills `executable` verbatim; a blank `name` derives
+   *  its kebab name from the basename. A dialog failure rides the form's
+   *  error line (the user-runtime editor's browse posture). */
+  async function handleBrowseExecutable() {
+    try {
+      const picked = await openFileDialog({
+        title: intl.formatMessage({
+          id: "settings.cli.form.browseAction",
+          defaultMessage: "Choose executable file",
+        }),
+      });
+      if (typeof picked !== "string") return;
+      setError(null);
+      setTool((prev) => ({
+        ...prev,
+        executable: picked,
+        name:
+          prev.name.trim() === ""
+            ? deriveCliToolName(picked)
+            : prev.name,
+      }));
+    } catch (e) {
+      log.warn("CliToolForm", "executable browse failed", e);
+      presentError(e);
+    }
+  }
+
   async function handleSave() {
     const problem = preflightProblem();
     if (problem) {
-      setError(problem);
+      setError({ message: problem, detail: null });
       return;
     }
     setSaving(true);
@@ -155,7 +219,7 @@ export function CliToolForm({
       const next = await upsertCliTool({ ...tool, argv_template: argv, env });
       onSaved(next);
     } catch (e) {
-      setError(fmtError(e, intl));
+      presentError(e);
     } finally {
       setSaving(false);
     }
@@ -254,12 +318,27 @@ export function CliToolForm({
             </Label>
           )}
         >
-          <Input
-            id="cli-tool-executable"
-            value={tool.executable}
-            placeholder="pandoc"
-            onChange={(e) => patch({ executable: e.target.value })}
-          />
+          <div className="flex items-center gap-2">
+            <Input
+              id="cli-tool-executable"
+              className="flex-1 font-mono text-sm"
+              value={tool.executable}
+              placeholder="pandoc"
+              onChange={(e) => patch({ executable: e.target.value })}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={intl.formatMessage({
+                id: "settings.cli.form.browseAction",
+                defaultMessage: "Choose executable file",
+              })}
+              onClick={() => void handleBrowseExecutable()}
+            >
+              <FolderOpen className="size-4" aria-hidden />
+            </Button>
+          </div>
         </SettingsRow>
 
         <SettingsRow
@@ -502,7 +581,10 @@ export function CliToolForm({
         </FoldHead>
 
         {error && (
-          <p className="settings-error text-destructive px-4 py-1.5 text-sm">{error}</p>
+          <div className="px-4 py-1.5">
+            <p className="settings-error text-destructive text-sm">{error.message}</p>
+            <TechnicalDetailsFold detail={error.detail} />
+          </div>
         )}
 
         {/* Save / Cancel (the McpServerForm footer: the save carries the

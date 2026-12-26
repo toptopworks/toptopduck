@@ -280,7 +280,7 @@ impl super::Session {
         // ADR-0078). `on_phase` moves into exactly one arm (match arms are
         // exclusive), so the built-in closure and the external engine cannot
         // both hold it.
-        let (outcome, trace, usage, occupancy) = match self.external_runtime.clone() {
+        let (outcome, trace, usage, occupancy, stats) = match self.external_runtime.clone() {
             Some(adapter) => self.run_external_turn(
                 question,
                 &turns,
@@ -352,6 +352,16 @@ impl super::Session {
                     .stamped_posture()
                     .scoped_to(facts.as_ref());
                 request.thought_level = turn_posture.thought_level.clone();
+                // #1862: the turn's usage attribution, resolved up front off
+                // the same per-turn facts the loop is built from -- the
+                // provider is the active profile's label, the model is the
+                // requested one (the posture selection overrides the pinned
+                // profile model, the same precedence the loop applies).
+                let provider_label = self.provider.provider_label();
+                let serving_model = turn_posture
+                    .model
+                    .clone()
+                    .or_else(|| facts.as_ref().and_then(|f| f.model.clone()));
                 // Disjoint field borrows: `DispatchDeps` borrows
                 // `&self.admin_engine` / `&mut self.source_files` /
                 // `&mut self.working_set` / `&self.temp_path` and the loop
@@ -360,12 +370,12 @@ impl super::Session {
                 // Session fields, so they coexist without widening to
                 // `&mut self`. The block scope drops the borrows before
                 // `record_turn` takes its own `&mut self`.
-                let (outcome, trace, usage, occupancy) = {
+                let (outcome, trace, usage, occupancy, stats) = {
                     // Connect the user's configured external MCP servers
                     // (issue #301 slice C-loop / slice D): same per-turn
                     // lifecycle as the gateway path (ADR-0076 Decision +
-                    // ADR-0085 Consequences -- spawn + initialize each stdio
-                    // server here, drop at scope end so the spawned children
+                    // ADR-0085 Consequences -- spawn + initialize each
+                    // configured server here, drop at scope end so the spawned children
                     // die with the aggregator). The external surface is the
                     // fixed meta-tool trio (ADR-0105): it extends the
                     // request's tool table only when a server connected
@@ -377,7 +387,8 @@ impl super::Session {
                     // only the connected servers.
                     let mut mcp = crate::mcp::aggregator::McpAggregator::with_tool_output(
                         self.tool_output_path(),
-                    );
+                    )
+                    .with_oauth_store(Arc::new(inputs.keychain.clone()));
                     // Cancel-aware teardown (issue #889; connect phase added
                     // by #892): a token fire while the loop is live
                     // terminates every connected transport, unblocking a
@@ -577,6 +588,7 @@ impl super::Session {
                             usage: None,
                             discovered_runtime: None,
                             occupancy: None,
+                            stats: None,
                         },
                         Ok(runner) => runner.run(
                             &request,
@@ -603,11 +615,15 @@ impl super::Session {
                     // the trace, the same move-out-before-mapping pattern
                     // (`turn_outcome_from_loop` reads only `termination` +
                     // `promotions`).
-                    let usage = std::mem::take(&mut loop_outcome.usage);
+                    let usage = std::mem::take(&mut loop_outcome.usage)
+                        .map(|u| u.with_attribution(provider_label, serving_model));
                     // ADR-0130: the occupancy reading rides the same
                     // move-out-before-mapping pattern (the mapper never
                     // reads it).
                     let occupancy = loop_outcome.occupancy.take();
+                    // ADR-0164 Decision 7: the timing facts ride the same
+                    // move-out-before-mapping pattern.
+                    let stats = loop_outcome.stats;
                     // The loop's real multi-call trace rides alongside the
                     // mapped outcome to record_turn (ADR-0078, issue #319): the
                     // mapper stays focused on the four-way classification, so
@@ -629,9 +645,10 @@ impl super::Session {
                         trace,
                         usage,
                         occupancy,
+                        stats,
                     )
                 };
-                (outcome, trace, usage, occupancy)
+                (outcome, trace, usage, occupancy, stats)
             }
         };
         // ADR-0055 post-turn discard: if `close_session` marked this session
@@ -663,6 +680,7 @@ impl super::Session {
             presented_files,
             usage,
             occupancy,
+            stats,
         )
     }
 
@@ -702,9 +720,17 @@ impl super::Session {
         Vec<LoopRound>,
         Option<crate::model::TurnUsage>,
         Option<crate::model::OccupancySnapshot>,
+        Option<crate::model::TurnStats>,
     ) {
         // 1. Resolve the CLI binary. Not-on-PATH -> an external-runtime
         //    failure (the engine never spawns; nothing to clean up).
+        // #1862: the external turn's usage attribution -- the adapter's
+        // display name is the provider half; the model comes from the
+        // channel's report (claude system{init} / codex thread/start), with
+        // the session selection as the fallback captured before the engine
+        // takes the adapter by value.
+        let provider_label = adapter.display_name.clone();
+        let session_model = self.runtime_facts.model.clone();
         let binary = match detect_adapter(&adapter) {
             Some(p) => p,
             None => {
@@ -713,6 +739,7 @@ impl super::Session {
                         detail: format!("external runtime `{}` not found on PATH", adapter.id),
                     }),
                     Vec::new(),
+                    None,
                     None,
                     None,
                 );
@@ -731,6 +758,7 @@ impl super::Session {
                     Vec::new(),
                     None,
                     None,
+                    None,
                 );
             }
         };
@@ -746,6 +774,7 @@ impl super::Session {
                 return (
                     TurnOutcome::Failed(TurnFailure::Runtime { detail }),
                     Vec::new(),
+                    None,
                     None,
                     None,
                 );
@@ -786,6 +815,7 @@ impl super::Session {
                 return (
                     TurnOutcome::Failed(TurnFailure::Runtime { detail }),
                     Vec::new(),
+                    None,
                     None,
                     None,
                 );
@@ -864,7 +894,7 @@ impl super::Session {
             });
             // Connect the user's configured external MCP servers (issue #301
             // slice C-gw / slice D). Per-turn (ADR-0076 Q2): spawn + initialize
-            // each stdio server here so the gateway advertises its tools
+            // each configured server here so the gateway advertises its tools
             // alongside the built-in table and routes namespaced tools/call
             // back through the aggregator. A failed connect logs + skips that
             // server rather than failing the turn (McpAggregator::connect_all
@@ -875,7 +905,8 @@ impl super::Session {
             // per-session status IPC that consumed them is retired, ADR-0106;
             // a failed connect logs + skips inside connect_one).
             let mut mcp =
-                crate::mcp::aggregator::McpAggregator::with_tool_output(self.tool_output_path());
+                crate::mcp::aggregator::McpAggregator::with_tool_output(self.tool_output_path())
+                    .with_oauth_store(Arc::new(inputs.keychain.clone()));
             // Cancel-aware teardown (issue #889; connect phase added by
             // #892): arming runs BEFORE `connect_all` -- the watcher
             // expires each pre-registered connect slot, so a token fire
@@ -894,9 +925,10 @@ impl super::Session {
             // (`serve_connection`'s loop-top check, below). A token fire
             // while the pump is still parked (the whole CLI -> bridge ->
             // serve chain waits on a frozen MCP call) kills the transports
-            // (stdio/SSE idle-read parks; the HTTP kill is a no-op -- that
-            // half unwinds by its read bound and the phase budget), the
-            // parked read returns `ServerClosed`, serve unwinds, and
+            // (every transport cancels its rmcp session since #1867 -- stdio
+            // and Streamable HTTP alike; a stdio child's whole process tree
+            // dies with the cancellation), the parked read returns
+            // `ServerClosed`, serve unwinds, and
             // the scope can end -- the session lock is released.
             let mcp_turn_done = crate::mcp::aggregator::TurnDoneFlag::new();
             mcp.arm_cancel_teardown(Arc::clone(&self.cancel), mcp_turn_done.flag());
@@ -1003,10 +1035,15 @@ impl super::Session {
                     // ADR-0129 (issue #1270): the engine already ran -- its
                     // reported round-trips still count (a failed turn keeps
                     // its evidence, Decision 3).
-                    acp_outcome.usage.clone(),
+                    acp_outcome.usage.clone().map(|u| {
+                        u.with_attribution(Some(provider_label.clone()), session_model.clone())
+                    }),
                     // ADR-0130: the occupancy reading the engine collected
                     // before the gap still rides (the same honest-keep).
                     acp_outcome.occupancy,
+                    // ADR-0164 Decision 7: the timing facts ride the same
+                    // honest-keep (None on ACP; measured on claude/codex).
+                    acp_outcome.stats,
                 );
             }
         };
@@ -1015,13 +1052,16 @@ impl super::Session {
         self.snapshot_discovered_runtime(&acp_outcome);
         let mut merged = merge_outcomes(gateway_outcome, acp_outcome);
         let trace = std::mem::take(&mut merged.trace);
-        let usage = std::mem::take(&mut merged.usage);
+        let usage = std::mem::take(&mut merged.usage)
+            .map(|u| u.with_attribution(Some(provider_label), session_model));
         let occupancy = merged.occupancy.take();
+        let stats = merged.stats;
         (
             turn_outcome_from_loop(merged, self.session_id.as_ref(), &runtime_face),
             trace,
             usage,
             occupancy,
+            stats,
         )
     }
 }

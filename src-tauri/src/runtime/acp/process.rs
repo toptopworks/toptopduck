@@ -369,7 +369,8 @@ impl DiscardLog {
     /// log-capture harness).
     pub(super) fn record(&mut self) -> Option<u64> {
         self.count += 1;
-        (self.count == 1 || (self.count - 1) % DISCARD_WARN_STRIDE == 0).then_some(self.count)
+        (self.count == 1 || (self.count - 1).is_multiple_of(DISCARD_WARN_STRIDE))
+            .then_some(self.count)
     }
 }
 

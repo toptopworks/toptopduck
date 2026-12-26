@@ -79,7 +79,7 @@ const mcpIpc: McpFinalizeIpc = {
 // save they go to the OS keychain and are never serialized into app-config.
 //
 // Issue #901: the key-value editors split by transport — stdio shows the env
-// editor (env + keychain_env_keys), http/sse shows the headers editor
+// editor (env + keychain_env_keys), http shows the headers editor
 // (transport.headers + keychain_header_keys). A legacy remote row's env
 // entries are DORMANT: preserved through edits (dormantEnvRef below),
 // invisible in both editors, never re-routed.
@@ -224,7 +224,7 @@ export function McpServerForm({
 
   // --- Flat form state (single source of truth for Form mode) ---------------
   const [displayName, setDisplayName] = useState(initialServer.display_name);
-  const [transportType, setTransportType] = useState<"stdio" | "sse" | "http">(
+  const [transportType, setTransportType] = useState<"stdio" | "http">(
     initialServer.transport.type,
   );
   const [command, setCommand] = useState(
@@ -247,7 +247,7 @@ export function McpServerForm({
       ? initKvEntries(initialServer.env, initialServer.keychain_env_keys)
       : [],
   );
-  // The headers editor's rows: populated only on an http/sse transport
+  // The headers editor's rows: populated only on an http transport
   // (issue #901).
   const headerFace = headerFaceOf(initialServer);
   const [headerEntries, setHeaderEntries] = useState<KvEntry[]>(() =>
@@ -269,7 +269,7 @@ export function McpServerForm({
   const [error, setError] = useState<string | null>(null);
 
   // Field validation: name is always required; command (stdio) or url
-  // (sse/http) is required based on transport type. Disables the Add/Save
+  // (http) is required based on transport type. Disables the Add/Save
   // button until the minimum required fields are filled.
   const isFormValid = useMemo(() => {
     // A credentials-only edit changes no config field, so there is nothing
@@ -304,7 +304,7 @@ export function McpServerForm({
   // Build a McpServerDraft from the current form fields (no `enabled` — the
   // save below is the single assembly point that stamps it; #659). The
   // key-value editors split by transport (issue #901): stdio → env +
-  // keychain_env_keys; http/sse → transport.headers + keychain_header_keys,
+  // keychain_env_keys; http → transport.headers + keychain_header_keys,
   // with the dormant env carried through untouched.
   function buildConfigFromForm(): McpServerDraft {
     // Guard against NaN: type="number" rejects most non-numeric input, but
@@ -798,8 +798,8 @@ function ModeButton({
 type FormViewProps = {
   displayName: string;
   onDisplayName: (v: string) => void;
-  transportType: "stdio" | "sse" | "http";
-  onTransportType: (v: "stdio" | "sse" | "http") => void;
+  transportType: "stdio" | "http";
+  onTransportType: (v: "stdio" | "http") => void;
   command: string;
   onCommand: (v: string) => void;
   argsText: string;
@@ -870,7 +870,7 @@ function FormView({
       >
         <Select
           value={transportType}
-          onValueChange={(v) => onTransportType(v as "stdio" | "sse" | "http")}
+          onValueChange={(v) => onTransportType(v as "stdio" | "http")}
         >
           <SelectTrigger id="mcp-transport" disabled={isCredentialsOnly}>
             <SelectValue />
@@ -878,7 +878,6 @@ function FormView({
           <SelectContent>
             <SelectItem value="stdio">stdio</SelectItem>
             <SelectItem value="http">HTTP</SelectItem>
-            <SelectItem value="sse">SSE</SelectItem>
           </SelectContent>
         </Select>
       </SettingsRow>
@@ -1021,7 +1020,7 @@ function KvEditor({
   }
 
   // Label set switches between env-var and header terminology based on
-  // transport type (stdio = env vars, http/sse = request headers). Each
+  // transport type (stdio = env vars, http = request headers). Each
   // intl.formatMessage call has a literal id so the formatjs extractor finds it.
   const L = isHeaders
     ? {

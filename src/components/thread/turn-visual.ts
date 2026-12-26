@@ -526,6 +526,18 @@ export function runtimeMarkerName(runtime: TurnRuntime | undefined): RuntimeMark
   return { adapterId, persistedName: displayName };
 }
 
+// Failed-call count for the fold heads: `success` is nullable on live rows
+// (null is unsettled / gate-cancelled, not a failure), so only an explicit
+// false counts. The count rides the collapsed head so a failed trace is
+// discoverable without expanding it.
+export function countFailedCalls(
+  calls: ReadonlyArray<{ success: boolean | null }>,
+): number {
+  let count = 0;
+  for (const call of calls) if (call.success === false) count++;
+  return count;
+}
+
 // The step fold's head label (issue #1604, recalibrated on the device):
 // a trace prefix over per-tool call counts -- "Trace · explore ×3
 // · describe ×1". The counts stay bare of a completion word -- the tool
@@ -560,6 +572,17 @@ export function foldLabel(intl: IntlShape, calls: ReadonlyArray<{ name: string }
       ),
     ),
   ].join(" · ");
+}
+
+// Built-in tools whose summary argument is the SQL they ran (the backend's
+// `summary_field: "sql"` entries: explore / materialize). Every other tool's
+// summary is an argv / reference / framed-args string and stays plain text.
+const SQL_SUMMARY_TOOLS: ReadonlySet<string> = new Set(["explore", "materialize"]);
+
+// The highlighter language for a trace summary (ADR-0165 shared primitive),
+// or null for plain text.
+export function summaryLanguage(name: string): "sql" | null {
+  return SQL_SUMMARY_TOOLS.has(name) ? "sql" : null;
 }
 
 // A step-fold head is a one-glance summary line; an adapter that reports a

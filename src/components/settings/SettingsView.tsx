@@ -115,7 +115,8 @@ function SectionIcon({ section }: { section: SettingsSection }) {
 
 // Renders the label for one settings section. Each case is a STATIC
 // <FormattedMessage id="..." defaultMessage="..." /> literal so @formatjs/cli
-// extract resolves every settings.nav.* id (ADR-0052).
+// extract resolves every id this switch renders (settings.nav.* plus the
+// folded common.skills / settings.memory.title) (ADR-0052).
 function SectionLabel({ section }: { section: SettingsSection }) {
   switch (section) {
     case "general":
@@ -131,7 +132,7 @@ function SectionLabel({ section }: { section: SettingsSection }) {
     case "database-engine":
       return <FormattedMessage id="settings.nav.databaseEngine" defaultMessage="Analysis Engine" />;
     case "memory":
-      return <FormattedMessage id="settings.nav.memory" defaultMessage="Memory" />;
+      return <FormattedMessage id="settings.memory.title" defaultMessage="Memory" />;
     case "privacy":
       return <FormattedMessage id="settings.nav.privacy" defaultMessage="Privacy" />;
     case "mcp":
@@ -159,7 +160,6 @@ function SectionContent({
   onSessionsDirChanged,
   onDefaultRuntimeChanged,
   onCliToolsChanged,
-  onPluginsChanged,
   onNewSkill,
   onIpcBusy,
   initialEditProfileId,
@@ -171,10 +171,6 @@ function SectionContent({
   onSessionsDirChanged: (cfg: AppConfig) => void;
   onDefaultRuntimeChanged: (cfg: AppConfig) => void;
   onCliToolsChanged: (cfg: AppConfig) => void;
-  /** A plugin install writes app-config in Rust and returns only the install
-   *  report; this refreshes the shell's snapshot so freshly installed MCP
-   *  servers appear in the MCP pane (issue #1757). */
-  onPluginsChanged: () => void;
   /** The skills pane's New button (issues #1033/#1040): the create exit
    *  rides the single close path (busy-gated) and carries the "new-skill"
    *  intent to the shell's onClose. */
@@ -203,7 +199,7 @@ function SectionContent({
     case "agents":
       return <AgentsSection onAppConfigSync={onCliToolsChanged} />;
     case "plugins":
-      return <PluginsSection onAppConfigChanged={onPluginsChanged} />;
+      return <PluginsSection />;
     case "runtime":
       return (
         <RuntimeSection
@@ -224,7 +220,7 @@ function SectionContent({
     case "privacy":
       return <PrivacySection />;
     case "mcp":
-      return <McpSection appConfig={appConfig} onCommit={onCommit} />;
+      return <McpSection />;
     case "cli-tools":
       return (
         <CliSection appConfig={appConfig} onCliToolsChanged={onCliToolsChanged} />
@@ -306,12 +302,6 @@ export function SettingsView({
   // Concurrent optimistic commits could otherwise diverge UI from disk -- e.g.
   // a failed commit's revert clobbering an overlapping later success.
   const commitChainRef = useRef<Promise<void>>(Promise.resolve());
-  // Set when a background config re-read (a plugin install's refresh)
-  // failed: latestRef may then lag disk, and a commit derived from it would
-  // persist the stale full config, deleting whatever the missed read carried
-  // (the freshly installed MCP servers). The next commit re-reads disk
-  // before mutating instead (issue #1757).
-  const snapshotStaleRef = useRef(false);
   // Commits currently queued / in flight (gates ESC / close). Lives here, not
   // in a pane, so it survives a section switch mid-commit.
   const commitsInFlightRef = useRef(0);
@@ -321,21 +311,6 @@ export function SettingsView({
       const run = async (): Promise<string | null> => {
         commitsInFlightRef.current += 1;
         try {
-          if (snapshotStaleRef.current) {
-            // The snapshot may lag disk (a post-install re-read failed):
-            // refresh it before deriving, or refuse the commit when the
-            // re-read fails again -- mutating the stale snapshot would
-            // persist the old full config and delete what the missed read
-            // carried (issue #1757).
-            try {
-              const disk = await getAppConfig();
-              snapshotStaleRef.current = false;
-              latestRef.current = disk;
-              onReplaceAppConfig(disk);
-            } catch (e) {
-              return fmtError(e, intl);
-            }
-          }
           const prev = latestRef.current;
           const next = mutate(prev);
           latestRef.current = next;
@@ -407,24 +382,6 @@ export function SettingsView({
   const handleCliToolsChanged = useCallback((cfg: AppConfig) => {
     latestRef.current = cfg;
     onCliToolsChanged(cfg);
-  }, [onCliToolsChanged]);
-
-  // A plugin install persists app-config inside Rust and returns only the
-  // install report, so the shell re-reads the config (issue #1757): the MCP
-  // pane must show the servers the install just created. A read failure
-  // cannot be left to the pane's next mount (panes read the App-level
-  // snapshot, which only re-reads disk on app mount): mark the snapshot
-  // stale so the next commit re-reads disk before deriving from it.
-  const handlePluginsChanged = useCallback(() => {
-    void getAppConfig()
-      .then((cfg) => {
-        snapshotStaleRef.current = false;
-        latestRef.current = cfg;
-        onCliToolsChanged(cfg);
-      })
-      .catch(() => {
-        snapshotStaleRef.current = true;
-      });
   }, [onCliToolsChanged]);
 
   // The Profiles pane's close-contract controls (flush / addDirty / discardAdd /
@@ -606,7 +563,6 @@ export function SettingsView({
             onSessionsDirChanged={handleSessionsDirChanged}
             onDefaultRuntimeChanged={handleDefaultRuntimeChanged}
             onCliToolsChanged={handleCliToolsChanged}
-            onPluginsChanged={handlePluginsChanged}
             onNewSkill={() => void requestClose("new-skill")}
             onIpcBusy={handlePaneIpcBusy}
             initialEditProfileId={initialEditProfileId}

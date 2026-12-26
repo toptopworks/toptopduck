@@ -523,9 +523,7 @@ pub(crate) fn preview_mcp_server(
             args: args.clone(),
             cwd: cwd.clone(),
         },
-        McpTransport::Sse { url, .. } | McpTransport::Http { url, .. } => {
-            PluginPreviewMcpTransport::Remote { url: url.clone() }
-        }
+        McpTransport::Http { url, .. } => PluginPreviewMcpTransport::Remote { url: url.clone() },
     };
     Ok(PluginPreviewMcpServer {
         name: declaration.name.clone(),
@@ -578,7 +576,7 @@ pub(crate) fn mcp_config_requests(declaration: &PluginMcpServer) -> Vec<PluginMc
                 );
             }
         }
-        McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+        McpTransport::Http { url, headers } => {
             push_requests(
                 &mut requests,
                 &declaration.name,
@@ -669,7 +667,7 @@ fn refuse_secret_placeholders(declaration: &PluginMcpServer) -> Result<(), Plugi
                 check(PluginMcpConfigFace::Field, "cwd", cwd)?;
             }
         }
-        McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+        McpTransport::Http { url, headers } => {
             check(PluginMcpConfigFace::Field, "url", url)?;
             for (key, value) in headers {
                 if !is_secret_header_name(key) {
@@ -721,7 +719,7 @@ fn secret_literal_error(server: &str, face: PluginMcpConfigFace, key: &str) -> P
 fn header_map(transport: &McpTransport) -> Option<&BTreeMap<String, String>> {
     match transport {
         McpTransport::Stdio { .. } => None,
-        McpTransport::Sse { headers, .. } | McpTransport::Http { headers, .. } => Some(headers),
+        McpTransport::Http { headers, .. } => Some(headers),
     }
 }
 
@@ -768,7 +766,7 @@ pub(crate) fn resolve_mcp_servers(
                     ProcessedValues::default(),
                 )
             }
-            McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+            McpTransport::Http { url, headers } => {
                 let url = resolve_field(&declaration.name, "url", url, env_reads, root, data)?;
                 let processed = process_values(
                     &declaration.name,
@@ -780,12 +778,7 @@ pub(crate) fn resolve_mcp_servers(
                     data,
                 )?;
                 let headers = processed.plain.clone();
-                let transport = if matches!(declaration.transport, McpTransport::Sse { .. }) {
-                    McpTransport::Sse { url, headers }
-                } else {
-                    McpTransport::Http { url, headers }
-                };
-                (transport, processed)
+                (McpTransport::Http { url, headers }, processed)
             }
         };
         let mut secrets = env.secrets;
@@ -1362,7 +1355,7 @@ fn uses_plugin_data(declarations: &[PluginMcpServer]) -> bool {
                         || args.iter().any(|arg| references(arg))
                         || cwd.as_deref().is_some_and(references)
                 }
-                McpTransport::Sse { url, headers } | McpTransport::Http { url, headers } => {
+                McpTransport::Http { url, headers } => {
                     references(url) || headers.values().any(|value| references(value))
                 }
             }
@@ -1862,6 +1855,11 @@ mod tests {
         put_manifest(source.path(), "commands/review.md", "command");
         put_manifest(source.path(), ".claude/agents/helper.md", "agent");
         put_manifest(source.path(), "hooks/hooks.json", "{}");
+        put_manifest(
+            source.path(),
+            ".mcp.json",
+            r#"{"legacy":{"type":"sse","url":"https://x.test/sse"},"remote":{"type":"http","url":"https://x.test/mcp"}}"#,
+        );
 
         let preview = preview_local_dir(source.path()).expect("preview");
         assert_eq!(
@@ -1879,8 +1877,15 @@ mod tests {
                     kind: PluginUnsupportedKind::Hook,
                     name: "hooks.json".into(),
                 },
+                PluginUnsupportedComponent {
+                    kind: PluginUnsupportedKind::McpSse,
+                    name: "legacy".into(),
+                },
             ]
         );
+        // Only the supported server reaches the install preview.
+        assert_eq!(preview.mcp_servers.len(), 1);
+        assert_eq!(preview.mcp_servers[0].name, "remote");
     }
 
     #[test]
@@ -2253,8 +2258,9 @@ mod tests {
         );
 
         // The rollback removed the registry entry and the materialized
-        // directory; the plugins root holds only the live config fixture
-        // and the blocking temp dir (no record was ever renamed into place).
+        // directory; the plugins root holds only the MCP registry file (now
+        // empty, ADR-0166) and the blocking temp dir (no record was ever
+        // renamed into place; app-config was never written).
         assert!(live.mcp_servers().is_empty());
         let mut entries: Vec<String> = fs::read_dir(plugins.path())
             .unwrap()
@@ -2263,10 +2269,7 @@ mod tests {
         entries.sort();
         assert_eq!(
             entries,
-            vec![
-                "app-config.json".to_string(),
-                format!("{INSTALLED_FILE_NAME}.tmp")
-            ]
+            vec![format!("{INSTALLED_FILE_NAME}.tmp"), "mcp.json".to_string()]
         );
     }
 

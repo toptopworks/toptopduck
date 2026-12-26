@@ -13,7 +13,8 @@
 //! secret into the server's env, and the value never crosses IPC back out
 //! (ADR-0029 invariant 3, same one-shot contract as the provider API key).
 
-use crate::mcp::config::McpServerId;
+use crate::mcp::client::SecretEnv;
+use crate::mcp::config::{McpServerConfig, McpServerId};
 use crate::provider::keychain::KeychainStore;
 
 /// The keychain account prefix for an MCP server secret (issue #301). Pairs with
@@ -38,6 +39,20 @@ pub fn mcp_account(id: &McpServerId, env_key: &str) -> String {
 /// key's own account on the same server.
 pub fn mcp_header_account(id: &McpServerId, header_name: &str) -> String {
     format!("{MCP_ACCOUNT_PREFIX}{id}-{HEADER_ACCOUNT_INFIX}{header_name}")
+}
+
+/// The env-key name whose account would collide with the OAuth record
+/// (ADR-0166 Decision 5): `mcp_account(id, "oauth")` is byte-identical to
+/// [`mcp_oauth_account`]. The upsert boundary refuses this env key so the
+/// two credential faces never overwrite each other.
+pub const OAUTH_ENV_KEY: &str = "oauth";
+
+/// The keychain account holding one MCP server's OAuth record (ADR-0166
+/// Decision 5, issue #1868): `mcp-<server_id>-oauth`. The single account
+/// stores credentials, cached metadata, client registration and the bound
+/// server URL as one JSON document; the OAuth domain owns its shape.
+pub fn mcp_oauth_account(id: &McpServerId) -> String {
+    format!("{MCP_ACCOUNT_PREFIX}{id}-{OAUTH_ENV_KEY}")
 }
 
 /// The infix `mcp_header_account` embeds between the server id and the
@@ -115,6 +130,65 @@ pub fn clear_mcp_header_secret(
     store.clear_secret(&mcp_header_account(id, header_name))
 }
 
+/// Read every secret env value for one server from the keychain (ADR-0029). A
+/// missing entry contributes nothing; a keychain read error for one env key is
+/// logged + skipped so a single OS keychain fault does not brick the whole
+/// server (the server may still operate without that secret, and bricking it
+/// would let an OS keychain glitch take down the whole tool table).
+pub(crate) fn collect_secrets(
+    keychain: &KeychainStore,
+    server: &McpServerConfig,
+) -> Vec<SecretEnv> {
+    server
+        .keychain_env_keys
+        .iter()
+        .filter_map(
+            |env_key| match get_mcp_secret(keychain, &server.id, env_key) {
+                Ok(Some(value)) => Some((env_key.clone(), value)),
+                Ok(None) => None,
+                Err(e) => {
+                    log::warn!(
+                        target: "toptopduck::mcp",
+                        "MCP server {} keychain read for {} failed, skipping secret: {e}",
+                        server.id,
+                        env_key
+                    );
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
+/// Read every secret request-header value for one server from the keychain
+/// (issue #901) -- the header-face counterpart of [`collect_secrets`], with
+/// the same per-entry fault isolation (a missing entry contributes nothing;
+/// one OS keychain fault skips that header, not the server).
+pub(crate) fn collect_header_secrets(
+    keychain: &KeychainStore,
+    server: &McpServerConfig,
+) -> Vec<SecretEnv> {
+    server
+        .keychain_header_keys
+        .iter()
+        .filter_map(
+            |name| match get_mcp_header_secret(keychain, &server.id, name) {
+                Ok(Some(value)) => Some((name.clone(), value)),
+                Ok(None) => None,
+                Err(e) => {
+                    log::warn!(
+                        target: "toptopduck::mcp",
+                        "MCP server {} keychain read for header {} failed, skipping: {e}",
+                        server.id,
+                        name
+                    );
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +223,17 @@ mod tests {
             mcp_header_account(&id, "X-API-KEY"),
             mcp_account(&id, "X-API-KEY"),
             "a header name never collides with the same-named env key's account"
+        );
+    }
+
+    #[test]
+    fn mcp_oauth_account_is_prefix_id_oauth() {
+        let id = McpServerId("abc123".into());
+        assert_eq!(mcp_oauth_account(&id), "mcp-abc123-oauth");
+        assert_eq!(
+            mcp_oauth_account(&id),
+            mcp_account(&id, OAUTH_ENV_KEY),
+            "the reserved env key is the account collision the upsert rule refuses"
         );
     }
 

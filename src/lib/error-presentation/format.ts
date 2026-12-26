@@ -197,6 +197,19 @@ function formatStoreCommandError(e: StoreCommandError, intl: IntlShape): string 
         id: "error.store.invalidCliTool",
         defaultMessage: "Invalid CLI tool registration",
       });
+    case "McpRegistryUnreadable":
+      return intl.formatMessage({
+        id: "error.store.mcpRegistryUnreadable",
+        defaultMessage: "Couldn't read the MCP server configuration",
+      });
+    case "McpOAuthFailed":
+      return intl.formatMessage(
+        {
+          id: "error.store.mcpOAuthFailed",
+          defaultMessage: "MCP authorization failed: {detail}",
+        },
+        { detail: e.data },
+      );
     default: {
       const unhandled: never = e;
       throw new Error(`unhandled StoreCommandError kind: ${JSON.stringify(unhandled)}`);
@@ -784,7 +797,8 @@ export function errorDetail(e: unknown): string | null {
       e.kind === "KeychainFailure" ||
       e.kind === "ConfigWriteFailure" ||
       e.kind === "UnknownAdapter" ||
-      e.kind === "InvalidCliTool"
+      e.kind === "InvalidCliTool" ||
+      e.kind === "McpRegistryUnreadable"
     ) {
       return e.data;
     }

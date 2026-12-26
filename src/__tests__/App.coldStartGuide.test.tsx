@@ -90,7 +90,6 @@ const { appConfigWith, configHolder } = vi.hoisted(() => {
       tunables: { window_turns: 6, result_count_cap: 12 },
       shell: { sidebar_collapsed: false },
       cli_tools: { tools: [] },
-      mcp_servers: { servers: [] },
       sessions_dir: null,
       default_runtime: configHolder.current,
       last_model_postures: {},

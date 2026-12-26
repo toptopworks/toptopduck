@@ -2235,6 +2235,12 @@ fn driver_panic_after_a_folded_call_lands_transient_cleanly() {
         "the driver panic lands the honest Transient, not a crash: {:?}",
         outcome.termination
     );
+    // The replacement fold never folds a round-trip, so occupancy stays
+    // fail-closed absent -- no reading, never a stamped stale one (#1837).
+    assert!(
+        outcome.occupancy.is_none(),
+        "the panic path must not surface an occupancy reading"
+    );
 }
 
 /// The no-progress watchdog's kill (ADR-0115): a generation that goes
@@ -2352,25 +2358,27 @@ fn heartbeat_then_text_body(
 /// #1653, AC 1: a comment-heartbeat-shaped live stream is NOT killed by
 /// the no-progress watchdog. The scripted transport answers with SSE
 /// comment lines only -- the parser swallows them before dispatch, so zero
-/// event items reach the fold's touch -- paced at cap/5 for four times the
-/// cap, then the terminal text. Under ADR-0115's calibrated bytes-are-
-/// liveness predicate the wrapper's per-chunk re-arms keep the clock alive
-/// and the turn converges; under the retired event-item-only predicate (or
-/// with the wrapper's note removed) the 250 ms cap kills the turn inside
-/// the heartbeat window.
+/// event items reach the fold's touch -- paced at cap/5 for twice the cap,
+/// then the terminal text. Under ADR-0115's calibrated bytes-are-liveness
+/// predicate the wrapper's per-chunk re-arms keep the clock alive and the
+/// turn converges; under the retired event-item-only predicate (or with
+/// the wrapper's note removed) the 1000 ms cap kills the turn inside the
+/// heartbeat window. The 1000 ms cap leaves load headroom for the unfrozen
+/// pacing gaps between beats that a 250 ms cap tripped under full-suite
+/// load.
 #[test]
 fn comment_heartbeat_stream_survives_the_no_progress_cap() {
+    const CAP: Duration = Duration::from_millis(1000);
+    const BEATS: usize = 10;
     let mut h = Harness::new();
     let token = Arc::new(CancelToken::new());
-    let runtime = scripted_liveness_runtime(&token, || {
-        heartbeat_then_text_body(20, Duration::from_millis(50))
-    });
+    let runtime = scripted_liveness_runtime(&token, || heartbeat_then_text_body(BEATS, CAP / 5));
     let outcome = h.run_with_caps(
         &h.request("queue behind a heartbeat"),
         runtime,
         Arc::clone(&token),
         24,
-        Some(Duration::from_millis(250)),
+        Some(CAP),
     );
     match outcome.termination {
         Termination::Text(text) => assert_eq!(text, "done"),
@@ -2431,14 +2439,20 @@ fn approval_pending_survives_past_the_cap() {
     // missing, the no-progress clock would kill the turn mid-pending.
     let approval = Arc::new(ApprovalState::new());
     let sink = Arc::new(RecordingSink::default());
-    // Park past the 100 ms cap before answering.
-    let responder = spawn_first_request_denier(&approval, &sink, Duration::from_millis(300));
+    // Park past the cap before answering: the 500 ms cap leaves headroom for
+    // the unfrozen generation gaps outside the approval window (freeze
+    // release to the next turn's first stream touch), which a 100 ms cap
+    // tripped under full-suite load. 3x the cap keeps the #886 timing
+    // budget's park/cap ratio.
+    const CAP: Duration = Duration::from_millis(500);
+    let park = CAP * 3;
+    let responder = spawn_first_request_denier(&approval, &sink, park);
     let outcome = h.run_turn(
         &h.request_with_tools("call pandoc", &["pandoc"]),
         mock_runtime(model),
         Arc::new(CancelToken::new()),
         24,
-        Some(Duration::from_millis(100)),
+        Some(CAP),
         std::slice::from_ref(&cli_tool),
         approval.as_ref(),
         sink.as_ref(),
@@ -4068,5 +4082,300 @@ fn a_nudge_ignoring_subagent_aborts_the_main_turn_as_budget_protection() {
         matches!(outcome.termination, Termination::Transient(ref text) if text.contains("loop")),
         "the nudge-ignoring repeat aborts the main turn as budget protection, got: {:?}",
         outcome.termination
+    );
+}
+
+/// ADR-0164 Decision 2/7: the built-in loop's runtime outcome carries the
+/// per-turn `TurnStats` measured by the injected clock -- one closed
+/// round-trip per streamed turn, wired through the hub into `LoopOutcome`.
+#[test]
+fn timing_stats_ride_the_runtime_outcome_with_an_injected_clock() {
+    let mut h = Harness::new();
+    let model = MockCompletionModel::from_stream_turns([usage_turn(
+        "done",
+        Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            ..Usage::new()
+        },
+    )]);
+    let clock: crate::util::ClockFn = Arc::new(|| 1_000u64);
+    let outcome = h.run(
+        &h.request("q"),
+        mock_runtime(model).with_clock(clock),
+        Arc::new(CancelToken::new()),
+    );
+    assert_eq!(outcome.termination, Termination::Text("done".into()));
+    let stats = outcome.stats.expect("the closed step produced stats");
+    assert_eq!(stats.steps, 1);
+}
+
+/// #1837: the built-in loop stamps the assembled request's heuristic
+/// composition onto the settled occupancy AND the live boundary snapshot.
+#[test]
+fn occupancy_breakdown_rides_the_runtime_outcome_and_live_snapshot() {
+    let mut h = Harness::new();
+    let model = MockCompletionModel::from_stream_turns([usage_turn(
+        "done",
+        Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            ..Usage::new()
+        },
+    )]);
+    let request = h.request("q");
+    let expected = crate::model::estimate::breakdown(&request);
+    let outcome = h.run(&request, mock_runtime(model), Arc::new(CancelToken::new()));
+    assert_eq!(outcome.termination, Termination::Text("done".into()));
+    let occupancy = outcome
+        .occupancy
+        .expect("a usage-bearing round-trip latches occupancy");
+    assert_eq!(occupancy.breakdown, Some(expected));
+    let phases = h.phases.lock().unwrap().clone();
+    let live = phases.iter().find_map(|phase| match phase {
+        TurnPhase::StatsSnapshot { occupancy, .. } => Some(*occupancy),
+        _ => None,
+    });
+    assert_eq!(
+        live.flatten().and_then(|snapshot| snapshot.breakdown),
+        Some(expected),
+        "the live boundary snapshot carries the same composition"
+    );
+}
+
+/// #1847: the breakdown samples the LAST request the loop dispatches, not
+/// the turn-opening one -- each later round-trip's request carries the
+/// earlier rounds' assistant messages and tool results, so the messages
+/// bucket grows past the turn-opening estimate while system and tools hold.
+/// The live boundary snapshots read the same slot, so the settle and the
+/// last live snapshot agree.
+#[test]
+fn occupancy_breakdown_samples_the_last_dispatched_request() {
+    fn batch_turn_with_usage(
+        thinking: &str,
+        prose: Option<&str>,
+        calls: &[(&str, &str, JsonValue)],
+        usage: Usage,
+    ) -> Vec<MockStreamEvent> {
+        let mut events = batch_turn(thinking, prose, calls);
+        events.pop(); // the zero-usage terminal record
+        events.push(MockStreamEvent::FinalResponse(StreamFinal::new(
+            "mock", usage,
+        )));
+        events
+    }
+
+    let mut h = Harness::new();
+    h.seed_result_1();
+    let model = MockCompletionModel::from_stream_turns([
+        batch_turn_with_usage(
+            "count first",
+            Some("Looking."),
+            &[(
+                "tu_1",
+                "explore",
+                json!({"sql": "SELECT count(*) FROM result_1"}),
+            )],
+            Usage {
+                input_tokens: 80,
+                output_tokens: 10,
+                ..Usage::new()
+            },
+        ),
+        batch_turn_with_usage(
+            "then sum",
+            None,
+            &[(
+                "tu_2",
+                "explore",
+                json!({"sql": "SELECT sum(id) FROM result_1"}),
+            )],
+            Usage {
+                input_tokens: 95,
+                output_tokens: 10,
+                ..Usage::new()
+            },
+        ),
+        usage_turn(
+            "There are 2 rows.",
+            Usage {
+                input_tokens: 110,
+                output_tokens: 20,
+                ..Usage::new()
+            },
+        ),
+    ]);
+    let request = h.request("how many rows?");
+    let opening = crate::model::estimate::breakdown(&request);
+    let outcome = h.run(&request, mock_runtime(model), Arc::new(CancelToken::new()));
+    assert_eq!(
+        outcome.termination,
+        Termination::Text("There are 2 rows.".into())
+    );
+    let breakdown = outcome
+        .occupancy
+        .expect("a usage-bearing round-trip latches occupancy")
+        .breakdown
+        .expect("the dispatched request stamped a composition");
+    assert_eq!(breakdown.system_tokens, opening.system_tokens);
+    assert_eq!(breakdown.tools_tokens, opening.tools_tokens);
+    assert!(
+        breakdown.message_tokens > opening.message_tokens,
+        "the later round-trip's request carries the accumulated messages: \
+         got {breakdown:?} vs opening {opening:?}"
+    );
+    let phases = h.phases.lock().unwrap().clone();
+    let live: Vec<_> = phases
+        .iter()
+        .filter_map(|phase| match phase {
+            TurnPhase::StatsSnapshot { occupancy, .. } => *occupancy,
+            _ => None,
+        })
+        .collect();
+    let first = live
+        .first()
+        .and_then(|snapshot| snapshot.breakdown)
+        .expect("the first live snapshot carries the opening composition");
+    assert_eq!(
+        first.message_tokens, opening.message_tokens,
+        "the first round-trip's live snapshot samples its own request"
+    );
+    let last = live
+        .last()
+        .and_then(|snapshot| snapshot.breakdown)
+        .expect("the last live snapshot carries the final composition");
+    assert_eq!(
+        last, breakdown,
+        "the settled reading and the last live snapshot share the slot"
+    );
+}
+
+/// #1847: a sub-agent request never overwrites the main turn's composition
+/// sample -- delegations run on the unprobed model handle, so the settled
+/// breakdown keeps the main request's system and tools (the sub-agent's own
+/// preamble and filtered tool face never leak in).
+#[test]
+fn subagent_requests_do_not_overwrite_the_main_breakdown() {
+    let mut h = Harness::new();
+    h.seed_result_1();
+    h.delegations = vec![analyst_spec()];
+    let model = MockCompletionModel::from_stream_turns([
+        batch_turn(
+            "delegate",
+            None,
+            &[("tu_d1", "analyst", json!({"prompt": "look"}))],
+        ),
+        text_turn("sub report"),
+        usage_turn(
+            "main done",
+            Usage {
+                input_tokens: 120,
+                output_tokens: 10,
+                ..Usage::new()
+            },
+        ),
+    ]);
+    let request = delegation_request(&h, "delegate");
+    let opening = crate::model::estimate::breakdown(&request);
+    let outcome = h.run(&request, mock_runtime(model), Arc::new(CancelToken::new()));
+    assert_eq!(outcome.termination, Termination::Text("main done".into()));
+    let breakdown = outcome
+        .occupancy
+        .expect("a usage-bearing round-trip latches occupancy")
+        .breakdown
+        .expect("the dispatched request stamped a composition");
+    assert_eq!(
+        breakdown.system_tokens, opening.system_tokens,
+        "the sub-agent preamble must not overwrite the main system bucket"
+    );
+    assert_eq!(
+        breakdown.tools_tokens, opening.tools_tokens,
+        "the sub-agent tool face must not overwrite the main tools bucket"
+    );
+    // The settle rides the main chain's continuation request (its messages
+    // carry the delegation call, the sub-agent's report, and the tool
+    // result), so the bucket grows past the turn-opening estimate -- an
+    // equality assertion here would fail the correct implementation.
+    assert!(
+        breakdown.message_tokens > opening.message_tokens,
+        "the settle samples the main chain's continuation request, not the \
+         turn-opening one: got {breakdown:?} vs opening {opening:?}"
+    );
+}
+
+/// ADR-0164 Decision 2: a max-tokens (Length-stop) round-trip is a closed
+/// round-trip and lands one `TurnStats` step like any other completion.
+#[test]
+fn timing_stats_count_a_length_capped_round_trip() {
+    let mut h = Harness::new();
+    let model = MockCompletionModel::from_stream_turns([length_capped_text_turn("cut")]);
+    let outcome = h.run(
+        &h.request("q"),
+        mock_runtime(model),
+        Arc::new(CancelToken::new()),
+    );
+    let stats = outcome
+        .stats
+        .expect("a max-tokens closed round-trip counts as a step");
+    assert_eq!(stats.steps, 1);
+    assert_eq!(stats.ttft_steps, 1, "the text delta carried a first token");
+}
+
+/// ADR-0164 Decision 2: the approval-gate wait is excluded from `tool_ms`
+/// (timing starts at the post-gate `ToolCallStarted`). The clock jumps a
+/// full minute while the gate is pending; the post-gate span on the frozen
+/// clock is zero, so any gate-wait inclusion would read 60_000 ms.
+#[test]
+fn approval_wait_is_excluded_from_tool_time() {
+    let mut h = Harness::new();
+    let cli_tool = pandoc_tool();
+    let model = MockCompletionModel::from_stream_turns([
+        batch_turn(
+            "",
+            None,
+            &[("tu_1", "pandoc", json!({"output": "out.pdf"}))],
+        ),
+        text_turn("allowed, moving on."),
+    ]);
+    let approval = Arc::new(ApprovalState::new());
+    let sink = Arc::new(RecordingSink::default());
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+    let now_ref = Arc::clone(&now);
+    let approval_responder = Arc::clone(&approval);
+    let sink_ref = Arc::clone(&sink);
+    let responder = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(id) = sink_ref.request_ids.lock().unwrap().first().copied() {
+                now.store(61_000, std::sync::atomic::Ordering::SeqCst);
+                approval_responder
+                    .respond(id, ApprovalResponse::AllowOnce)
+                    .expect("respond ok");
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                panic!("no approval request arrived");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let runtime = mock_runtime(model).with_clock(Arc::new(move || {
+        now_ref.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    let outcome = h.run_turn(
+        &h.request_with_tools("call pandoc", &["pandoc"]),
+        runtime,
+        Arc::new(CancelToken::new()),
+        24,
+        None,
+        std::slice::from_ref(&cli_tool),
+        approval.as_ref(),
+        sink.as_ref(),
+    );
+    responder.join().unwrap();
+    let stats = outcome.stats.expect("the tool turn closed steps");
+    assert_eq!(
+        stats.tool_ms, 0,
+        "the 60s approval wait is excluded; the post-gate span is 0 on the frozen clock"
     );
 }

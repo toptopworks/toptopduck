@@ -525,6 +525,7 @@ impl<'a> Resumer<'a> {
                             artifacts: turn.artifacts.clone(),
                             usage: turn.usage.clone(),
                             occupancy: turn.occupancy,
+                            stats: turn.stats,
                         },
                         // ADR-0078 (issue #319): the persisted audit
                         // round-trips verbatim from the turn row.
@@ -2418,7 +2419,7 @@ mod tests {
         }
         let recipe = recipe_with(
             vec![
-                attributed(Some(RuntimeKind::External), Some("gemini-cli"), None),
+                attributed(Some(RuntimeKind::External), Some("antigravity-cli"), None),
                 attributed(
                     Some(RuntimeKind::External),
                     Some("user:ba3b2de2"),
@@ -2446,7 +2447,7 @@ mod tests {
             runtimes,
             vec![
                 Some(TurnRuntime::External {
-                    adapter_id: Some("gemini-cli".into()),
+                    adapter_id: Some("antigravity-cli".into()),
                     display_name: None,
                 }),
                 Some(TurnRuntime::External {

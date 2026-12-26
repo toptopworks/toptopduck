@@ -118,7 +118,7 @@ export function MemoryCreateForm({
       <div className="grid gap-1.5">
         <Label htmlFor="memory-new-description">
           <FormattedMessage
-            id="workspace.memory.form.description"
+            id="common.description"
             defaultMessage="Description"
           />
         </Label>
@@ -135,7 +135,7 @@ export function MemoryCreateForm({
       <div className="grid gap-1.5">
         <Label>
           <FormattedMessage
-            id="workspace.memory.form.type"
+            id="settings.mcp.form.type"
             defaultMessage="Type"
           />
         </Label>

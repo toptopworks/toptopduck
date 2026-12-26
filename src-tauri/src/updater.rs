@@ -174,7 +174,7 @@ fn should_emit_progress(
             }
             changed
         }
-        _ => downloaded % (512 * 1024) == 0,
+        _ => downloaded.is_multiple_of(512 * 1024),
     }
 }
 

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
 import { render } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 import { TooltipProvider } from "../../ui/tooltip";
@@ -9,34 +8,52 @@ import { TooltipProvider } from "../../ui/tooltip";
 import { McpSection } from "../McpSection";
 import { upsertMirror } from "../mcp-mirror";
 import { chooseOption, openSelect } from "./helpers";
-import { clearMcpServerHeaderSecret, clearMcpServerSecret, discoverMcpServers, listPlugins, probeMcpServer, setMcpServerHeaderSecret, setMcpServerSecret, upsertMcpServer } from "../../../api";
-import type { AppConfig } from "../../../types/app-config";
+import {
+  cancelMcpOAuth,
+  clearMcpServerHeaderSecret,
+  clearMcpServerSecret,
+  deleteMcpServer,
+  discoverMcpServers,
+  listMcpOAuthStatuses,
+  listMcpServers,
+  listPlugins,
+  probeMcpServer,
+  resetMcpRegistry,
+  setMcpServerHeaderSecret,
+  setMcpServerSecret,
+  signInMcpOAuth,
+  signOutMcpOAuth,
+  upsertMcpServer,
+} from "../../../api";
+import { MCP_SERVERS_QUERY_KEY } from "../../../lib/mcp-query";
 import type { PluginListing } from "../../../types/plugins";
 import type {
   DiscoveredServer,
   McpServerConfig,
   McpProbeResult,
 } from "../../../types/mcp";
-import { baseAppConfig } from "../../../test-fixtures";
 
 // The pane drives everything through IPC; mock the API so the test never
 // touches Tauri.
 vi.mock("../../../api", () => ({
+  cancelMcpOAuth: vi.fn(async () => undefined),
   clearMcpServerSecret: vi.fn(),
   clearMcpServerHeaderSecret: vi.fn(),
+  deleteMcpServer: vi.fn(),
   discoverMcpServers: vi.fn(),
+  listMcpOAuthStatuses: vi.fn(async () => ({})),
+  listMcpServers: vi.fn(),
   // The pane reads the plugin listing to annotate plugin-installed servers
   // (#1757); an empty listing leaves every row unannotated.
   listPlugins: vi.fn(async () => ({ plugins: [], error: null })),
   probeMcpServer: vi.fn(),
+  resetMcpRegistry: vi.fn(),
+  signInMcpOAuth: vi.fn(),
+  signOutMcpOAuth: vi.fn(),
   upsertMcpServer: vi.fn(),
   setMcpServerSecret: vi.fn(),
   setMcpServerHeaderSecret: vi.fn(),
 }));
-
-// The component's onCommit prop shape: it receives a config mutator and
-// resolves to the write outcome (null on success, the failure message).
-type CommitMutation = (mutate: (cfg: AppConfig) => AppConfig) => Promise<string | null>;
 
 function makeServer(overrides: Partial<McpServerConfig> = {}): McpServerConfig {
   return {
@@ -54,10 +71,6 @@ function makeServer(overrides: Partial<McpServerConfig> = {}): McpServerConfig {
 
 function makeProbeResult(overrides: Partial<McpProbeResult> = {}): McpProbeResult {
   return { connected: true, tools: [], error: null, ...overrides };
-}
-
-function makeAppConfig(servers: McpServerConfig[]): AppConfig {
-  return baseAppConfig({ mcp_servers: { servers } });
 }
 
 /** A listing whose one plugin owns `srv-1` under the display name "Data
@@ -101,19 +114,26 @@ const MANAGED_HINT =
 
 // Empty-catalog English IntlProvider + QueryClient (retry: false) +
 // TooltipProvider (mirrors App ancestor — McpServerRow now uses Tooltip).
-function renderWithProviders(ui: ReactElement) {
+// `renderSection` seeds the shared MCP server-list cache with the test's
+// servers so the pane renders synchronously; `staleTime: Infinity` mirrors
+// the production client (explicit invalidation/refetch only). `retry:
+// false` is test-only -- production retries once (queryClient.ts).
+function renderSection(servers: McpServerConfig[] = []) {
+  vi.mocked(listMcpServers).mockResolvedValue(servers);
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  return render(
+  queryClient.setQueryData(MCP_SERVERS_QUERY_KEY, servers);
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <IntlProvider locale="en" messages={{}} onError={() => {}}>
-          {ui}
+          <McpSection />
         </IntlProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 }
 
 describe("upsertMirror (#659)", () => {
@@ -197,12 +217,7 @@ describe("McpSection (issue #387)", () => {
       ],
       error: null,
     });
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([makeServer({ id: "srv-1" })]);
     expect(await screen.findByText("Plugin")).toBeInTheDocument();
   });
 
@@ -240,12 +255,7 @@ describe("McpSection (issue #387)", () => {
       ],
       error: null,
     });
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([makeServer({ id: "srv-1" })]);
     expect(await screen.findByText("Plugin")).toBeInTheDocument();
     // The locked Edit / Delete ride the #1015 hoverable-inert posture: the
     // guidance tooltip keeps them hoverable, so the lock reads aria-disabled.
@@ -303,15 +313,9 @@ describe("McpSection (issue #387)", () => {
       error: null,
     });
     vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
-    const onCommit = vi.fn();
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({ id: "srv-1", keychain_env_keys: ["API_KEY"] }),
-        ])}
-        onCommit={onCommit}
-      />,
-    );
+    renderSection([
+      makeServer({ id: "srv-1", keychain_env_keys: ["API_KEY"] }),
+    ]);
 
     await screen.findByText("Plugin");
     // A stored credential slot re-enables the edit path, in credentials mode.
@@ -332,26 +336,20 @@ describe("McpSection (issue #387)", () => {
         "sk-new",
       ),
     );
-    // The plugin record stays the config authority: no upsert, no commit.
+    // The plugin record stays the config authority: no upsert.
     expect(upsertMcpServer).not.toHaveBeenCalled();
-    expect(onCommit).not.toHaveBeenCalled();
   });
 
   it("keeps a plugin-owned remote server locked while only its dormant env face holds credentials (#1781)", async () => {
     // The editable face follows the transport: a remote row's env face is
     // dormant (#901), so it alone must not open the credential editor.
     vi.mocked(listPlugins).mockResolvedValue(ownedListing());
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({
-            transport: { type: "http", url: "https://example.com/mcp", headers: {} },
-            keychain_env_keys: ["LEGACY_TOKEN"],
-          }),
-        ])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([
+      makeServer({
+        transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+        keychain_env_keys: ["LEGACY_TOKEN"],
+      }),
+    ]);
     expect(await screen.findByText("Plugin")).toBeInTheDocument();
     // Locked = the #1015 hoverable-inert posture (aria-disabled), since the
     // grey Edit explains itself on hover.
@@ -364,19 +362,13 @@ describe("McpSection (issue #387)", () => {
   it("edits a plugin-owned remote server's header credentials without touching its config (#1781)", async () => {
     vi.mocked(listPlugins).mockResolvedValue(ownedListing());
     vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
-    const onCommit = vi.fn();
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({
-            transport: { type: "http", url: "https://example.com/mcp", headers: {} },
-            keychain_env_keys: ["LEGACY_TOKEN"],
-            keychain_header_keys: ["Authorization"],
-          }),
-        ])}
-        onCommit={onCommit}
-      />,
-    );
+    renderSection([
+      makeServer({
+        transport: { type: "http", url: "https://example.com/mcp", headers: {} },
+        keychain_env_keys: ["LEGACY_TOKEN"],
+        keychain_header_keys: ["Authorization"],
+      }),
+    ]);
     await screen.findByText("Plugin");
     fireEvent.click(
       screen.getByRole("button", { name: "Edit server My Server" }),
@@ -401,10 +393,9 @@ describe("McpSection (issue #387)", () => {
         "Bearer new",
       ),
     );
-    // The dormant env credential never writes; the config never commits.
+    // The dormant env credential never writes; the config never upserts.
     expect(setMcpServerSecret).not.toHaveBeenCalled();
     expect(upsertMcpServer).not.toHaveBeenCalled();
-    expect(onCommit).not.toHaveBeenCalled();
   });
 
   it("shows a plugin-owned server as dormant while the owning plugin is off (#1758)", async () => {
@@ -441,12 +432,7 @@ describe("McpSection (issue #387)", () => {
       ],
       error: null,
     });
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([makeServer({ id: "srv-1" })])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([makeServer({ id: "srv-1" })]);
     // Plugin ownership reads first, then the dormant state it implies.
     const pluginChip = await screen.findByText("Plugin");
     const disabledChip = screen.getByText("Disabled");
@@ -462,9 +448,7 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("renders the empty state when no servers are configured", () => {
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
-    );
+    renderSection([]);
 
     expect(
       screen.getByText("No MCP servers configured yet. Click Add to set one up."),
@@ -473,9 +457,7 @@ describe("McpSection (issue #387)", () => {
 
   it("lists configured servers with display name", () => {
     const server = makeServer({ id: "srv-1", display_name: "GitHub MCP" });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     expect(screen.getByText("GitHub MCP")).toBeInTheDocument();
     // Transport type + command on the second line, separated by "·".
@@ -491,9 +473,7 @@ describe("McpSection (issue #387)", () => {
         args: ["-y", "firebase-tools", "mcp"],
       },
     });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     // The bare command alone ("npx") doesn't identify the server.
     const subline = screen.getByText("stdio · npx -y firebase-tools mcp");
@@ -513,9 +493,7 @@ describe("McpSection (issue #387)", () => {
         headers: {},
       },
     });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     const subline = screen.getByText("http · https://example.com/mcp");
     expect(subline).toHaveAttribute(
@@ -525,15 +503,10 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("filters servers through the status select", () => {
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({ id: "srv-1", display_name: "On Server", enabled: true }),
-          makeServer({ id: "srv-2", display_name: "Off Server", enabled: false }),
-        ])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([
+      makeServer({ id: "srv-1", display_name: "On Server", enabled: true }),
+      makeServer({ id: "srv-2", display_name: "Off Server", enabled: false }),
+    ]);
     expect(screen.getByText("On Server")).toBeInTheDocument();
     expect(screen.getByText("Off Server")).toBeInTheDocument();
     // Radix Select opens on a pointer sequence and commits on an option
@@ -545,14 +518,9 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("shows the cause-neutral no-results copy on a filter-only miss", () => {
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({ id: "srv-1", display_name: "On Server", enabled: true }),
-        ])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([
+      makeServer({ id: "srv-1", display_name: "On Server", enabled: true }),
+    ]);
     openSelect(screen.getByLabelText("Filter by status"));
     chooseOption("Disabled");
     // Cause-neutral: an empty search must not take the blame for a
@@ -563,15 +531,10 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("composes the search with the status filter", () => {
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({ id: "srv-1", display_name: "On Server", enabled: true }),
-          makeServer({ id: "srv-2", display_name: "Off Server", enabled: false }),
-        ])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([
+      makeServer({ id: "srv-1", display_name: "On Server", enabled: true }),
+      makeServer({ id: "srv-2", display_name: "Off Server", enabled: false }),
+    ]);
     fireEvent.change(screen.getByPlaceholderText("Search servers…"), {
       target: { value: "server" },
     });
@@ -588,9 +551,7 @@ describe("McpSection (issue #387)", () => {
 
   it("shows the untested hint in expanded row before testing", () => {
     const server = makeServer({ id: "srv-1", display_name: "My Server" });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     // Click the expand chevron.
     fireEvent.click(screen.getByRole("button", { name: "My Server" }));
@@ -616,9 +577,7 @@ describe("McpSection (issue #387)", () => {
     };
     vi.mocked(probeMcpServer).mockResolvedValue(probeResult);
 
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     // Click the Test button.
     fireEvent.click(screen.getByRole("button", { name: /Test/ }));
@@ -643,9 +602,7 @@ describe("McpSection (issue #387)", () => {
     };
     vi.mocked(probeMcpServer).mockResolvedValue(probeResult);
 
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     // Click the expand chevron first to see the expanded content.
     fireEvent.click(screen.getByRole("button", { name: "My Server" }));
@@ -668,9 +625,7 @@ describe("McpSection (issue #387)", () => {
     // A never-resolving probe keeps the row in the testing state.
     vi.mocked(probeMcpServer).mockImplementation(() => new Promise(() => {}));
 
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     fireEvent.click(screen.getByRole("button", { name: /Test/ }));
 
@@ -681,9 +636,7 @@ describe("McpSection (issue #387)", () => {
 
   it("opens delete confirmation dialog on delete button click", () => {
     const server = makeServer({ id: "srv-1", display_name: "My Server" });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     // The delete button has aria-label "Delete server My Server".
     fireEvent.click(screen.getByRole("button", { name: "Delete server My Server" }));
@@ -703,11 +656,9 @@ describe("McpSection (issue #387)", () => {
     });
     vi.mocked(clearMcpServerSecret).mockResolvedValue(undefined);
     vi.mocked(clearMcpServerHeaderSecret).mockResolvedValue(undefined);
+    vi.mocked(deleteMcpServer).mockResolvedValue([]);
 
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue(null);
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={onCommit} />,
-    );
+    const { queryClient } = renderSection([server]);
 
     // Open the delete dialog.
     fireEvent.click(screen.getByRole("button", { name: "Delete server My Server" }));
@@ -715,12 +666,12 @@ describe("McpSection (issue #387)", () => {
     // Confirm deletion.
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
-    // onCommit should be called with a mutation that removes the server.
+    // The delete IPC removes the registry entry and returns the updated list.
     await waitFor(() => {
-      expect(onCommit).toHaveBeenCalledTimes(1);
-      const mutateFn = onCommit.mock.calls[0][0];
-      const mutated = mutateFn(makeAppConfig([server]));
-      expect(mutated.mcp_servers.servers).toHaveLength(0);
+      expect(deleteMcpServer).toHaveBeenCalledWith("srv-1");
+      expect(
+        queryClient.getQueryData<McpServerConfig[]>(MCP_SERVERS_QUERY_KEY),
+      ).toEqual([]);
     });
 
     // Keychain secrets are cleared after the config removal succeeds --
@@ -732,17 +683,15 @@ describe("McpSection (issue #387)", () => {
     });
   });
 
-  it("keeps dialog open and shows error when onCommit fails", async () => {
+  it("keeps dialog open and shows error when the delete IPC fails", async () => {
     const server = makeServer({
       id: "srv-1",
       display_name: "My Server",
       keychain_env_keys: ["API_KEY"],
     });
+    vi.mocked(deleteMcpServer).mockRejectedValue(new Error("disk write failed"));
 
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue("disk write failed");
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={onCommit} />,
-    );
+    renderSection([server]);
 
     // Open + confirm delete.
     fireEvent.click(screen.getByRole("button", { name: "Delete server My Server" }));
@@ -767,11 +716,9 @@ describe("McpSection (issue #387)", () => {
       keychain_env_keys: ["API_KEY"],
     });
     vi.mocked(clearMcpServerSecret).mockRejectedValue(new Error("keychain locked"));
+    vi.mocked(deleteMcpServer).mockResolvedValue([]);
 
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue(null);
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={onCommit} />,
-    );
+    renderSection([server]);
 
     // Open + confirm delete.
     fireEvent.click(screen.getByRole("button", { name: "Delete server My Server" }));
@@ -779,7 +726,7 @@ describe("McpSection (issue #387)", () => {
 
     // Config removal should succeed and clear should have been attempted.
     await waitFor(() => {
-      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(deleteMcpServer).toHaveBeenCalledWith("srv-1");
       expect(clearMcpServerSecret).toHaveBeenCalledWith("srv-1", "API_KEY");
     });
 
@@ -792,9 +739,7 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("clicking Add switches to the form view (issue #388)", () => {
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
-    );
+    renderSection([]);
 
     fireEvent.click(screen.getByRole("button", { name: /New/ }));
 
@@ -804,9 +749,7 @@ describe("McpSection (issue #387)", () => {
 
   it("clicking Edit on a server row switches to a pre-filled form (issue #388)", () => {
     const server = makeServer({ id: "srv-1", display_name: "My Server" });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     fireEvent.click(screen.getByRole("button", { name: "Edit server My Server" }));
 
@@ -818,9 +761,7 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("back link in the form returns to the list view (issue #388)", () => {
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
-    );
+    renderSection([]);
 
     // Enter the form.
     fireEvent.click(screen.getByRole("button", { name: /New/ }));
@@ -840,9 +781,7 @@ describe("McpSection (issue #387)", () => {
   });
 
   it("Add button is now enabled (no longer a placeholder)", () => {
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
-    );
+    renderSection([]);
 
     const addButton = screen.getByRole("button", { name: /New/ });
     expect(addButton).not.toBeDisabled();
@@ -859,10 +798,7 @@ describe("McpSection (issue #387)", () => {
     vi.mocked(upsertMcpServer).mockResolvedValue(finalized);
     vi.mocked(probeMcpServer).mockResolvedValue(probeResult);
 
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue(null);
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={onCommit} />,
-    );
+    const { queryClient } = renderSection([]);
 
     // Enter the form.
     fireEvent.click(screen.getByRole("button", { name: /New/ }));
@@ -878,21 +814,18 @@ describe("McpSection (issue #387)", () => {
       expect(screen.getByTestId("mcp-server-list")).toBeInTheDocument();
     });
 
-    // onCommit was called with a mutation that adds the finalized server.
-    expect(onCommit).toHaveBeenCalledTimes(1);
-    const mutateFn = onCommit.mock.calls[0][0];
-    const mutated = mutateFn(makeAppConfig([]));
-    expect(mutated.mcp_servers.servers).toHaveLength(1);
-    expect(mutated.mcp_servers.servers[0].id).toBe("srv-new");
+    // The finalized server was folded into the shared list cache.
+    const cached = queryClient.getQueryData<McpServerConfig[]>(
+      MCP_SERVERS_QUERY_KEY,
+    );
+    expect(cached).toHaveLength(1);
+    expect(cached?.[0].id).toBe("srv-new");
   });
 
   it("row enable switch writes via upsert and syncs the mirror (ADR-0106)", async () => {
     const server = makeServer();
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue(null);
     vi.mocked(upsertMcpServer).mockResolvedValue({ ...server, enabled: false });
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={onCommit} />,
-    );
+    const { queryClient } = renderSection([server]);
 
     // The row renders an on switch; flipping it issues an upsert carrying the
     // flipped flag -- the toggle IS an upsert, no dedicated IPC exists.
@@ -903,34 +836,29 @@ describe("McpSection (issue #387)", () => {
     await waitFor(() =>
       expect(upsertMcpServer).toHaveBeenCalledWith({ ...server, enabled: false }),
     );
-    // The mirror mutate replaces the entry with the finalized (disabled) server.
-    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(1));
-    const mutateFn = onCommit.mock.calls[0][0];
-    const mutated = mutateFn(makeAppConfig([server]));
-    expect(mutated.mcp_servers.servers[0].enabled).toBe(false);
+    // The shared cache replaces the entry with the finalized (disabled) server.
+    await waitFor(() => {
+      const cached = queryClient.getQueryData<McpServerConfig[]>(
+        MCP_SERVERS_QUERY_KEY,
+      );
+      expect(cached?.[0].enabled).toBe(false);
+    });
   });
 
   it("row enable switch surfaces the error when the upsert rejects (ADR-0106)", async () => {
     const server = makeServer();
     vi.mocked(upsertMcpServer).mockRejectedValue(new Error("disk full"));
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     fireEvent.click(screen.getByRole("switch", { name: "Toggle server My Server" }));
     expect(await screen.findByText("disk full")).toBeInTheDocument();
   });
 
   it("quiets the display name of a disabled row (ADR-0106)", () => {
-    renderWithProviders(
-      <McpSection
-        appConfig={makeAppConfig([
-          makeServer({ id: "off-1", display_name: "Dormant", enabled: false }),
-          makeServer({ id: "on-2", display_name: "Live", enabled: true }),
-        ])}
-        onCommit={vi.fn()}
-      />,
-    );
+    renderSection([
+      makeServer({ id: "off-1", display_name: "Dormant", enabled: false }),
+      makeServer({ id: "on-2", display_name: "Live", enabled: true }),
+    ]);
 
     // A disabled server is dormant: the quieted name keeps the row's state
     // legible at a glance; an enabled row keeps the normal weight.
@@ -957,9 +885,7 @@ describe("McpSection (issue #387)", () => {
           resolveUpsert = resolve;
         }),
     );
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([server])} onCommit={vi.fn()} />,
-    );
+    renderSection([server]);
 
     fireEvent.click(
       screen.getByRole("switch", { name: "Toggle server My Server" }),
@@ -977,34 +903,6 @@ describe("McpSection (issue #387)", () => {
     resolveUpsert({ ...server, enabled: false });
   });
 
-  it("shows error on the list when onCommit fails after form save (H4)", async () => {
-    const finalized = makeServer({ id: "srv-new", display_name: "Brand New" });
-    vi.mocked(upsertMcpServer).mockResolvedValue(finalized);
-    vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
-
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue("disk write error");
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={onCommit} />,
-    );
-
-    // Enter the form.
-    fireEvent.click(screen.getByRole("button", { name: /New/ }));
-
-    // Fill required fields so the Add button is enabled.
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Brand New" } });
-    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/bin/mcp" } });
-
-    fireEvent.click(screen.getByText("Add"));
-
-    await waitFor(() => {
-      expect(screen.getByText("disk write error")).toBeInTheDocument();
-    });
-
-    // Form is closed — error shows on the list view (C3: setFormTarget(null)
-    // runs at the end regardless of onCommit outcome).
-    expect(screen.getByTestId("mcp-server-list")).toBeInTheDocument();
-  });
-
   it("keeps row order when editing an existing server (#659)", async () => {
     // The registry's upsert replaces in place (order preserved on disk), so
     // the React mirror must not shuffle the edited row to the end -- a
@@ -1016,10 +914,7 @@ describe("McpSection (issue #387)", () => {
     vi.mocked(upsertMcpServer).mockResolvedValue(finalized);
     vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
 
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue(null);
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([a, b, c])} onCommit={onCommit} />,
-    );
+    const { queryClient } = renderSection([a, b, c]);
 
     // Edit B, rename it, save.
     fireEvent.click(screen.getByRole("button", { name: "Edit server B" }));
@@ -1028,23 +923,19 @@ describe("McpSection (issue #387)", () => {
     });
     fireEvent.click(screen.getByText("Save"));
 
-    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(1));
-    const mutateFn = onCommit.mock.calls[0][0];
-    const mutated = mutateFn(makeAppConfig([a, b, c]));
-    expect(mutated.mcp_servers.servers.map((s) => s.id)).toEqual([
-      "srv-a",
-      "srv-b",
-      "srv-c",
-    ]);
-    expect(mutated.mcp_servers.servers[1].display_name).toBe("B edited");
+    await waitFor(() => {
+      const cached = queryClient.getQueryData<McpServerConfig[]>(
+        MCP_SERVERS_QUERY_KEY,
+      );
+      expect(cached?.map((s) => s.id)).toEqual(["srv-a", "srv-b", "srv-c"]);
+      expect(cached?.[1].display_name).toBe("B edited");
+    });
   });
 
   // --- Import button (issue #390) -----------------------------------------
 
   it("shows an Import button in the header", () => {
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
-    );
+    renderSection([]);
 
     expect(screen.getByRole("button", { name: /Import/ })).toBeInTheDocument();
   });
@@ -1052,9 +943,7 @@ describe("McpSection (issue #387)", () => {
   it("opens the import dialog on Import button click", async () => {
     vi.mocked(discoverMcpServers).mockResolvedValue({ servers: [], config_path: null });
 
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([])} onCommit={vi.fn()} />,
-    );
+    renderSection([]);
 
     fireEvent.click(screen.getByRole("button", { name: /Import/ }));
 
@@ -1101,10 +990,7 @@ describe("McpSection (issue #387)", () => {
       .mockResolvedValueOnce(makeServer({ id: "srv-new", display_name: "Brand New" }));
     vi.mocked(probeMcpServer).mockResolvedValue(makeProbeResult());
 
-    const onCommit = vi.fn<CommitMutation>().mockResolvedValue(null);
-    renderWithProviders(
-      <McpSection appConfig={makeAppConfig([a, b, c])} onCommit={onCommit} />,
-    );
+    const { queryClient } = renderSection([a, b, c]);
 
     // Open the dialog, wait for discovery, select the source's servers,
     // import.
@@ -1114,15 +1000,155 @@ describe("McpSection (issue #387)", () => {
     );
     fireEvent.click(screen.getByTestId("import-action"));
 
-    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(1));
-    const mutateFn = onCommit.mock.calls[0][0];
-    const mutated = mutateFn(makeAppConfig([a, b, c]));
-    expect(mutated.mcp_servers.servers.map((s) => s.id)).toEqual([
-      "srv-a",
-      "srv-b",
-      "srv-c",
-      "srv-new",
-    ]);
-    expect(mutated.mcp_servers.servers[1].display_name).toBe("Imported B");
+    await waitFor(() => {
+      const cached = queryClient.getQueryData<McpServerConfig[]>(
+        MCP_SERVERS_QUERY_KEY,
+      );
+      expect(cached?.map((s) => s.id)).toEqual([
+        "srv-a",
+        "srv-b",
+        "srv-c",
+        "srv-new",
+      ]);
+      expect(cached?.[1].display_name).toBe("Imported B");
+    });
+  });
+
+  it("surfaces a corrupt MCP registry with a reset entry that recovers", async () => {
+    // ADR-0166: a corrupt / unknown-version registry rejects listMcpServers
+    // with the typed McpRegistryUnreadable; the pane shows the error + reset
+    // entry, and reset overwrites the file + refetches the clean list.
+    vi.mocked(listMcpServers)
+      .mockRejectedValueOnce({
+        kind: "McpRegistryUnreadable",
+        data: "parse error: expected value",
+      })
+      .mockResolvedValueOnce([]);
+    vi.mocked(resetMcpRegistry).mockResolvedValue([]);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <IntlProvider locale="en" messages={{}} onError={() => {}}>
+            <McpSection />
+          </IntlProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText("Couldn't read the MCP server configuration"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("mcp-server-list-error")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset MCP servers" }));
+
+    // The destructive overwrite confirms first -- the card button alone
+    // must not reset the registry.
+    fireEvent.click(await screen.findByRole("button", { name: "Reset" }));
+
+    await waitFor(() => expect(resetMcpRegistry).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText(
+        "No MCP servers configured yet. Click Add to set one up.",
+      ),
+    ).toBeInTheDocument();
+    expect(listMcpServers).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("McpSection OAuth authorization (issue #1868)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listPlugins).mockResolvedValue({ plugins: [], error: null });
+    vi.mocked(listMcpOAuthStatuses).mockResolvedValue({});
+  });
+
+  const httpServer = (overrides: Partial<McpServerConfig> = {}) =>
+    makeServer({
+      id: "srv-1",
+      transport: {
+        type: "http",
+        url: "https://mcp.example.test/mcp",
+        headers: {},
+      },
+      ...overrides,
+    });
+
+  it("renders the stored auth reason and drives sign-in then sign-out", async () => {
+    vi.mocked(listMcpOAuthStatuses).mockResolvedValue({
+      "srv-1": { kind: "expired" },
+    });
+    vi.mocked(signInMcpOAuth).mockResolvedValue(
+      makeProbeResult({
+        connected: true,
+        auth_status: { kind: "authorized" },
+      }),
+    );
+    vi.mocked(signOutMcpOAuth).mockResolvedValue({ kind: "unauthorized" });
+
+    renderSection([httpServer()]);
+    expect(await screen.findByText("Authorization expired")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(signInMcpOAuth).toHaveBeenCalledWith("srv-1"));
+    expect(await screen.findByText("Signed in")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(signOutMcpOAuth).toHaveBeenCalledWith("srv-1"));
+    expect(await screen.findByText("Authorization required")).toBeInTheDocument();
+  });
+
+  it("renders the typed reason returned by a probe", async () => {
+    vi.mocked(probeMcpServer).mockResolvedValue(
+      makeProbeResult({
+        connected: false,
+        error: "MCP server authorization required",
+        auth_status: {
+          kind: "insufficient_scope",
+          data: { required_scope: "admin:write" },
+        },
+      }),
+    );
+    renderSection([httpServer({ id: "srv-2" })]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Test server My Server" }),
+    );
+    expect(
+      await screen.findByText("Additional permissions required (admin:write)"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("cancels an in-flight sign-in without surfacing a cancel error", async () => {
+    vi.mocked(listMcpOAuthStatuses).mockResolvedValue({
+      "srv-1": { kind: "unauthorized" },
+    });
+    let rejectFlow: ((error: unknown) => void) | undefined;
+    vi.mocked(signInMcpOAuth).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectFlow = reject;
+        }),
+    );
+
+    renderSection([httpServer()]);
+    expect(await screen.findByText("Authorization required")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Waiting for browser…")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelMcpOAuth).toHaveBeenCalledWith("srv-1"));
+    rejectFlow?.({ kind: "McpOAuthFailed", data: "OAuth sign-in was cancelled" });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Sign in" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/MCP authorization failed/)).not.toBeInTheDocument();
   });
 });

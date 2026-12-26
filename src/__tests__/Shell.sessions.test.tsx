@@ -9,7 +9,7 @@ import { askQuestion, closeSession, closeSessionAndWaitRelease, conversation, cr
 import { open } from "@tauri-apps/plugin-dialog";
 import { skillEntry } from "../test-fixtures";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
-import { baseAppConfig, mcpServer, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
+import { baseAppConfig, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
 import App from "../App";
 
 // Black-box shell tests. Drives the rendered three-column App
@@ -196,7 +196,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       baseAppConfig({ sidebar_collapsed: false }),
     );
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/local/bin/gemini", stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/local/bin/antigravity-cli", stream_format: "acp" },
     ]);
     // The creation turn rejects so it settles immediately (openSession pattern).
     vi.mocked(askQuestion).mockRejectedValueOnce(
@@ -211,7 +211,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       );
       // Open the picker select and pick the external adapter option
       // directly (the optgroup select).
-      await pickRuntimeOption(/运行时/, "gemini-cli");
+      await pickRuntimeOption(/运行时/, "antigravity-cli");
       // Type and submit from the centered bar.
       fireEvent.change(screen.getByLabelText("提问"), { target: { value: "test question" } });
       fireEvent.click(screen.getByRole("button", { name: "提问" }));
@@ -220,7 +220,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       await waitFor(() =>
         expect(setSessionRuntime).toHaveBeenCalledWith("sess-1", {
           kind: "external",
-          data: "gemini-cli",
+          data: "antigravity-cli",
         }),
       );
     } finally {
@@ -238,10 +238,10 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     // an explicit user pick.
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
-      default_runtime: { kind: "external", data: "gemini-cli" },
+      default_runtime: { kind: "external", data: "antigravity-cli" },
     });
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/local/bin/gemini", stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/local/bin/antigravity-cli", stream_format: "acp" },
     ]);
     // The creation turn rejects so it settles immediately (openSession pattern).
     vi.mocked(askQuestion).mockRejectedValueOnce(
@@ -254,7 +254,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       // no picker interaction needed.
       await waitFor(() =>
         expect(
-          screen.getByRole("combobox", { name: "运行时：gemini-cli" }),
+          screen.getByRole("combobox", { name: "运行时：antigravity-cli" }),
         ).toBeInTheDocument(),
       );
       // Submit straight away: the external default bypasses the built-in key
@@ -279,14 +279,14 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     // under real tension here and only here.
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
-      default_runtime: { kind: "external", data: "gemini-cli" },
+      default_runtime: { kind: "external", data: "antigravity-cli" },
     });
     // No key — the gate would fire if the effective runtime were built-in.
     vi.mocked(listProviderProfiles).mockResolvedValue([
       { profile_id: "default", has_key: false, keychain_fault: null },
     ]);
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/local/bin/gemini", stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/local/bin/antigravity-cli", stream_format: "acp" },
     ]);
     vi.mocked(askQuestion).mockRejectedValueOnce(
       new Error("discard the creation turn"),
@@ -297,7 +297,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       // The trigger opens on the resolved external default...
       await waitFor(() =>
         expect(
-          screen.getByRole("combobox", { name: "运行时：gemini-cli" }),
+          screen.getByRole("combobox", { name: "运行时：antigravity-cli" }),
         ).toBeInTheDocument(),
       );
       // ...and the keyless overlay settles BEFORE the submit, so the gate
@@ -337,10 +337,10 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     // session would otherwise run the external default the backend resolved).
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
-      default_runtime: { kind: "external", data: "gemini-cli" },
+      default_runtime: { kind: "external", data: "antigravity-cli" },
     });
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/local/bin/gemini", stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/local/bin/antigravity-cli", stream_format: "acp" },
     ]);
     vi.mocked(askQuestion).mockRejectedValueOnce(
       new Error("discard the creation turn"),
@@ -351,12 +351,12 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       // The trigger opens on the resolved external default...
       await waitFor(() =>
         expect(
-          screen.getByRole("combobox", { name: "运行时：gemini-cli" }),
+          screen.getByRole("combobox", { name: "运行时：antigravity-cli" }),
         ).toBeInTheDocument(),
       );
       // ...then the user explicitly reverts to built-in.
       // A profile pick IS the built-in pick in the optgroup select.
-      await pickRuntimeOption("运行时：gemini-cli", "Anthropic");
+      await pickRuntimeOption("运行时：antigravity-cli", "Anthropic");
       fireEvent.change(screen.getByLabelText("提问"), { target: { value: "test question" } });
       fireEvent.click(screen.getByRole("button", { name: "提问" }));
       await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
@@ -381,10 +381,10 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     // key gate).
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
-      default_runtime: { kind: "external", data: "gemini-cli" },
+      default_runtime: { kind: "external", data: "antigravity-cli" },
     });
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/local/bin/gemini", stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/local/bin/antigravity-cli", stream_format: "acp" },
     ]);
     // The creation turn rejects so it settles immediately (openSession
     // pattern). Only visit 1's mint needs one: visit 2 mints the SAME session
@@ -398,13 +398,13 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       await waitFor(() => expect(screen.getByLabelText("提问")).toBeInTheDocument());
       await waitFor(() =>
         expect(
-          screen.getByRole("combobox", { name: "运行时：gemini-cli" }),
+          screen.getByRole("combobox", { name: "运行时：antigravity-cli" }),
         ).toBeInTheDocument(),
       );
       // Visit 1: explicitly pick built-in against the external default and
       // mint — the pick lands as one setSessionRuntime write.
       // A profile pick IS the built-in pick in the optgroup select.
-      await pickRuntimeOption("运行时：gemini-cli", "Anthropic");
+      await pickRuntimeOption("运行时：antigravity-cli", "Anthropic");
       fireEvent.change(screen.getByLabelText("提问"), { target: { value: "first question" } });
       fireEvent.click(screen.getByRole("button", { name: "提问" }));
       await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
@@ -425,7 +425,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       // built-in pick is gone.
       await waitFor(() =>
         expect(
-          screen.getByRole("combobox", { name: "运行时：gemini-cli" }),
+          screen.getByRole("combobox", { name: "运行时：antigravity-cli" }),
         ).toBeInTheDocument(),
       );
       expect(
@@ -455,10 +455,10 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     // shows the built-in readout (the active profile), not the missing CLI.
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
-      default_runtime: { kind: "external", data: "gemini-cli" },
+      default_runtime: { kind: "external", data: "antigravity-cli" },
     });
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: false, binary_path: null, stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: false, binary_path: null, stream_format: "acp" },
     ]);
     try {
       render(<App />);
@@ -470,7 +470,7 @@ describe("App multi-session shell (issue #81 ACs)", () => {
       );
       // The degraded external default is NOT the trigger readout.
       expect(
-        screen.queryByRole("combobox", { name: "运行时：gemini-cli" }),
+        screen.queryByRole("combobox", { name: "运行时：antigravity-cli" }),
       ).not.toBeInTheDocument();
     } finally {
       vi.mocked(getAppConfig).mockResolvedValue(null as unknown as AppConfig);
@@ -529,7 +529,6 @@ describe("App multi-session shell (issue #81 ACs)", () => {
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
       cli_tools: { tools: [] },
-      mcp_servers: { servers: [mcpServer("srv")] },
     });
     vi.mocked(listSkills).mockResolvedValue({
       skills: [skillEntry("charting")],

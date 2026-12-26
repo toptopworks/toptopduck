@@ -33,7 +33,7 @@ describe("SkillRow plugin badge", () => {
     );
     // The acquired label is the sole plugin badge; the display name stays
     // off the row (the qualified id already carries the plugin slug).
-    expect(screen.getByText("plugin")).toBeTruthy();
+    expect(screen.getByText("Plugin")).toBeTruthy();
     expect(screen.queryByText("Data Tools")).toBeNull();
     expect(screen.getByText("data-tools:sql-coach")).toBeTruthy();
   });

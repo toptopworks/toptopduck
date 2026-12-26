@@ -467,24 +467,24 @@ describe("ComposerProviderPicker runtime popover (ADR-0099)", () => {
     expect(trigger.getAttribute("aria-label")).not.toContain("no key");
   });
 
-  it("shows the None detected placeholder when no adapter is detected", async () => {
+  it("shows the Not detected placeholder when no adapter is detected", async () => {
     // beforeEach seeds an empty adapter table: the honest empty-list
     // placeholder option, not a blank group.
     renderPicker(pickerJsx());
     await openRuntimeSelect();
-    const placeholder = screen.getByRole("option", { name: "None detected" });
+    const placeholder = screen.getByRole("option", { name: "Not detected" });
     expect(placeholder.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("offers only detected external adapters as CLI options", async () => {
     vi.mocked(listAdapters).mockResolvedValue([
       adapter("qwen-code", "qwen-code", true),
-      adapter("gemini-cli", "gemini-cli", false),
+      adapter("antigravity-cli", "antigravity-cli", false),
     ]);
     renderPicker(pickerJsx());
     await openRuntimeSelect();
     expect(screen.getByRole("option", { name: "qwen-code" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: "gemini-cli" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "antigravity-cli" })).toBeNull();
   });
 
   it("writes the external choice when a detected CLI option is picked", async () => {
@@ -545,12 +545,12 @@ describe("ComposerProviderPicker runtime popover (ADR-0099)", () => {
   it("shows a stale-adapter warning with the held adapter as a disabled synthetic option", async () => {
     vi.mocked(getSessionRuntime).mockResolvedValue({
       kind: "external",
-      data: "gemini-cli",
+      data: "antigravity-cli",
     });
     vi.mocked(listAdapters).mockResolvedValue([adapter("qwen-code")]);
     renderPicker(pickerJsx());
-    await screen.findByRole("combobox", { name: /Runtime: gemini-cli/ });
-    await openRuntimeSelect(/Runtime: gemini-cli/);
+    await screen.findByRole("combobox", { name: /Runtime: antigravity-cli/ });
+    await openRuntimeSelect(/Runtime: antigravity-cli/);
     expect(
       await screen.findByText(/Selected adapter is no longer detected/),
     ).toBeTruthy();
@@ -558,7 +558,7 @@ describe("ComposerProviderPicker runtime popover (ADR-0099)", () => {
     // option carrying the check -- a value with no matching item would
     // leave the dropdown with no visible selection (issue #490).
     const staleOption = screen.getByRole("option", {
-      name: "gemini-cli (no longer detected)",
+      name: "antigravity-cli (no longer detected)",
     });
     expect(staleOption.getAttribute("aria-disabled")).toBe("true");
     expect(staleOption.getAttribute("data-state")).toBe("checked");
@@ -569,14 +569,14 @@ describe("ComposerProviderPicker runtime popover (ADR-0099)", () => {
   it("drops a click on the stale synthetic option (disabled rows never write)", async () => {
     vi.mocked(getSessionRuntime).mockResolvedValue({
       kind: "external",
-      data: "gemini-cli",
+      data: "antigravity-cli",
     });
     vi.mocked(listAdapters).mockResolvedValue([adapter("qwen-code")]);
     renderPicker(pickerJsx());
-    await screen.findByRole("combobox", { name: /Runtime: gemini-cli/ });
-    await openRuntimeSelect(/Runtime: gemini-cli/);
+    await screen.findByRole("combobox", { name: /Runtime: antigravity-cli/ });
+    await openRuntimeSelect(/Runtime: antigravity-cli/);
     const staleOption = screen.getByRole("option", {
-      name: "gemini-cli (no longer detected)",
+      name: "antigravity-cli (no longer detected)",
     });
     fireEvent.pointerUp(staleOption, { button: 0, pointerType: "mouse" });
     fireEvent.click(staleOption);

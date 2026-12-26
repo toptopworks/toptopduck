@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode, type ComponentType, type ReactNode } from "react";
 import { catalogIntl } from "../../components/common/__tests__/helpers";
 import { QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Issue #195: useShellSessions owns the runtime OPEN set + every mutating
 // action. These tests pin the contracts hardest to assert through the App
@@ -116,8 +116,29 @@ import { log } from "../../lib/log";
 import { useShellSessions } from "../useShellSessions";
 import type { PendingComposerPosture } from "../useShellSessions";
 import { AUTH_MODE_DEFAULT } from "../../types/approval";
+import {
+  clearAllLiveStats,
+  getLiveStats,
+  publishLiveStats,
+} from "../../session/liveStats";
 
 const intl = catalogIntl("en-US");
+
+const LIVE_SNAPSHOT = {
+  stats: {
+    steps: 1,
+    llm_ms: 0,
+    tool_ms: 0,
+    ttft_ms: 0,
+    ttft_steps: 0,
+    decode_ms: 0,
+    decode_tokens: 0,
+  },
+};
+
+afterEach(() => {
+  clearAllLiveStats();
+});
 
 // The backend-default composer posture. Passing it to the cold-start mint
 // paths exercises the no-op posture branch (no runtime / auth-mode IPC):
@@ -240,12 +261,12 @@ describe("useShellSessions", () => {
     });
     await act(async () => {
       await result.current.createSessionWithQuestion("q", [], {
-        runtime: { kind: "external", data: "gemini" },
+        runtime: { kind: "external", data: "antigravity" },
         modelPosture: null,
         authMode: "no_confirmation",
       }, [], []);
     });
-    expect(setSessionRuntime).toHaveBeenCalledWith("s1", { kind: "external", data: "gemini" });
+    expect(setSessionRuntime).toHaveBeenCalledWith("s1", { kind: "external", data: "antigravity" });
     expect(setAuthorizationMode).toHaveBeenCalledWith("s1", "no_confirmation");
     expect(sessionsWhenRuntimeApplied).toBe(0);
     expect(result.current.openSessions).toHaveLength(1);
@@ -508,12 +529,14 @@ describe("useShellSessions", () => {
     await act(async () => {
       await result.current.createSessionWithQuestion("q", [], DEFAULT_POSTURE, [], []);
     });
+    publishLiveStats("s1", LIVE_SNAPSHOT);
     await act(async () => {
       await result.current.closeOpen("s1");
     });
     expect(closeSession).toHaveBeenCalledWith("s1");
     expect(result.current.openSessions).toEqual([]);
     expect(result.current.activeSessionId).toBeNull();
+    expect(getLiveStats("s1")).toBeNull();
   });
 
   it("closeOpen refreshes sidebar when closeSession reports cleanup (ADR-0089 D6)", async () => {
@@ -823,6 +846,7 @@ describe("useShellSessions", () => {
       () => new Promise<void>((resolve) => { releaseWait = resolve; }),
     );
     const { result, onDropPaths } = renderSessions();
+    publishLiveStats("s1", LIVE_SNAPSHOT);
     // Enter busy: deletePersisted holds persistenceBusy true while the
     // wait-release promise is pending.
     act(() => {
@@ -838,6 +862,8 @@ describe("useShellSessions", () => {
       releaseWait();
     });
     await waitFor(() => expect(result.current.busy).toBe(false));
+    // The delete path shares unmountOpen's teardown: the live snapshot drops.
+    expect(getLiveStats("s1")).toBeNull();
     // The re-bound listener now forwards a drop to onDropPaths (the re-bind
     // half): fire the payload through the bound seam.
     await waitFor(() => expect(dropListener.current).not.toBeNull());

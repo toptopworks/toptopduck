@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 import type { ReactElement } from "react";
 
+import { summaryLanguage } from "../turn-visual";
 import { TraceSummaryFold } from "../TraceSummaryFold";
 
 function renderWithProviders(ui: ReactElement) {
@@ -170,5 +171,52 @@ describe("TraceSummaryFold summary detail upgrade (issue #1636)", () => {
     const block = document.querySelector(".summary-fold-block");
     expect(block).toHaveTextContent("SELECT * FROM people");
     expect(block).toHaveTextContent("42 rows returned");
+  });
+});
+
+// ADR-0165 shared highlighter on the trace summary surface: only the built-in
+// tools whose summary argument is SQL (explore / materialize) carry a grammar
+// hint; every other summary keeps the plain monospace face.
+describe("TraceSummaryFold SQL summary highlighting (ADR-0165)", () => {
+  it("maps only the SQL built-in tools to the sql grammar", () => {
+    expect(summaryLanguage("explore")).toBe("sql");
+    expect(summaryLanguage("materialize")).toBe("sql");
+    expect(summaryLanguage("describe")).toBeNull();
+    expect(summaryLanguage("sample")).toBeNull();
+    expect(summaryLanguage("mcp__db__query")).toBeNull();
+  });
+
+  it("highlights the inline and expanded SQL summary", async () => {
+    const { container } = renderWithProviders(
+      <TraceSummaryFold
+        summary="SELECT id FROM t"
+        summaryDetail="SELECT id, name FROM t WHERE id = 1"
+        summaryClassName="trace-summary"
+        summaryLang="sql"
+      />,
+    );
+    fireEvent.click(container.querySelector(".summary-fold-toggle") as Element);
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          ".summary-fold-block span[style*='var(--shiki-token-keyword)']",
+        ),
+      ).not.toBeNull();
+    });
+    const block = container.querySelector(".summary-fold-block");
+    expect(block?.textContent).toBe("SELECT id, name FROM t WHERE id = 1");
+    expect(
+      block?.querySelector("span[style*='var(--shiki-token-keyword)']")?.textContent,
+    ).toBe("SELECT");
+    const line = container.querySelector(".trace-summary");
+    expect(line?.textContent).toBe("SELECT id FROM t");
+    expect(line?.querySelector("span[style*='var(--shiki-']")).not.toBeNull();
+  });
+
+  it("keeps a summary without a language hint plain", () => {
+    const { container } = renderWithProviders(
+      <TraceSummaryFold summary="SELECT 1" summaryClassName="trace-summary" />,
+    );
+    expect(container.querySelector(".trace-summary span")).toBeNull();
   });
 });

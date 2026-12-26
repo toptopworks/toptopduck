@@ -202,6 +202,7 @@ export function CliSection({
           key={formTarget.tool.name || "new"}
           initialTool={formTarget.tool}
           isEdit={formTarget.isEdit}
+          existingNames={tools.map((tool) => tool.name)}
           onSaved={handleFormSaved}
           onCancel={() => setFormTarget(null)}
         />
@@ -474,7 +475,7 @@ function BuiltinRow({ entry }: { entry: BuiltinScanEntry }) {
         )}
         {entry.state === "dormant" && (
           <FormattedMessage
-            id="settings.cli.builtin.state.dormant"
+            id="composer.runtimePicker.noCliDetected"
             defaultMessage="Not detected"
           />
         )}

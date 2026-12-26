@@ -1630,6 +1630,13 @@ fn ask_with_phase_records_the_tool_call_event_stream_on_a_result_turn() {
         "got {outcome:?}"
     );
     let phases = phases.lock().expect("phases lock poisoned").clone();
+    // ADR-0164 Decision 7: the boundary StatsSnapshot phases interleave the
+    // event stream (two round-trip settlements + the tool result) -- the
+    // trace-driving phases keep their exact order, and the snapshots close
+    // one step per round-trip.
+    let (snapshots, phases): (Vec<_>, Vec<_>) = phases
+        .into_iter()
+        .partition(|p| matches!(p, TurnPhase::StatsSnapshot { .. }));
     assert_eq!(
         phases,
         vec![
@@ -1664,6 +1671,17 @@ fn ask_with_phase_records_the_tool_call_event_stream_on_a_result_turn() {
         ],
         "a one-call result turn emits Thinking{{1}}, the materialize started/completed pair, Thinking{{2}}, then the terminal answer's TextDelta"
     );
+    assert_eq!(
+        snapshots.len(),
+        3,
+        "round 1 close, tool result, round 2 close"
+    );
+    match snapshots.last() {
+        Some(TurnPhase::StatsSnapshot { stats, .. }) => {
+            assert_eq!(stats.steps, 2, "two round-trips closed");
+        }
+        other => panic!("expected the final round-trip snapshot, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1690,6 +1708,12 @@ fn ask_with_phase_records_only_thinking_on_a_textual_turn() {
         "got {outcome:?}"
     );
     let phases = phases.lock().expect("phases lock poisoned").clone();
+    // ADR-0164 Decision 7: the round-trip settlement snapshot rides between
+    // the wait and the answer deltas -- the trace-driving phases keep their
+    // order.
+    let (snapshots, phases): (Vec<_>, Vec<_>) = phases
+        .into_iter()
+        .partition(|p| matches!(p, TurnPhase::StatsSnapshot { .. }));
     assert_eq!(
         phases,
         vec![
@@ -1700,6 +1724,11 @@ fn ask_with_phase_records_only_thinking_on_a_textual_turn() {
         ],
         "a textual turn emits Thinking, then its answer as the TextDelta -- no query wait"
     );
+    assert_eq!(snapshots.len(), 1, "one closed round-trip settlement");
+    match &snapshots[0] {
+        TurnPhase::StatsSnapshot { stats, .. } => assert_eq!(stats.steps, 1),
+        other => panic!("expected the round-trip snapshot, got {other:?}"),
+    }
 }
 
 // --- turn-progress / resume-progress session_id addressing (ADR-0056/0059,

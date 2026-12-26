@@ -4,10 +4,12 @@
 //! tests. Declared as a `[[bin]]` in Cargo.toml; integration tests resolve its
 //! path via `env!("CARGO_BIN_EXE_mcp-fake-server")` and spawn it as a configured
 //! `McpServerConfig`. Speaks the MCP stdio newline-delimited JSON-RPC subset
-//! the gateway's [`StdioClient`](toptopduck_lib::mcp::client::StdioClient)
-//! drives:
+//! the gateway's rmcp stdio client drives (legacy protocol fallback unless
+//! `FAKE_MODERN=1` answers `server/discover` with 2026-07-28):
+//! - `server/discover` -> method-not-found error for the legacy handshake
+//!   (or a modern DiscoverResult with `FAKE_MODERN=1`).
 //! - `initialize` -> an `InitializeResult` advertising protocolVersion
-//!   `2024-11-05` (the version the gateway pins).
+//!   `2024-11-05`.
 //! - `tools/list` -> a fixed three-tool table (`echo`, `add`, `echo_env`).
 //! - `tools/call` -> the result content; `add` sums `a + b`, `echo` echoes the
 //!   `message` argument, `echo_env` reflects a child-process env var's value
@@ -41,16 +43,46 @@
 //! Pagination-cap fixture (issue #900): `FAKE_CURSOR_LOOP=1` answers
 //! `tools/list` with one tool plus a `nextCursor` on EVERY page, so the
 //! client's traversal can never complete -- the page-cap shape.
+//!
+//! Process-tree fixture (#1872 review): with `FAKE_ORPHAN_PID_FILE=<path>`
+//! in the child env the server spawns a grandchild (this binary re-entered
+//! under `FAKE_GRANDCHILD=1`, a plain 30 s sleep) and writes its pid to the
+//! path before serving -- the drop-teardown test proves the client's Drop
+//! (the rmcp session cancellation) takes the whole tree down.
 
 use std::io::{self, BufRead, BufReader, Write};
 
 use serde_json::{json, Value};
 
 fn main() {
+    // The spawned-orphan mode (see the header doc): no JSON-RPC loop, just
+    // outlive the parent so the process-tree kill has something to reach.
+    if std::env::var("FAKE_GRANDCHILD").ok().as_deref() == Some("1") {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        return;
+    }
+    let modern = std::env::var("FAKE_MODERN").ok().as_deref() == Some("1");
     let hang_on_call = std::env::var("FAKE_HANG_ON_CALL").ok().as_deref() == Some("1");
     let hang_on_list = std::env::var("FAKE_HANG_ON_LIST").ok().as_deref() == Some("1");
     let die_after_call = std::env::var("FAKE_DIE_AFTER_CALL").ok().as_deref() == Some("1");
     let cursor_loop = std::env::var("FAKE_CURSOR_LOOP").ok().as_deref() == Some("1");
+    let flood_tools = std::env::var("FAKE_FLOOD_TOOLS").ok().as_deref() == Some("1");
+    let dup_tools = std::env::var("FAKE_DUP_TOOLS").ok().as_deref() == Some("1");
+    let bad_cursor = std::env::var("FAKE_BAD_CURSOR").ok().as_deref() == Some("1");
+    // Spawn the grandchild before serving so the pid file is published
+    // ahead of the handshake (the drop-teardown fixture contract).
+    if let Ok(path) = std::env::var("FAKE_ORPHAN_PID_FILE") {
+        if let Ok(child) = std::process::Command::new(std::env::current_exe().expect("fixture exe"))
+            .env("FAKE_GRANDCHILD", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            let _ = std::fs::write(&path, child.id().to_string());
+        }
+    }
+    let mut flood_page: u32 = 0;
     let mut out = io::stdout();
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
@@ -73,6 +105,31 @@ fn main() {
         let id = v.get("id").cloned();
         let method = v.get("method").and_then(Value::as_str);
         let resp = match method {
+            // rmcp Auto lifecycle probes `server/discover` first: a legacy
+            // server answers with a correlated JSON-RPC error (method not
+            // found), which triggers the initialize fallback. FAKE_MODERN=1
+            // answers the modern discovery result instead.
+            Some("server/discover") => {
+                if modern {
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "resultType": "complete",
+                            "supportedVersions": ["2026-07-28"],
+                            "capabilities": {},
+                            "ttlMs": 0,
+                            "cacheScope": "private"
+                        }
+                    }))
+                } else {
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32601, "message": "Method not found"}
+                    }))
+                }
+            }
             Some("initialize") => Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -103,6 +160,54 @@ fn main() {
                                  "inputSchema": {"type": "object"}}
                             ],
                             "nextCursor": "more"
+                        }
+                    }))
+                } else if flood_tools {
+                    // Tool-cap fixture (issue #900): unique tools on every
+                    // page with a cursor outstanding -- the folded tool count
+                    // crosses TOOLS_LIST_TOOL_CAP long before the page cap.
+                    flood_page += 1;
+                    let tools: Vec<Value> = (0..300)
+                        .map(|i| {
+                            json!({"name": format!("t{flood_page}_{i}"),
+                                   "description": "flood",
+                                   "inputSchema": {"type": "object"}})
+                        })
+                        .collect();
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"tools": tools, "nextCursor": "more"}
+                    }))
+                } else if bad_cursor {
+                    // Protocol violation: a non-string nextCursor must fail
+                    // the traversal, not truncate silently.
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {"name": "echo", "description": "echo",
+                                 "inputSchema": {"type": "object"}}
+                            ],
+                            "nextCursor": 123
+                        }
+                    }))
+                } else if dup_tools {
+                    // Dedup fixture (issue #900): a repeated tool name on one
+                    // page keeps the first-seen entry only.
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {"name": "echo", "description": "first echo",
+                                 "inputSchema": {"type": "object"}},
+                                {"name": "echo", "description": "second echo",
+                                 "inputSchema": {"type": "object"}},
+                                {"name": "add", "description": "sum a and b",
+                                 "inputSchema": {"type": "object"}}
+                            ]
                         }
                     }))
                 } else {
@@ -166,10 +271,12 @@ fn call_response(id: Option<Value>, req: &Value) -> Value {
         .and_then(|p| p.get("arguments"))
         .cloned()
         .unwrap_or(Value::Null);
+    let mut structured = None;
     let text = match name {
         "add" => {
             let a = args.get("a").and_then(Value::as_i64).unwrap_or(0);
             let b = args.get("b").and_then(Value::as_i64).unwrap_or(0);
+            structured = Some(json!({"sum": a + b}));
             format!("{}", a + b)
         }
         "echo_env" => {
@@ -181,13 +288,17 @@ fn call_response(id: Option<Value>, req: &Value) -> Value {
             format!("Echo: {msg}")
         }
     };
+    let mut result = json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": false
+    });
+    if let Some(structured) = structured {
+        result["structuredContent"] = structured;
+    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": {
-            "content": [{"type": "text", "text": text}],
-            "isError": false
-        }
+        "result": result
     })
 }
 

@@ -397,7 +397,7 @@ fn resume_restores_the_header_last_runtime_and_the_rewrite_keeps_it() {
         json!({"kind": "built_in"}),
         "the executed turns stamped last_runtime"
     );
-    v["last_runtime"] = json!({"kind": "external", "data": "gemini-cli"});
+    v["last_runtime"] = json!({"kind": "external", "data": "antigravity-cli"});
     fs::write(
         &recipe_path,
         serde_json::to_string_pretty(&v).expect("serialize"),
@@ -409,7 +409,7 @@ fn resume_restores_the_header_last_runtime_and_the_rewrite_keeps_it() {
     assert_eq!(
         resumed.runtime_facts().last_runtime,
         Some(toptopduck_lib::persistence::recipe::LastRuntime::External(
-            "gemini-cli".into()
+            "antigravity-cli".into()
         )),
         "the resumed Session restores the header's last_runtime"
     );
@@ -422,7 +422,7 @@ fn resume_restores_the_header_last_runtime_and_the_rewrite_keeps_it() {
     let v: serde_json::Value = serde_json::from_str(&disk).expect("recipe json");
     assert_eq!(
         v["last_runtime"],
-        json!({"kind": "external", "data": "gemini-cli"}),
+        json!({"kind": "external", "data": "antigravity-cli"}),
         "the post-resume rewrite preserves the persisted value"
     );
 }

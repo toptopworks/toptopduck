@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 use crate::app_config::{self, AppConfig, DefaultRuntime, LocalePreference, ModelPosture};
 use crate::cli_tools::config::{CliToolConfig, CliToolSource};
 use crate::mcp::config::{McpServerConfig, McpServerId};
+use crate::mcp::lifecycle::McpRegistry;
+use crate::mcp::store::McpStoreWriteError;
 use crate::model::{builtin_endpoint_identity, ProfileId, Protocol};
 use crate::provider::keychain::{KeychainStore, ProviderConfigSource};
 use crate::provider::prompt::{resolve_locale_from_tag, ResponseLocale};
@@ -36,13 +38,19 @@ use crate::provider::prompt::{resolve_locale_from_tag, ResponseLocale};
 pub struct LiveProviderConfig {
     keychain: KeychainStore,
     path: PathBuf,
-    /// Serializes the in-process writers (`store` + MCP upsert + sessions-dir).
-    /// All do read-modify-write on the config file; without coordination two writers
-    /// interleave and lose an entire update (`T1 load -> T2 load -> T1 write ->
-    /// T2 write` drops T1). Mirrors the `recipe.json` single-writer (issue #50).
-    /// Pure reads (`load`) do NOT take this lock -- they honest-degrade and
-    /// tolerate reading a value that is about to be overwritten.
+    /// Serializes the in-process app-config writers (`store`, CLI registry,
+    /// sessions-dir, ...). All do read-modify-write on the config file;
+    /// without coordination two writers interleave and lose an entire update
+    /// (`T1 load -> T2 load -> T1 write -> T2 write` drops T1). Mirrors the
+    /// `recipe.json` single-writer (issue #50). Pure reads (`load`) do NOT
+    /// take this lock -- they honest-degrade and tolerate reading a value that
+    /// is about to be overwritten.
     write_lock: Arc<Mutex<()>>,
+    /// The MCP registry lifecycle owner (`<app_data>/mcp.json`, ADR-0166,
+    /// issue #1884): its independent write lock, file IO, validation and
+    /// OAuth post-commit rules all live in [`McpRegistry`]. MCP writes never
+    /// contend with app-config writes and vice versa.
+    mcp: McpRegistry,
 }
 
 /// Why an ACTIVE-profile key write (`set_key` / `clear_key`) failed. The two
@@ -100,16 +108,38 @@ impl LiveProviderConfig {
     /// the Tauri `app_data_dir`). The path's parent directory must exist; the
     /// config file itself is created lazily on the first [`Self::store`].
     pub fn new(keychain: KeychainStore, path: PathBuf) -> Self {
+        let oauth_store = Arc::new(keychain.clone());
+        Self::new_with_oauth_store(keychain, path, oauth_store)
+    }
+
+    /// [`Self::new`] with an injected OAuth secret store (tests / seams).
+    pub fn new_with_oauth_store(
+        keychain: KeychainStore,
+        path: PathBuf,
+        oauth_store: Arc<dyn crate::mcp::oauth::SecretStore>,
+    ) -> Self {
+        let mcp_path = path.with_file_name(crate::mcp::store::MCP_STORE_FILE_NAME);
         Self {
             keychain,
             path,
             write_lock: Arc::new(Mutex::new(())),
+            mcp: McpRegistry::new(mcp_path, oauth_store),
         }
+    }
+
+    /// Shared access to the OAuth record store (issue #1868).
+    pub fn oauth_store(&self) -> Arc<dyn crate::mcp::oauth::SecretStore> {
+        self.mcp.oauth_store()
     }
 
     /// The configured app-config path (for tests / diagnostics).
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The MCP registry path `<app_data>/mcp.json` (for tests / diagnostics).
+    pub fn mcp_path(&self) -> &Path {
+        self.mcp.path()
     }
 
     // --- Key (delegated to the OS keychain, ADR-0029) ------------------------
@@ -248,18 +278,17 @@ impl LiveProviderConfig {
         self.keychain.fetch_key_for(profile_id)
     }
 
-    // --- MCP servers (issue #301, ADR-0076) ----------------------------------
+    // --- MCP servers (issue #301, ADR-0076, ADR-0166) -------------------------
     //
-    // User-configured external MCP servers live in app-config (`mcp_servers`);
-    // their SECRET env values live in the OS keychain under `mcp-<id>-<env_key>`
-    // (mcp::secrets). These wrappers give the IPC commands a single entry point:
-    // upsert touches app-config (write-locked via `store`), set/clear secret
-    // touch the keychain (stateless). Deletion is NOT a dedicated IPC -- the
-    // frontend writes the filtered full config, then clears the removed
-    // server's keychain entries best-effort; an orphaned entry keyed by a
-    // removed server's (uuid) id is inert (nothing reads it).
+    // User-configured external MCP servers live in their own versioned
+    // `<app_data>/mcp.json` artifact (ADR-0166 Decision 1); their SECRET env
+    // values live in the OS keychain under `mcp-<id>-<env_key>` (mcp::secrets).
+    // This facade only holds and delegates to [`McpRegistry`] (issue #1884):
+    // validation, the write lock, file IO and the OAuth post-commit lifecycle
+    // all live in `mcp::lifecycle`. The keychain secret methods below remain
+    // stateless wrappers.
 
-    /// Upsert one MCP server into app-config: mint a uuid v4 id when the
+    /// Upsert one MCP server into the registry: mint a uuid v4 id when the
     /// incoming id is empty (a new server from the frontend), fill
     /// `display_name` from the id when empty, replace an existing entry with the
     /// same id or append. Returns the finalized config (with the stable id) so
@@ -267,27 +296,8 @@ impl LiveProviderConfig {
     pub fn upsert_mcp_server(
         &self,
         server: McpServerConfig,
-    ) -> Result<McpServerConfig, app_config::WriteError> {
-        // Header-face guard at the deepest write boundary (issue #901): every
-        // path that persists a server (the IPC upsert command, any future
-        // internal writer) refuses an invalid header face here -- a save the
-        // read-time scan would later nuke the whole file over must never
-        // succeed in the first place. Before the write lock: fail fast, no
-        // file touched.
-        crate::mcp::config::validate_mcp_server_headers(&server)
-            .map_err(app_config::WriteError::Validation)?;
-        // Hold write_lock across the full load -> mutate -> store so a concurrent
-        // upsert cannot interleave and drop this server (a lost update
-        // would orphan its keychain anchor). store_inner -- not store -- because
-        // the guard is already held and std::sync::Mutex is non-reentrant.
-        let _guard = self
-            .write_lock
-            .lock()
-            .expect("app-config write_lock poisoned");
-        let mut cfg = self.load_for_write()?;
-        let stored = cfg.mcp_servers.upsert(server);
-        self.store_inner(cfg)?;
-        Ok(stored)
+    ) -> Result<McpServerConfig, McpStoreWriteError> {
+        self.mcp.upsert(server)
     }
 
     /// Upsert a batch of MCP servers in ONE read-modify-write. The plugin
@@ -297,36 +307,32 @@ impl LiveProviderConfig {
     pub fn upsert_mcp_servers(
         &self,
         servers: Vec<McpServerConfig>,
-    ) -> Result<(), app_config::WriteError> {
-        for server in &servers {
-            crate::mcp::config::validate_mcp_server_headers(server)
-                .map_err(app_config::WriteError::Validation)?;
-        }
-        let _guard = self
-            .write_lock
-            .lock()
-            .expect("app-config write_lock poisoned");
-        let mut cfg = self.load_for_write()?;
-        for server in servers {
-            cfg.mcp_servers.upsert(server);
-        }
-        self.store_inner(cfg)?;
-        Ok(())
+    ) -> Result<(), McpStoreWriteError> {
+        self.mcp.upsert_many(servers)
     }
 
     /// Remove MCP servers by id in ONE read-modify-write -- the plugin
     /// install rollback path (#1757). Idempotent: unknown ids are ignored.
-    pub fn remove_mcp_servers(&self, ids: &[McpServerId]) -> Result<(), app_config::WriteError> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .expect("app-config write_lock poisoned");
-        let mut cfg = self.load_for_write()?;
-        cfg.mcp_servers
-            .servers
-            .retain(|server| !ids.contains(&server.id));
-        self.store_inner(cfg)?;
-        Ok(())
+    pub fn remove_mcp_servers(&self, ids: &[McpServerId]) -> Result<(), McpStoreWriteError> {
+        self.mcp.remove_many(ids)
+    }
+
+    /// Remove one MCP server by id (the settings delete IPC). Idempotent:
+    /// an unknown id is ignored. Returns the updated full list so the frontend
+    /// syncs without a re-fetch. Deleting a server clears its OAuth account
+    /// (issue #1868).
+    pub fn remove_mcp_server(
+        &self,
+        id: &McpServerId,
+    ) -> Result<Vec<McpServerConfig>, McpStoreWriteError> {
+        self.mcp.remove(id)
+    }
+
+    /// Reset the MCP registry to the empty document (the settings corrupt-read
+    /// reset entry). Overwrites a corrupt or unknown-version file atomically;
+    /// works even when no file exists yet.
+    pub fn reset_mcp_registry(&self) -> Result<Vec<McpServerConfig>, McpStoreWriteError> {
+        self.mcp.reset()
     }
 
     /// Upsert one CLI tool registration (issue #671, ADR-0108 Decision 2 +
@@ -1010,24 +1016,19 @@ impl LiveProviderConfig {
     /// C-gw): every server, enabled or not (the settings list renders the
     /// disabled rows too). The turn's effective set is the filtered
     /// [`Self::enabled_mcp_servers`]; the clone is cheap (a Vec of small
-    /// config structs).
+    /// config structs). Honest-degrades a corrupt/unknown-version file to an
+    /// empty list with a warn: a broken MCP file must not block a turn.
     pub fn mcp_servers(&self) -> Vec<McpServerConfig> {
-        self.load().mcp_servers.servers.clone()
+        self.mcp.servers()
     }
 
     /// [`Self::mcp_servers`] for callers that must not mistake a degraded
     /// read for an empty registry (issue #1761): a present-but-unreadable
-    /// config is an error instead of the defaults, so drift diagnosis can
-    /// stay silent rather than report every server as missing. An absent
-    /// file keeps the `mcp_servers` semantics (the migration-time value).
+    /// file is an error instead of the defaults, so drift diagnosis can stay
+    /// silent rather than report every server as missing. An absent file
+    /// keeps the empty semantics.
     pub fn try_mcp_servers(&self) -> Result<Vec<McpServerConfig>, String> {
-        match app_config::parse_at(&self.path) {
-            Ok(cfg) => Ok(cfg.mcp_servers.servers),
-            Err(app_config::AppConfigReadError::Missing) => {
-                Ok(self.load_missing().mcp_servers.servers)
-            }
-            Err(reason) => Err(format!("{reason}: {}", self.path.display())),
-        }
+        self.mcp.try_servers()
     }
 
     /// ADR-0106: the effective MCP set -- the configured servers whose
@@ -1138,8 +1139,8 @@ impl LiveProviderConfig {
 
     /// Normalize + atomically persist the app-config, returning the normalized
     /// value that was stored. The caller receives exactly what landed on disk.
-    /// Acquires [`Self::write_lock`] so concurrent writers (`store`, MCP
-    /// upsert, `set_sessions_dir`) serialize -- app-config has no
+    /// Acquires [`Self::write_lock`] so concurrent writers (`store`,
+    /// `set_sessions_dir`) serialize -- app-config has no
     /// version/CAS, so last-writer-wins needs the lock to avoid lost updates
     /// (issue #53).
     pub fn store(&self, cfg: AppConfig) -> Result<AppConfig, app_config::WriteError> {
@@ -1151,9 +1152,10 @@ impl LiveProviderConfig {
     }
 
     /// Normalize + persist WITHOUT taking [`Self::write_lock`] -- for callers
-    /// (MCP upsert, `set_sessions_dir`) that already hold the lock as part
-    /// of a load-modify-write transaction. `std::sync::Mutex` is NOT reentrant,
-    /// so `store` cannot recurse into this while a guard is held.
+    /// (`set_sessions_dir`, `set_default_runtime`, ...) that already hold the
+    /// lock as part of a load-modify-write transaction. `std::sync::Mutex` is
+    /// NOT reentrant, so `store` cannot recurse into this while a guard is
+    /// held.
     /// (`migrate_from_legacy_blob` inlines its own normalize + write_at rather
     /// than calling this, because it must return the in-memory cfg even when the
     /// write fails, and store_inner consumes cfg by value.)
@@ -1186,10 +1188,9 @@ impl LiveProviderConfig {
     }
 
     /// Set the managed sessions directory override (issue #452, ADR-0089
-    /// Decision 2). Read-modify-write under [`Self::write_lock`] (same pattern
-    /// as MCP upsert/remove). The caller validates the path before calling;
-    /// this method persists the value verbatim + returns the normalized config
-    /// that landed on disk.
+    /// Decision 2). Read-modify-write under [`Self::write_lock`]. The caller
+    /// validates the path before calling; this method persists the value
+    /// verbatim + returns the normalized config that landed on disk.
     pub fn set_sessions_dir(
         &self,
         path: Option<String>,
@@ -1395,6 +1396,20 @@ impl ProviderConfigSource for LiveProviderConfig {
         // protocol edited) lands the next turn on the new adapter, no caching
         // -- matches the keychain/endpoint/locale philosophy.
         self.load().provider.effective_protocol()
+    }
+    fn provider_label(&self) -> Option<String> {
+        // #1862: the profile's own display name (the composer readout
+        // prefers the preset's label when the endpoint matches one, so the
+        // two are deliberately not the same string). A blank display name
+        // falls back to the stable profile id -- never an empty row.
+        let cfg = self.load();
+        let profile = cfg.provider.active()?;
+        let name = profile.display_name.trim();
+        Some(if name.is_empty() {
+            profile.id.0.clone()
+        } else {
+            name.to_string()
+        })
     }
 }
 
@@ -2383,6 +2398,30 @@ mod tests {
     }
 
     #[test]
+    fn provider_source_reads_provider_label_from_active_profile() {
+        // #1862: the built-in turn's attribution provider half is the
+        // active profile's display name, read per turn (a profile switch or
+        // rename lands the next turn); a blank name falls back to the stable
+        // id, and the zero-profile state stays absent.
+        let (_dir, live) = live();
+        let mut cfg = one_profile_cfg();
+        cfg.provider.active_mut().expect("active").display_name = "DeepSeek Account".into();
+        live.store(cfg).expect("store");
+        assert_eq!(live.provider_label().as_deref(), Some("DeepSeek Account"));
+
+        let mut cfg = live.load();
+        cfg.provider.active_mut().expect("active").display_name = "   ".into();
+        live.store(cfg).expect("store");
+        assert_eq!(
+            live.provider_label().as_deref(),
+            Some(crate::model::DEFAULT_PROFILE_ID)
+        );
+
+        live.store(AppConfig::defaults()).expect("store empty");
+        assert_eq!(live.provider_label(), None);
+    }
+
+    #[test]
     fn provider_source_reads_protocol_from_active_profile() {
         // ADR-0064 (issue #152): the ProviderConfigSource::protocol read drives
         // the live router's per-turn adapter dispatch. Seed an Openai protocol
@@ -2563,21 +2602,21 @@ mod tests {
     #[test]
     fn set_default_runtime_persists_verbatim_across_a_reload() {
         // The IPC round-trip: set external -> the returned config carries it ->
-        // a reload reads it back verbatim. gemini-cli is NOT installed on CI,
+        // a reload reads it back verbatim. antigravity-cli is NOT installed on CI,
         // which is the point: the store path has no detected-state validation
         // (ADR-0098 Decision 3) -- an undetected adapter's preference persists
         // so an environment restore re-enables it with no re-configuration.
         let (_dir, live) = live();
         let stored = live
-            .set_default_runtime(DefaultRuntime::External("gemini-cli".into()))
+            .set_default_runtime(DefaultRuntime::External("antigravity-cli".into()))
             .expect("set_default_runtime");
         assert_eq!(
             stored.default_runtime,
-            DefaultRuntime::External("gemini-cli".into())
+            DefaultRuntime::External("antigravity-cli".into())
         );
         assert_eq!(
             live.load().default_runtime,
-            DefaultRuntime::External("gemini-cli".into())
+            DefaultRuntime::External("antigravity-cli".into())
         );
         // Setting BuiltIn resets the start to the built-in loop.
         let reset = live
@@ -2886,11 +2925,11 @@ mod tests {
     fn set_last_model_posture_round_trips_and_keeps_siblings() {
         // The write lands on ONE map entry; a sibling adapter's entry and an
         // unrelated pref (default_runtime) survive the read-modify-write.
-        // gemini-cli is NOT installed on CI, which is the point: the store
+        // antigravity-cli is NOT installed on CI, which is the point: the store
         // path has no detection validation (ADR-0100 Decision 4 keeps
         // dangling entries).
         let (_dir, live) = live();
-        live.set_default_runtime(DefaultRuntime::External("gemini-cli".into()))
+        live.set_default_runtime(DefaultRuntime::External("antigravity-cli".into()))
             .expect("seed default_runtime");
         live.set_last_model_posture(
             "codex",
@@ -2902,15 +2941,15 @@ mod tests {
         .expect("set codex posture");
         let stored = live
             .set_last_model_posture(
-                "gemini-cli",
+                "antigravity-cli",
                 ModelPosture {
                     model: Some("gemini-2.5-pro".into()),
                     thought_level: Some("high".into()),
                 },
             )
-            .expect("set gemini-cli posture");
+            .expect("set antigravity-cli posture");
         assert_eq!(
-            stored.last_model_postures.get("gemini-cli"),
+            stored.last_model_postures.get("antigravity-cli"),
             Some(&ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
@@ -2932,7 +2971,7 @@ mod tests {
         );
         assert_eq!(
             back.default_runtime,
-            DefaultRuntime::External("gemini-cli".into()),
+            DefaultRuntime::External("antigravity-cli".into()),
             "an unrelated pref survives the read-modify-write"
         );
     }
@@ -2944,22 +2983,22 @@ mod tests {
         // so a later read returns "unselected" without a missing-key branch.
         let (_dir, live) = live();
         live.set_last_model_posture(
-            "gemini-cli",
+            "antigravity-cli",
             ModelPosture {
                 model: Some("gemini-2.5-pro".into()),
                 thought_level: Some("high".into()),
             },
         )
         .expect("seed posture");
-        live.set_last_model_posture("gemini-cli", ModelPosture::default())
+        live.set_last_model_posture("antigravity-cli", ModelPosture::default())
             .expect("clear posture");
         assert_eq!(
-            live.load().last_model_postures.get("gemini-cli"),
+            live.load().last_model_postures.get("antigravity-cli"),
             Some(&ModelPosture::default()),
             "the cleared entry stays in the map"
         );
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture::default(),
             "a cleared entry reads back unselected"
         );
@@ -2971,52 +3010,8 @@ mod tests {
         // the cleared form, both mean an unselected startup.
         let (_dir, live) = live();
         assert_eq!(
-            live.last_model_posture("gemini-cli"),
+            live.last_model_posture("antigravity-cli"),
             ModelPosture::default()
-        );
-    }
-
-    // --- MCP header-face write boundary (issue #901) ---------------------------
-
-    #[test]
-    fn upsert_refuses_an_invalid_header_face_leaving_the_file_untouched() {
-        // The deepest write boundary (issue #901): an MCP server whose header
-        // face is invalid (a control-char value, or a secret-named configured
-        // header that the read-time scan would nuke the whole file over at
-        // the next launch) is refused BEFORE any file write -- pinning the
-        // call site inside `upsert_mcp_server`, not just the validator.
-        let (_dir, live) = live();
-        let make = |headers: BTreeMap<String, String>| McpServerConfig {
-            id: McpServerId("remote".into()),
-            display_name: "Remote".into(),
-            transport: McpTransport::Http {
-                url: "https://example.test/mcp".into(),
-                headers,
-            },
-            env: BTreeMap::new(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms: None,
-            enabled: true,
-        };
-        let mut cr_value = BTreeMap::new();
-        cr_value.insert("X-Ok-Name".to_string(), "a\rb".to_string());
-        let mut secret_named = BTreeMap::new();
-        secret_named.insert("Authorization".to_string(), "Bearer literal".to_string());
-        for server in [make(cr_value), make(secret_named)] {
-            let err = live
-                .upsert_mcp_server(server)
-                .expect_err("an invalid header face must be refused");
-            assert!(
-                matches!(err, app_config::WriteError::Validation(_)),
-                "the refusal is a named validation, got: {err}"
-            );
-        }
-        // Fail-fast: the validation runs before the write, so a first launch
-        // (no file yet) never materializes one.
-        assert!(
-            !live.path().exists(),
-            "a refused upsert must not create the config file"
         );
     }
 
@@ -3028,30 +3023,10 @@ mod tests {
         // as Err and leave the file bytes untouched. The ADR-0038
         // honest-degrade read is a STARTUP contract: handed to a rewrite it
         // would have store_inner atomically persist "defaults + this one
-        // write", resetting every other pref while the write returns Ok. All
-        // six RMW entries share the read source, so all six are pinned
-        // against the same corrupt seed.
+        // write", resetting every other pref while the write returns Ok.
         let (_dir, live) = live();
         let corrupt = b"{ this is not json";
         std::fs::write(live.path(), corrupt).expect("seed corrupt file");
-        let server = McpServerConfig {
-            id: McpServerId(String::new()),
-            display_name: String::new(),
-            transport: McpTransport::stdio("/bin/srv", Vec::new()),
-            env: BTreeMap::new(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms: None,
-            enabled: true,
-        };
-
-        live.upsert_mcp_server(server)
-            .expect_err("upsert refuses a corrupt read");
-        assert_eq!(
-            std::fs::read(live.path()).expect("file still there"),
-            corrupt,
-            "no defaults-plus-one-write rewrite"
-        );
 
         live.set_sessions_dir(Some("/elsewhere".into()))
             .expect_err("set_sessions_dir refuses a corrupt read");
@@ -3130,31 +3105,23 @@ mod tests {
         assert!(msg.contains("parse"), "names the reason: {msg}");
     }
 
-    // --- MCP server CRUD (issue #301 slice B) -------------------------------
+    // --- MCP failure-domain isolation (ADR-0166) ------------------------------
 
     #[test]
-    fn upsert_mcp_server_mints_id_and_persists_across_loads() {
-        // The wrapper does load -> registry.upsert (mint id + fill
-        // display_name) -> store. A reload sees the finalized server, proving
-        // the write_lock-protected round-trip lands the new server on disk.
+    fn corrupt_mcp_registry_leaves_app_config_writable() {
+        // ADR-0166: the corrupt MCP file is its own failure domain -- app-config
+        // preferences stay fully readable and writable through the facade.
         let (_dir, live) = live();
-        let incoming = McpServerConfig {
-            id: McpServerId(String::new()),
-            display_name: String::new(),
-            transport: McpTransport::stdio("/bin/github-mcp", Vec::new()),
-            env: BTreeMap::new(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms: None,
-            enabled: true,
-        };
-        let stored = live.upsert_mcp_server(incoming).expect("upsert");
-        assert_ne!(stored.id.as_str(), "");
-        assert_eq!(stored.display_name, stored.id.as_str());
-        let reloaded = live.load();
-        assert_eq!(reloaded.mcp_servers.servers.len(), 1);
-        assert_eq!(reloaded.mcp_servers.servers[0].id, stored.id);
+        std::fs::write(live.mcp_path(), b"{ this is not json").expect("seed corrupt mcp.json");
+        live.set_sessions_dir(Some("/custom/sessions".into()))
+            .expect("app-config stays writable while mcp.json is corrupt");
+        assert_eq!(
+            live.load().sessions_dir.as_deref(),
+            Some("/custom/sessions")
+        );
     }
+
+    // --- MCP enablement axis (ADR-0106) --------------------------------------
 
     #[test]
     fn enabled_mcp_servers_is_the_config_level_axis_alone() {
@@ -3277,86 +3244,6 @@ mod tests {
             "the guard skips the disabled entry even in an unfiltered slice"
         );
         assert!(!results[0].connected, "the bogus command fails when tried");
-    }
-
-    #[test]
-    fn upsert_mcp_server_replaces_existing_by_id() {
-        // Re-upserting with the same id replaces (not appends) + persists.
-        let (_dir, live) = live();
-        let first = McpServerConfig {
-            id: McpServerId("stable-id".into()),
-            display_name: "Old".into(),
-            transport: McpTransport::stdio("/bin/old", Vec::new()),
-            env: BTreeMap::new(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms: None,
-            enabled: true,
-        };
-        live.upsert_mcp_server(first).expect("first upsert");
-        let updated = McpServerConfig {
-            id: McpServerId("stable-id".into()),
-            display_name: "New".into(),
-            transport: McpTransport::stdio("/bin/new", vec!["--flag".into()]),
-            env: BTreeMap::new(),
-            keychain_env_keys: Vec::new(),
-            keychain_header_keys: Vec::new(),
-            timeout_ms: None,
-            enabled: true,
-        };
-        live.upsert_mcp_server(updated).expect("second upsert");
-        let reloaded = live.load();
-        assert_eq!(reloaded.mcp_servers.servers.len(), 1, "replace not append");
-        assert_eq!(reloaded.mcp_servers.servers[0].display_name, "New");
-    }
-
-    #[test]
-    fn upsert_mcp_server_concurrent_writers_do_not_lose_servers() {
-        // I1 regression: upsert_mcp_server holds write_lock across the full
-        // load -> mutate -> store (same contract as store). Multiple
-        // concurrent upserts must each land their server (no lost-update) and the
-        // test must complete (no deadlock). Without the full-window lock two
-        // interleaved read-modify-write transactions would drop whichever wrote
-        // first, orphaning its keychain anchor.
-        use std::thread;
-
-        let (_dir, live) = live();
-        let labels: Vec<String> = (0..8).map(|i| format!("srv-{i}")).collect();
-        let handles: Vec<_> = labels
-            .iter()
-            .map(|label| {
-                let live = live.clone();
-                let server = McpServerConfig {
-                    id: McpServerId(String::new()),
-                    display_name: label.clone(),
-                    transport: McpTransport::stdio("/bin/srv", Vec::new()),
-                    env: BTreeMap::new(),
-                    keychain_env_keys: Vec::new(),
-                    keychain_header_keys: Vec::new(),
-                    timeout_ms: None,
-                    enabled: true,
-                };
-                thread::spawn(move || live.upsert_mcp_server(server).expect("upsert").id)
-            })
-            .collect();
-        let ids: Vec<McpServerId> = handles
-            .into_iter()
-            .map(|h| h.join().expect("worker thread panicked"))
-            .collect();
-        // Every minted id landed -- no lost update (order is scheduler-dependent,
-        // so check membership, not order).
-        let cfg = live.load();
-        assert_eq!(
-            cfg.mcp_servers.servers.len(),
-            labels.len(),
-            "concurrent upserts lost a server"
-        );
-        for id in &ids {
-            assert!(
-                cfg.mcp_servers.servers.iter().any(|s| &s.id == id),
-                "concurrent upsert lost server {id}"
-            );
-        }
     }
 
     /// The turn's delegation assembly (issue #933): enabled entries project

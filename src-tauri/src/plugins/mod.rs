@@ -69,7 +69,7 @@ pub fn list_plugins(
                 ))
             });
             // A degraded live-config read must not diagnose every record-owned
-            // server as missing (issue #1761): an unreadable app-config keeps
+            // server as missing (issue #1761): an unreadable MCP registry keeps
             // the drift list silent; only the version probe still reports.
             let live_servers: Option<
                 std::collections::BTreeMap<String, crate::mcp::config::McpServerConfig>,
@@ -443,5 +443,33 @@ mod tests {
         std::fs::write(installed_path(tmp.path()), "{ not json").unwrap();
         let kept = filter_plugin_disabled_servers(tmp.path(), vec![server("shared")]);
         assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_mcp_registry_keeps_the_ownership_drift_silent() {
+        // ADR-0166: a corrupt registry must not diagnose every record-owned
+        // server as missing (issue #1761) -- the drift list stays silent,
+        // while the version probe still reports on its own axis.
+        let tmp = tempfile::tempdir().unwrap();
+        let live = test_live(tmp.path());
+        std::fs::write(live.mcp_path(), "not json {").expect("seed corrupt mcp.json");
+        write_plugins(
+            tmp.path(),
+            vec![plugin("owned-plugin", true, &["owned-server"])],
+        );
+        let listing = list_plugins(tmp.path(), &live);
+        let anomaly = listing.plugins[0]
+            .anomaly
+            .as_ref()
+            .expect("the version probe still reports");
+        assert!(
+            anomaly.ownership_drift.is_empty(),
+            "a degraded registry read must not report drift: {:?}",
+            anomaly.ownership_drift
+        );
+        assert!(
+            anomaly.version_unreadable.is_some(),
+            "the version probe is unaffected by the registry read"
+        );
     }
 }

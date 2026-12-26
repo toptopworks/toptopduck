@@ -50,3 +50,4 @@ ADR-0107 将内置运行时实现形态从自写循环移交 yoagent（crates.io
 - **可观测性**：上游 tracing 事件经 log feature 桥入 app 日志面，时间线排查不再依赖 HTTP 调试行。
 - **留实施期**：注入 client 的泛型约束验证；rig 的 anthropic base-url 归一化与 app scheme 闸门的对齐；步数帽语义（模型调用预算）与既有行为契约的对齐钉；缺陷回归钉（批 `tool_result` 合并、`reasoning_content` 回传）落地。
 - **词汇表不动**：「内置运行时」语义（= app 进程内执行、由活跃 BYOK 档案驱动）不变，CONTEXT.md 无需修订。
+- **被 ADR-0166 校准**：MSRV 由 1.86 提升为 1.88（`rmcp 3.16` 的最低要求）。

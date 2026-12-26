@@ -46,7 +46,7 @@ describe("resolveStartupRuntime (pure seam)", () => {
 
   it("resolves a detected external default to that external choice", () => {
     expect(
-      resolveStartupRuntime(EXTERNAL_QWEN, [entry("gemini-cli", false), entry("qwen-code", true)]),
+      resolveStartupRuntime(EXTERNAL_QWEN, [entry("antigravity-cli", false), entry("qwen-code", true)]),
     ).toEqual({ kind: "external", data: "qwen-code" });
   });
 
@@ -56,7 +56,7 @@ describe("resolveStartupRuntime (pure seam)", () => {
   });
 
   it("degrades to built-in when the id is outside the adapter table", () => {
-    expect(resolveStartupRuntime(EXTERNAL_QWEN, [entry("gemini-cli", true)]))
+    expect(resolveStartupRuntime(EXTERNAL_QWEN, [entry("antigravity-cli", true)]))
       .toEqual(RUNTIME_CHOICE_DEFAULT);
     expect(resolveStartupRuntime(EXTERNAL_QWEN, [])).toEqual(RUNTIME_CHOICE_DEFAULT);
   });
@@ -105,7 +105,7 @@ describe("useStartupRuntime (cache subscription)", () => {
   it("re-resolves when the persisted default changes across renders", async () => {
     vi.mocked(listAdapters).mockResolvedValue([
       entry("qwen-code", true),
-      entry("gemini-cli", true),
+      entry("antigravity-cli", true),
     ]);
     const client = createQueryClient();
     const { result, rerender } = renderHook(
@@ -115,19 +115,19 @@ describe("useStartupRuntime (cache subscription)", () => {
     await waitFor(() =>
       expect(result.current).toEqual({
         runtime: { kind: "external", data: "qwen-code" },
-        adapters: [entry("qwen-code", true), entry("gemini-cli", true)],
+        adapters: [entry("qwen-code", true), entry("antigravity-cli", true)],
       }),
     );
     act(() => {
       client.setQueryData(adapterKeys.all(), [
         entry("qwen-code", true),
-        entry("gemini-cli", true),
+        entry("antigravity-cli", true),
       ]);
     });
-    rerender({ dr: { kind: "external", data: "gemini-cli" } });
+    rerender({ dr: { kind: "external", data: "antigravity-cli" } });
     expect(result.current).toEqual({
-      runtime: { kind: "external", data: "gemini-cli" },
-      adapters: [entry("qwen-code", true), entry("gemini-cli", true)],
+      runtime: { kind: "external", data: "antigravity-cli" },
+      adapters: [entry("qwen-code", true), entry("antigravity-cli", true)],
     });
   });
 

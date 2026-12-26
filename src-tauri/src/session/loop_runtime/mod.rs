@@ -33,6 +33,7 @@ mod fold;
 mod invalid_tool;
 mod live;
 mod model;
+pub(crate) mod stats;
 mod subagent;
 mod transport;
 mod truncation;
@@ -70,11 +71,13 @@ use crate::session::turn_dispatch::{
     dispatch_gated_call, panic_to_transient, CallFace, DispatchAbort, GateCtx,
 };
 
+use crate::util::{monotonic_clock, ClockFn};
 use adapter::{DispatchOutcome, DispatchRequest, PhaseSink, SharedTurnState};
 use cancel::CancelWatcher;
 use fold::EventFold;
 use invalid_tool::InvalidToolSkipper;
 use model::INVALID_CONFIG_PREFIX;
+use stats::StatsHub;
 
 pub(crate) use live::{one_shot_tool_turn, turn_loop_for};
 
@@ -104,6 +107,9 @@ pub(crate) struct LoopRuntime {
     /// (the same never-drifts-from-the-handle posture the output cap rides,
     /// #1001). `None` on the bridged face: its readings stay hollow.
     model_name: Option<String>,
+    /// The monotonic clock the per-turn timing stats ride (ADR-0164 Decision
+    /// 2); injectable so the timing suite pins exact readings.
+    clock: ClockFn,
 }
 
 impl LoopRuntime {
@@ -116,6 +122,7 @@ impl LoopRuntime {
             protocol: None,
             output_cap: None,
             model_name: None,
+            clock: monotonic_clock(),
         }
     }
 
@@ -172,6 +179,14 @@ impl LoopRuntime {
         self
     }
 
+    /// Inject a deterministic clock for the timing suite (ADR-0164 Decision 2
+    /// test seam, mirroring [`Self::with_caps`]).
+    #[cfg(test)]
+    fn with_clock(mut self, clock: ClockFn) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// The bridged construction -- the module's factory for an app provider
     /// behind the rig completion face. No rig type crosses this signature,
     /// so the #918 wiring seam names nothing upstream (ADR-0116 Decision 7's
@@ -219,7 +234,40 @@ impl LoopRuntime {
         // appended to every sub-agent's preamble at assembly -- an empty
         // snapshot renders empty, so a zero-skill session pays nothing.
         let skill_index = crate::provider::prompt::render_skill_block(skills);
-        let phases: PhaseSink = Arc::new(Mutex::new(on_phase));
+        // #1837: the loop records the heuristic composition (system / tools /
+        // messages) of every request the main chain actually dispatches --
+        // sub-agents run the unprobed handle, so their requests never stamp
+        // the slot. Rig re-sends the accumulated history on each round-trip,
+        // so the last request is the composition the provider-measured
+        // numerator describes. The shared slot feeds every occupancy reading
+        // the folds latch (live snapshots and the settle alike).
+        let breakdown_slot = model::BreakdownSlot::new();
+        let main_model = ModelHandle::new(model::BreakdownProbe::new(
+            self.model.clone(),
+            breakdown_slot.clone(),
+        ));
+        let subagent_model = self.model.clone();
+        // ADR-0164 Decision 7: the turn's timing hub (shared by the fold's
+        // round-trip boundaries and the main phase sink's tool boundaries).
+        // The sink wrapper forwards the caller's callback unchanged and, at
+        // each tool result's settled boundary, appends the whole-value
+        // StatsSnapshot phase -- never per delta.
+        let hub = Arc::new(StatsHub::new(self.clock.clone(), self.model_name.clone()));
+        let output: PhaseSink = Arc::new(Mutex::new(on_phase));
+        let phases: PhaseSink = {
+            let hub = Arc::clone(&hub);
+            let output = Arc::clone(&output);
+            Arc::new(Mutex::new(move |phase: TurnPhase| {
+                let at_tool_end = matches!(phase, TurnPhase::ToolCallCompleted(_));
+                hub.observe_tool_phase(&phase);
+                let snapshot = at_tool_end.then(|| hub.snapshot_phase());
+                let mut out = output.lock().expect("phase sink poisoned");
+                out(phase);
+                if let Some(snapshot) = snapshot {
+                    out(snapshot);
+                }
+            }))
+        };
         let state = Arc::new(SharedTurnState::new());
         let (req_tx, req_rx) = mpsc::channel::<DispatchRequest>();
         // Wakes the driver when the app token requests cancel -- the select
@@ -268,7 +316,6 @@ impl LoopRuntime {
             // tool callback) drops, which ends the server loop; the join
             // order cannot deadlock.
             let driver = {
-                let model = self.model.clone();
                 let state = Arc::clone(&state);
                 let phases = Arc::clone(&phases);
                 let notify = Arc::clone(&notify);
@@ -278,6 +325,8 @@ impl LoopRuntime {
                 let protocol = self.protocol;
                 let output_cap = self.output_cap;
                 let clock = clock.clone();
+                let stats_hub = Arc::clone(&hub);
+                let breakdown_slot = breakdown_slot.clone();
                 let token = Arc::clone(&cancel);
                 // Keyed by name (issue #945): the map IS the name set --
                 // the driver's tool-table split reads it directly, no
@@ -307,7 +356,8 @@ impl LoopRuntime {
                         }
                     };
                     runtime.block_on(drive_turn(DriveInputs {
-                        model,
+                        main_model,
+                        subagent_model,
                         request,
                         state: Arc::clone(&state),
                         phases,
@@ -317,6 +367,8 @@ impl LoopRuntime {
                         protocol,
                         output_cap,
                         clock: clock.clone(),
+                        hub: stats_hub,
+                        breakdown_slot,
                         token,
                         delegations,
                         skill_index,
@@ -485,6 +537,12 @@ impl LoopRuntime {
                     finish_reason: None,
                 }
             });
+            // Stamp after the join so every fold reaching finish carries
+            // the same composition slot. The panic-replacement fold above is
+            // freshly constructed and never folds a round-trip, so its
+            // occupancy reading stays absent regardless -- the stamp keeps
+            // the invariant uniform rather than surfacing a reading.
+            fold.occupancy_breakdown_slot = Some(breakdown_slot);
             // Release the watcher thread: the drive is over, its notify
             // would be inert (the exit below decides), and it must not
             // outlive the scope.
@@ -497,6 +555,7 @@ impl LoopRuntime {
                     fold_replaced,
                     self.model_name.as_deref(),
                     self.transport_snapshot(&clock),
+                    hub.final_stats(),
                 );
             }
             if state.turn_over(&cancel) {
@@ -510,6 +569,7 @@ impl LoopRuntime {
                     fold_replaced,
                     self.model_name.as_deref(),
                     self.transport_snapshot(&clock),
+                    hub.final_stats(),
                 );
             }
             let termination = match exit {
@@ -549,6 +609,7 @@ impl LoopRuntime {
                 fold_replaced,
                 self.model_name.as_deref(),
                 self.transport_snapshot(&clock),
+                hub.final_stats(),
             )
         })
     }
@@ -661,7 +722,12 @@ impl LoopDetector {
 /// readable. Owned data only (the non-`Sync` session collaborators stay on
 /// the caller thread).
 struct DriveInputs {
-    model: ModelHandle,
+    /// The main agent's probed model handle (#1837/#1847): every dispatched
+    /// request stamps its composition into `breakdown_slot`.
+    main_model: ModelHandle,
+    /// The unprobed handle sub-agents run on: their requests must not
+    /// overwrite the main turn's composition sample.
+    subagent_model: ModelHandle,
     request: ToolTurnRequest,
     state: Arc<SharedTurnState>,
     phases: PhaseSink,
@@ -677,6 +743,12 @@ struct DriveInputs {
     /// The turn's no-progress clock (ADR-0115): the fold touches it on every
     /// inbound stream event -- the generation segment's liveness signal.
     clock: Option<Arc<ProgressClock>>,
+    /// The turn's timing hub (ADR-0164 Decision 2/7).
+    hub: Arc<StatsHub>,
+    /// The latest dispatched request's heuristic composition (#1837):
+    /// stamped onto the fold's occupancy readings (live snapshots and
+    /// settle alike).
+    breakdown_slot: model::BreakdownSlot,
     token: Arc<CancelToken>,
     /// The turn's delegation specs (issue #933), keyed by name: owned
     /// copies matched directly against the request's tool table. The map
@@ -719,7 +791,8 @@ struct DriveOutcome {
 /// notification for the silent stretches.
 async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
     let DriveInputs {
-        model,
+        main_model,
+        subagent_model,
         mut request,
         state,
         phases,
@@ -729,6 +802,8 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
         protocol,
         output_cap,
         clock,
+        hub,
+        breakdown_slot,
         token,
         delegations,
         skill_index,
@@ -811,7 +886,7 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
         let delegation_names: std::collections::BTreeSet<&str> =
             delegations.keys().map(String::as_str).collect();
         let subagent_ctx = subagent::subagent_ctx(
-            model.clone(),
+            subagent_model,
             Arc::clone(&state),
             req_tx.clone(),
             Arc::clone(&phases),
@@ -839,7 +914,7 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
             })
             .collect::<Vec<_>>()
     };
-    let agent = AgentBuilder::new(model)
+    let agent = AgentBuilder::new(main_model)
         .preamble(request.system.as_str())
         .max_tokens(request.max_tokens as u64)
         .dynamic_tools(tools)
@@ -858,7 +933,11 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
         &finish_watcher,
     )
     .await;
-    let mut fold = EventFold::new(protocol);
+    // ADR-0164 Decision 2: the request is about to be polled -- arm the
+    // round-trip clock before the stream drives.
+    hub.arm_round();
+    let mut fold = EventFold::with_stats(protocol, Arc::clone(&hub));
+    fold.occupancy_breakdown_slot = Some(breakdown_slot);
     // Windowed auto-continuation (ADR-0128): the resumes this turn has
     // spent reopening exhausted windows. Counted in windows -- the hard
     // ceiling is the derived budget, never a global step constant.
@@ -899,6 +978,7 @@ async fn drive_turn(inputs: DriveInputs) -> DriveOutcome {
                                         &finish_watcher,
                                     )
                                     .await;
+                                    hub.arm_round();
                                     continue;
                                 }
                             }
@@ -1002,6 +1082,7 @@ fn finish(
     fold_replaced: bool,
     model_name: Option<&str>,
     transport: Option<TransportLiveness>,
+    stats: Option<crate::model::TurnStats>,
 ) -> LoopOutcome {
     // The wrap-up liveness logs (#1653, ADR-0115's calibrated predicate):
     // one debug line per live-face turn (the aggregate a future "hung
@@ -1082,6 +1163,7 @@ fn finish(
         usage,
         discovered_runtime: None,
         occupancy,
+        stats,
     }
 }
 

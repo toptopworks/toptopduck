@@ -50,8 +50,8 @@ fn last_persisted_turn(session: &Session) -> RecipeTurn {
 
 /// The fake-CLI adapter: the fixture binary (named `acp-fake-cli`) driven with
 /// no argv prefix -- it reads its scenario from `ACP_FAKE_SCENARIO`. A bespoke
-/// adapter (not `gemini_cli()`) so the PATH scan resolves the fixture, not any
-/// real gemini-cli install on the dev box.
+/// adapter (not `antigravity_cli()`) so the PATH scan resolves the fixture, not any
+/// real antigravity-cli install on the dev box.
 fn fake_cli_adapter() -> AdapterSpec {
     AdapterSpec {
         id: AdapterId::new("fake-cli"),
@@ -182,6 +182,13 @@ fn external_text_reply_turn_completes() {
         }
         other => panic!("text_reply must complete Textual, got {other:?}"),
     }
+    // ADR-0164 Decision 8: ACP stays occupancy-only -- no usage evidence, so
+    // no TurnStats ever reaches the persisted turn (never a fabricated step
+    // count).
+    assert!(
+        last_persisted_turn(&session).stats.is_none(),
+        "ACP turns must persist no stats"
+    );
 }
 
 /// Issue #897: the bridge path's arming order pin -- the external-turn

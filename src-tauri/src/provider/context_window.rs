@@ -264,6 +264,7 @@ mod tests {
         let mut hollow = crate::model::OccupancySnapshot {
             tokens: 50,
             limit: None,
+            breakdown: None,
         };
         stamp(&mut hollow, Some("claude-sonnet-4-5"));
         assert_eq!(hollow.limit, Some(200_000));
@@ -273,6 +274,7 @@ mod tests {
         let mut uncataloged = crate::model::OccupancySnapshot {
             tokens: 50,
             limit: None,
+            breakdown: None,
         };
         stamp(&mut uncataloged, Some("doubao-1.5-pro"));
         assert_eq!(uncataloged.limit, None);
@@ -280,6 +282,7 @@ mod tests {
         let mut reported = crate::model::OccupancySnapshot {
             tokens: 50,
             limit: Some(65_536),
+            breakdown: None,
         };
         stamp(&mut reported, Some("claude-sonnet-4-5"));
         assert_eq!(reported.limit, Some(65_536));

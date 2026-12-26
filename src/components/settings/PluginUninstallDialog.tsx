@@ -73,7 +73,7 @@ export function PluginUninstallDialog({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isPending} onClick={onCancel}>
             <FormattedMessage
-              id="settings.plugins.updateDialog.cancel"
+              id="common.cancel"
               defaultMessage="Cancel"
             />
           </AlertDialogCancel>

@@ -651,7 +651,7 @@ pub struct LoopOutcome {
     /// result at the wiring seam.
     pub promotions: Vec<Promotion>,
     /// The turn's token usage (ADR-0129, issue #1270): the round-trip sum
-    /// (built-in / claude channels) or the counter growth (ACP / codex),
+    /// (built-in / claude channels) or the counter growth (codex),
     /// plus the built-in sub-agent subtotal table. `None` = fail-closed --
     /// the channel reported no provider evidence for the turn (Decision 3);
     /// a cancelled turn keeps its already-reported round-trips (the fold
@@ -683,6 +683,11 @@ pub struct LoopOutcome {
     /// occupancy evidence (a turn whose channel reported no round-trip
     /// usage -- fail-closed, never a fabricated zero).
     pub occupancy: Option<crate::model::OccupancySnapshot>,
+    /// The turn's execution timing facts (ADR-0164 Decision 7): `None` when
+    /// the channel closed no model round-trip (preflight refusals, ACP) or
+    /// has no measurable step evidence (codex without token-usage updates,
+    /// claude without assistant frames). A `Some` always carries `steps > 0`.
+    pub stats: Option<crate::model::TurnStats>,
 }
 
 #[cfg(test)]

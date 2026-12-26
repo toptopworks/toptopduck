@@ -178,6 +178,8 @@ fn store_command_error() -> Vec<StoreCommandError> {
         StoreCommandError::NoActiveProfile,
         StoreCommandError::UnknownAdapter(String::new()),
         StoreCommandError::InvalidCliTool(String::new()),
+        StoreCommandError::McpRegistryUnreadable(String::new()),
+        StoreCommandError::McpOAuthFailed(String::new()),
     ]
 }
 

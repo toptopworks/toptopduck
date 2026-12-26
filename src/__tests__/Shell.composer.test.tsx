@@ -8,7 +8,7 @@ import type { ThreadEntry } from "../types/thread";
 import { activeDataset, askQuestion, conversation, createSession, getAppConfig, getAuthorizationMode, getSessionRuntime, ingestFile, listAdapters, listProviderProfiles, listSessions, listWorkingSet, openRecipe, readRows, rescanAdapters, setAuthorizationMode, setSessionRuntime } from "../api";
 import { open } from "@tauri-apps/plugin-dialog";
 import { buildTauriWindowMock } from "./setup/tauriWindowMock";
-import { baseAppConfig, mcpServer, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
+import { baseAppConfig, openSession, ROW_PAGE, src, buildDropWindowMock } from "./setup/shellFixtures";
 import App from "../App";
 
 // Black-box shell tests. Drives the rendered three-column App
@@ -241,15 +241,14 @@ describe("Composer control row (ADR-0083, issues #350/#351)", () => {
     expect(ingestFile).not.toHaveBeenCalled();
   });
 
-  it("no trigger chips render with configured MCP servers (ADR-0106, #962)", async () => {
+  it("no MCP or skills trigger chips render in the composer (ADR-0106, #962)", async () => {
     // ADR-0106: the composer MCP mount chip is retired (config-level
-    // enablement replaced per-session mounting). #962: the Skills trigger
-    // chip retired with the mount popover. With servers configured neither
-    // trigger chip exists anywhere in the bar.
+    // enablement replaced per-session mounting; the registry is its own
+    // file since ADR-0166). #962: the Skills trigger chip retired with the
+    // mount popover. Neither trigger chip exists anywhere in the bar.
     vi.mocked(getAppConfig).mockResolvedValue({
       ...baseAppConfig({ sidebar_collapsed: false }),
       cli_tools: { tools: [] },
-      mcp_servers: { servers: [mcpServer("srv")] },
     });
     render(<App />);
     await openSession();
@@ -366,7 +365,7 @@ describe("App composer refactor follow-ups (issue #504)", () => {
       { profile_id: "default", has_key: false, keychain_fault: null },
     ]);
     vi.mocked(listAdapters).mockResolvedValue([
-      { id: "gemini-cli", display_name: "gemini-cli", detected: true, binary_path: "/usr/local/bin/gemini", stream_format: "acp" },
+      { id: "antigravity-cli", display_name: "antigravity-cli", detected: true, binary_path: "/usr/local/bin/antigravity-cli", stream_format: "acp" },
     ]);
     vi.mocked(askQuestion).mockRejectedValueOnce(
       new Error("discard the creation turn"),
@@ -384,7 +383,7 @@ describe("App composer refactor follow-ups (issue #504)", () => {
       const runtimeTrigger = screen.getByRole("combobox", { name: /运行时/ });
       fireEvent.pointerDown(runtimeTrigger, { button: 0, pointerType: "mouse" });
       fireEvent.click(runtimeTrigger);
-      const cliOption = await screen.findByRole("option", { name: "gemini-cli" });
+      const cliOption = await screen.findByRole("option", { name: "antigravity-cli" });
       fireEvent.pointerUp(cliOption, { button: 0, pointerType: "mouse" });
       fireEvent.click(cliOption);
       // Type and submit — the gate is bypassed (external kind).
@@ -395,7 +394,7 @@ describe("App composer refactor follow-ups (issue #504)", () => {
       await waitFor(() =>
         expect(setSessionRuntime).toHaveBeenCalledWith("sess-1", {
           kind: "external",
-          data: "gemini-cli",
+          data: "antigravity-cli",
         }),
       );
     } finally {

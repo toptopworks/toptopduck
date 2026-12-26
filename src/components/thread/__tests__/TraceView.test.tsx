@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { IntlProvider } from "react-intl";
 import type { ReactElement } from "react";
 
@@ -403,6 +403,35 @@ describe("TraceRow fold upgrade (issue #1636)", () => {
   });
 });
 
+// ADR-0165 shared highlighter on trace rows: an explore row's SQL summary
+// highlights, a sibling row with the same text stays plain.
+describe("trace row SQL summary highlighting (ADR-0165)", () => {
+  const entry = (name: string): TraceEntry => ({
+    name,
+    operation_kind: "read",
+    summary: "SELECT 1",
+    success: true,
+    result_excerpt: "",
+  });
+
+  it("highlights an explore row's summary and leaves a describe row plain", async () => {
+    const { container } = renderWithProviders(
+      <ul>
+        <TraceRow entry={entry("explore")} />
+        <TraceRow entry={entry("describe")} />
+      </ul>,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector(".trace-summary span[style*='var(--shiki-token-keyword)']"),
+      ).not.toBeNull();
+    });
+    const rows = container.querySelectorAll(".trace-summary");
+    expect(rows[0]?.querySelector("span[style*='var(--shiki-']")).not.toBeNull();
+    expect(rows[1]?.querySelector("span")).toBeNull();
+  });
+});
+
 // The step fold's head label (#1604, recalibrated on the real device):
 // per-tool call counts in first-appearance order -- the tool name is the
 // call's identity, the operation category alone collapses to noise on a
@@ -433,8 +462,11 @@ describe("TraceStepFold fold label (issue #1604)", () => {
       "false",
     );
     expect(
-      screen.getByRole("button", { name: "Trace · explore ×2 · describe ×1" }),
+      screen.getByRole("button", { name: "Trace · explore ×2 · describe ×1 · failed ×1" }),
     ).toBeInTheDocument();
+    // The failed count rides the head tail in the destructive tone so a
+    // failed trace is discoverable without expanding.
+    expect(container.querySelector(".trace-failed-count")).toHaveClass("text-destructive");
   });
 
   it("does not reorder alphabetically -- first appearance leads", () => {
@@ -941,7 +973,7 @@ describe("LiveRow settled sub-trace fold (issue #934)", () => {
     // panel mounts no task head (the row line previews the task).
     expect(container.querySelector(".subtrace-task")).toBeNull();
     expect(screen.getByText("child prose")).toBeInTheDocument();
-    expect(screen.queryByText(/^Used /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Usage /)).not.toBeInTheDocument();
   });
 });
 
@@ -998,8 +1030,9 @@ describe("LiveRow delegation live affordances (ADR-0135)", () => {
     const taskHead = document.querySelector(".subtrace-task");
     expect(taskHead?.textContent).toBe("Clean the whole sheet, report back");
     expect(taskHead).toHaveClass("whitespace-pre-wrap", "max-h-48");
-    const subCall = screen.getByText("SELECT 1");
-    expect(subCall).toBeInTheDocument();
+    const subCall = container.querySelector(".subtrace-panel .trace-summary");
+    expect(subCall).not.toBeNull();
+    expect(subCall?.textContent).toBe("SELECT 1");
     // The sub-round's thinking rides the same honest fold the settled panel
     // uses, collapsed by default.
     const thinking = container.querySelectorAll(".thinking-toggle");
@@ -1008,7 +1041,7 @@ describe("LiveRow delegation live affordances (ADR-0135)", () => {
     // The live panel's round blocks carry the trace family's max-w-full cap
     // (jsdom cannot measure; the structure is the pin, rationale at the
     // mount in TraceView).
-    expect(subCall.closest(".trace-round")).toHaveClass("max-w-full");
+    expect(subCall?.closest(".trace-round")).toHaveClass("max-w-full");
   });
 
   it("does not fold the summary line when the sub-trace toggle is clicked", () => {

@@ -1,143 +1,106 @@
+import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
-import { Zap } from "lucide-react";
+import { Database } from "lucide-react";
 
+import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
-import { formatPercent, formatTokens } from "./tokenFormat";
+import {
+  StatDialogContent,
+  StatDialogRows,
+  STAT_PILL_CLASS,
+} from "./StatDialogContent";
+import {
+  STAT_DIALOG_POPOVER_CLASS,
+  STAT_DIALOG_POPOVER_PROPS,
+} from "./statDialogSkin";
+import { formatExactTokens, formatTokens } from "./tokenFormat";
 import type { TokenUsage } from "../../types/thread";
+import {
+  buildUsageRows,
+  type UsageAttribution,
+  type UsageTotals,
+} from "./usageRows";
+import { usageRowElements } from "./UsageRowsView";
 
-// The usage pill (ADR-0129 Decision 5 as recalibrated by issue #1278):
-// the turn card's always-visible token surface is a pill naming the
-// turn's derived total (input + output) on the fixed K/M scale
-// (ADR-0130 Decision 5; 1.2K, 3.4M -- locale-independent); the bucket
-// detail -- input with its cache-read breakdown and hit rate, cache
-// write, output, reasoning -- rides a click-open Popover (the technical
-// <details> fold it replaces is retired with its [open]-gate CSS). The
-// cache hit rate is cache-read over input through the shared percent
-// formatter (a subset never reads past its whole, so the 100 cap holds),
-// shown only while the read breakdown is non-zero: after normalization a
-// zero read cannot distinguish "no hits" from "upstream did not report
-// one", and no rate is the only honest posture. In the detail rows
-// labels read muted, numbers foreground tabular -- the turn card's
-// muted-prefix convention; the pill itself reads muted until hover.
-// No price conversion, no model-cap table (both stay out of scope,
-// Decision 5) -- provider-reported absolute numbers are the whole
-// display.
+/** The turn's display-only model identity (#1862), snapshotted on
+ * `TurnUsage` at settle. Either half may be absent. */
+export type { UsageAttribution };
 
-/** The number's level span (issue #1276): foreground + tabular figures
- * against the muted label text -- the react-intl element value keeps
- * the locale string whole ("Input {n}") while the number lands in its
- * own element, so queries and copy stay clean. */
-function UsageNumber({ children }: { children: string }) {
-  return <span className="text-foreground tabular-nums">{children}</span>;
+// The turn card's usage pill (ADR-0129 Decision 5 as recalibrated by issue
+// #1278, aligned with the session dock's Token usage dialog): the
+// always-visible pill names the turn's derived total (input + output) on the
+// fixed K/M scale (`Usage 1.2K tok` / `用量 1.2K tok`); clicking opens the
+// shared StatDialogContent skin with the shared bucket rows (ADR-0164
+// Decision 3; derived by buildUsageRows and rendered by usageRowElements,
+// plus the turn's provider/model attribution row). Absent evidence fails
+// closed upstream (no `usage` field -> the pill never mounts). No price
+// conversion, no model-cap table (both stay out of scope, Decision 5) --
+// provider-reported absolute numbers are the whole display.
+
+/** Map the turn's provider-reported usage onto the shared bucket totals. */
+function usageTotals(usage: TokenUsage): UsageTotals {
+  return {
+    input: usage.input_tokens,
+    output: usage.output_tokens,
+    cacheRead: usage.cache_read_tokens,
+    cacheWrite: usage.cache_write_tokens,
+    reasoning: usage.reasoning_tokens,
+  };
 }
 
 /** The turn card's usage pill. The zero/absent shapes never mount this
  * component at all -- the fail-closed rule runs upstream (a turn without
  * provider evidence carries no `usage` field, so the caller's conditional
  * is the whole guard). */
-export function UsageFooter({ usage }: { usage: TokenUsage }) {
+export function UsageFooter({
+  usage,
+  provider,
+  model,
+}: { usage: TokenUsage } & UsageAttribution) {
   const intl = useIntl();
+  const [open, setOpen] = useState(false);
   // The derived grand total (ADR-0129 Decision 1: no stored total field).
   const total = usage.input_tokens + usage.output_tokens;
+  const rows = usageRowElements(
+    buildUsageRows(usageTotals(usage), { attribution: { provider, model } }),
+    intl,
+  );
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="usage-footer inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className={cn(
+            "usage-footer",
+            STAT_PILL_CLASS,
+            open && "bg-transit text-foreground",
+          )}
         >
-          <Zap aria-hidden="true" className="size-4" />
+          <Database aria-hidden="true" className="size-3.5" />
           <FormattedMessage
             id="thread.usage.total"
-            defaultMessage="Used {n}"
-            values={{ n: formatTokens(total, intl) }}
+            defaultMessage="Usage {total} tok"
+            values={{ total: formatTokens(total, intl) }}
           />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-56 p-3 text-xs">
+      <PopoverContent
+        {...STAT_DIALOG_POPOVER_PROPS}
+        className={STAT_DIALOG_POPOVER_CLASS}
+      >
         {/* The detail title grounds the pill's figure: these are the
             turn's provider-reported buckets. */}
-        <div className="font-medium text-foreground">
-          <FormattedMessage
-            id="thread.usage.title"
-            defaultMessage="Turn usage"
-          />
-        </div>
-        <div className="mt-1.5 space-y-1">
-          <div className="text-muted-foreground">
-            <FormattedMessage
-              id="thread.usage.input"
-              defaultMessage="Input {n}"
-              values={{
-                n: (
-                  <UsageNumber>
-                    {formatTokens(usage.input_tokens, intl)}
-                  </UsageNumber>
-                ),
-              }}
-            />
-          </div>
-          {usage.cache_read_tokens > 0 && (
-            <div className="text-muted-foreground">
-              <FormattedMessage
-                id="thread.usage.cache"
-                defaultMessage="cache {n} · {pct}%"
-                values={{
-                  n: (
-                    <UsageNumber>
-                      {formatTokens(usage.cache_read_tokens, intl)}
-                    </UsageNumber>
-                  ),
-                  pct: formatPercent(usage.cache_read_tokens, usage.input_tokens),
-                }}
-              />
-            </div>
-          )}
-          {usage.cache_write_tokens > 0 && (
-            <div className="text-muted-foreground">
-              <FormattedMessage
-                id="thread.usage.cacheWrite"
-                defaultMessage="cache write {n}"
-                values={{
-                  n: (
-                    <UsageNumber>
-                      {formatTokens(usage.cache_write_tokens, intl)}
-                    </UsageNumber>
-                  ),
-                }}
-              />
-            </div>
-          )}
-          <div className="text-muted-foreground">
-            <FormattedMessage
-              id="thread.usage.output"
-              defaultMessage="Output {n}"
-              values={{
-                n: (
-                  <UsageNumber>
-                    {formatTokens(usage.output_tokens, intl)}
-                  </UsageNumber>
-                ),
-              }}
-            />
-          </div>
-          {usage.reasoning_tokens !== undefined && (
-            <div className="text-muted-foreground">
-              <FormattedMessage
-                id="thread.usage.reasoning"
-                defaultMessage="reasoning {n}"
-                values={{
-                  n: (
-                    <UsageNumber>
-                      {formatTokens(usage.reasoning_tokens, intl)}
-                    </UsageNumber>
-                  ),
-                }}
-              />
-            </div>
-          )}
-        </div>
+        <StatDialogContent
+          icon={<Database aria-hidden="true" />}
+          title={intl.formatMessage({
+            id: "thread.usage.title",
+            defaultMessage: "Turn usage",
+          })}
+          scope={formatExactTokens(total, intl)}
+        >
+          <StatDialogRows rows={rows} />
+        </StatDialogContent>
       </PopoverContent>
     </Popover>
   );
