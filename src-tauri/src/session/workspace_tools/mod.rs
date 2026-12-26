@@ -21,9 +21,13 @@
 //!
 //! Domain (ADR-0137): `file_path` resolves against the session workspace
 //! (the bound canonical path); a path that canonicalizes outside it is
-//! refused with a pointer to the other channels. A session with no bound
-//! workspace (the temp-fallback domain) refuses both tools -- no lazy mint
-//! from a write, no temp writes.
+//! refused with a pointer to the other channels. The first workspace-tool
+//! call of a directory-less session mints the default timestamped workspace
+//! (issue #1896: the first disk-need moment is the CLI launch OR a
+//! workspace-tool call -- narrowing #1406's "no lazy mint from a write"
+//! premise to the disconnected-axis / mint-less / failed-mint domain). A
+//! session with no workspace after that ensure refuses both tools -- no
+//! temp writes.
 //!
 //! The sibling [`discovery`] module (issue #1385) carries the read-only
 //! discovery channel (`glob` / `grep` / `read`) over the same domain
@@ -286,10 +290,12 @@ fn resolve_edit(call: &ToolUse, workspace: Option<&Path>) -> WorkspaceToolOutcom
 /// through `on_phase` and records the trace entry like every dispatched
 /// call. The read-only discovery trio (issue #1385) never gates -- an
 /// in-domain read carries no approval surface -- so those names split to
-/// the sibling arm before the gate machinery starts.
+/// the sibling arm before the gate machinery starts. Both arms resolve
+/// their workspace through [`DispatchDeps::ensure_workspace`] first (issue
+/// #1896): the first workspace-tool call mints the default workspace.
 pub(crate) fn dispatch_workspace_tool(
     call: &ToolUse,
-    deps: &DispatchDeps,
+    deps: &mut DispatchDeps,
     gate: &GateCtx<'_>,
     on_phase: &mut impl FnMut(TurnPhase),
     origin: Option<&str>,
@@ -298,11 +304,11 @@ pub(crate) fn dispatch_workspace_tool(
         let (result, entry) = discovery::dispatch_readonly(call, deps, on_phase, origin);
         return Ok((result, entry, None, None));
     }
-    let workspace = deps.bound_workspace();
+    let workspace = deps.ensure_workspace();
     let resolved = if call.name == WRITE_TOOL {
-        resolve_write(call, workspace)
+        resolve_write(call, workspace.as_deref())
     } else {
-        resolve_edit(call, workspace)
+        resolve_edit(call, workspace.as_deref())
     };
     let mut plan = match resolved {
         WorkspaceToolOutcome::Refused(message) => {
@@ -362,7 +368,7 @@ pub(crate) fn dispatch_workspace_tool(
                 summary_detail: None,
                 task: None,
             });
-            let (result, excerpt) = match execute(&plan, workspace) {
+            let (result, excerpt) = match execute(&plan, workspace.as_deref()) {
                 Ok(payload) => (
                     ToolResult {
                         tool_use_id: call.id.clone(),
@@ -448,10 +454,11 @@ fn execute(plan: &WritePlan, workspace: Option<&Path>) -> Result<Value, String> 
     })
 }
 
-/// The no-workspace refusal (issue #1406 triage): with no bound workspace
-/// (the temp-fallback domain) the workspace tools refuse -- a write never
-/// mints the default workspace and nothing reads or writes into the temp
-/// dir.
+/// The no-workspace refusal (issue #1406 triage): the dispatch entry runs
+/// [`DispatchDeps::ensure_workspace`] first (issue #1896), so reaching here
+/// without a workspace means the axis is disconnected, has no mint source,
+/// or its mint failed -- the workspace tools refuse, and nothing reads or
+/// writes into the temp dir.
 fn require_workspace<'a>(tool: &str, workspace: Option<&'a Path>) -> Result<&'a Path, String> {
     workspace.ok_or_else(|| {
         format!(
@@ -1079,7 +1086,7 @@ mod tests {
         let mut on_phase = |p: TurnPhase| phases.lock().unwrap().push(p);
         let outcome = dispatch_workspace_tool(
             &write_call("pkg/script.py", "print('ok')"),
-            &fixture.deps(),
+            &mut fixture.deps(),
             &gate,
             &mut on_phase,
             None,
@@ -1286,6 +1293,9 @@ mod tests {
         temp: TempDir,
         workspace_dir: TempDir,
         slot: Option<PathBuf>,
+        mint_root: Option<TempDir>,
+        registry_dir: Option<TempDir>,
+        registry: Option<Arc<crate::workspace::WorkspaceRegistry>>,
     }
 
     impl DepsFixture {
@@ -1300,18 +1310,43 @@ mod tests {
                 temp: TempDir::new().unwrap(),
                 workspace_dir,
                 slot,
+                mint_root: None,
+                registry_dir: None,
+                registry: None,
             }
         }
 
+        /// Unbind the slot and seat a workspaces root + registry, the
+        /// production default-workspace session shape (ADR-0137/0138).
+        fn connect_lazy_mint(&mut self) {
+            let root = TempDir::new().unwrap();
+            let registry_dir = TempDir::new().unwrap();
+            self.registry = Some(Arc::new(crate::workspace::WorkspaceRegistry::new(
+                registry_dir
+                    .path()
+                    .join(crate::workspace::WORKSPACES_FILE_NAME),
+            )));
+            self.mint_root = Some(root);
+            self.registry_dir = Some(registry_dir);
+            self.slot = None;
+        }
+
         fn deps(&mut self) -> DispatchDeps<'_> {
-            DispatchDeps::test_deps_with_workspace(
+            let mut deps = DispatchDeps::test_deps_with_workspace(
                 &self.engine,
                 &mut self.working_set,
                 &mut self.sources,
                 self.temp.path(),
                 &mut self.refs,
                 &mut self.slot,
-            )
+            );
+            if let Some(root) = &self.mint_root {
+                deps.workspaces_root = Some(root.path().to_path_buf());
+            }
+            if let Some(registry) = &self.registry {
+                deps.workspace_registry = Some(registry.as_ref());
+            }
+            deps
         }
     }
 
@@ -1372,7 +1407,8 @@ mod tests {
         };
         let phases = Mutex::new(Vec::new());
         let mut on_phase = |p: TurnPhase| phases.lock().unwrap().push(p);
-        let outcome = dispatch_workspace_tool(call, &fixture.deps(), &gate, &mut on_phase, None);
+        let outcome =
+            dispatch_workspace_tool(call, &mut fixture.deps(), &gate, &mut on_phase, None);
         responder.join().expect("responder thread");
         let (result, entry, promotion, _) = outcome.expect("the dispatch completes");
         assert!(promotion.is_none(), "the write tools never promote");
@@ -1511,7 +1547,7 @@ mod tests {
         let mut on_phase = |p: TurnPhase| phases.lock().unwrap().push(p);
         let (result, entry, promotion, _) = dispatch_workspace_tool(
             &write_call("a.txt", "x"),
-            &fixture.deps(),
+            &mut fixture.deps(),
             &gate,
             &mut on_phase,
             None,
@@ -1535,6 +1571,98 @@ mod tests {
             0,
             "nothing lands in the workspace"
         );
+    }
+
+    /// Issue #1896: an unbound default-workspace session's first `write`
+    /// still passes the approval gate; an allow mints + binds the workspace
+    /// and lands the file inside it.
+    #[test]
+    fn dispatch_write_lazily_mints_and_lands_after_allow() {
+        let mut fixture = DepsFixture::new();
+        fixture.connect_lazy_mint();
+        let (result, entry, _, body) = run_dispatch(
+            &write_call("script.py", "print('ok')"),
+            &mut fixture,
+            ApprovalResponse::AllowOnce,
+        );
+        assert!(!result.is_error, "{}", result.content);
+        assert!(body.is_some(), "the first call still goes through the gate");
+        assert!(entry.expect("an approved write records an entry").success);
+        let minted = fixture
+            .slot
+            .clone()
+            .expect("the call binds the minted workspace");
+        assert!(minted.is_dir());
+        assert_eq!(
+            std::fs::read_to_string(minted.join("script.py")).unwrap(),
+            "print('ok')"
+        );
+        let root = fixture.mint_root.as_ref().unwrap().path();
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+        assert_eq!(fixture.registry.as_ref().unwrap().recent().len(), 1);
+    }
+
+    /// Issue #1896: a denied first `write` in the same unbound shape mints
+    /// the workspace (the call reached the gate) but lands nothing.
+    #[test]
+    fn dispatch_write_denies_after_lazy_mint_and_lands_nothing() {
+        let mut fixture = DepsFixture::new();
+        fixture.connect_lazy_mint();
+        let (result, entry, _, body) = run_dispatch(
+            &write_call("never.txt", "x"),
+            &mut fixture,
+            ApprovalResponse::Deny,
+        );
+        assert!(result.is_error);
+        assert_eq!(result.content, DENIED_BY_GATEWAY_CONTENT);
+        assert!(body.is_some(), "the deny card surfaced");
+        assert!(!entry.expect("a denial records an entry").success);
+        let minted = fixture
+            .slot
+            .clone()
+            .expect("the call binds the minted workspace");
+        assert!(minted.is_dir());
+        assert_eq!(
+            std::fs::read_dir(&minted).unwrap().count(),
+            0,
+            "a denial lands nothing in the minted workspace"
+        );
+    }
+
+    /// Issue #1896: `edit` routes through the same ensure -- the first call
+    /// in an unbound session mints the workspace, then the missing-file
+    /// refusal is the model's error ahead of any approval card.
+    #[test]
+    fn dispatch_edit_lazily_mints_before_resolving_against_the_workspace() {
+        let mut fixture = DepsFixture::new();
+        fixture.connect_lazy_mint();
+        let approval = Arc::new(ApprovalState::new());
+        let sink = Arc::new(RecordingSink::default());
+        let cancel = CancelToken::new();
+        let gate = GateCtx {
+            approval: &approval,
+            sink: &*sink,
+            cancel: &cancel,
+        };
+        let mut on_phase = |_: TurnPhase| {};
+        let (result, entry, promotion, _) = dispatch_workspace_tool(
+            &edit_call("missing.txt", "a", "b"),
+            &mut fixture.deps(),
+            &gate,
+            &mut on_phase,
+            None,
+        )
+        .expect("a refusal is a tool result, not an abort");
+        assert!(result.is_error);
+        assert!(result.content.contains("cannot read"), "{}", result.content);
+        assert!(entry.is_none(), "a pre-gate refusal records no trace entry");
+        assert!(promotion.is_none());
+        assert!(sink.bodies.lock().unwrap().is_empty(), "no card is emitted");
+        let minted = fixture
+            .slot
+            .clone()
+            .expect("the edit call mints the default workspace");
+        assert!(minted.is_dir());
     }
 
     /// The over-cap param-value leg on the write tools' own face (AC5): a
@@ -1591,7 +1719,7 @@ mod tests {
         let mut on_phase = |p: TurnPhase| phases.lock().unwrap().push(p);
         let (result, _, _, _) = dispatch_workspace_tool(
             &write_call("big.txt", &payload),
-            &fixture.deps(),
+            &mut fixture.deps(),
             &gate,
             &mut on_phase,
             None,

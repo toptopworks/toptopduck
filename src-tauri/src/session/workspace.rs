@@ -187,22 +187,24 @@ pub(crate) fn reclaim_if_empty(workspace: &Path, root: &Path) -> bool {
     }
 }
 
-/// Resolve the cwd for one agent-authored process launch (ADR-0137, issue
-/// #1381): the bound workspace when one exists -- re-materialized on demand,
-/// because an EMPTY workspace a session close reclaimed while another session
-/// shared it, or a resume of a reclaimed-empty session, must self-heal at the
-/// next launch rather than spawn into a deleted directory. With no binding,
-/// this is the first disk-need moment: the default workspace is minted from
-/// `workspaces_root` and bound (the caller's `workspace` slot IS the session's
-/// single storage, so the mint reaches the next recipe persist). No root
-/// available (test constructors) keeps the temp-dir cwd -- the pure-memory
-/// fallback.
+/// Resolve the workspace/cwd for a disk-need moment (ADR-0137, issue #1381):
+/// an agent-authored process launch or a workspace-tool call (issue #1896,
+/// via `DispatchDeps::ensure_workspace`). The bound workspace when one exists
+/// -- re-materialized on demand, because an EMPTY workspace a session close
+/// reclaimed while another session shared it, or a resume of a reclaimed-empty
+/// session, must self-heal at the next launch rather than spawn into a deleted
+/// directory. With no binding, this is the first disk-need moment: the default
+/// workspace is minted from `workspaces_root` and bound (the caller's
+/// `workspace` slot IS the session's single storage, so the mint reaches the
+/// next recipe persist). No root available (test constructors) keeps the
+/// temp-dir cwd -- the pure-memory fallback.
 ///
 /// A FRESH mint also records into the seated registry (ADR-0138, issue
 /// #1384) -- the "session started using this workspace" moment, the one
-/// turn-side mount point shared by both launch surfaces (the external
-/// runtime's spawn cwd and the built-in CLI tool dispatch). `None` keeps the
-/// ledger axis disconnected; a bound-reuse launch never re-records.
+/// turn-side mount point shared by the launch surfaces (the external
+/// runtime's spawn cwd, the built-in CLI tool dispatch, and the workspace
+/// tools' ensure). `None` keeps the ledger axis disconnected; a
+/// bound-reuse launch never re-records.
 pub(crate) fn launch_cwd(
     workspace: Option<&mut Option<PathBuf>>,
     workspaces_root: Option<&Path>,
@@ -895,5 +897,112 @@ mod tests {
         assert_eq!(recent.len(), 1, "the fresh mint records");
         deps.launch_dir().expect("launch again");
         assert_eq!(registry.recent().len(), 1, "the reuse adds no record");
+    }
+
+    #[test]
+    fn ensure_workspace_never_mints_on_a_disconnected_axis() {
+        // Issue #1896: the workspace-tool ensure entry refuses to mint when
+        // the workspace slot itself is disconnected (test_deps), even with a
+        // seated workspaces root -- returns None so the tools' refusal pin
+        // stays intact.
+        use crate::session::materializer::DispatchDeps;
+
+        let dir = tempfile::tempdir().expect("registry dir");
+        let registry = test_registry(dir.path());
+        let root = tempfile::tempdir().expect("workspaces root");
+        let temp = tempfile::tempdir().expect("temp");
+        let engine = crate::session::engine::AdminEngine::materialized();
+        let mut working_set = crate::workingset::WorkingSet::default();
+        let mut sources = std::collections::HashMap::new();
+        let mut refs = std::collections::HashMap::new();
+        let mut deps = DispatchDeps::test_deps(
+            &engine,
+            &mut working_set,
+            &mut sources,
+            temp.path(),
+            &mut refs,
+        );
+        deps.workspaces_root = Some(root.path().to_path_buf());
+        deps.workspace_registry = Some(&registry);
+        assert!(
+            deps.ensure_workspace().is_none(),
+            "a disconnected axis mints nothing"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path()).expect("read root").count(),
+            0,
+            "no workspace directory is minted"
+        );
+        assert!(registry.recent().is_empty(), "the registry stays untouched");
+    }
+
+    #[test]
+    fn ensure_workspace_stays_unbound_when_the_mint_fails() {
+        // Issue #1896: the fallible mint leg -- a seated root that cannot
+        // be minted (a regular file where the root belongs) leaves the slot
+        // unbound, so the tools' refusal pin stays intact.
+        use crate::session::materializer::DispatchDeps;
+
+        let dir = tempfile::tempdir().expect("registry dir");
+        let registry = test_registry(dir.path());
+        let blocked_parent = tempfile::tempdir().expect("root parent");
+        let blocked = blocked_parent.path().join("blocked");
+        std::fs::write(&blocked, b"a file, not a root").expect("seat the file");
+        let temp = tempfile::tempdir().expect("temp");
+        let engine = crate::session::engine::AdminEngine::materialized();
+        let mut working_set = crate::workingset::WorkingSet::default();
+        let mut sources = std::collections::HashMap::new();
+        let mut refs = std::collections::HashMap::new();
+        let mut slot = None;
+        let mut deps = DispatchDeps::test_deps_with_workspace(
+            &engine,
+            &mut working_set,
+            &mut sources,
+            temp.path(),
+            &mut refs,
+            &mut slot,
+        );
+        deps.workspaces_root = Some(blocked);
+        deps.workspace_registry = Some(&registry);
+        assert!(
+            deps.ensure_workspace().is_none(),
+            "a failed mint leaves the slot unbound"
+        );
+        assert!(slot.is_none(), "nothing is bound");
+        assert!(
+            registry.recent().is_empty(),
+            "a failed mint records nothing"
+        );
+    }
+
+    #[test]
+    fn ensure_workspace_keeps_the_bound_path_when_the_rebuild_fails() {
+        // Issue #1896: the fallible rebuild leg -- a bound path that cannot
+        // be re-created (a regular file where the workspace belongs) stays
+        // bound, so the downstream search reports its own cannot-read error.
+        use crate::session::materializer::DispatchDeps;
+
+        let blocked_parent = tempfile::tempdir().expect("workspace parent");
+        let blocked = blocked_parent.path().join("blocked");
+        std::fs::write(&blocked, b"a file, not a workspace").expect("seat the file");
+        let temp = tempfile::tempdir().expect("temp");
+        let engine = crate::session::engine::AdminEngine::materialized();
+        let mut working_set = crate::workingset::WorkingSet::default();
+        let mut sources = std::collections::HashMap::new();
+        let mut refs = std::collections::HashMap::new();
+        let mut slot = Some(blocked.clone());
+        let mut deps = DispatchDeps::test_deps_with_workspace(
+            &engine,
+            &mut working_set,
+            &mut sources,
+            temp.path(),
+            &mut refs,
+            &mut slot,
+        );
+        assert_eq!(
+            deps.ensure_workspace(),
+            Some(blocked),
+            "a failed rebuild keeps the binding"
+        );
     }
 }

@@ -254,11 +254,15 @@ pub(crate) fn read_definition() -> ToolDefinition {
 /// too).
 pub(crate) fn dispatch_readonly(
     call: &ToolUse,
-    deps: &DispatchDeps,
+    deps: &mut DispatchDeps,
     on_phase: &mut impl FnMut(TurnPhase),
     _origin: Option<&str>,
 ) -> (ToolResult, Option<TraceEntry>) {
-    let workspace = deps.bound_workspace();
+    // Issue #1896: the first discovery call in a directory-less session
+    // mints + binds the default workspace (the same mount point as a CLI
+    // launch); a disconnected or mint-less axis stays None, and a failed
+    // mint stays unbound -- both refuse.
+    let workspace = deps.ensure_workspace();
     let summary = call_summary(call);
     // Started before the work, so the pair brackets the resolve (the walk,
     // the scan, the file read) like every sibling posture -- the core
@@ -272,9 +276,9 @@ pub(crate) fn dispatch_readonly(
         task: None,
     });
     let resolved = match call.name.as_str() {
-        GLOB_TOOL => resolve_glob(call, workspace),
-        GREP_TOOL => resolve_grep(call, workspace),
-        _ => resolve_read(call, workspace),
+        GLOB_TOOL => resolve_glob(call, workspace.as_deref()),
+        GREP_TOOL => resolve_grep(call, workspace.as_deref()),
+        _ => resolve_read(call, workspace.as_deref()),
     };
     let (content, is_error) = match resolved {
         Ok(output) => (output, false),
@@ -804,7 +808,7 @@ mod tests {
     use crate::workingset::WorkingSet;
     use serde_json::json;
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
     fn ws_dir() -> (TempDir, PathBuf) {
@@ -834,6 +838,9 @@ mod tests {
         refs: HashMap<String, CachedDerivedRef>,
         temp: TempDir,
         slot: Option<PathBuf>,
+        mint_root: Option<TempDir>,
+        registry_dir: Option<TempDir>,
+        registry: Option<Arc<crate::workspace::WorkspaceRegistry>>,
     }
 
     impl DepsFixture {
@@ -845,18 +852,43 @@ mod tests {
                 refs: HashMap::new(),
                 temp: TempDir::new().unwrap(),
                 slot: Some(workspace.to_path_buf()),
+                mint_root: None,
+                registry_dir: None,
+                registry: None,
             }
         }
 
+        /// Unbind the slot and seat a workspaces root + registry, the
+        /// production default-workspace session shape (ADR-0137/0138).
+        fn connect_lazy_mint(&mut self) {
+            let root = TempDir::new().unwrap();
+            let registry_dir = TempDir::new().unwrap();
+            self.registry = Some(Arc::new(crate::workspace::WorkspaceRegistry::new(
+                registry_dir
+                    .path()
+                    .join(crate::workspace::WORKSPACES_FILE_NAME),
+            )));
+            self.mint_root = Some(root);
+            self.registry_dir = Some(registry_dir);
+            self.slot = None;
+        }
+
         fn deps(&mut self) -> DispatchDeps<'_> {
-            DispatchDeps::test_deps_with_workspace(
+            let mut deps = DispatchDeps::test_deps_with_workspace(
                 &self.engine,
                 &mut self.working_set,
                 &mut self.sources,
                 self.temp.path(),
                 &mut self.refs,
                 &mut self.slot,
-            )
+            );
+            if let Some(root) = &self.mint_root {
+                deps.workspaces_root = Some(root.path().to_path_buf());
+            }
+            if let Some(registry) = &self.registry {
+                deps.workspace_registry = Some(registry.as_ref());
+            }
+            deps
         }
     }
 
@@ -1382,7 +1414,7 @@ mod tests {
         let mut on_phase = |p: TurnPhase| phases.lock().unwrap().push(p);
         let (result, entry) = dispatch_readonly(
             &tool_use(GREP_TOOL, json!({"pattern": "hello"})),
-            &fixture.deps(),
+            &mut fixture.deps(),
             &mut on_phase,
             None,
         );
@@ -1395,7 +1427,7 @@ mod tests {
 
         let (failing, entry) = dispatch_readonly(
             &tool_use(READ_TOOL, json!({"path": "missing.txt"})),
-            &fixture.deps(),
+            &mut fixture.deps(),
             &mut |_| {},
             None,
         );
@@ -1410,6 +1442,106 @@ mod tests {
             entry.failure_detail.as_deref(),
             Some(failing.content.as_str()),
             "the failed read persists its full model-visible text"
+        );
+    }
+
+    /// Issue #1896: an unbound default-workspace session mints and binds its
+    /// timestamped workspace on the first discovery call, records it in the
+    /// registry, and runs the call in it -- the second call reuses the same
+    /// directory.
+    #[test]
+    fn dispatch_glob_lazily_mints_and_binds_the_default_workspace() {
+        let (_dir, ws) = ws_dir();
+        let mut fixture = DepsFixture::new(&ws);
+        fixture.connect_lazy_mint();
+        let root = fixture.mint_root.as_ref().unwrap().path().to_path_buf();
+        let registry = fixture.registry.as_ref().unwrap().clone();
+
+        let (result, entry) =
+            dispatch_readonly(&glob_call("**/*"), &mut fixture.deps(), &mut |_| {}, None);
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(result.content, "no files matched `**/*`");
+        assert!(entry.expect("a read records an entry").success);
+        let minted = fixture
+            .slot
+            .clone()
+            .expect("the first discovery call binds the minted workspace");
+        assert!(minted.is_dir());
+        assert!(
+            minted
+                .canonicalize()
+                .unwrap()
+                .starts_with(root.canonicalize().unwrap()),
+            "the mint lands under the workspaces root"
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            1,
+            "one timestamped workspace directory is minted"
+        );
+        let records = registry.recent();
+        assert_eq!(records.len(), 1, "the mint records into the registry");
+        assert_eq!(records[0].path, minted);
+
+        let (again, entry) =
+            dispatch_readonly(&glob_call("*.txt"), &mut fixture.deps(), &mut |_| {}, None);
+        assert!(!again.is_error, "{}", again.content);
+        assert!(entry.expect("the second read records an entry").success);
+        assert_eq!(
+            fixture.slot.as_deref(),
+            Some(minted.as_path()),
+            "the second call reuses the binding"
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            1,
+            "no second directory is minted"
+        );
+        assert_eq!(registry.recent().len(), 1, "the reuse adds no record");
+    }
+
+    /// Issue #1896: a bound workspace whose directory was reclaimed/deleted
+    /// is re-created ahead of the tool's search -- the call must not fail
+    /// with "cannot read the search root".
+    #[test]
+    fn dispatch_glob_rebuilds_a_deleted_bound_workspace() {
+        let (_dir, ws) = ws_dir();
+        let mut fixture = DepsFixture::new(&ws);
+        std::fs::remove_dir(&ws).unwrap();
+        assert!(!ws.exists(), "seed: the bound directory is gone");
+        let (result, _) =
+            dispatch_readonly(&glob_call("**/*"), &mut fixture.deps(), &mut |_| {}, None);
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(result.content, "no files matched `**/*`");
+        assert!(ws.is_dir(), "the bound workspace directory is re-created");
+    }
+
+    /// Issue #1896: with the axis connected but no binding and no mint
+    /// source (the unbound-slot / mint-less test shape), the discovery trio
+    /// still refuses with the established message.
+    #[test]
+    fn dispatch_refuses_when_the_slot_has_no_bind_and_no_mint_source() {
+        let (_dir, ws) = ws_dir();
+        let mut fixture = DepsFixture::new(&ws);
+        fixture.slot = None;
+        for (name, call) in [
+            (GLOB_TOOL, glob_call("**/*")),
+            (GREP_TOOL, tool_use(GREP_TOOL, json!({"pattern": "x"}))),
+            (READ_TOOL, tool_use(READ_TOOL, json!({"path": "a.txt"}))),
+        ] {
+            let (result, entry) = dispatch_readonly(&call, &mut fixture.deps(), &mut |_| {}, None);
+            assert!(result.is_error, "{name}: {}", result.content);
+            assert!(
+                result.content.contains("no session workspace is bound"),
+                "{name}: {}",
+                result.content
+            );
+            let entry = entry.expect("a failed dispatch records an entry");
+            assert!(!entry.success, "{name}");
+        }
+        assert!(
+            fixture.slot.is_none(),
+            "nothing is bound without a mint source"
         );
     }
 }
