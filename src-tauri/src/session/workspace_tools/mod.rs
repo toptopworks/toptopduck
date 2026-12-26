@@ -25,8 +25,9 @@
 //! call of a directory-less session mints the default timestamped workspace
 //! (issue #1896: the first disk-need moment is the CLI launch OR a
 //! workspace-tool call -- narrowing #1406's "no lazy mint from a write"
-//! premise to the axis-disconnected / mint-less domain). A session with no
-//! workspace after that ensure refuses both tools -- no temp writes.
+//! premise to the disconnected-axis / mint-less / failed-mint domain). A
+//! session with no workspace after that ensure refuses both tools -- no
+//! temp writes.
 //!
 //! The sibling [`discovery`] module (issue #1385) carries the read-only
 //! discovery channel (`glob` / `grep` / `read`) over the same domain
@@ -455,9 +456,9 @@ fn execute(plan: &WritePlan, workspace: Option<&Path>) -> Result<Value, String> 
 
 /// The no-workspace refusal (issue #1406 triage): the dispatch entry runs
 /// [`DispatchDeps::ensure_workspace`] first (issue #1896), so reaching here
-/// without a workspace means the axis is disconnected or has no mint source
-/// -- the workspace tools refuse, and nothing reads or writes into the temp
-/// dir.
+/// without a workspace means the axis is disconnected, has no mint source,
+/// or its mint failed -- the workspace tools refuse, and nothing reads or
+/// writes into the temp dir.
 fn require_workspace<'a>(tool: &str, workspace: Option<&'a Path>) -> Result<&'a Path, String> {
     workspace.ok_or_else(|| {
         format!(

@@ -260,7 +260,8 @@ pub(crate) fn dispatch_readonly(
 ) -> (ToolResult, Option<TraceEntry>) {
     // Issue #1896: the first discovery call in a directory-less session
     // mints + binds the default workspace (the same mount point as a CLI
-    // launch); a disconnected/no-mint-source axis stays None and refuses.
+    // launch); a disconnected or mint-less axis stays None, and a failed
+    // mint stays unbound -- both refuse.
     let workspace = deps.ensure_workspace();
     let summary = call_summary(call);
     // Started before the work, so the pair brackets the resolve (the walk,
@@ -1516,7 +1517,7 @@ mod tests {
     }
 
     /// Issue #1896: with the axis connected but no binding and no mint
-    /// source (the disconnected/mint-less test shape), the discovery trio
+    /// source (the unbound-slot / mint-less test shape), the discovery trio
     /// still refuses with the established message.
     #[test]
     fn dispatch_refuses_when_the_slot_has_no_bind_and_no_mint_source() {

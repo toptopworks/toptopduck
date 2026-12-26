@@ -175,20 +175,29 @@ impl<'a> DispatchDeps<'a> {
     /// session's first workspace-tool call mints, binds and records the
     /// default timestamped workspace, and an already-bound directory that was
     /// reclaimed is re-created. Returns `None` when no workspace is bound
-    /// afterwards (disconnected axis or no mint source): the tool arm then
+    /// afterwards (disconnected axis, no mint source, or a failed
+    /// mint): the tool arm then
     /// refuses with `no session workspace is bound`. Reuses `launch_dir`'s
     /// mount point (one mint/bind/record/rebuild implementation), so
     /// #1406's "no lazy mint from a write" premise narrows to the
-    /// disconnected-axis domain.
+    /// disconnected-axis / mint-less / failed-mint domain.
     pub(crate) fn ensure_workspace(&mut self) -> Option<PathBuf> {
         // A disconnected axis stays disconnected even with a seated root
         // (test constructors): never mint without a slot to bind.
         self.workspace.as_ref()?;
         // Fallible mint/rebuild: on Err the slot stays unbound after a
         // fresh mint (-> None, the refusal pin) or keeps the bound path
-        // after a failed rebuild (the downstream search reports its own
-        // cannot-read error), so the error text is deliberately dropped.
-        let _ = self.launch_dir();
+        // after a failed rebuild (the wildcard walks report their own
+        // cannot-read error; a wildcard-free glob naming folds a missing
+        // root into "no files matched"). The model cannot act on the io
+        // detail, so the refusal stays configuration-shaped and the
+        // dropped Err is warn-logged for the operator trail (ADR-0077).
+        if let Err(detail) = self.launch_dir() {
+            log::warn!(
+                target: "toptopduck::session",
+                "workspace mint/rebuild failed for a workspace-tool call: {detail}"
+            );
+        }
         self.bound_workspace().map(Path::to_path_buf)
     }
 

@@ -935,4 +935,74 @@ mod tests {
         );
         assert!(registry.recent().is_empty(), "the registry stays untouched");
     }
+
+    #[test]
+    fn ensure_workspace_stays_unbound_when_the_mint_fails() {
+        // Issue #1896: the fallible mint leg -- a seated root that cannot
+        // be minted (a regular file where the root belongs) leaves the slot
+        // unbound, so the tools' refusal pin stays intact.
+        use crate::session::materializer::DispatchDeps;
+
+        let dir = tempfile::tempdir().expect("registry dir");
+        let registry = test_registry(dir.path());
+        let blocked_parent = tempfile::tempdir().expect("root parent");
+        let blocked = blocked_parent.path().join("blocked");
+        std::fs::write(&blocked, b"a file, not a root").expect("seat the file");
+        let temp = tempfile::tempdir().expect("temp");
+        let engine = crate::session::engine::AdminEngine::materialized();
+        let mut working_set = crate::workingset::WorkingSet::default();
+        let mut sources = std::collections::HashMap::new();
+        let mut refs = std::collections::HashMap::new();
+        let mut slot = None;
+        let mut deps = DispatchDeps::test_deps_with_workspace(
+            &engine,
+            &mut working_set,
+            &mut sources,
+            temp.path(),
+            &mut refs,
+            &mut slot,
+        );
+        deps.workspaces_root = Some(blocked);
+        deps.workspace_registry = Some(&registry);
+        assert!(
+            deps.ensure_workspace().is_none(),
+            "a failed mint leaves the slot unbound"
+        );
+        assert!(slot.is_none(), "nothing is bound");
+        assert!(
+            registry.recent().is_empty(),
+            "a failed mint records nothing"
+        );
+    }
+
+    #[test]
+    fn ensure_workspace_keeps_the_bound_path_when_the_rebuild_fails() {
+        // Issue #1896: the fallible rebuild leg -- a bound path that cannot
+        // be re-created (a regular file where the workspace belongs) stays
+        // bound, so the downstream search reports its own cannot-read error.
+        use crate::session::materializer::DispatchDeps;
+
+        let blocked_parent = tempfile::tempdir().expect("workspace parent");
+        let blocked = blocked_parent.path().join("blocked");
+        std::fs::write(&blocked, b"a file, not a workspace").expect("seat the file");
+        let temp = tempfile::tempdir().expect("temp");
+        let engine = crate::session::engine::AdminEngine::materialized();
+        let mut working_set = crate::workingset::WorkingSet::default();
+        let mut sources = std::collections::HashMap::new();
+        let mut refs = std::collections::HashMap::new();
+        let mut slot = Some(blocked.clone());
+        let mut deps = DispatchDeps::test_deps_with_workspace(
+            &engine,
+            &mut working_set,
+            &mut sources,
+            temp.path(),
+            &mut refs,
+            &mut slot,
+        );
+        assert_eq!(
+            deps.ensure_workspace(),
+            Some(blocked),
+            "a failed rebuild keeps the binding"
+        );
+    }
 }
